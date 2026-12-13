@@ -7,9 +7,9 @@
 <br>
 
 [![Latest Release](https://img.shields.io/github/v/release/weissvv/OBD-Scanner-M73?style=for-the-badge&color=0A84FF&label=Release)](https://github.com/weissvv/OBD-Scanner-M73/releases/latest)
-[![Android APK](https://img.shields.io/github/actions/workflow/status/weissvv/OBD-Scanner-M73/android-release.yml?style=for-the-badge&logo=android&logoColor=white&label=Android%20APK)](https://github.com/weissvv/OBD-Scanner-M73/actions/workflows/android-release.yml)
-[![iOS IPA](https://img.shields.io/github/actions/workflow/status/weissvv/OBD-Scanner-M73/ios-release.yml?style=for-the-badge&logo=apple&logoColor=white&label=iOS%20IPA)](https://github.com/weissvv/OBD-Scanner-M73/actions/workflows/ios-release.yml)
-[![Web PWA](https://img.shields.io/badge/Открыть%20в%20браузере-1C1C1E?style=for-the-badge&logo=googlechrome&logoColor=white)](https://weissvv.github.io/OBD-Scanner-M73/)
+[![Android](https://img.shields.io/github/actions/workflow/status/weissvv/OBD-Scanner-M73/android-release.yml?style=for-the-badge&logo=android&logoColor=white&label=Android)](https://github.com/weissvv/OBD-Scanner-M73/actions/workflows/android-release.yml)
+[![iOS](https://img.shields.io/github/actions/workflow/status/weissvv/OBD-Scanner-M73/ios-release.yml?style=for-the-badge&logo=apple&logoColor=white&label=iOS)](https://github.com/weissvv/OBD-Scanner-M73/actions/workflows/ios-release.yml)
+[![Web](https://img.shields.io/badge/Web-Открыть-1C1C1E?style=for-the-badge&logo=googlechrome&logoColor=white)](https://weissvv.github.io/OBD-Scanner-M73/)
 
 <p>
   Диагностический сканер и логгер поездок для ЭБУ <strong>Итэлма / Автэл М73</strong> (автомобили ВАЗ / LADA) через адаптер <strong>ELM327</strong>.<br>
