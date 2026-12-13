@@ -49,10 +49,20 @@
 </div>
 
 <details>
-  <summary>Ещё скриншоты: тесты реле, форсунки и сброс ЭБУ, справочник АЦП, ошибки, терминал</summary>
+  <summary>Ещё скриншоты: настройка панели, тесты, справочник АЦП, ошибки, терминал и Bluetooth</summary>
   <br>
   <div align="center">
     <table>
+      <tr>
+        <td align="center"><img src="docs/screenshots/edit-mode.jpg" alt="Редактирование панели" width="190"></td>
+        <td align="center"><img src="docs/screenshots/widgets.jpg" alt="Галерея виджетов" width="190"></td>
+        <td align="center"><img src="docs/screenshots/flags-config.jpg" alt="Настройка флагов ЭБУ" width="190"></td>
+      </tr>
+      <tr>
+        <td align="center"><sub>Редактирование панели</sub></td>
+        <td align="center"><sub>Галерея виджетов</sub></td>
+        <td align="center"><sub>Настройка флагов ЭБУ</sub></td>
+      </tr>
       <tr>
         <td align="center"><img src="docs/screenshots/relays.jpg" alt="Реле и индикация" width="190"></td>
         <td align="center"><img src="docs/screenshots/injectors.jpg" alt="Форсунки, катушки и сброс ЭБУ" width="190"></td>
@@ -63,15 +73,15 @@
         <td align="center"><sub>Форсунки и сброс ЭБУ</sub></td>
         <td align="center"><sub>Справочник допусков АЦП</sub></td>
       </tr>
-    </table>
-    <table>
       <tr>
         <td align="center"><img src="docs/screenshots/dtc.jpg" alt="Ошибки двигателя" width="190"></td>
         <td align="center"><img src="docs/screenshots/terminal.jpg" alt="Терминал ELM327" width="190"></td>
+        <td align="center"><img src="docs/screenshots/ble-scan.jpg" alt="Выбор BLE-адаптера" width="190"></td>
       </tr>
       <tr>
         <td align="center"><sub>Ошибки двигателя</sub></td>
         <td align="center"><sub>Терминал ELM327</sub></td>
+        <td align="center"><sub>Выбор BLE-адаптера</sub></td>
       </tr>
     </table>
   </div>
