@@ -33,17 +33,48 @@
 <div align="center">
   <table>
     <tr>
-      <td align="center"><img src="docs/screenshots/dashboard.png" alt="Панель датчиков" width="230"></td>
-      <td align="center"><img src="docs/screenshots/adc.png" alt="Каналы АЦП" width="230"></td>
-      <td align="center"><img src="docs/screenshots/controls.png" alt="Исполнительные механизмы" width="230"></td>
+      <td align="center"><img src="docs/screenshots/dashboard.jpg" alt="Панель датчиков" width="190"></td>
+      <td align="center"><img src="docs/screenshots/logger.jpg" alt="Флаги и логгер CSV" width="190"></td>
+      <td align="center"><img src="docs/screenshots/adc.jpg" alt="Каналы АЦП" width="190"></td>
+      <td align="center"><img src="docs/screenshots/controls.jpg" alt="Управление уставками" width="190"></td>
     </tr>
     <tr>
-      <td align="center"><sub>Панель датчиков и пропуски</sub></td>
-      <td align="center"><sub>Контроль напряжений АЦП</sub></td>
-      <td align="center"><sub>Управление уставками и ИМ</sub></td>
+      <td align="center"><sub>Панель датчиков</sub></td>
+      <td align="center"><sub>Флаги и логгер CSV</sub></td>
+      <td align="center"><sub>Каналы АЦП</sub></td>
+      <td align="center"><sub>Управление уставками</sub></td>
     </tr>
   </table>
 </div>
+
+<details>
+  <summary>Ещё скриншоты: тесты реле, форсунки и сброс ЭБУ, справочник АЦП, DTC, терминал</summary>
+  <br>
+  <div align="center">
+    <table>
+      <tr>
+        <td align="center"><img src="docs/screenshots/relays.jpg" alt="Реле и индикация" width="190"></td>
+        <td align="center"><img src="docs/screenshots/injectors.jpg" alt="Форсунки, катушки и сброс ЭБУ" width="190"></td>
+        <td align="center"><img src="docs/screenshots/adc-ref.jpg" alt="Справочник допусков АЦП" width="190"></td>
+      </tr>
+      <tr>
+        <td align="center"><sub>Реле и индикация</sub></td>
+        <td align="center"><sub>Форсунки и сброс ЭБУ</sub></td>
+        <td align="center"><sub>Справочник допусков АЦП</sub></td>
+      </tr>
+    </table>
+    <table>
+      <tr>
+        <td align="center"><img src="docs/screenshots/dtc.jpg" alt="Память ошибок DTC" width="190"></td>
+        <td align="center"><img src="docs/screenshots/terminal.jpg" alt="Прямой терминал ELM327" width="190"></td>
+      </tr>
+      <tr>
+        <td align="center"><sub>Память ошибок (DTC)</sub></td>
+        <td align="center"><sub>Терминал ELM327</sub></td>
+      </tr>
+    </table>
+  </div>
+</details>
 
 ## Основные возможности
 
