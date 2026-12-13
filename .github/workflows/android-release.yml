@@ -216,10 +216,12 @@ jobs:
           fi
           test -f "$APK_NAME"
 
+          RELEASE_NOTES=$'Нативные сборки **Priora Diag M73** (`io.github.weissvv.prioradiagm73`):\n\n- **Android:** `PrioraDiagM73-'"${TAG_NAME}"$'.apk` (прямая установка на смартфон)\n- **iOS (SideStore / AltStore):** `PrioraDiagM73-'"${TAG_NAME}"$'-unsigned.ipa` (источник: `https://weissvv.github.io/OBD-Scanner-M73/source.json`)\n- **Веб / PWA:** https://weissvv.github.io/OBD-Scanner-M73/'
+
           if gh release view "$TAG_NAME" -R "$GH_REPO" >/dev/null 2>&1; then
             gh release upload "$TAG_NAME" "$APK_NAME" -R "$GH_REPO" --clobber
           else
             gh release create "$TAG_NAME" "$APK_NAME" -R "$GH_REPO" \
               --title "М73 Диагностика ${TAG_NAME}" \
-              --notes "Android APK (applicationId: io.github.weissvv.prioradiagm73)."
+              --notes "$RELEASE_NOTES"
           fi
