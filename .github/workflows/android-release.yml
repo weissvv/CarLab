@@ -204,6 +204,7 @@ jobs:
       - name: Publish Android APK to GitHub Release
         env:
           GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
           TAG_NAME: ${{ needs.build-android-apk.outputs.tag }}
           APK_NAME: ${{ needs.build-android-apk.outputs.apk }}
           APP_VERSION: ${{ needs.build-android-apk.outputs.version }}
@@ -213,11 +214,12 @@ jobs:
             echo "ERROR: Invalid version format: '$APP_VERSION'"
             exit 1
           fi
+          test -f "$APK_NAME"
 
-          if gh release view "$TAG_NAME" >/dev/null 2>&1; then
-            gh release upload "$TAG_NAME" "$APK_NAME" --clobber
+          if gh release view "$TAG_NAME" -R "$GH_REPO" >/dev/null 2>&1; then
+            gh release upload "$TAG_NAME" "$APK_NAME" -R "$GH_REPO" --clobber
           else
-            gh release create "$TAG_NAME" "$APK_NAME" \
+            gh release create "$TAG_NAME" "$APK_NAME" -R "$GH_REPO" \
               --title "М73 Диагностика ${TAG_NAME}" \
               --notes "Android APK (applicationId: io.github.weissvv.prioradiagm73)."
           fi

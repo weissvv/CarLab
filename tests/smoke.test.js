@@ -2354,7 +2354,7 @@ test('Android Capacitor support: prepare-android.mjs, Android platform UI, and K
   assert.ok(pollerKt.includes('NATIVE_BG_REINIT_VERIFY_FAIL') && pollerKt.includes('M73ForegroundService.start('), 'BackgroundPoller.kt must verify K-Line reinit and run M73ForegroundService');
   assert.ok(serviceKt.includes('FOREGROUND_SERVICE_TYPE_CONNECTED_DEVICE') && serviceKt.includes('PARTIAL_WAKE_LOCK'), 'M73ForegroundService.kt must use connectedDevice FGS type and partial WakeLock');
   assert.ok(manifestXml.includes('neverForLocation') && manifestXml.includes('foregroundServiceType="connectedDevice"') && manifestXml.includes('M73FileProvider'), 'AndroidManifest.xml must declare neverForLocation, connectedDevice FGS, and isolated M73FileProvider');
-  assert.ok(androidCi.includes('prepare-android.mjs') && androidCi.includes('apksigner') && androidCi.includes('verify --verbose'), 'android-release.yml must run prepare-android.mjs and verify signed APK');
+  assert.ok(androidCi.includes('prepare-android.mjs') && androidCi.includes('apksigner') && androidCi.includes('verify --verbose') && androidCi.includes('GH_REPO:'), 'android-release.yml must run prepare-android.mjs, verify signed APK, and pass GH_REPO to gh release');
 });
 
 (async () => {
