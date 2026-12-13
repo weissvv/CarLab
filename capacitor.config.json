@@ -1,6 +1,6 @@
 {
-  "appId": "io.github.weissvv.prioradiagm73",
-  "appName": "M73 Diag",
+  "appId": "io.github.weissvv.carlab",
+  "appName": "CarLab",
   "webDir": "www",
   "ios": {
     "contentInset": "never",

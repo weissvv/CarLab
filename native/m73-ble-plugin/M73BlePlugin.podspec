@@ -7,9 +7,9 @@ Pod::Spec.new do |s|
   s.version = package['version']
   s.summary = package['description']
   s.license = 'MIT'
-  s.homepage = 'https://github.com/weissvv/OBD-Scanner-M73'
+  s.homepage = 'https://github.com/weissvv/CarLab'
   s.author = 'weissvv'
-  s.source = { :git => 'https://github.com/weissvv/OBD-Scanner-M73.git', :tag => s.version.to_s }
+  s.source = { :git => 'https://github.com/weissvv/CarLab.git', :tag => s.version.to_s }
   s.source_files = 'ios/Sources/M73BlePlugin/**/*.swift'
   s.ios.deployment_target = '14.0'
   s.dependency 'Capacitor'

@@ -4,7 +4,7 @@
  */
 class TripStorage {
   constructor() {
-    this.dbName = 'Priora_M73_Logs';
+    this.dbName = 'CarLab_Logs';
     this.storeName = 'trips';
     this.metaStoreName = 'trips_meta';
     this.chunkStoreName = 'trip_chunks';
@@ -188,7 +188,7 @@ class TripStorage {
       const meta = {
         id: tripId,
         dateStr: dateFormatted,
-        fileName: `Приора_М73_Лог_${fileDateStr}.csv`,
+        fileName: `CarLab_Trip_${fileDateStr}.csv`,
         pointCount: totalCount,
         maxRpm: maxRpm,
         schemaVersion: isCompact ? 3 : 1
@@ -892,7 +892,7 @@ class TripLogger {
 
     const now = new Date();
     const dateStr = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(now.getDate()).padStart(2, '0')}_${String(now.getHours()).padStart(2, '0')}-${String(now.getMinutes()).padStart(2, '0')}`;
-    let fileName = customFileName || `Приора_М73_Лог_${dateStr}.csv`;
+    let fileName = customFileName || `CarLab_Trip_${dateStr}.csv`;
     if (!fileName.toLowerCase().endsWith('.csv')) {
       fileName = fileName.replace(/\.[^/.]+$/, "") + ".csv";
     }
@@ -1015,7 +1015,7 @@ window.TripLogger = TripLogger;
  */
 class RawLogStorage {
   constructor() {
-    this.dbName = 'Priora_M73_RawLogs';
+    this.dbName = 'CarLab_RawLogs';
     this.storeName = 'raw_logs';
     this.metaStoreName = 'raw_logs_meta';
     this.version = 1;
@@ -1258,7 +1258,7 @@ class RawCommandLogger {
   constructor(capacity = 45000) {
     this.capacity = capacity;
     this.storage = new RawLogStorage();
-    this.appVersion = (typeof window !== 'undefined' && window.M73_APP_VERSION) ? window.M73_APP_VERSION : 'v57.7';
+    this.appVersion = (typeof window !== 'undefined' && window.M73_APP_VERSION) ? window.M73_APP_VERSION : 'v58.0';
     this._resetRing();
   }
 
@@ -1457,7 +1457,7 @@ class RawCommandLogger {
       tripStartedAt: context.tripStartedAt || null,
       exportedAt: Date.now(),
       dateStr: RawCommandLogger.formatDateTime(id),
-      fileName: `M73_RawLog_${fileDateStr}.txt`,
+      fileName: `CarLab_RawLog_${fileDateStr}.txt`,
       appVersion: this.appVersion,
       deviceName: context.deviceName || '—',
       suffixSupported: context.suffixSupported,
@@ -1482,9 +1482,9 @@ class RawCommandLogger {
       : (snapshot.suffixSupported === false ? 'false (2101 / 2103)' : 'unknown');
 
     lines.push('================================================================================');
-    lines.push('PRIORA DIAG M73 — RAW DIAGNOSTIC FLIGHT LOG');
+    lines.push('CARLAB — RAW DIAGNOSTIC FLIGHT LOG');
     lines.push('================================================================================');
-    lines.push(`App Version:    ${snapshot.appVersion || ((typeof window !== 'undefined' && window.M73_APP_VERSION) || 'v57.7')}`);
+    lines.push(`App Version:    ${snapshot.appVersion || ((typeof window !== 'undefined' && window.M73_APP_VERSION) || 'v58.0')}`);
     lines.push(`Session ID:     ${snapshot.id}`);
     lines.push(`Started At:     ${RawCommandLogger.formatDateTimeMs(snapshot.startedAt || snapshot.id)} (${new Date(snapshot.startedAt || snapshot.id).toISOString()})`);
     if (snapshot.connectedAt) {
@@ -1626,7 +1626,7 @@ class RawCommandLogger {
       return false;
     }
     const text = RawCommandLogger.formatLogFileText(snapshot);
-    const rawName = snapshot.fileName || `M73_RawLog_${id}.txt`;
+    const rawName = snapshot.fileName || `CarLab_RawLog_${id}.txt`;
     const fileName = rawName.toLowerCase().endsWith('.txt') ? rawName : rawName.replace(/\.[^/.]+$/, '') + '.txt';
     return this.shareOrDownloadText(text, fileName);
   }

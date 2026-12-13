@@ -1,4 +1,4 @@
-package io.github.weissvv.prioradiagm73.ble
+package io.github.weissvv.carlab.ble
 
 import android.content.Context
 import com.getcapacitor.JSObject

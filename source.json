@@ -1,100 +1,19 @@
 {
   "$schema": "https://github.com/SideStore/sidestore-source-types/raw/main/schema.json",
-  "name": "Priora Diag M73",
-  "identifier": "io.github.weissvv.prioradiagm73.source",
-  "sourceURL": "https://weissvv.github.io/OBD-Scanner-M73/source.json",
+  "name": "CarLab",
+  "identifier": "io.github.weissvv.carlab.source",
+  "sourceURL": "https://weissvv.github.io/CarLab/source.json",
   "apps": [
     {
-      "name": "M73 Diag",
-      "bundleIdentifier": "io.github.weissvv.prioradiagm73",
+      "name": "CarLab",
+      "bundleIdentifier": "io.github.weissvv.carlab",
       "developerName": "weissvv",
-      "subtitle": "Сканер KWP2000 Итэлма М73 через ELM327 BLE",
-      "localizedDescription": "Бортовая телеметрия, осциллограф, АЦП, диагностика DTC и тесты ИМ для ЭБУ Итэлма М73 (Лада Приора / Калина / 2114) с фоновой записью логов через CoreBluetooth.",
-      "iconURL": "https://weissvv.github.io/OBD-Scanner-M73/icon-512.png",
+      "subtitle": "Автодиагностика и запись поездок через ELM327 BLE",
+      "localizedDescription": "Бортовая телеметрия, осциллограф, АЦП, диагностика DTC и тесты исполнительных механизмов через адаптер ELM327 BLE с фоновой записью поездок через CoreBluetooth. Поддержка ЭБУ Итэлма / Автэл М73 (ВАЗ / LADA) с прицелом на расширение под другие блоки ВАЗ и OBD-II.",
+      "iconURL": "https://weissvv.github.io/CarLab/icon-512.png",
       "tintColor": "0A84FF",
       "category": "utilities",
-      "versions": [
-        {
-          "version": "57.7",
-          "buildVersion": "10",
-          "date": "2026-12-13T15:34:27.132Z",
-          "localizedDescription": "Выпуск v57.7 (сборка 10) для iOS SideStore",
-          "downloadURL": "https://github.com/weissvv/OBD-Scanner-M73/releases/download/v57.7/PrioraDiagM73-v57.7-unsigned.ipa",
-          "size": 2479483,
-          "sha256": "6073834dc0387f4fb139e5810480ed9ce048bac545a0056d7ee5500e926ae153",
-          "minOSVersion": "14.0"
-        },
-        {
-          "version": "57.6",
-          "buildVersion": "9",
-          "date": "2026-12-06T06:43:04.905Z",
-          "localizedDescription": "Выпуск v57.6 (сборка 9) для iOS SideStore",
-          "downloadURL": "https://github.com/weissvv/OBD-Scanner-M73/releases/download/v57.6/PrioraDiagM73-v57.6-unsigned.ipa",
-          "size": 2796956,
-          "sha256": "f5f7466f5a7e145ac408285aede57249fa29df59732d8799b088c58269d22a33",
-          "minOSVersion": "14.0"
-        },
-        {
-          "version": "57.5",
-          "buildVersion": "8",
-          "date": "2026-12-04T10:25:16.233Z",
-          "localizedDescription": "Выпуск v57.5 (сборка 8) для iOS SideStore",
-          "downloadURL": "https://github.com/weissvv/OBD-Scanner-M73/releases/download/v57.5/PrioraDiagM73-v57.5-unsigned.ipa",
-          "size": 2776693,
-          "sha256": "ffecee202856babfe2529136141dcf919275f9199ff3ab49812b067767bf71c8",
-          "minOSVersion": "14.0"
-        },
-        {
-          "version": "57.4",
-          "buildVersion": "7",
-          "date": "2026-12-03",
-          "localizedDescription": "Выпуск v57.4 (сборка 7) для iOS SideStore",
-          "downloadURL": "https://github.com/weissvv/OBD-Scanner-M73/releases/download/v57.4/PrioraDiagM73-v57.4-unsigned.ipa",
-          "size": 2755500,
-          "sha256": "3ade1e94bbdb7ef0370d2bc3310b5338bfc63db7afc0f5b6cb11ff7d8b2558b2",
-          "minOSVersion": "14.0"
-        },
-        {
-          "version": "57.3",
-          "buildVersion": "6",
-          "date": "2026-12-03",
-          "localizedDescription": "Выпуск v57.3 (сборка 6) для iOS SideStore",
-          "downloadURL": "https://github.com/weissvv/OBD-Scanner-M73/releases/download/v57.3/PrioraDiagM73-v57.3-unsigned.ipa",
-          "size": 2755464,
-          "sha256": "295a5cc3a77f8b4c0d2ba8d5f4f3eaf13c2fd43b7ee15bef47bd67cac4be0806",
-          "minOSVersion": "14.0"
-        },
-        {
-          "version": "57.2",
-          "buildVersion": "5",
-          "date": "2026-12-03",
-          "localizedDescription": "Выпуск v57.2 (сборка 5) для iOS SideStore",
-          "downloadURL": "https://github.com/weissvv/OBD-Scanner-M73/releases/download/v57.2/PrioraDiagM73-v57.2-unsigned.ipa",
-          "size": 2753580,
-          "sha256": "8b5475e20bed808ba0d10843015c6fb6d53b3a50172f2ac6211e97b9b2900ee9",
-          "minOSVersion": "14.0"
-        },
-        {
-          "version": "57.1",
-          "buildVersion": "4",
-          "date": "2026-12-03",
-          "localizedDescription": "Выпуск v57.1 (сборка 4) для iOS SideStore",
-          "downloadURL": "https://github.com/weissvv/OBD-Scanner-M73/releases/download/v57.1/PrioraDiagM73-v57.1-unsigned.ipa",
-          "size": 2751684,
-          "sha256": "9544620d25255c0f31bf618172184a8b747a8a98fb21a33e6adfe3d3cb632db2",
-          "minOSVersion": "14.0"
-        },
-        {
-          "version": "57.0",
-          "buildVersion": "3",
-          "date": "2026-12-03",
-          "localizedDescription": "Выпуск v57.0 (сборка 3) для iOS SideStore",
-          "downloadURL": "https://github.com/weissvv/OBD-Scanner-M73/releases/download/v57.0/PrioraDiagM73-v57.0-unsigned.ipa",
-          "size": 2751726,
-          "sha256": "b8325a6685717e0597f18ff2e89dc5a9318992b83b4a8a90b4a34fdddf65ecc4",
-          "minOSVersion": "14.0"
-        }
-      ],
+      "versions": [],
       "appPermissions": {
         "entitlements": [],
         "privacy": {

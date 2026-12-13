@@ -182,7 +182,7 @@ class DashboardWidgetManager {
     this.editBar = null;
     this.galleryModal = null;
     this.isEditMode = false;
-    this.storageKey = 'priora_m73_dashboard_layout_v2';
+    this.storageKey = 'carlab_dashboard_layout_v2';
     
     // Универсальный осциллограф
     this.oscChannels = OSC_CHANNELS;
@@ -190,17 +190,17 @@ class DashboardWidgetManager {
     let savedPoints = 90;
     let savedAutoScale = true;
     try {
-      savedChannel = localStorage.getItem('priora_osc_channel') || 'o2Volt';
+      savedChannel = localStorage.getItem('carlab_osc_channel') || 'o2Volt';
       if (savedChannel === 'knockVolt') {
         savedChannel = 'sparkRetard';
-        localStorage.setItem('priora_osc_channel', savedChannel);
+        localStorage.setItem('carlab_osc_channel', savedChannel);
       } else if (!OSC_CHANNELS[savedChannel]) {
         savedChannel = 'o2Volt';
-        localStorage.setItem('priora_osc_channel', savedChannel);
+        localStorage.setItem('carlab_osc_channel', savedChannel);
       }
-      const parsedPts = parseInt(localStorage.getItem('priora_osc_points') || '90', 10);
+      const parsedPts = parseInt(localStorage.getItem('carlab_osc_points') || '90', 10);
       savedPoints = (parsedPts === 45 || parsedPts === 90 || parsedPts === 180) ? parsedPts : 90;
-      savedAutoScale = localStorage.getItem('priora_osc_autoscale') !== 'false';
+      savedAutoScale = localStorage.getItem('carlab_osc_autoscale') !== 'false';
     } catch (e) {}
     this.oscChannel = savedChannel;
     this.maxOscPoints = savedPoints;
@@ -243,7 +243,7 @@ class DashboardWidgetManager {
       { id: 'extra-time-reset-hours', title: 'Время сброса ЭБУ (ч)', unit: 'ч', field: 'timeSinceResetHours', category: 'main', decimals: 1 }
     ];
 
-    this.flagsStorageKey = 'priora_m73_flags_layout_v1';
+    this.flagsStorageKey = 'carlab_flags_layout_v1';
     this.flagsModal = null;
     this.flagsCatalog = [
       { id: 'flagIdle', label: 'Холостой ход' },
@@ -1310,7 +1310,7 @@ class DashboardWidgetManager {
           btn.classList.add('active');
           this.maxOscPoints = pts;
           this.maxO2Points = pts;
-          try { localStorage.setItem('priora_osc_points', pts); } catch (e) {}
+          try { localStorage.setItem('carlab_osc_points', pts); } catch (e) {}
           while (this.oscHistory.length > this.maxOscPoints) this.oscHistory.shift();
           this.drawOscilloscope();
         });
@@ -1422,7 +1422,7 @@ class DashboardWidgetManager {
   setOscChannel(chId) {
     if (!this.oscChannels[chId]) return;
     this.oscChannel = chId;
-    try { localStorage.setItem('priora_osc_channel', chId); } catch (e) {}
+    try { localStorage.setItem('carlab_osc_channel', chId); } catch (e) {}
 
     this.oscHistory = [];
     this.o2History = this.oscHistory;
@@ -1515,7 +1515,7 @@ class DashboardWidgetManager {
 
   toggleOscAutoScale() {
     this.isOscAutoScale = !this.isOscAutoScale;
-    try { localStorage.setItem('priora_osc_autoscale', this.isOscAutoScale); } catch (e) {}
+    try { localStorage.setItem('carlab_osc_autoscale', this.isOscAutoScale); } catch (e) {}
     this._renderOscScaleButton(document.getElementById('btnOscAutoScale'));
     this.drawOscilloscope();
   }

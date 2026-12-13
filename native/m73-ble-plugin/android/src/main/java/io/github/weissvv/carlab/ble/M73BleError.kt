@@ -1,4 +1,4 @@
-package io.github.weissvv.prioradiagm73.ble
+package io.github.weissvv.carlab.ble
 
 sealed class M73BleError(message: String) : Exception(message) {
     class NotConnected : M73BleError("Адаптер не подключен")

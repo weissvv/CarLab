@@ -1,7 +1,7 @@
 'use strict';
 
 /**
- * Автономный smoke-набор регрессионных тестов для Priora Diag M73 (v57.5).
+ * Автономный smoke-набор регрессионных тестов для CarLab (v58.0).
  * Запуск: node tests/smoke.test.js
  * Не подключается в index.html и sw.js.
  */
@@ -639,8 +639,8 @@ test('M73Application evaluateAdcHealth reflects missing channels and neutral orb
   assert.strictEqual(getOrCreateEl('adcSummaryOrb').className, 'adc-status-orb status-orb-neutral');
 });
 
-// 16. Синхронность версии v57.7 во всех файлах + 45k RawLogger, src/, без XLSX и UI без msValue
-test('Version 57.7, src/ layout, CSV-only logger, and UI fixes are consistent across files', () => {
+// 16. Синхронность версии v58.0 и бренда CarLab во всех файлах + 45k RawLogger, src/, без XLSX и UI без msValue
+test('Version 58.0, CarLab branding, src/ layout, CSV-only logger, and UI fixes are consistent across files', () => {
   const swSrc = fs.readFileSync(path.join(ROOT, 'sw.js'), 'utf8');
   const htmlSrc = fs.readFileSync(path.join(ROOT, 'index.html'), 'utf8');
   const cssSrc = fs.readFileSync(path.join(ROOT, 'src', 'styles.css'), 'utf8');
@@ -649,40 +649,49 @@ test('Version 57.7, src/ layout, CSV-only logger, and UI fixes are consistent ac
   const pkgJson = JSON.parse(fs.readFileSync(path.join(ROOT, 'package.json'), 'utf8'));
   const capJson = JSON.parse(fs.readFileSync(path.join(ROOT, 'capacitor.config.json'), 'utf8'));
   const srcJson = JSON.parse(fs.readFileSync(path.join(ROOT, 'source.json'), 'utf8'));
+  const manifestJson = JSON.parse(fs.readFileSync(path.join(ROOT, 'manifest.json'), 'utf8'));
 
-  assert.ok(swSrc.includes("const APP_VERSION = '57.7'"), 'sw.js APP_VERSION must be 57.7');
+  assert.ok(swSrc.includes("const APP_VERSION = '58.0'"), 'sw.js APP_VERSION must be 58.0');
+  assert.ok(swSrc.includes("const CACHE_PREFIX = 'carlab-cache-'"), 'sw.js CACHE_PREFIX must be carlab-cache-');
+  assert.ok(swSrc.includes("const LEGACY_M73_CACHE_PREFIX = 'm73-diag-cache-'"), 'sw.js must clean up legacy m73-diag-cache-*');
   assert.ok(swSrc.includes('./src/native-ble.js?v=${APP_VERSION}'), 'sw.js CORE_ASSETS must include src/native-ble.js');
   assert.ok(swSrc.includes("const LEGACY_VENDOR_CACHE_PREFIX = 'm73-vendor-cache-'"), 'sw.js must clean up legacy vendor cache');
   assert.ok(!fs.existsSync(path.join(ROOT, 'xlsx.full.min.js')), 'xlsx.full.min.js must be removed');
   assert.ok(swSrc.includes('async function cleanRedirectedResponse('), 'sw.js must unwrap redirected navigate responses');
   assert.ok(
-    htmlSrc.includes('src/styles.css?v=57.7') && htmlSrc.includes('src/native-ble.js?v=57.7') && htmlSrc.includes('>v57.7<'),
-    'index.html must reference v57.7 and load src/ assets'
+    htmlSrc.includes('src/styles.css?v=58.0') && htmlSrc.includes('src/native-ble.js?v=58.0') && htmlSrc.includes('>v58.0<') && htmlSrc.includes('>CarLab<'),
+    'index.html must reference CarLab v58.0 and load src/ assets'
   );
-  assert.ok(!htmlSrc.includes('57.6') && !htmlSrc.includes('btnExportXlsx'), 'index.html must not contain stale 57.6 or XLSX references');
+  assert.ok(!htmlSrc.includes('57.7') && !htmlSrc.includes('btnExportXlsx') && !/приор/i.test(htmlSrc), 'index.html must not contain stale 57.7, Priora, or XLSX references');
   assert.ok(!htmlSrc.includes('msValue'), 'index.html must omit msValue from cadence pill');
   assert.ok(/\.adc-row-muted\s*\{\s*display:\s*none\s*!important;/m.test(cssSrc), 'styles.css must hide .adc-row-muted rows');
-  assert.ok(appSrc.includes("const APP_VERSION = 'v57.7'"), 'app.js APP_VERSION must be v57.7');
-  assert.ok(logSrc.includes("'v57.7'") && !logSrc.includes("'v57.6'"), 'logger.js fallback version must be v57.7');
-  assert.strictEqual(pkgJson.version, '57.7.0', 'package.json version must be 57.7.0');
+  assert.ok(appSrc.includes("const APP_VERSION = 'v58.0'"), 'app.js APP_VERSION must be v58.0');
+  assert.ok(logSrc.includes("'v58.0'") && !logSrc.includes("'v57.7'"), 'logger.js fallback version must be v58.0');
+  assert.ok(logSrc.includes('CarLab_Trip_') && logSrc.includes('CarLab_RawLog_'), 'logger.js must export CarLab_*.csv and CarLab_*.txt');
+  assert.strictEqual(pkgJson.name, 'carlab', 'package.json name must be carlab');
+  assert.strictEqual(pkgJson.version, '58.0.0', 'package.json version must be 58.0.0');
+  assert.strictEqual(manifestJson.name, 'CarLab', 'manifest.json name must be CarLab');
+  assert.strictEqual(manifestJson.short_name, 'CarLab', 'manifest.json short_name must be CarLab');
   assert.strictEqual(
     pkgJson.dependencies && pkgJson.dependencies['m73-ble-plugin'],
     'file:./native/m73-ble-plugin',
     'package.json must depend on local m73-ble-plugin'
   );
-  assert.strictEqual(capJson.appId, 'io.github.weissvv.prioradiagm73', 'capacitor.config.json appId mismatch');
-  assert.strictEqual(capJson.appName, 'M73 Diag', 'capacitor.config.json appName must be M73 Diag');
+  assert.strictEqual(capJson.appId, 'io.github.weissvv.carlab', 'capacitor.config.json appId mismatch');
+  assert.strictEqual(capJson.appName, 'CarLab', 'capacitor.config.json appName must be CarLab');
   assert.ok(/^[\x20-\x7E]+$/.test(capJson.appName), 'capacitor.config.json appName must be pure ASCII');
-  assert.strictEqual(srcJson.sourceURL, 'https://weissvv.github.io/OBD-Scanner-M73/source.json', 'source.json URL mismatch');
+  assert.strictEqual(srcJson.name, 'CarLab', 'source.json name must be CarLab');
+  assert.strictEqual(srcJson.identifier, 'io.github.weissvv.carlab.source', 'source.json identifier mismatch');
+  assert.strictEqual(srcJson.sourceURL, 'https://weissvv.github.io/CarLab/source.json', 'source.json URL mismatch');
   assert.strictEqual(
     srcJson.apps && srcJson.apps[0] && srcJson.apps[0].bundleIdentifier,
-    'io.github.weissvv.prioradiagm73',
+    'io.github.weissvv.carlab',
     'source.json bundleIdentifier mismatch'
   );
   assert.strictEqual(
     srcJson.apps && srcJson.apps[0] && srcJson.apps[0].name,
-    'M73 Diag',
-    'source.json apps[0].name must be M73 Diag'
+    'CarLab',
+    'source.json apps[0].name must be CarLab'
   );
   assert.ok(
     /^[\x20-\x7E]+$/.test(srcJson.apps[0].name),
@@ -1291,7 +1300,7 @@ function makeMockCapacitor(overrides = {}) {
     },
     async clearPendingBackgroundLog(arg) { calls.push(['clearPendingBackgroundLog', arg]); },
     async saveAndShareFile(arg) { calls.push(['saveAndShareFile', arg]); return { path: `/tmp/${arg.fileName}` }; },
-    async getAppInfo() { calls.push(['getAppInfo']); return { platform: 'ios', version: '57.0', build: '1', bundleId: 'io.github.weissvv.prioradiagm73', audioKeepAlive: true }; },
+    async getAppInfo() { calls.push(['getAppInfo']); return { platform: 'ios', version: '58.0', build: '1', bundleId: 'io.github.weissvv.carlab', audioKeepAlive: true }; },
     async addListener(ev, fn) {
       if (!listeners.has(ev)) listeners.set(ev, []);
       listeners.get(ev).push(fn);
@@ -1493,7 +1502,7 @@ test('scripts/prepare-ios.mjs and scripts/update-source-json.mjs work end-to-end
     fs.mkdirSync(fakeIosAppDir, { recursive: true });
     fs.writeFileSync(
       path.join(fakeIosAppDir, 'capacitor.config.json'),
-      JSON.stringify({ appId: 'io.github.weissvv.prioradiagm73', packageClassList: ['M73BlePlugin'] }),
+      JSON.stringify({ appId: 'io.github.weissvv.carlab', packageClassList: ['M73BlePlugin'] }),
       'utf8'
     );
     fs.writeFileSync(
@@ -1512,11 +1521,11 @@ test('scripts/prepare-ios.mjs and scripts/update-source-json.mjs work end-to-end
     assert.ok(plistOut.includes('<string>audio</string>'), 'Info.plist must include audio');
     assert.ok(plistOut.includes('<key>NSBluetoothAlwaysUsageDescription</key>'), 'Info.plist must include NSBluetoothAlwaysUsageDescription');
     assert.ok(plistOut.includes('<key>UIFileSharingEnabled</key>\n\t<true/>'), 'Info.plist must enable UIFileSharingEnabled');
-    assert.ok(plistOut.includes('<key>CFBundleDisplayName</key>\n\t<string>M73 Diag</string>'), 'Info.plist must set ASCII CFBundleDisplayName');
-    assert.ok(plistOut.includes('<key>CFBundleName</key>\n\t<string>M73 Diag</string>'), 'Info.plist must set ASCII CFBundleName');
+    assert.ok(plistOut.includes('<key>CFBundleDisplayName</key>\n\t<string>CarLab</string>'), 'Info.plist must set ASCII CFBundleDisplayName');
+    assert.ok(plistOut.includes('<key>CFBundleName</key>\n\t<string>CarLab</string>'), 'Info.plist must set ASCII CFBundleName');
     assert.ok(plistOut.includes('<string>57.5</string>') && plistOut.includes('<string>7</string>'), 'Info.plist must update version and build');
 
-    const fakeIpa = path.join(tmpDir, 'PrioraDiagM73-v57.5-unsigned.ipa');
+    const fakeIpa = path.join(tmpDir, 'CarLab-v58.0-unsigned.ipa');
     const ipaBytes = Buffer.from('FAKE_IPA_BINARY_PAYLOAD_V57');
     fs.writeFileSync(fakeIpa, ipaBytes);
     const expectedSha = crypto.createHash('sha256').update(ipaBytes).digest('hex');
@@ -1545,7 +1554,7 @@ test('scripts/prepare-ios.mjs and scripts/update-source-json.mjs work end-to-end
       1,
       'duplicate version+build must be deduplicated'
     );
-    assert.strictEqual(updated.apps[0].name, 'M73 Diag');
+    assert.strictEqual(updated.apps[0].name, 'CarLab');
     assert.strictEqual(updated.apps[0].versions[0].version, '57.5');
     assert.strictEqual(updated.apps[0].versions[0].buildVersion, '7');
     assert.strictEqual(updated.apps[0].versions[0].size, ipaBytes.length);
@@ -1919,7 +1928,7 @@ test('v57.5 widgets & iOS scripts: osc RAF stops without stream, Info.plist upse
   ].join('\n');
   const patched = patchInfoPlistXml(samplePlist, { version: '57.5', build: '11' });
   assert.ok(patched.includes('<string>NestedKeepMe</string>'), 'upsertPlistEntry must NOT overwrite nested dict CFBundleName');
-  assert.ok(patched.includes('<key>CFBundleName</key>\n\t<string>M73 Diag</string>'), 'Root CFBundleName must be added');
+  assert.ok(patched.includes('<key>CFBundleName</key>\n\t<string>CarLab</string>'), 'Root CFBundleName must be added');
   assert.ok(patched.includes('<key>CFBundleShortVersionString</key>\n\t<string>57.5</string>'), 'Self-closing <string/> must be replaced cleanly');
   assert.ok(!patched.includes('\t\t<array>'), 'Multi-line UIBackgroundModes must not have doubled tab indent');
 
@@ -2265,7 +2274,7 @@ test('Android Capacitor support: prepare-android.mjs, Android platform UI, and K
     fs.mkdirSync(path.join(fakeAndroid, 'app', 'src', 'main', 'res', 'values'), { recursive: true });
     fs.writeFileSync(
       path.join(fakeAndroid, 'app', 'src', 'main', 'assets', 'capacitor.plugins.json'),
-      JSON.stringify([{ pkg: 'm73-ble-plugin', classpath: 'io.github.weissvv.prioradiagm73.ble.M73BlePlugin' }]),
+      JSON.stringify([{ pkg: 'm73-ble-plugin', classpath: 'io.github.weissvv.carlab.ble.M73BlePlugin' }]),
       'utf8'
     );
     fs.writeFileSync(
@@ -2306,7 +2315,7 @@ test('Android Capacitor support: prepare-android.mjs, Android platform UI, and K
     const stylesXml = fs.readFileSync(path.join(fakeAndroid, 'app', 'src', 'main', 'res', 'values', 'styles.xml'), 'utf8');
     assert.ok(rootGradle.includes('kotlin-gradle-plugin'), 'Root Android build.gradle must wire kotlin-gradle-plugin');
     assert.ok(appGradle.includes('versionCode 42') && appGradle.includes('versionName "57.6"'), 'App build.gradle must update versionCode and versionName');
-    assert.ok(stringsXml.includes('>M73 Diag<'), 'strings.xml must set app_name to M73 Diag');
+    assert.ok(stringsXml.includes('>CarLab<'), 'strings.xml must set app_name to CarLab');
     assert.ok(stylesXml.includes('android:statusBarColor'), 'styles.xml must configure dark status bar');
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
@@ -2319,7 +2328,7 @@ test('Android Capacitor support: prepare-android.mjs, Android platform UI, and K
     platform: 'android',
     version: '57.6',
     build: '42',
-    bundleId: 'io.github.weissvv.prioradiagm73',
+    bundleId: 'io.github.weissvv.carlab',
     audioKeepAlive: true
   });
   const envAndroid = loadAppContext({ Capacitor: mockAndroid.Capacitor });
@@ -2329,7 +2338,7 @@ test('Android Capacitor support: prepare-android.mjs, Android platform UI, and K
   assert.strictEqual(envAndroid.getOrCreateEl('nativeBgAudioRow').style.display, 'none', 'iOS-only audio row must stay hidden on Android');
 
   // 3) Статическая полнота Kotlin-плагина M73Ble, манифеста и CI workflow
-  const androidBleDir = path.join(ROOT, 'native', 'm73-ble-plugin', 'android', 'src', 'main', 'java', 'io', 'github', 'weissvv', 'prioradiagm73', 'ble');
+  const androidBleDir = path.join(ROOT, 'native', 'm73-ble-plugin', 'android', 'src', 'main', 'java', 'io', 'github', 'weissvv', 'carlab', 'ble');
   const pluginKt = fs.readFileSync(path.join(androidBleDir, 'M73BlePlugin.kt'), 'utf8');
   const transportKt = fs.readFileSync(path.join(androidBleDir, 'BleTransportManager.kt'), 'utf8');
   const pollerKt = fs.readFileSync(path.join(androidBleDir, 'BackgroundPoller.kt'), 'utf8');

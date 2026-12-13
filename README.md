@@ -1,19 +1,20 @@
 <div align="center">
 
-<a href="https://github.com/weissvv/OBD-Scanner-M73/releases/latest">
-  <img src="docs/screenshots/banner.jpg" alt="Priora Diag M73 — Android, iOS, PWA" width="100%">
+<a href="https://github.com/weissvv/CarLab/releases/latest">
+  <img src="docs/screenshots/banner.jpg" alt="CarLab — Android, iOS, PWA" width="100%">
 </a>
 
 <br>
 
-[![Latest Release](https://img.shields.io/github/v/release/weissvv/OBD-Scanner-M73?style=for-the-badge&color=0A84FF&label=Release)](https://github.com/weissvv/OBD-Scanner-M73/releases/latest)
-[![Android](https://img.shields.io/github/actions/workflow/status/weissvv/OBD-Scanner-M73/android-release.yml?style=for-the-badge&logo=android&logoColor=white&label=Android)](https://github.com/weissvv/OBD-Scanner-M73/actions/workflows/android-release.yml)
-[![iOS](https://img.shields.io/github/actions/workflow/status/weissvv/OBD-Scanner-M73/ios-release.yml?style=for-the-badge&logo=apple&logoColor=white&label=iOS)](https://github.com/weissvv/OBD-Scanner-M73/actions/workflows/ios-release.yml)
-[![Web](https://img.shields.io/badge/Web-Открыть-1C1C1E?style=for-the-badge&logo=googlechrome&logoColor=white)](https://weissvv.github.io/OBD-Scanner-M73/)
+[![Latest Release](https://img.shields.io/github/v/release/weissvv/CarLab?style=for-the-badge&color=0A84FF&label=Release)](https://github.com/weissvv/CarLab/releases/latest)
+[![Android](https://img.shields.io/github/actions/workflow/status/weissvv/CarLab/android-release.yml?style=for-the-badge&logo=android&logoColor=white&label=Android)](https://github.com/weissvv/CarLab/actions/workflows/android-release.yml)
+[![iOS](https://img.shields.io/github/actions/workflow/status/weissvv/CarLab/ios-release.yml?style=for-the-badge&logo=apple&logoColor=white&label=iOS)](https://github.com/weissvv/CarLab/actions/workflows/ios-release.yml)
+[![Web](https://img.shields.io/badge/Web-Открыть-1C1C1E?style=for-the-badge&logo=googlechrome&logoColor=white)](https://weissvv.github.io/CarLab/)
 
 <p>
-  Диагностический сканер и логгер поездок для ЭБУ <strong>Итэлма / Автэл М73</strong> (автомобили ВАЗ / LADA) через адаптер <strong>ELM327</strong>.<br>
-  Работает полностью оффлайн на <strong>Android</strong>, <strong>iOS</strong> и прямо в браузере.
+  <strong>CarLab</strong> — диагностический сканер и логгер поездок через адаптер <strong>ELM327</strong>.<br>
+  Работает полностью оффлайн на <strong>Android</strong>, <strong>iOS</strong> и прямо в браузере.<br>
+  Сейчас поддерживается ЭБУ <strong>Итэлма / Автэл М73</strong> (ВАЗ / LADA), с планами расширения на другие блоки ВАЗ и OBD-II.
 </p>
 
 </div>
@@ -24,9 +25,9 @@
 
 | Платформа | Как установить / открыть |
 | :--- | :--- |
-| **Android** | Скачайте файл `.apk` из [**GitHub Releases**](https://github.com/weissvv/OBD-Scanner-M73/releases/latest) и установите на телефон |
-| **iOS (SideStore)** | [**GitHub Releases**](https://github.com/weissvv/OBD-Scanner-M73/releases/latest) или добавьте источник в SideStore: `https://weissvv.github.io/OBD-Scanner-M73/source.json` |
-| **В браузере** | Откройте [**weissvv.github.io/OBD-Scanner-M73**](https://weissvv.github.io/OBD-Scanner-M73/) (Chrome на Android, Bluefy на iOS) |
+| **Android** | Скачайте файл `.apk` из [**GitHub Releases**](https://github.com/weissvv/CarLab/releases/latest) и установите на телефон |
+| **iOS (SideStore)** | [**GitHub Releases**](https://github.com/weissvv/CarLab/releases/latest) или добавьте источник в SideStore: `https://weissvv.github.io/CarLab/source.json` |
+| **В браузере** | Откройте [**weissvv.github.io/CarLab**](https://weissvv.github.io/CarLab/) (Chrome на Android, Bluefy на iOS) |
 
 ## Интерфейс
 
@@ -86,8 +87,8 @@
 
 ## Совместимость
 
-- **ЭБУ:** Итэлма / Автэл М73 (Евро-3, тросовый дроссель, 2007–2011 гг.)
-- **Адаптер:** ELM327
+- **Адаптер:** ELM327 (Bluetooth LE)
+- **Поддерживаемый ЭБУ:** Итэлма / Автэл М73 (Евро-3, тросовый дроссель, 2007–2011 гг.) — первый реализованный блок; далее планируется добавление других ЭБУ ВАЗ и стандартного OBD-II.
 
 | Семейство | Модели | Двигатели |
 | :--- | :--- | :--- |

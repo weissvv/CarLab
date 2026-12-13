@@ -87,7 +87,7 @@ function patchAppBuildGradle(gradleText, { version, build }) {
 
 function patchStringsXml(xmlText) {
   let next = xmlText;
-  const appName = escapeXml('M73 Diag');
+  const appName = escapeXml('CarLab');
   next = next.replace(
     /(<string\s+name="app_name">)[\s\S]*?(<\/string>)/,
     `$1${appName}$2`
@@ -117,7 +117,7 @@ function updateLauncherIcons(androidDir) {
   const resDir = path.join(androidDir, 'app', 'src', 'main', 'res');
   if (!fs.existsSync(resDir)) return;
 
-  // Удаляем адаптивные XML-обёртки из шаблона, чтобы Android использовал фирменный растровый логотип M73 Diag
+  // Удаляем адаптивные XML-обёртки из шаблона, чтобы Android использовал фирменный растровый логотип CarLab
   const anydpiDir = path.join(resDir, 'mipmap-anydpi-v26');
   if (fs.existsSync(anydpiDir)) {
     fs.rmSync(anydpiDir, { recursive: true, force: true });

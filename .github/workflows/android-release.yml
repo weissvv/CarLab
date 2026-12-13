@@ -7,7 +7,7 @@ on:
   workflow_dispatch:
     inputs:
       version:
-        description: 'Версия сборки (например 57.6; пусто = из sw.js / package.json)'
+        description: 'Версия сборки (например 58.0; пусто = из sw.js / package.json)'
         required: false
         default: ''
       publish_release:
@@ -89,9 +89,9 @@ jobs:
 
           BUILD_NUMBER="${GITHUB_RUN_NUMBER}"
           if [[ "$HAS_KEYSTORE" == "true" ]]; then
-            APK_NAME="PrioraDiagM73-${TAG_NAME}.apk"
+            APK_NAME="CarLab-${TAG_NAME}.apk"
           else
-            APK_NAME="PrioraDiagM73-${TAG_NAME}-debug.apk"
+            APK_NAME="CarLab-${TAG_NAME}-debug.apk"
           fi
 
           echo "tag=$TAG_NAME" >> "$GITHUB_OUTPUT"
@@ -110,7 +110,7 @@ jobs:
             npm install --no-audit --no-fund
           fi
           test -f node_modules/m73-ble-plugin/android/build.gradle
-          test -f node_modules/m73-ble-plugin/android/src/main/java/io/github/weissvv/prioradiagm73/ble/M73BlePlugin.kt
+          test -f node_modules/m73-ble-plugin/android/src/main/java/io/github/weissvv/carlab/ble/M73BlePlugin.kt
 
       - name: Run JS smoke tests
         run: npm test
@@ -216,12 +216,12 @@ jobs:
           fi
           test -f "$APK_NAME"
 
-          RELEASE_NOTES=$'Нативные сборки **Priora Diag M73** (`io.github.weissvv.prioradiagm73`):\n\n- **Android:** `PrioraDiagM73-'"${TAG_NAME}"$'.apk` (прямая установка на смартфон)\n- **iOS (SideStore / AltStore):** `PrioraDiagM73-'"${TAG_NAME}"$'-unsigned.ipa` (источник: `https://weissvv.github.io/OBD-Scanner-M73/source.json`)\n- **Веб / PWA:** https://weissvv.github.io/OBD-Scanner-M73/'
+          RELEASE_NOTES=$'Нативные сборки **CarLab** (`io.github.weissvv.carlab`):\n\n- **Android:** `CarLab-'"${TAG_NAME}"$'.apk` (прямая установка на смартфон)\n- **iOS (SideStore / AltStore):** `CarLab-'"${TAG_NAME}"$'-unsigned.ipa` (источник: `https://weissvv.github.io/CarLab/source.json`)\n- **Веб / PWA:** https://weissvv.github.io/CarLab/'
 
           if gh release view "$TAG_NAME" -R "$GH_REPO" >/dev/null 2>&1; then
             gh release upload "$TAG_NAME" "$APK_NAME" -R "$GH_REPO" --clobber
           else
             gh release create "$TAG_NAME" "$APK_NAME" -R "$GH_REPO" \
-              --title "М73 Диагностика ${TAG_NAME}" \
+              --title "CarLab ${TAG_NAME}" \
               --notes "$RELEASE_NOTES"
           fi

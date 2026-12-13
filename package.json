@@ -1,8 +1,8 @@
 {
-  "name": "priora-diag-m73",
-  "version": "57.7.0",
+  "name": "carlab",
+  "version": "58.0.0",
   "private": true,
-  "description": "PWA and native iOS/Android diagnostic scanner for Itelma M73 (VAZ Priora / Kalina) via ELM327 BLE",
+  "description": "CarLab — PWA and native iOS/Android automotive diagnostic scanner (Itelma/Avtel M73 and future VAZ/OBD-II ECUs) via ELM327 BLE",
   "scripts": {
     "test": "node tests/smoke.test.js",
     "prepare:ios": "node scripts/prepare-ios.mjs",

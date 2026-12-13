@@ -1,4 +1,4 @@
-package io.github.weissvv.prioradiagm73.ble
+package io.github.weissvv.carlab.ble
 
 import android.app.Notification
 import android.app.NotificationChannel
@@ -18,10 +18,10 @@ import androidx.core.content.ContextCompat
 class M73ForegroundService : Service() {
 
     companion object {
-        private const val CHANNEL_ID = "m73_ble_bg_channel"
+        private const val CHANNEL_ID = "carlab_ble_bg_channel"
         private const val NOTIFICATION_ID = 7301
-        private const val ACTION_START = "io.github.weissvv.prioradiagm73.ble.ACTION_START_BG"
-        private const val ACTION_STOP = "io.github.weissvv.prioradiagm73.ble.ACTION_STOP_BG"
+        private const val ACTION_START = "io.github.weissvv.carlab.ble.ACTION_START_BG"
+        private const val ACTION_STOP = "io.github.weissvv.carlab.ble.ACTION_STOP_BG"
         private const val EXTRA_IS_RECORDING = "isRecording"
         private const val WAKE_LOCK_TIMEOUT_MS = 6L * 60L * 60L * 1000L
 
@@ -101,7 +101,7 @@ class M73ForegroundService : Service() {
         if (nm.getNotificationChannel(CHANNEL_ID) != null) return
         val channel = NotificationChannel(
             CHANNEL_ID,
-            "Фоновая диагностика M73",
+            "Фоновая диагностика CarLab",
             NotificationManager.IMPORTANCE_LOW
         ).apply {
             description = "Удержание BLE-соединения с ELM327 и запись телеметрии в фоне"
@@ -124,13 +124,13 @@ class M73ForegroundService : Service() {
         }
 
         val text = if (isRecording) {
-            "Идёт фоновая запись поездки ЭБУ М73 (BLE)"
+            "Идёт фоновая запись поездки (BLE)"
         } else {
             "Поддерживается связь с адаптером ELM327 BLE"
         }
 
         return NotificationCompat.Builder(this, CHANNEL_ID)
-            .setContentTitle("M73 Diag")
+            .setContentTitle("CarLab")
             .setContentText(text)
             .setSmallIcon(android.R.drawable.stat_sys_data_bluetooth)
             .setOngoing(true)
@@ -146,7 +146,7 @@ class M73ForegroundService : Service() {
         if (wakeLock?.isHeld == true) return
         try {
             val pm = getSystemService(Context.POWER_SERVICE) as? PowerManager ?: return
-            wakeLock = pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "M73Diag:BleBackgroundPoll").apply {
+            wakeLock = pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "CarLab:BleBackgroundPoll").apply {
                 setReferenceCounted(false)
                 acquire(WAKE_LOCK_TIMEOUT_MS)
             }

@@ -13,7 +13,7 @@
 3. **Ограничения фонового BLE:** операционная система стремится высвободить радиомодуль и память при длительном нахождении приложения вне фокуса.
 4. **Конфликт сетевых интерфейсов Wi-Fi:** диагностические адаптеры с Wi-Fi монополизируют сетевое подключение смартфона, отключая сотовый интернет и лишая водителя онлайн-навигации.
 
-Priora Diag M73 ProLog решает эти проблемы на архитектурном уровне, сочетая Bluetooth Low Energy, PWA-кэширование и подсистему непрерывности сессии.
+CarLab решает эти проблемы на архитектурном уровне, сочетая Bluetooth Low Energy, PWA-кэширование и подсистему непрерывности сессии.
 
 ---
 
@@ -73,7 +73,7 @@ this.wakeLock = await navigator.wakeLock.request('screen');
 Приложение спроектировано по архитектурному стандарту **Offline First**:
 
 ```text
-[Пользователь] ──► [Service Worker] ──► [Cache Storage] (v57.7)
+[Пользователь] ──► [Service Worker] ──► [Cache Storage] (v58.0)
                           │
                    (Нет интернета)
                           │
@@ -89,14 +89,14 @@ this.wakeLock = await navigator.wakeLock.request('screen');
 
 ### Кэширование через Service Worker (`sw.js`)
 
-* **Первый запуск и обновления:** браузер регистрирует Service Worker с версией кэша `m73-diag-cache-v57.7`. Критические файлы ядра (`index.html`, `src/styles.css`, модули `src/*.js` и манифест) кэшируются атомарно в `install` **без принудительного `skipWaiting()`**, чтобы не удалять кэш работающей вкладки до подтверждения пользователя (`SKIP_WAITING` по клику на бейдж версии) или следующего холодного запуска. При активации очищаются устаревшие кэши с префиксом `m73-diag-cache-` и legacy-кэш `m73-vendor-cache-` (чужие PWA на том же origin не затрагиваются).
+* **Первый запуск и обновления:** браузер регистрирует Service Worker с версией кэша `carlab-cache-v58.0`. Критические файлы ядра (`index.html`, `src/styles.css`, модули `src/*.js` и манифест) кэшируются атомарно в `install` **без принудительного `skipWaiting()`**, чтобы не удалять кэш работающей вкладки до подтверждения пользователя (`SKIP_WAITING` по клику на бейдж версии) или следующего холодного запуска. При активации очищаются устаревшие кэши с префиксом `carlab-cache-`, а также legacy-кэши `m73-diag-cache-` и `m73-vendor-cache-` (чужие PWA на том же origin не затрагиваются).
 * **Последующая работа:** HTML-навигация и версионированные скрипты/стили обслуживаются строго из `CACHE_NAME` текущей активной версии SW (Cache-First, мгновенный старт в гараже и полная защита от Version Skew HTML/JS/CSS; `ignoreSearch` применяется только для иконок и неверсионированных ресурсов, при HTTP 404/500 кэш не затирается).
 * Приложение полностью работоспособно в подземных паркингах, гаражных кооперативах и на загородных трассах в условиях полного отсутствия сотовой сети.
-* **Нативный режим Capacitor (`iOS` и `Android`):** в нативной сборке `sw.js` не копируется в `www/` и не регистрируется; ресурсы загружаются локально из бандла (`capacitor://localhost` на iOS, `https://localhost` на Android). На iOS фоновый BLE-опрос (`CoreBluetooth`, `bluetooth-central` + опциональный бесшумный `AVAudioSession`) и запись `bg_<tripId>.jsonl` выполняет Swift-плагин [`M73BlePlugin.swift`](../native/m73-ble-plugin/ios/Sources/M73BlePlugin/M73BlePlugin.swift), на Android — Kotlin-плагин [`M73BlePlugin.kt`](../native/m73-ble-plugin/android/src/main/java/io/github/weissvv/prioradiagm73/ble/M73BlePlugin.kt) с `M73ForegroundService` (`connectedDevice`) и `WakeLock` через общий мост [`native-ble.js`](../src/native-ble.js). При возврате в приложение кадры бесшовно доклеиваются к поездке в `IndexedDB`. Экспорт `.csv` и `.txt` выполняется через системный Share Sheet (`UIActivityViewController` / `FileProvider`).
+* **Нативный режим Capacitor (`iOS` и `Android`):** в нативной сборке `sw.js` не копируется в `www/` и не регистрируется; ресурсы загружаются локально из бандла (`capacitor://localhost` на iOS, `https://localhost` на Android). На iOS фоновый BLE-опрос (`CoreBluetooth`, `bluetooth-central` + опциональный бесшумный `AVAudioSession`) и запись `bg_<tripId>.jsonl` выполняет Swift-плагин [`M73BlePlugin.swift`](../native/m73-ble-plugin/ios/Sources/M73BlePlugin/M73BlePlugin.swift), на Android — Kotlin-плагин [`M73BlePlugin.kt`](../native/m73-ble-plugin/android/src/main/java/io/github/weissvv/carlab/ble/M73BlePlugin.kt) с `M73ForegroundService` (`connectedDevice`) и `WakeLock` через общий мост [`native-ble.js`](../src/native-ble.js). При возврате в приложение кадры бесшовно доклеиваются к поездке в `IndexedDB`. Экспорт `.csv` и `.txt` выполняется через системный Share Sheet (`UIActivityViewController` / `FileProvider`).
 
 ### Локальное хранилище поездок (`TripStorage`)
 
-* Класс `TripStorage` в [`logger.js`](../src/logger.js) использует браузерную базу данных **IndexedDB** v3 (база `Priora_M73_Logs`, хранилища `trips` для заголовков/legacy-поездок, `trips_meta` для списка истории и `trip_chunks` для чанкового хранения строк).
+* Класс `TripStorage` в [`logger.js`](../src/logger.js) использует браузерную базу данных **IndexedDB** v3 (база `CarLab_Logs`, хранилища `trips` для заголовков/legacy-поездок, `trips_meta` для списка истории и `trip_chunks` для чанкового хранения строк).
 * Точки поездки хранятся в виде компактных числовых кортежей из 66 элементов чанками по `1000` строк (`schemaVersion: 3`, вместе с `columns` и `flagRange`, лимит `45 000` точек, wall-clock ось времени `Date.now()`). Чекпоинт раз в 90 секунд дописывает только незафиксированный чанк за $O(1)$ (~1–2 мс), а при ошибке записи в память срабатывает защита `hasUnsavedTrip`, не позволяющая автозаписи стереть буфер в ОЗУ. Полная обратная совместимость со старыми записями v1/v2 сохранена.
 * Метод `_pruneOldTrips(10)` автоматически ротирует журнал (включая очистку чанков), сохраняя 10 последних поездок.
 * Генерация файлов `.csv` производится локально без сторонних библиотек и без отправки телеметрии на внешние серверы.

@@ -11,7 +11,7 @@ public enum FileShareHelper {
     ) {
         guard let rawData = Data(base64Encoded: base64Data, options: [.ignoreUnknownCharacters]) else {
             completion(.failure(NSError(
-                domain: "M73FileShare",
+                domain: "CarLabFileShare",
                 code: 1,
                 userInfo: [NSLocalizedDescriptionKey: "Некорректные данные файла (base64)"]
             )))
@@ -20,20 +20,20 @@ public enum FileShareHelper {
 
         guard let docsDir = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask).first else {
             completion(.failure(NSError(
-                domain: "M73FileShare",
+                domain: "CarLabFileShare",
                 code: 2,
                 userInfo: [NSLocalizedDescriptionKey: "Недоступна папка Documents"]
             )))
             return
         }
 
-        let exportDir = docsDir.appendingPathComponent("M73_Exports", isDirectory: true)
+        let exportDir = docsDir.appendingPathComponent("CarLab_Exports", isDirectory: true)
         do {
             if !FileManager.default.fileExists(atPath: exportDir.path) {
                 try FileManager.default.createDirectory(at: exportDir, withIntermediateDirectories: true)
             }
             let safeName = URL(fileURLWithPath: fileName).lastPathComponent
-            let targetName = safeName.isEmpty ? "M73_Export_\(Int(Date().timeIntervalSince1970)).txt" : safeName
+            let targetName = safeName.isEmpty ? "CarLab_Export_\(Int(Date().timeIntervalSince1970)).txt" : safeName
             let fileURL = exportDir.appendingPathComponent(targetName)
             try rawData.write(to: fileURL, options: .atomic)
 

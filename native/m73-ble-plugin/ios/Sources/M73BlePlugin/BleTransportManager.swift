@@ -170,7 +170,7 @@ public final class BleTransportManager: NSObject, CBCentralManagerDelegate, CBPe
         case supported
     }
 
-    private let bleQueue = DispatchQueue(label: "io.github.weissvv.m73.ble", qos: .userInteractive)
+    private let bleQueue = DispatchQueue(label: "io.github.weissvv.carlab.ble", qos: .userInteractive)
     private let stateSnapshotLock = NSLock()
     private var centralManager: CBCentralManager!
 
@@ -273,7 +273,7 @@ public final class BleTransportManager: NSObject, CBCentralManagerDelegate, CBPe
     public override init() {
         super.init()
         let options: [String: Any] = [
-            CBCentralManagerOptionRestoreIdentifierKey: "io.github.weissvv.prioradiagm73.ble.central",
+            CBCentralManagerOptionRestoreIdentifierKey: "io.github.weissvv.carlab.ble.central",
             CBCentralManagerOptionShowPowerAlertKey: true
         ]
         centralManager = CBCentralManager(delegate: self, queue: bleQueue, options: options)

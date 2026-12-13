@@ -1,7 +1,8 @@
-// Сервис-воркер для 100% оффлайн работы приложения в машине без интернета (v57.7)
-const APP_VERSION = '57.7';
-const CACHE_PREFIX = 'm73-diag-cache-';
+// Сервис-воркер CarLab для 100% оффлайн работы приложения в машине без интернета (v58.0)
+const APP_VERSION = '58.0';
+const CACHE_PREFIX = 'carlab-cache-';
 const CACHE_NAME = `${CACHE_PREFIX}v${APP_VERSION}`;
+const LEGACY_M73_CACHE_PREFIX = 'm73-diag-cache-';
 const LEGACY_VENDOR_CACHE_PREFIX = 'm73-vendor-cache-';
 
 // Критические файлы оболочки приложения: сбой загрузки любого из них отменяет установку нового SW,
@@ -105,6 +106,7 @@ self.addEventListener('activate', (event) => {
         keys
           .filter((key) =>
             (key.startsWith(CACHE_PREFIX) && key !== CACHE_NAME) ||
+            key.startsWith(LEGACY_M73_CACHE_PREFIX) ||
             key.startsWith(LEGACY_VENDOR_CACHE_PREFIX)
           )
           .map((key) => caches.delete(key))

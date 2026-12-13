@@ -35,14 +35,14 @@
 
     <application>
         <service
-            android:name="io.github.weissvv.prioradiagm73.ble.M73ForegroundService"
+            android:name="io.github.weissvv.carlab.ble.M73ForegroundService"
             android:enabled="true"
             android:exported="false"
             android:foregroundServiceType="connectedDevice" />
 
         <provider
-            android:name="io.github.weissvv.prioradiagm73.ble.M73FileProvider"
-            android:authorities="${applicationId}.m73fileprovider"
+            android:name="io.github.weissvv.carlab.ble.M73FileProvider"
+            android:authorities="${applicationId}.carlabfileprovider"
             android:exported="false"
             android:grantUriPermissions="true">
             <meta-data

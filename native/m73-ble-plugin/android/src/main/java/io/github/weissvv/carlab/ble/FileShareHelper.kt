@@ -1,4 +1,4 @@
-package io.github.weissvv.prioradiagm73.ble
+package io.github.weissvv.carlab.ble
 
 import android.app.Activity
 import android.content.Context
@@ -29,12 +29,12 @@ object FileShareHelper {
         }
 
         try {
-            val exportDir = File(context.filesDir, "M73_Exports")
+            val exportDir = File(context.filesDir, "CarLab_Exports")
             if (!exportDir.exists()) {
                 exportDir.mkdirs()
             }
             val safeName = File(fileName).name.ifEmpty {
-                "M73_Export_${System.currentTimeMillis() / 1000L}.txt"
+                "CarLab_Export_${System.currentTimeMillis() / 1000L}.txt"
             }
             val targetFile = File(exportDir, safeName)
             FileOutputStream(targetFile).use { fos ->
@@ -42,7 +42,7 @@ object FileShareHelper {
                 fos.flush()
             }
 
-            val authority = "${context.packageName}.m73fileprovider"
+            val authority = "${context.packageName}.carlabfileprovider"
             val contentUri = FileProvider.getUriForFile(context, authority, targetFile)
             val resolvedMime = when {
                 !mimeType.isNullOrBlank() -> mimeType

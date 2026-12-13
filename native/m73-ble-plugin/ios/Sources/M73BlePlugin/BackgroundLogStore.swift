@@ -39,7 +39,7 @@ public struct BackgroundSessionPayload {
 
 public final class BackgroundLogStore {
 
-    private let ioQueue = DispatchQueue(label: "io.github.weissvv.m73.bgstore", qos: .utility)
+    private let ioQueue = DispatchQueue(label: "io.github.weissvv.carlab.bgstore", qos: .utility)
     private var activeHandle: FileHandle?
     private var activeFileName: String?
     private var framesSinceSync = 0

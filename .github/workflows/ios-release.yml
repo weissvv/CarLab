@@ -7,7 +7,7 @@ on:
   workflow_dispatch:
     inputs:
       version:
-        description: 'Версия сборки (например 57.5; пусто = из sw.js / package.json)'
+        description: 'Версия сборки (например 58.0; пусто = из sw.js / package.json)'
         required: false
         default: ''
       publish_release:
@@ -78,7 +78,7 @@ jobs:
           fi
 
           BUILD_NUMBER="${GITHUB_RUN_NUMBER}"
-          IPA_NAME="PrioraDiagM73-${TAG_NAME}-unsigned.ipa"
+          IPA_NAME="CarLab-${TAG_NAME}-unsigned.ipa"
           echo "tag=$TAG_NAME" >> "$GITHUB_OUTPUT"
           echo "version=$APP_VERSION" >> "$GITHUB_OUTPUT"
           echo "build=$BUILD_NUMBER" >> "$GITHUB_OUTPUT"
@@ -156,9 +156,9 @@ jobs:
           plutil -convert xml1 build/packaged-Info.plist
           grep -q "bluetooth-central" build/packaged-Info.plist
           grep -q "<string>audio</string>" build/packaged-Info.plist
-          grep -q "<string>M73 Diag</string>" build/packaged-Info.plist
+          grep -q "<string>CarLab</string>" build/packaged-Info.plist
           grep -q "<key>NSBluetoothAlwaysUsageDescription</key>" build/packaged-Info.plist
-          grep -q "<string>io.github.weissvv.prioradiagm73</string>" build/packaged-Info.plist
+          grep -q "<string>io.github.weissvv.carlab</string>" build/packaged-Info.plist
           grep -q "<string>${APP_VERSION}</string>" build/packaged-Info.plist
           grep -q "<string>${BUILD_NUMBER}</string>" build/packaged-Info.plist
 
@@ -208,13 +208,13 @@ jobs:
             exit 1
           fi
 
-          RELEASE_NOTES=$'Нативные сборки **Priora Diag M73** (`io.github.weissvv.prioradiagm73`):\n\n- **Android:** `PrioraDiagM73-'"${TAG_NAME}"$'.apk` (прямая установка на смартфон)\n- **iOS (SideStore / AltStore):** `PrioraDiagM73-'"${TAG_NAME}"$'-unsigned.ipa` (источник: `https://weissvv.github.io/OBD-Scanner-M73/source.json`)\n- **Веб / PWA:** https://weissvv.github.io/OBD-Scanner-M73/'
+          RELEASE_NOTES=$'Нативные сборки **CarLab** (`io.github.weissvv.carlab`):\n\n- **Android:** `CarLab-'"${TAG_NAME}"$'.apk` (прямая установка на смартфон)\n- **iOS (SideStore / AltStore):** `CarLab-'"${TAG_NAME}"$'-unsigned.ipa` (источник: `https://weissvv.github.io/CarLab/source.json`)\n- **Веб / PWA:** https://weissvv.github.io/CarLab/'
 
           if gh release view "$TAG_NAME" >/dev/null 2>&1; then
             gh release upload "$TAG_NAME" "$IPA_NAME" --clobber
           else
             gh release create "$TAG_NAME" "$IPA_NAME" \
-              --title "М73 Диагностика ${TAG_NAME}" \
+              --title "CarLab ${TAG_NAME}" \
               --notes "$RELEASE_NOTES"
           fi
 

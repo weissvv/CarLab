@@ -1,14 +1,14 @@
 /**
- * Главный контроллер приложения «Диагностика М73» для Лада Приора
+ * Главный контроллер приложения CarLab
  * Полная русификация, строгая визуальная иерархия и эргономика интерфейса.
  */
 
-const APP_VERSION = 'v57.7';
+const APP_VERSION = 'v58.0';
 window.M73_APP_VERSION = APP_VERSION;
 
 /**
  * Менеджер удержания экрана активным (Screen Wake Lock API / нативный isIdleTimerDisabled)
- * Предотвращает засыпание дисплея iPhone при установке в держатель на панели Приоры.
+ * Предотвращает засыпание дисплея смартфона при установке в держатель в автомобиле.
  */
 class WakeLockManager {
   constructor() {
@@ -535,7 +535,7 @@ class M73Application {
           const platform = info.platform || this.nativePlatform || 'ios';
           const ver = info.version || APP_VERSION;
           const build = info.build || '1';
-          const bundleId = info.bundleId || 'io.github.weissvv.prioradiagm73';
+          const bundleId = info.bundleId || 'io.github.weissvv.carlab';
           if (platform === 'android') {
             this.showAlert(
               `Нативное приложение Android (Capacitor)\n` +
@@ -543,7 +543,7 @@ class M73Application {
               `Фоновая запись: Android Foreground Service (BLE)\n\n` +
               `Сборка .apk выполняется через Gradle / GitHub Actions.`,
               {
-                title: `Диагностика М73 — ${APP_VERSION}`,
+                title: `CarLab — ${APP_VERSION}`,
                 monoText: `Application ID: ${bundleId}`
               }
             );
@@ -556,7 +556,7 @@ class M73Application {
             `Фоновая запись: ${audioMode}\n\n` +
             `Обновления .ipa и продление 7-дневной подписи выполняются через SideStore по source.json.`,
             {
-              title: `Диагностика М73 — ${APP_VERSION}`,
+              title: `CarLab — ${APP_VERSION}`,
               monoText: `Bundle ID: ${bundleId}`
             }
           );
@@ -634,11 +634,11 @@ class M73Application {
         this.showAlert(
           `${updatePendingNote}Service Worker: ${swStatus}\n\n` +
           `Обновления ${APP_VERSION}:\n` +
-          "1) Фоновая пауза опроса K-Line (Bluefy): при сворачивании на музыку или навигатор отправка 21011/21031/3E встаёт на чистую паузу без ложных таймаутов и баннера «ЭБУ не отвечает», а при возврате после паузы ≥ 3.5 с при необходимости мгновенно переоткрывает сессию K-Line через быстрый AT FI\n" +
-          "2) Точная синхронизация логов: в шапку сырого лога (.txt) добавлены миллисекундные метки подключения (Connected At) и старта записи поездки (Trip Started) для сопоставления 1-в-1 с CSV даже после переполнения кольцевого буфера\n" +
-          "3) Протокол и BLE: порядок AT SP 5 -> AT IIA -> AT SH, таймауты GATT (9 с) и порта (8 с), AT ST 40/FF на сервисных операциях, обработка 7F xx 78, проверка живой скорости 21 01 и экономичный backoff при выключенном зажигании\n" +
+          "1) Единый бренд CarLab: новая иконка Liquid Glass, идентификатор io.github.weissvv.carlab, обновлённые имена логов CarLab_*.csv / .txt и очистка устаревших кэшей\n" +
+          "2) Поддержка ЭБУ Итэлма / Автэл М73 (ВАЗ / LADA) с архитектурой для дальнейшего расширения под другие блоки ВАЗ и OBD-II\n" +
+          "3) Фоновая работа BLE (iOS CoreBluetooth / Android Foreground Service) и бесшовная пауза опроса K-Line при сворачивании в браузере\n" +
           "4) Логи и PWA: чанковое хранилище поездок в IndexedDB v3 (O(1) без фризов), защита несохранённой поездки в ОЗУ и безопасное обновление SW без Version Skew",
-          { title: `Диагностика М73 — ${APP_VERSION}` }
+          { title: `CarLab — ${APP_VERSION}` }
         );
       });
     }
@@ -2855,7 +2855,7 @@ class M73Application {
             this._saveRawLogSnapshot('ecu_no_response', { minIntervalMs: 20000 });
           }
 
-          // В Ладе Приоре разъём OBD-II запитан от постоянных +12В АКБ, поэтому при выключении зажигания
+          // В автомобилях ВАЗ разъём OBD-II запитан от постоянных +12В АКБ, поэтому при выключении зажигания
           // Bluetooth-адаптер остаётся подключённым, а ЭБУ перестаёт отвечать. Сохраняем контрольную точку лога поездки!
           if ((failures === 3 || failures === 8) && this.logger.isRecording && this.logger.records.length >= 2) {
             try {

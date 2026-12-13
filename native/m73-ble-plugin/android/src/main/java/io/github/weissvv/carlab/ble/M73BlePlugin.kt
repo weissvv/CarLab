@@ -1,4 +1,4 @@
-package io.github.weissvv.prioradiagm73.ble
+package io.github.weissvv.carlab.ble
 
 import android.Manifest
 import android.content.pm.PackageManager
@@ -473,9 +473,9 @@ class M73BlePlugin : Plugin() {
     @PluginMethod
     fun getAppInfo(call: PluginCall) {
         val ctx = context
-        var version = "57.7.0"
+        var version = "58.0.0"
         var build = "1"
-        val bundleId = ctx?.packageName ?: "io.github.weissvv.prioradiagm73"
+        val bundleId = ctx?.packageName ?: "io.github.weissvv.carlab"
         try {
             if (ctx != null) {
                 val pkgInfo = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {

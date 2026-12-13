@@ -14,7 +14,7 @@ public final class BackgroundPoller {
 
     private let transport: BleTransportManager
     private let logStore: BackgroundLogStore
-    private let pollerQueue = DispatchQueue(label: "io.github.weissvv.m73.bgpoller", qos: .userInitiated)
+    private let pollerQueue = DispatchQueue(label: "io.github.weissvv.carlab.bgpoller", qos: .userInitiated)
     private let stateLock = NSLock()
 
     private var config = BackgroundConfig()
