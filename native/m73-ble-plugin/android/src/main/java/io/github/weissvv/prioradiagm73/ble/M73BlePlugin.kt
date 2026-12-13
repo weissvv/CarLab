@@ -1,0 +1,502 @@
+package io.github.weissvv.prioradiagm73.ble
+
+import android.Manifest
+import android.content.pm.PackageManager
+import android.os.Build
+import android.view.WindowManager
+import androidx.core.content.ContextCompat
+import androidx.core.content.pm.PackageInfoCompat
+import com.getcapacitor.JSArray
+import com.getcapacitor.JSObject
+import com.getcapacitor.Plugin
+import com.getcapacitor.PluginCall
+import com.getcapacitor.PluginMethod
+import com.getcapacitor.annotation.CapacitorPlugin
+import com.getcapacitor.annotation.Permission
+import com.getcapacitor.annotation.PermissionCallback
+import java.util.concurrent.Executors
+
+@CapacitorPlugin(
+    name = "M73Ble",
+    permissions = [
+        Permission(
+            alias = "bluetoothScan",
+            strings = [Manifest.permission.BLUETOOTH_SCAN]
+        ),
+        Permission(
+            alias = "bluetoothConnect",
+            strings = [Manifest.permission.BLUETOOTH_CONNECT]
+        ),
+        Permission(
+            alias = "location",
+            strings = [Manifest.permission.ACCESS_FINE_LOCATION]
+        ),
+        Permission(
+            alias = "notifications",
+            strings = [Manifest.permission.POST_NOTIFICATIONS]
+        )
+    ]
+)
+class M73BlePlugin : Plugin() {
+
+    private lateinit var transport: BleTransportManager
+    private lateinit var logStore: BackgroundLogStore
+    private lateinit var bgPoller: BackgroundPoller
+
+    private val workerExecutor = Executors.newCachedThreadPool { r ->
+        Thread(r, "M73PluginWork").apply { isDaemon = true }
+    }
+    private val audioLock = Any()
+    private var _audioEnabled = true
+
+    private var audioEnabled: Boolean
+        get() = synchronized(audioLock) { _audioEnabled }
+        set(value) = synchronized(audioLock) { _audioEnabled = value }
+
+    override fun load() {
+        super.load()
+        val appCtx = context.applicationContext
+        transport = BleTransportManager(appCtx)
+        logStore = BackgroundLogStore(appCtx)
+        bgPoller = BackgroundPoller(appCtx, transport, logStore)
+
+        transport.onDeviceFound = { id, name, rssi, matchedService ->
+            val data = JSObject().apply {
+                put("id", id)
+                put("name", name)
+                put("rssi", rssi)
+                put("matchedService", matchedService)
+            }
+            notifyListeners("scanResult", data)
+        }
+
+        transport.onLog = { level, message ->
+            val data = JSObject().apply {
+                put("type", level)
+                put("msg", message)
+            }
+            notifyListeners("log", data)
+        }
+
+        transport.onDisconnect = { explicit ->
+            val data = JSObject().apply {
+                put("explicit", explicit)
+            }
+            notifyListeners("disconnected", data)
+        }
+
+        transport.onStreamFrame = { target, response, rttMs, timestampMs ->
+            val data = JSObject().apply {
+                put("target", target)
+                put("response", response)
+                put("rttMs", rttMs)
+                put("timestampMs", timestampMs.toDouble())
+            }
+            notifyListeners("pollFrame", data)
+        }
+
+        transport.onStreamError = { target, message, code, rawResponse, rttMs, zeroRxTimeouts ->
+            val data = JSObject().apply {
+                put("target", target)
+                put("message", message)
+                put("code", code)
+                put("rawResponse", rawResponse)
+                put("rttMs", rttMs)
+                put("zeroRxTimeouts", zeroRxTimeouts)
+            }
+            notifyListeners("pollError", data)
+        }
+    }
+
+    override fun handleOnStop() {
+        super.handleOnStop()
+        bgPoller.startIfArmed("didEnterBackground")
+        val data = JSObject().apply {
+            put("bgPollerRunning", bgPoller.isRunning)
+        }
+        notifyListeners("appBackground", data)
+    }
+
+    override fun handleOnStart() {
+        super.handleOnStart()
+        val data = JSObject().apply {
+            put("bgPollerRunning", bgPoller.isRunning)
+            put("connected", transport.isConnected)
+        }
+        notifyListeners("appForeground", data)
+    }
+
+    override fun handleOnDestroy() {
+        try {
+            bgPoller.configure(BackgroundConfig())
+            bgPoller.stopAndCollect()
+        } catch (_: Exception) {
+        }
+        try {
+            transport.destroy()
+        } catch (_: Exception) {
+        }
+        workerExecutor.shutdownNow()
+        super.handleOnDestroy()
+    }
+
+    // MARK: - Runtime Permissions
+
+    private fun requiredBleAliases(forScan: Boolean): Array<String> {
+        return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            if (forScan) arrayOf("bluetoothScan", "bluetoothConnect") else arrayOf("bluetoothConnect")
+        } else {
+            if (forScan) arrayOf("location") else emptyArray()
+        }
+    }
+
+    private fun hasAllBlePermissions(forScan: Boolean): Boolean {
+        val ctx = context ?: return false
+        return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            val hasConnect = ContextCompat.checkSelfPermission(
+                ctx,
+                Manifest.permission.BLUETOOTH_CONNECT
+            ) == PackageManager.PERMISSION_GRANTED
+            val hasScan = !forScan || ContextCompat.checkSelfPermission(
+                ctx,
+                Manifest.permission.BLUETOOTH_SCAN
+            ) == PackageManager.PERMISSION_GRANTED
+            hasConnect && hasScan
+        } else {
+            !forScan || ContextCompat.checkSelfPermission(
+                ctx,
+                Manifest.permission.ACCESS_FINE_LOCATION
+            ) == PackageManager.PERMISSION_GRANTED
+        }
+    }
+
+    @PermissionCallback
+    private fun scanPermissionsCallback(call: PluginCall) {
+        if (!hasAllBlePermissions(forScan = true)) {
+            val msg = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                "Нет разрешений Bluetooth (Устройства поблизости). Разрешите доступ в настройках Android."
+            } else {
+                "Для поиска BLE-адаптеров на Android 6–11 требуется разрешение Геолокация."
+            }
+            call.reject(msg)
+            return
+        }
+        executeStartScan(call)
+    }
+
+    @PermissionCallback
+    private fun connectPermissionsCallback(call: PluginCall) {
+        if (!hasAllBlePermissions(forScan = false)) {
+            call.reject("Нет разрешения BLUETOOTH_CONNECT. Разрешите доступ к устройствам поблизости в настройках Android.")
+            return
+        }
+        executeConnect(call)
+    }
+
+    // MARK: - Plugin Methods
+
+    @PluginMethod
+    fun startScan(call: PluginCall) {
+        if (!hasAllBlePermissions(forScan = true)) {
+            val aliases = requiredBleAliases(forScan = true)
+            if (aliases.isNotEmpty()) {
+                requestPermissionForAliases(aliases, call, "scanPermissionsCallback")
+                return
+            }
+        }
+        executeStartScan(call)
+    }
+
+    private fun executeStartScan(call: PluginCall) {
+        val showAll = call.getBoolean("showAll", false) ?: false
+        transport.startScan(showAll) { res ->
+            res.fold(
+                onSuccess = { call.resolve() },
+                onFailure = { err -> call.reject(err.message ?: "Ошибка сканирования BLE") }
+            )
+        }
+    }
+
+    @PluginMethod
+    fun stopScan(call: PluginCall) {
+        transport.stopScan()
+        call.resolve()
+    }
+
+    @PluginMethod
+    fun connect(call: PluginCall) {
+        val deviceId = call.getString("deviceId")
+        if (deviceId.isNullOrEmpty()) {
+            call.reject("Не передан deviceId")
+            return
+        }
+        if (!hasAllBlePermissions(forScan = false)) {
+            val aliases = requiredBleAliases(forScan = false)
+            if (aliases.isNotEmpty()) {
+                requestPermissionForAliases(aliases, call, "connectPermissionsCallback")
+                return
+            }
+        }
+        executeConnect(call)
+    }
+
+    private fun executeConnect(call: PluginCall) {
+        val deviceId = call.getString("deviceId") ?: ""
+        val timeoutMs = call.getInt("timeoutMs", 12000) ?: 12000
+        transport.connect(deviceId, timeoutMs) { res ->
+            res.fold(
+                onSuccess = { info ->
+                    val out = JSObject().apply {
+                        put("id", info.id)
+                        put("name", info.name)
+                    }
+                    call.resolve(out)
+                },
+                onFailure = { err ->
+                    call.reject(err.message ?: "Ошибка подключения BLE")
+                }
+            )
+        }
+    }
+
+    @PluginMethod
+    fun disconnect(call: PluginCall) {
+        workerExecutor.execute {
+            bgPoller.configure(BackgroundConfig())
+            bgPoller.stopAndCollect()
+            transport.stopPollingStream(null)
+            transport.disconnect {
+                call.resolve()
+            }
+        }
+    }
+
+    @PluginMethod
+    fun startPollingStream(call: PluginCall) {
+        val primaryCmd = call.getString("primaryCmd", "21011") ?: "21011"
+        val primaryTarget = call.getString("primaryTarget", "2101") ?: "2101"
+        val defaultHeader = if (primaryTarget == "2103") "6103" else "6101"
+        val defaultMinLen = if (primaryTarget == "2103") 34 else 148
+        val expectedHeader = call.getString("expectedHeader", defaultHeader) ?: defaultHeader
+        val minHexLen = call.getInt("minHexLen", defaultMinLen) ?: defaultMinLen
+        val syncCmd = call.getString("syncCmd")?.takeIf { it.isNotEmpty() }
+        val syncTarget = call.getString("syncTarget")?.takeIf { it.isNotEmpty() }
+        val syncHeader = call.getString("syncHeader")?.takeIf { it.isNotEmpty() }
+        val syncMinHexLen = call.getInt("syncMinHexLen", 148) ?: 148
+        val syncIntervalMs = maxOf(0, call.getInt("syncIntervalMs", 0) ?: 0).toLong()
+        val timeoutMs = call.getInt("timeoutMs", 1200) ?: 1200
+        val allowCrRepeat = call.getBoolean("allowCrRepeat", true) ?: true
+
+        val cfg = PollingStreamConfig(
+            primaryCmd = primaryCmd,
+            primaryTarget = primaryTarget,
+            expectedHeader = expectedHeader,
+            minHexLen = minHexLen,
+            syncCmd = syncCmd,
+            syncTarget = syncTarget,
+            syncHeader = syncHeader,
+            syncMinHexLen = syncMinHexLen,
+            syncIntervalMs = syncIntervalMs,
+            timeoutMs = timeoutMs,
+            allowCrRepeat = allowCrRepeat
+        )
+        transport.startPollingStream(cfg)
+        call.resolve()
+    }
+
+    @PluginMethod
+    fun stopPollingStream(call: PluginCall) {
+        transport.stopPollingStream {
+            call.resolve()
+        }
+    }
+
+    @PluginMethod
+    fun send(call: PluginCall) {
+        val cmd = call.getString("cmd")
+        if (cmd == null) {
+            call.reject("Не передана команда cmd")
+            return
+        }
+        val timeoutMs = call.getInt("timeoutMs", 1200) ?: 1200
+        transport.send(cmd, timeoutMs, fromBackground = false) { res ->
+            res.fold(
+                onSuccess = { value ->
+                    val out = JSObject().apply {
+                        put("response", value.response)
+                        put("rttMs", value.rttMs)
+                        put("zeroRxTimeouts", value.zeroRxTimeouts)
+                    }
+                    call.resolve(out)
+                },
+                onFailure = { err ->
+                    val bleErr = err as? M73BleError
+                    when {
+                        bleErr?.isBgHandoff == true -> call.reject("BG_HANDOFF", "BG_HANDOFF")
+                        bleErr?.timeoutZeroRxCount != null ->
+                            call.reject(bleErr.message ?: "Таймаут ответа от ELM327", "TIMEOUT_${bleErr.timeoutZeroRxCount}", bleErr)
+                        err is Exception -> call.reject(err.message ?: "Ошибка BLE", err)
+                        else -> call.reject(err.message ?: "Ошибка BLE")
+                    }
+                }
+            )
+        }
+    }
+
+    @PluginMethod
+    fun isConnected(call: PluginCall) {
+        val info = transport.connectedDeviceInfo
+        val out = JSObject().apply {
+            put("connected", transport.isConnected)
+            put("id", info?.id ?: "")
+            put("name", info?.name ?: "")
+            put("zeroRxTimeouts", transport.consecutiveZeroRxTimeouts)
+        }
+        call.resolve(out)
+    }
+
+    @PluginMethod
+    fun setKeepScreenOn(call: PluginCall) {
+        val enabled = call.getBoolean("enabled", false) ?: false
+        val act = activity
+        if (act == null) {
+            call.resolve(JSObject().put("enabled", false))
+            return
+        }
+        act.runOnUiThread {
+            if (enabled) {
+                act.window?.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+            } else {
+                act.window?.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+            }
+            call.resolve(JSObject().put("enabled", enabled))
+        }
+    }
+
+    @PluginMethod
+    fun setAudioKeepAlive(call: PluginCall) {
+        // На Android фоновая работа обеспечивается Foreground Service (connectedDevice) + WakeLock
+        // без захвата аудиофокуса и без влияния на BT-магнитолу.
+        val enabled = call.getBoolean("enabled", false) ?: false
+        audioEnabled = enabled
+        call.resolve(JSObject().put("enabled", enabled))
+    }
+
+    @PluginMethod
+    fun configureBackgroundPolling(call: PluginCall) {
+        val cfg = BackgroundConfig(
+            armed = call.getBoolean("armed", false) ?: false,
+            pollCmd = call.getString("pollCmd", "21011") ?: "21011",
+            activeRegulatorId = call.getString("activeRegulatorId")?.takeIf { it.isNotEmpty() },
+            tripId = (call.getDouble("tripId") ?: 0.0).toLong(),
+            tripStartedAt = (call.getDouble("tripStartedAt") ?: 0.0).toLong(),
+            audioKeepAlive = call.getBoolean("audioKeepAlive", audioEnabled) ?: audioEnabled
+        )
+        bgPoller.configure(cfg)
+        call.resolve()
+    }
+
+    @PluginMethod
+    fun startBackgroundPolling(call: PluginCall) {
+        bgPoller.startIfArmed("jsVisibilityHidden")
+        call.resolve()
+    }
+
+    @PluginMethod
+    fun stopBackgroundPolling(call: PluginCall) {
+        workerExecutor.execute {
+            val result = bgPoller.stopAndCollect()
+            call.resolve(result)
+        }
+    }
+
+    @PluginMethod
+    fun getPendingBackgroundLog(call: PluginCall) {
+        workerExecutor.execute {
+            val payload = logStore.findPendingSession()
+            if (payload == null || payload.frames.isEmpty()) {
+                call.resolve(JSObject().put("hasPending", false))
+                return@execute
+            }
+            val framesArr = JSArray()
+            payload.frames.forEach { framesArr.put(it.toJSObject()) }
+            val eventsArr = JSArray()
+            payload.events.forEach { eventsArr.put(it.toJSObject()) }
+
+            val out = JSObject().apply {
+                put("hasPending", true)
+                put("sessionFile", payload.sessionFile)
+                put("tripId", payload.tripId.toDouble())
+                put("tripStartedAt", payload.tripStartedAt.toDouble())
+                put("pollCmd", payload.pollCmd)
+                put("frames", framesArr)
+                put("events", eventsArr)
+            }
+            call.resolve(out)
+        }
+    }
+
+    @PluginMethod
+    fun clearPendingBackgroundLog(call: PluginCall) {
+        val sessionFile = call.getString("sessionFile")
+        workerExecutor.execute {
+            logStore.deleteSession(sessionFile)
+            call.resolve()
+        }
+    }
+
+    @PluginMethod
+    fun saveAndShareFile(call: PluginCall) {
+        val fileName = call.getString("fileName")
+        val base64Data = call.getString("base64Data")
+        if (fileName.isNullOrEmpty() || base64Data.isNullOrEmpty()) {
+            call.reject("Не переданы fileName или base64Data")
+            return
+        }
+        val mimeType = call.getString("mimeType")
+        workerExecutor.execute {
+            FileShareHelper.saveAndShare(
+                context = context.applicationContext,
+                activity = activity,
+                fileName = fileName,
+                base64Data = base64Data,
+                mimeType = mimeType
+            ) { res ->
+                res.fold(
+                    onSuccess = { path -> call.resolve(JSObject().put("path", path)) },
+                    onFailure = { err -> call.reject(err.message ?: "Ошибка экспорта файла") }
+                )
+            }
+        }
+    }
+
+    @PluginMethod
+    fun getAppInfo(call: PluginCall) {
+        val ctx = context
+        var version = "57.6.0"
+        var build = "1"
+        val bundleId = ctx?.packageName ?: "io.github.weissvv.prioradiagm73"
+        try {
+            if (ctx != null) {
+                val pkgInfo = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                    ctx.packageManager.getPackageInfo(bundleId, PackageManager.PackageInfoFlags.of(0))
+                } else {
+                    @Suppress("DEPRECATION")
+                    ctx.packageManager.getPackageInfo(bundleId, 0)
+                }
+                version = pkgInfo.versionName ?: version
+                build = PackageInfoCompat.getLongVersionCode(pkgInfo).toString()
+            }
+        } catch (_: Exception) {
+        }
+
+        val out = JSObject().apply {
+            put("platform", "android")
+            put("version", version)
+            put("build", build)
+            put("bundleId", bundleId)
+            put("audioKeepAlive", audioEnabled)
+        }
+        call.resolve(out)
+    }
+}

@@ -2249,6 +2249,114 @@ test('Zero-sacrifice polling optimizations: 0-hop native stream, ADC prefetch re
   assert.ok(!pollerSwift.includes('extractCleanFrameHex(_ raw: String, expectedHeader: String, minHexLen: Int) -> String? {\n        let compact = raw\n            .replacingOccurrences'), 'BackgroundPoller extractCleanFrameHex must not compile regex per frame');
 });
 
+// 56. Android Capacitor: prepare-android.mjs, Android UI режим в app.js и полнота Kotlin-плагина M73Ble
+test('Android Capacitor support: prepare-android.mjs, Android platform UI, and Kotlin M73Ble plugin integrity', async () => {
+  // 1) Скрипт scripts/prepare-android.mjs end-to-end в temp dir
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'm73-android-prep-'));
+  try {
+    const outWww = path.join(tmpDir, 'www');
+    execFileSync(process.execPath, [path.join(ROOT, 'scripts', 'prepare-android.mjs'), '--out-dir', outWww], { stdio: 'pipe' });
+    assert.ok(fs.existsSync(path.join(outWww, 'index.html')), 'www/index.html must be copied');
+    assert.ok(fs.existsSync(path.join(outWww, 'native-ble.js')), 'www/native-ble.js must be copied');
+    assert.ok(!fs.existsSync(path.join(outWww, 'sw.js')), 'www/sw.js must NOT be copied to Android bundle');
+
+    const fakeAndroid = path.join(tmpDir, 'android');
+    fs.mkdirSync(path.join(fakeAndroid, 'app', 'src', 'main', 'assets'), { recursive: true });
+    fs.mkdirSync(path.join(fakeAndroid, 'app', 'src', 'main', 'res', 'values'), { recursive: true });
+    fs.writeFileSync(
+      path.join(fakeAndroid, 'app', 'src', 'main', 'assets', 'capacitor.plugins.json'),
+      JSON.stringify([{ pkg: 'm73-ble-plugin', classpath: 'io.github.weissvv.prioradiagm73.ble.M73BlePlugin' }]),
+      'utf8'
+    );
+    fs.writeFileSync(
+      path.join(fakeAndroid, 'capacitor.settings.gradle'),
+      "include ':m73-ble-plugin'\nproject(':m73-ble-plugin').projectDir = new File('../native/m73-ble-plugin/android')\n",
+      'utf8'
+    );
+    fs.writeFileSync(
+      path.join(fakeAndroid, 'build.gradle'),
+      "buildscript {\n    dependencies {\n        classpath 'com.android.tools.build:gradle:8.7.2'\n    }\n}\n",
+      'utf8'
+    );
+    fs.writeFileSync(
+      path.join(fakeAndroid, 'app', 'build.gradle'),
+      'android {\n    defaultConfig {\n        versionCode 1\n        versionName "1.0"\n    }\n}\n',
+      'utf8'
+    );
+    fs.writeFileSync(
+      path.join(fakeAndroid, 'app', 'src', 'main', 'res', 'values', 'strings.xml'),
+      '<resources><string name="app_name">Old</string><string name="title_activity_main">Old</string></resources>',
+      'utf8'
+    );
+    fs.writeFileSync(
+      path.join(fakeAndroid, 'app', 'src', 'main', 'res', 'values', 'styles.xml'),
+      '<resources><style name="AppTheme.NoActionBar" parent="Theme.AppCompat.DayNight.NoActionBar"><item name="windowNoTitle">true</item></style></resources>',
+      'utf8'
+    );
+
+    execFileSync(
+      process.execPath,
+      [path.join(ROOT, 'scripts', 'prepare-android.mjs'), '--post-sync', '--android-dir', fakeAndroid, '--version', '57.6', '--build', '42'],
+      { stdio: 'pipe' }
+    );
+
+    const rootGradle = fs.readFileSync(path.join(fakeAndroid, 'build.gradle'), 'utf8');
+    const appGradle = fs.readFileSync(path.join(fakeAndroid, 'app', 'build.gradle'), 'utf8');
+    const stringsXml = fs.readFileSync(path.join(fakeAndroid, 'app', 'src', 'main', 'res', 'values', 'strings.xml'), 'utf8');
+    const stylesXml = fs.readFileSync(path.join(fakeAndroid, 'app', 'src', 'main', 'res', 'values', 'styles.xml'), 'utf8');
+    assert.ok(rootGradle.includes('kotlin-gradle-plugin'), 'Root Android build.gradle must wire kotlin-gradle-plugin');
+    assert.ok(appGradle.includes('versionCode 42') && appGradle.includes('versionName "57.6"'), 'App build.gradle must update versionCode and versionName');
+    assert.ok(stringsXml.includes('>M73 Diag<'), 'strings.xml must set app_name to M73 Diag');
+    assert.ok(stylesXml.includes('android:statusBarColor'), 'styles.xml must configure dark status bar');
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+
+  // 2) Android native UI в M73Application: скрытие iOS audio-toggle и корректная платформа
+  const mockAndroid = makeMockCapacitor({});
+  mockAndroid.Capacitor.getPlatform = () => 'android';
+  mockAndroid.Capacitor.Plugins.M73Ble.getAppInfo = async () => ({
+    platform: 'android',
+    version: '57.6',
+    build: '42',
+    bundleId: 'io.github.weissvv.prioradiagm73',
+    audioKeepAlive: true
+  });
+  const envAndroid = loadAppContext({ Capacitor: mockAndroid.Capacitor });
+  const appAndroid = vm.runInContext('new M73Application()', envAndroid.ctx);
+  assert.strictEqual(appAndroid.isNativeApp, true, 'Android Capacitor must set isNativeApp=true');
+  assert.strictEqual(appAndroid.nativePlatform, 'android', 'Android Capacitor must detect nativePlatform=android');
+  assert.strictEqual(envAndroid.getOrCreateEl('nativeBgAudioRow').style.display, 'none', 'iOS-only audio row must stay hidden on Android');
+
+  // 3) Статическая полнота Kotlin-плагина M73Ble, манифеста и CI workflow
+  const androidBleDir = path.join(ROOT, 'native', 'm73-ble-plugin', 'android', 'src', 'main', 'java', 'io', 'github', 'weissvv', 'prioradiagm73', 'ble');
+  const pluginKt = fs.readFileSync(path.join(androidBleDir, 'M73BlePlugin.kt'), 'utf8');
+  const transportKt = fs.readFileSync(path.join(androidBleDir, 'BleTransportManager.kt'), 'utf8');
+  const pollerKt = fs.readFileSync(path.join(androidBleDir, 'BackgroundPoller.kt'), 'utf8');
+  const serviceKt = fs.readFileSync(path.join(androidBleDir, 'M73ForegroundService.kt'), 'utf8');
+  const manifestXml = fs.readFileSync(path.join(ROOT, 'native', 'm73-ble-plugin', 'android', 'src', 'main', 'AndroidManifest.xml'), 'utf8');
+  const androidCi = fs.readFileSync(path.join(ROOT, '.github', 'workflows', 'android-release.yml'), 'utf8');
+
+  const requiredMethods = [
+    'startScan', 'stopScan', 'connect', 'disconnect', 'send',
+    'startPollingStream', 'stopPollingStream', 'isConnected',
+    'setKeepScreenOn', 'setAudioKeepAlive', 'configureBackgroundPolling',
+    'startBackgroundPolling', 'stopBackgroundPolling',
+    'getPendingBackgroundLog', 'clearPendingBackgroundLog',
+    'saveAndShareFile', 'getAppInfo'
+  ];
+  for (const m of requiredMethods) {
+    assert.ok(pluginKt.includes(`fun ${m}(call: PluginCall)`), `M73BlePlugin.kt must implement @PluginMethod ${m}`);
+  }
+  assert.ok(pluginKt.includes('@CapacitorPlugin(') && pluginKt.includes('name = "M73Ble"'), 'M73BlePlugin.kt must declare @CapacitorPlugin(name = "M73Ble")');
+  assert.ok(transportKt.includes('BluetoothDevice.TRANSPORT_LE') && transportKt.includes('CONNECTION_PRIORITY_HIGH'), 'BleTransportManager.kt must use TRANSPORT_LE and CONNECTION_PRIORITY_HIGH');
+  assert.ok(transportKt.includes('0x3E.toByte()') && transportKt.includes('fun startPollingStream('), 'BleTransportManager.kt must implement binary 0x3E RX and 0-hop polling stream');
+  assert.ok(pollerKt.includes('NATIVE_BG_REINIT_VERIFY_FAIL') && pollerKt.includes('M73ForegroundService.start('), 'BackgroundPoller.kt must verify K-Line reinit and run M73ForegroundService');
+  assert.ok(serviceKt.includes('FOREGROUND_SERVICE_TYPE_CONNECTED_DEVICE') && serviceKt.includes('PARTIAL_WAKE_LOCK'), 'M73ForegroundService.kt must use connectedDevice FGS type and partial WakeLock');
+  assert.ok(manifestXml.includes('neverForLocation') && manifestXml.includes('foregroundServiceType="connectedDevice"') && manifestXml.includes('M73FileProvider'), 'AndroidManifest.xml must declare neverForLocation, connectedDevice FGS, and isolated M73FileProvider');
+  assert.ok(androidCi.includes('prepare-android.mjs') && androidCi.includes('apksigner') && androidCi.includes('verify --verbose'), 'android-release.yml must run prepare-android.mjs and verify signed APK');
+});
+
 (async () => {
   let passed = 0;
   let failed = 0;

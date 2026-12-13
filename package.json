@@ -2,12 +2,14 @@
   "name": "priora-diag-m73",
   "version": "57.6.0",
   "private": true,
-  "description": "PWA and native iOS diagnostic scanner for Itelma M73 (VAZ Priora / Kalina) via ELM327 BLE",
+  "description": "PWA and native iOS/Android diagnostic scanner for Itelma M73 (VAZ Priora / Kalina) via ELM327 BLE",
   "scripts": {
     "test": "node tests/smoke.test.js",
-    "prepare:ios": "node scripts/prepare-ios.mjs"
+    "prepare:ios": "node scripts/prepare-ios.mjs",
+    "prepare:android": "node scripts/prepare-android.mjs"
   },
   "dependencies": {
+    "@capacitor/android": "^7.0.0",
     "@capacitor/core": "^7.0.0",
     "@capacitor/ios": "^7.0.0",
     "m73-ble-plugin": "file:./native/m73-ble-plugin"

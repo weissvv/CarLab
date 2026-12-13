@@ -4,6 +4,8 @@ node_modules/
 /android/
 /build/
 *.ipa
+*.apk
+*.aab
 *.xcarchive
 .DS_Store
 /scratch/

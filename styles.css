@@ -80,7 +80,9 @@ body {
 }
 
 html.native-ios-app,
-html.native-ios-app body {
+html.native-ios-app body,
+html.native-android-app,
+html.native-android-app body {
   height: 100%;
   height: 100vh;
 }

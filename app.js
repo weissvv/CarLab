@@ -206,8 +206,14 @@ class BackgroundKeeper {
 class M73Application {
   constructor() {
     this.isNativeApp = Boolean(window.M73Native && window.M73Native.isNative());
+    this.nativePlatform = (this.isNativeApp && window.M73Native && typeof window.M73Native.getPlatform === 'function')
+      ? window.M73Native.getPlatform()
+      : 'web';
     if (this.isNativeApp && document.documentElement) {
       document.documentElement.classList.add('native-ios-app');
+      if (this.nativePlatform === 'android') {
+        document.documentElement.classList.add('native-android-app');
+      }
     }
     this.elm = (this.isNativeApp && window.NativeElm327BLE) ? new window.NativeElm327BLE() : new Elm327BLE();
     this.m73 = new ItelmaM73Protocol(this.elm);
@@ -492,7 +498,7 @@ class M73Application {
     this.btnRescanBle = document.getElementById('btnRescanBle');
 
     if (this.nativeBgAudioRow) {
-      this.nativeBgAudioRow.style.display = this.isNativeApp ? 'flex' : 'none';
+      this.nativeBgAudioRow.style.display = (this.isNativeApp && this.nativePlatform !== 'android') ? 'flex' : 'none';
     }
     if (this.chkNativeBgAudio) {
       this.chkNativeBgAudio.checked = this._nativeBgAudioEnabled;
@@ -528,9 +534,23 @@ class M73Application {
       badge.addEventListener('click', async () => {
         if (this.isNativeApp && window.M73Native) {
           const info = (await window.M73Native.getAppInfo()) || {};
+          const platform = info.platform || this.nativePlatform || 'ios';
           const ver = info.version || APP_VERSION;
           const build = info.build || '1';
           const bundleId = info.bundleId || 'io.github.weissvv.prioradiagm73';
+          if (platform === 'android') {
+            this.showAlert(
+              `Нативное приложение Android (Capacitor)\n` +
+              `Версия сборки: v${ver} (build ${build})\n` +
+              `Фоновая запись: Android Foreground Service (BLE)\n\n` +
+              `Сборка .apk выполняется через Gradle / GitHub Actions.`,
+              {
+                title: `Диагностика М73 — ${APP_VERSION}`,
+                monoText: `Application ID: ${bundleId}`
+              }
+            );
+            return;
+          }
           const audioMode = this._nativeBgAudioEnabled ? 'включена (CoreBluetooth + тихое аудио)' : 'только CoreBluetooth (без аудио)';
           this.showAlert(
             `Нативное приложение iOS (Capacitor)\n` +

@@ -8,7 +8,12 @@
     "allowsLinkPreview": false,
     "scrollEnabled": false
   },
+  "android": {
+    "backgroundColor": "#000000",
+    "allowMixedContent": false
+  },
   "server": {
-    "iosScheme": "capacitor"
+    "iosScheme": "capacitor",
+    "androidScheme": "https"
   }
 }
