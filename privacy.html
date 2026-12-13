@@ -1,0 +1,117 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <meta name="color-scheme" content="dark">
+  <meta name="theme-color" content="#000000">
+  <link rel="icon" type="image/png" href="icon-192.png">
+  <title>Политика конфиденциальности — CarLab</title>
+  <style>
+    :root {
+      color-scheme: dark;
+      --bg: #000000;
+      --card: #111216;
+      --border: rgba(255, 255, 255, 0.1);
+      --text: #f5f5f7;
+      --muted: #a1a1a6;
+      --accent: #0a84ff;
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      padding: 24px 16px 48px;
+      background: var(--bg);
+      color: var(--text);
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
+      line-height: 1.6;
+    }
+    .container {
+      max-width: 760px;
+      margin: 0 auto;
+      background: var(--card);
+      border: 1px solid var(--border);
+      border-radius: 20px;
+      padding: 28px 24px;
+    }
+    h1 {
+      margin: 0 0 8px;
+      font-size: 1.6rem;
+      letter-spacing: -0.02em;
+    }
+    .meta {
+      color: var(--muted);
+      font-size: 0.9rem;
+      margin-bottom: 24px;
+    }
+    h2 {
+      margin: 24px 0 8px;
+      font-size: 1.1rem;
+    }
+    p, li {
+      color: #d1d1d6;
+      font-size: 0.96rem;
+    }
+    ul {
+      padding-left: 20px;
+      margin: 8px 0;
+    }
+    a {
+      color: var(--accent);
+      text-decoration: none;
+    }
+    a:hover { text-decoration: underline; }
+    .footer {
+      margin-top: 28px;
+      padding-top: 16px;
+      border-top: 1px solid var(--border);
+      font-size: 0.88rem;
+      color: var(--muted);
+    }
+  </style>
+</head>
+<body>
+  <main class="container">
+    <h1>Политика конфиденциальности CarLab</h1>
+    <div class="meta">Приложение: CarLab (<code>io.github.weissvv.carlab</code>) · Актуальная редакция</div>
+
+    <h2>1. Общие положения</h2>
+    <p>
+      Настоящая политика конфиденциальности описывает порядок обработки данных в мобильном и веб-приложении
+      <strong>CarLab</strong> (далее — «Приложение»), предназначенном для автономной диагностики автомобилей
+      через диагностический адаптер ELM327 Bluetooth Low Energy (BLE).
+    </p>
+
+    <h2>2. Какие данные собирает Приложение</h2>
+    <p>
+      <strong>Приложение не собирает, не хранит на удалённых серверах и не передаёт третьим лицам никаких персональных данных пользователей.</strong>
+      В Приложении нет регистрации, учётных записей, аналитики, рекламных SDK и фоновых сетевых запросов к внешним серверам.
+    </p>
+
+    <h2>3. Локальное хранение данных на устройстве</h2>
+    <p>
+      Вся диагностическая телеметрия, записанные поездки, инженерные логи терминала и пользовательские настройки панели
+      хранятся исключительно локально в памяти вашего устройства (IndexedDB / localStorage / локальная директория приложения).
+      Экспорт файлов (<code>.csv</code> и <code>.txt</code>) выполняется только по явному действию пользователя через системное окно «Поделиться».
+    </p>
+
+    <h2>4. Используемые системные разрешения</h2>
+    <ul>
+      <li><strong>Bluetooth (<code>BLUETOOTH_SCAN</code>, <code>BLUETOOTH_CONNECT</code>, на Android 6–11 также <code>BLUETOOTH</code>, <code>BLUETOOTH_ADMIN</code>):</strong> используются исключительно для поиска диагностического адаптера ELM327 BLE и обмена диагностическими командами с ЭБУ автомобиля.</li>
+      <li><strong>Геолокация на Android 6–11 (<code>ACCESS_FINE_LOCATION</code>, <code>ACCESS_COARSE_LOCATION</code>, строго ограничены <code>maxSdkVersion="30"</code>):</strong> требуются самой операционной системой Android старых версий для сканирования Bluetooth LE устройств. Приложение не определяет, не сохраняет и не передаёт ваши координаты. На Android 12 и выше разрешение на геолокацию не запрашивается (установлен флаг <code>neverForLocation</code>).</li>
+      <li><strong>Фоновая служба подключённого устройства и уведомления (<code>FOREGROUND_SERVICE</code>, <code>FOREGROUND_SERVICE_CONNECTED_DEVICE</code>, <code>POST_NOTIFICATIONS</code>, <code>WAKE_LOCK</code>):</strong> используются для поддержания стабильного BLE-соединения с ELM327 и непрерывной локальной записи поездки при выключенном экране смартфона с отображением системного уведомления о статусе записи.</li>
+    </ul>
+
+    <h2>5. Контакты</h2>
+    <p>
+      По вопросам, связанным с работой Приложения и настоящей политикой конфиденциальности, вы можете обратиться
+      через страницу проекта:
+      <a href="https://github.com/weissvv/CarLab/issues" rel="noopener noreferrer">github.com/weissvv/CarLab/issues</a>.
+    </p>
+
+    <div class="footer">
+      <a href="./">Вернуться в CarLab</a> · <a href="https://github.com/weissvv/CarLab" rel="noopener noreferrer">Репозиторий на GitHub</a>
+    </div>
+  </main>
+</body>
+</html>
