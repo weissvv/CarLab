@@ -9,11 +9,11 @@
 [![Latest Release](https://img.shields.io/github/v/release/weissvv/OBD-Scanner-M73?style=for-the-badge&color=0A84FF&label=Release)](https://github.com/weissvv/OBD-Scanner-M73/releases/latest)
 [![Android APK](https://img.shields.io/github/actions/workflow/status/weissvv/OBD-Scanner-M73/android-release.yml?style=for-the-badge&logo=android&logoColor=white&label=Android%20APK)](https://github.com/weissvv/OBD-Scanner-M73/actions/workflows/android-release.yml)
 [![iOS IPA](https://img.shields.io/github/actions/workflow/status/weissvv/OBD-Scanner-M73/ios-release.yml?style=for-the-badge&logo=apple&logoColor=white&label=iOS%20IPA)](https://github.com/weissvv/OBD-Scanner-M73/actions/workflows/ios-release.yml)
-[![Web PWA](https://img.shields.io/badge/Web%20PWA-Открыть-1C1C1E?style=for-the-badge&logo=googlechrome&logoColor=white)](https://weissvv.github.io/OBD-Scanner-M73/)
+[![Web PWA](https://img.shields.io/badge/Открыть%20в%20браузере-1C1C1E?style=for-the-badge&logo=googlechrome&logoColor=white)](https://weissvv.github.io/OBD-Scanner-M73/)
 
 <p>
-  Диагностический сканер и скоростной логгер для ЭБУ <strong>Итэлма М73</strong> (ВАЗ Приора / Калина / 2114 — KWP2000 Fast Init) через <strong>ELM327 BLE</strong>.<br>
-  Работает полностью оффлайн на <strong>Android</strong>, <strong>iOS</strong> и в браузере (<strong>PWA</strong>).
+  Диагностический сканер и логгер поездок для ЭБУ <strong>Итэлма М73</strong> (ВАЗ Приора / Калина / 2114) через адаптер <strong>ELM327</strong>.<br>
+  Работает полностью оффлайн на <strong>Android</strong>, <strong>iOS</strong> и прямо в браузере.
 </p>
 
 </div>
@@ -24,9 +24,9 @@
 
 | Платформа | Как установить / открыть |
 | :--- | :--- |
-| **Android (`.apk`)** | Скачайте `PrioraDiagM73-v*.apk` из [**GitHub Releases**](https://github.com/weissvv/OBD-Scanner-M73/releases/latest) |
-| **iOS (`.ipa` / SideStore)** | [**GitHub Releases**](https://github.com/weissvv/OBD-Scanner-M73/releases/latest) или источник SideStore: `https://weissvv.github.io/OBD-Scanner-M73/source.json` |
-| **Веб / PWA (Chrome / Bluefy)** | Откройте [**weissvv.github.io/OBD-Scanner-M73**](https://weissvv.github.io/OBD-Scanner-M73/) |
+| **Android** | Скачайте файл `.apk` из [**GitHub Releases**](https://github.com/weissvv/OBD-Scanner-M73/releases/latest) и установите на телефон |
+| **iOS (SideStore)** | [**GitHub Releases**](https://github.com/weissvv/OBD-Scanner-M73/releases/latest) или добавьте источник в SideStore: `https://weissvv.github.io/OBD-Scanner-M73/source.json` |
+| **В браузере** | Откройте [**weissvv.github.io/OBD-Scanner-M73**](https://weissvv.github.io/OBD-Scanner-M73/) (Chrome на Android, Bluefy на iOS) |
 
 ## Интерфейс
 
@@ -34,21 +34,21 @@
   <table>
     <tr>
       <td align="center"><img src="docs/screenshots/dashboard.jpg" alt="Панель датчиков" width="190"></td>
-      <td align="center"><img src="docs/screenshots/logger.jpg" alt="Флаги и логгер CSV" width="190"></td>
+      <td align="center"><img src="docs/screenshots/logger.jpg" alt="Флаги и запись поездок" width="190"></td>
       <td align="center"><img src="docs/screenshots/adc.jpg" alt="Каналы АЦП" width="190"></td>
       <td align="center"><img src="docs/screenshots/controls.jpg" alt="Управление уставками" width="190"></td>
     </tr>
     <tr>
       <td align="center"><sub>Панель датчиков</sub></td>
-      <td align="center"><sub>Флаги и логгер CSV</sub></td>
-      <td align="center"><sub>Каналы АЦП</sub></td>
+      <td align="center"><sub>Флаги и запись поездок</sub></td>
+      <td align="center"><sub>Напряжения датчиков (АЦП)</sub></td>
       <td align="center"><sub>Управление уставками</sub></td>
     </tr>
   </table>
 </div>
 
 <details>
-  <summary>Ещё скриншоты: тесты реле, форсунки и сброс ЭБУ, справочник АЦП, DTC, терминал</summary>
+  <summary>Ещё скриншоты: тесты реле, форсунки и сброс ЭБУ, справочник АЦП, ошибки, терминал</summary>
   <br>
   <div align="center">
     <table>
@@ -58,55 +58,57 @@
         <td align="center"><img src="docs/screenshots/adc-ref.jpg" alt="Справочник допусков АЦП" width="190"></td>
       </tr>
       <tr>
-        <td align="center"><sub>Реле и индикация</sub></td>
+        <td align="center"><sub>Тесты реле</sub></td>
         <td align="center"><sub>Форсунки и сброс ЭБУ</sub></td>
         <td align="center"><sub>Справочник допусков АЦП</sub></td>
       </tr>
     </table>
     <table>
       <tr>
-        <td align="center"><img src="docs/screenshots/dtc.jpg" alt="Память ошибок DTC" width="190"></td>
-        <td align="center"><img src="docs/screenshots/terminal.jpg" alt="Прямой терминал ELM327" width="190"></td>
+        <td align="center"><img src="docs/screenshots/dtc.jpg" alt="Ошибки двигателя" width="190"></td>
+        <td align="center"><img src="docs/screenshots/terminal.jpg" alt="Терминал ELM327" width="190"></td>
       </tr>
       <tr>
-        <td align="center"><sub>Память ошибок (DTC)</sub></td>
+        <td align="center"><sub>Ошибки двигателя</sub></td>
         <td align="center"><sub>Терминал ELM327</sub></td>
       </tr>
     </table>
   </div>
 </details>
 
-## Основные возможности
+## Возможности
 
-- **Телеметрия `21 01`:** обороты, ДМРВ, УОЗ, отскок по детонации, впрыск, ДК1/ДК2, РХХ, пропуски по цилиндрам (`1-3-4-2`) и 16 флагов ЭБУ.
-- **АЦП `21 03`:** напряжения ДМРВ покоя, ДПДЗ, ДК1/ДК2, ДТОЖ, ДД и бортсети с оценкой состояния и режимом Евро-2.
-- **Виджеты и осциллограф:** настраиваемая сетка (Drag & Drop) и 12-канальный осциллограф на Canvas.
-- **Исполнительные механизмы (`0x30`) и DTC:** уставки ХХ/РХХ/УОЗ/КПА, тесты вентиляторов, форсунок, катушек, чтение/сброс ошибок и инициализация ЭБУ (`11 01`).
-- **Фоновая запись и CSV:** до 45 000 точек в IndexedDB, нативный фоновый BLE-опрос (Foreground Service на Android, CoreBluetooth на iOS), экспорт 66 колонок в **CSV** (OpenDiag / ReadLogs / Excel) и Flight Recorder терминала (`.txt`).
+- **Датчики в реальном времени:** обороты, ДМРВ, угол зажигания, отскок по детонации, впрыск, лямбда-зонды (ДК1/ДК2), положение РХХ, пропуски зажигания по цилиндрам и рабочие флаги ЭБУ.
+- **Проверка датчиков (АЦП):** напряжения ДМРВ в покое, дроссельной заслонки, ДК1/ДК2, температуры охлаждающей жидкости и воздуха, бортсети — со встроенным справочником норм и режимом Евро-2.
+- **Настраиваемая панель и графики:** можно менять порядок и набор карточек под себя и открывать живые графики по любому датчику.
+- **Тесты и управление:** регулировка холостого хода, РХХ и клапана продувки, проверка вентиляторов, бензонасоса, форсунок и катушек, чтение и сброс ошибок двигателя, сброс адаптаций ЭБУ.
+- **Запись поездок:** автозапись с сохранением в память телефона (работает и при выключенном экране) и экспорт логов в **CSV** для OpenDiag, ReadLogs и Excel.
 
 ## Совместимость
 
-- **ЭБУ:** Итэлма М73 (`ST10F273`, ВАЗ-21126 16V / ВАЗ-21114 8V, KWP2000 Fast Init `AT SP 5`, `AT IIA 10`).
-- **Адаптер:** ELM327 **v1.5 BLE** (`PIC18F25K80`; профили `FFF0`, `FFE0`, Nordic UART, `18F0`).
+- **ЭБУ:** Итэлма М73
+- **Адаптер:** ELM327
 
-## Структура проекта
+## Подробнее для разработчиков
 
-| Путь | Назначение |
-| :--- | :--- |
-| `index.html`, `sw.js`, `manifest.json`, `source.json` | Точка входа PWA, оффлайн-кэш и источник SideStore |
-| `src/` | Веб-приложение: протокол М73, ELM327 BLE, логгер, виджеты, UI |
-| `native/m73-ble-plugin/` | Нативный Capacitor BLE-плагин (Swift для iOS, Kotlin для Android) |
-| `scripts/` | Подготовка сборок iOS / Android и обновление `source.json` |
-| `tests/` | Автономные регрессионные тесты (`npm test`) |
-| `docs/` | Подробная техническая документация и скриншоты |
-| `.github/workflows/` | Автосборка Android `.apk` и iOS `.ipa` |
+<details>
+  <summary>Структура репозитория и техническая документация</summary>
+  <br>
 
-## Техническая документация
+  | Путь | Назначение |
+  | :--- | :--- |
+  | `index.html`, `sw.js`, `manifest.json`, `source.json` | Точка входа веб-версии и источник обновлений SideStore |
+  | `src/` | Основной код приложения (протокол, транспорт, логгер, виджеты, интерфейс) |
+  | `native/m73-ble-plugin/` | Нативные модули Bluetooth для iOS (Swift) и Android (Kotlin) |
+  | `scripts/` | Скрипты подготовки сборок iOS и Android |
+  | `tests/` | Автотесты (`npm test`) |
+  | `.github/workflows/` | Автосборка Android `.apk` и iOS `.ipa` |
 
-- [Протокол KWP2000, K-Line и защитные механизмы](docs/protocol-and-kline.md)
-- [Побайтовая карта телеметрии `21 01`, АЦП `21 03` и структура CSV](docs/telemetry-reference.md)
-- [Архитектура PWA, оффлайн-кэша и нативных приложений iOS / Android](docs/pwa-and-ios-architecture.md)
+  - [Протокол KWP2000, K-Line и защитные механизмы](docs/protocol-and-kline.md)
+  - [Побайтовая карта телеметрии, АЦП и структура CSV](docs/telemetry-reference.md)
+  - [Архитектура оффлайн-режима и нативных приложений](docs/pwa-and-ios-architecture.md)
+</details>
 
 ---
 
-<sub>**Лицензия:** [MIT](LICENSE). Управление ИМ, сброс ошибок и инициализация ЭБУ выполняются на ответственность владельца (только на стоящем автомобиле).</sub>
+<sub>**Лицензия:** [MIT](LICENSE). Проверка исполнительных механизмов, сброс ошибок и адаптаций выполняются на ответственность владельца (только на стоящем автомобиле).</sub>
