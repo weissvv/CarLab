@@ -362,7 +362,7 @@ class TripStorage {
 TripStorage.CHUNK_SIZE = 1000;
 
 /**
- * Модуль скоростного логирования телеметрии и экспорта в формат Excel (.xlsx)
+ * Модуль скоростного логирования телеметрии и экспорта в формат CSV
  * Полностью согласован со структурой и названиями колонок OpenDiag Mobile.
  * Включает фоновый режим работы на iOS (Silent Audio Loop), WakeLock и автосохранение.
  */
@@ -933,173 +933,6 @@ class TripLogger {
     document.body.removeChild(a);
     setTimeout(() => URL.revokeObjectURL(url), 60000);
   }
-
-  /**
-   * Ленивая подгрузка библиотеки SheetJS (xlsx.full.min.js) при первом экспорте или фоновом прогреве
-   */
-  ensureXlsxLoaded() {
-    if (typeof XLSX !== 'undefined') return Promise.resolve();
-    if (TripLogger._xlsxLoadPromise) return TripLogger._xlsxLoadPromise;
-
-    TripLogger._xlsxLoadPromise = new Promise((resolve, reject) => {
-      // Удаляем возможный «зависший»/неуспешный тег от предыдущей попытки, чтобы повторная загрузка не зависала
-      const stale = document.querySelector('script[data-xlsx-loader="true"]');
-      if (stale) stale.remove();
-
-      let settled = false;
-      const script = document.createElement('script');
-      script.src = 'xlsx.full.min.js';
-      script.async = true;
-      script.setAttribute('data-xlsx-loader', 'true');
-
-      const finishErr = (msg) => {
-        if (settled) return;
-        settled = true;
-        clearTimeout(timeoutId);
-        script.remove();
-        TripLogger._xlsxLoadPromise = null;
-        reject(new Error(msg));
-      };
-
-      const timeoutId = setTimeout(() => {
-        finishErr('Таймаут загрузки xlsx.full.min.js');
-      }, 20000);
-
-      script.onload = () => {
-        if (settled) return;
-        if (typeof XLSX !== 'undefined') {
-          settled = true;
-          clearTimeout(timeoutId);
-          resolve();
-        } else {
-          // Удаляем возможно усечённый кэш vendor-скрипта, чтобы повторная попытка скачала свежий файл
-          if (typeof caches !== 'undefined' && caches.open) {
-            caches.open('m73-vendor-cache-v1').then(c => c.delete('./xlsx.full.min.js')).catch(() => {});
-          }
-          finishErr('Библиотека SheetJS не инициализировалась');
-        }
-      };
-      script.onerror = () => {
-        finishErr('Не удалось загрузить xlsx.full.min.js');
-      };
-      document.head.appendChild(script);
-    });
-
-    return TripLogger._xlsxLoadPromise;
-  }
-
-  /**
-   * Генерация таблицы .xlsx (Microsoft Excel) и вызов меню «Поделиться»
-   */
-  async exportToXlsx(recordsToExport = null, customFileName = null, customColumns = null, customFlagRange = null) {
-    const data = recordsToExport || this.records;
-    if (!data || data.length === 0) {
-      this._notify("Нет записанных данных для сохранения!");
-      return;
-    }
-
-    if (data.length > 25000 && window.M73App && typeof window.M73App.showConfirm === 'function') {
-      const ok = await window.M73App.showConfirm(
-        `Поездка содержит ${data.length} точек. Формирование файла .xlsx на iPhone требует много оперативной памяти — для больших записей рекомендуем экспорт в CSV. Продолжить создание XLSX?`,
-        { title: 'Большой файл Excel', confirmText: 'Создать XLSX' }
-      );
-      if (!ok) return;
-    }
-
-    if (typeof XLSX === "undefined") {
-      try {
-        await this.ensureXlsxLoaded();
-      } catch (err) {
-        this._notify("Ошибка: библиотека SheetJS не загружена (" + (err.message || err) + ")");
-        return;
-      }
-    }
-
-    let worksheet;
-    if (Array.isArray(data[0])) {
-      const headers = (Array.isArray(customColumns) && customColumns.length === data[0].length)
-        ? customColumns
-        : TripLogger.COLUMNS.slice(0, data[0].length);
-      const flagStart = (Array.isArray(customFlagRange) && customFlagRange.length === 2) ? customFlagRange[0] : TripLogger.FLAG_START;
-      const flagEnd = (Array.isArray(customFlagRange) && customFlagRange.length === 2) ? customFlagRange[1] : TripLogger.FLAG_END;
-      const colCount = headers.length;
-      const aoa = new Array(data.length + 1);
-      aoa[0] = headers;
-      for (let i = 0; i < data.length; i++) {
-        const src = data[i];
-        const row = new Array(colCount);
-        for (let c = 0; c < colCount; c++) {
-          if (c >= flagStart && c <= flagEnd) {
-            row[c] = (src[c] === 1 || src[c] === true || src[c] === 'Да') ? 'Да' : 'Нет';
-          } else {
-            const v = src[c];
-            row[c] = (typeof v === 'number' && !Number.isFinite(v)) ? '' : v;
-          }
-        }
-        aoa[i + 1] = row;
-      }
-      worksheet = XLSX.utils.aoa_to_sheet(aoa);
-    } else {
-      const sanitized = data.map((row) => {
-        const cleanRow = {};
-        for (const k of Object.keys(row || {})) {
-          const v = row[k];
-          cleanRow[k] = (typeof v === 'number' && !Number.isFinite(v)) ? '' : v;
-        }
-        return cleanRow;
-      });
-      worksheet = XLSX.utils.json_to_sheet(sanitized);
-    }
-
-    const workbook = XLSX.utils.book_new();
-    XLSX.utils.book_append_sheet(workbook, worksheet, "Лог М73");
-
-    const now = new Date();
-    const dateStr = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(now.getDate()).padStart(2, '0')}_${String(now.getHours()).padStart(2, '0')}-${String(now.getMinutes()).padStart(2, '0')}`;
-    let fileName = customFileName || `Приора_М73_Лог_${dateStr}.xlsx`;
-    if (!fileName.toLowerCase().endsWith('.xlsx')) {
-      fileName = fileName.replace(/\.[^/.]+$/, "") + ".xlsx";
-    }
-
-    const wbout = XLSX.write(workbook, { bookType: 'xlsx', type: 'array' });
-    const blob = new Blob([wbout], { type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' });
-
-    if (typeof window !== 'undefined' && window.M73Native && window.M73Native.isNative()) {
-      const base64Data = window.M73Native.bytesToBase64(new Uint8Array(wbout));
-      await window.M73Native.saveAndShareFile(fileName, base64Data, blob.type);
-      return;
-    }
-
-    const file = new File([blob], fileName, { type: blob.type });
-    let canShareXlsx = false;
-    try {
-      canShareXlsx = Boolean(navigator.canShare && navigator.canShare({ files: [file] }));
-    } catch (e) {}
-
-    if (canShareXlsx) {
-      try {
-        await navigator.share({
-          files: [file]
-        });
-        return;
-      } catch (err) {
-        if (err.name !== 'AbortError') {
-          console.warn('Share error fallback:', err);
-        } else {
-          return;
-        }
-      }
-    }
-
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement('a');
-    a.href = url;
-    a.download = fileName;
-    document.body.appendChild(a);
-    a.click();
-    document.body.removeChild(a);
-    setTimeout(() => URL.revokeObjectURL(url), 60000);
-  }
 }
 
 TripLogger.MAX_RECORDS = 45000;
@@ -1425,7 +1258,7 @@ class RawCommandLogger {
   constructor(capacity = 45000) {
     this.capacity = capacity;
     this.storage = new RawLogStorage();
-    this.appVersion = (typeof window !== 'undefined' && window.M73_APP_VERSION) ? window.M73_APP_VERSION : 'v57.6';
+    this.appVersion = (typeof window !== 'undefined' && window.M73_APP_VERSION) ? window.M73_APP_VERSION : 'v57.7';
     this._resetRing();
   }
 
@@ -1651,7 +1484,7 @@ class RawCommandLogger {
     lines.push('================================================================================');
     lines.push('PRIORA DIAG M73 — RAW DIAGNOSTIC FLIGHT LOG');
     lines.push('================================================================================');
-    lines.push(`App Version:    ${snapshot.appVersion || ((typeof window !== 'undefined' && window.M73_APP_VERSION) || 'v57.6')}`);
+    lines.push(`App Version:    ${snapshot.appVersion || ((typeof window !== 'undefined' && window.M73_APP_VERSION) || 'v57.7')}`);
     lines.push(`Session ID:     ${snapshot.id}`);
     lines.push(`Started At:     ${RawCommandLogger.formatDateTimeMs(snapshot.startedAt || snapshot.id)} (${new Date(snapshot.startedAt || snapshot.id).toISOString()})`);
     if (snapshot.connectedAt) {

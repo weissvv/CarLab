@@ -473,7 +473,7 @@ class M73BlePlugin : Plugin() {
     @PluginMethod
     fun getAppInfo(call: PluginCall) {
         val ctx = context
-        var version = "57.6.0"
+        var version = "57.7.0"
         var build = "1"
         val bundleId = ctx?.packageName ?: "io.github.weissvv.prioradiagm73"
         try {

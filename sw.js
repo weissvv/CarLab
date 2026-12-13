@@ -1,22 +1,21 @@
-// Сервис-воркер для 100% оффлайн работы приложения в машине без интернета (v57.6)
-const APP_VERSION = '57.6';
+// Сервис-воркер для 100% оффлайн работы приложения в машине без интернета (v57.7)
+const APP_VERSION = '57.7';
 const CACHE_PREFIX = 'm73-diag-cache-';
 const CACHE_NAME = `${CACHE_PREFIX}v${APP_VERSION}`;
-const VENDOR_CACHE_PREFIX = 'm73-vendor-cache-';
-const VENDOR_CACHE_NAME = `${VENDOR_CACHE_PREFIX}v1`;
+const LEGACY_VENDOR_CACHE_PREFIX = 'm73-vendor-cache-';
 
 // Критические файлы оболочки приложения: сбой загрузки любого из них отменяет установку нового SW,
 // чтобы на слабом LTE не потерять предыдущий полный оффлайн-кэш
 const CORE_ASSETS = [
   './',
   './index.html',
-  `./styles.css?v=${APP_VERSION}`,
-  `./elm327.js?v=${APP_VERSION}`,
-  `./native-ble.js?v=${APP_VERSION}`,
-  `./m73.js?v=${APP_VERSION}`,
-  `./logger.js?v=${APP_VERSION}`,
-  `./dashboard-widgets.js?v=${APP_VERSION}`,
-  `./app.js?v=${APP_VERSION}`,
+  `./src/styles.css?v=${APP_VERSION}`,
+  `./src/elm327.js?v=${APP_VERSION}`,
+  `./src/native-ble.js?v=${APP_VERSION}`,
+  `./src/m73.js?v=${APP_VERSION}`,
+  `./src/logger.js?v=${APP_VERSION}`,
+  `./src/dashboard-widgets.js?v=${APP_VERSION}`,
+  `./src/app.js?v=${APP_VERSION}`,
   './manifest.json'
 ];
 
@@ -27,18 +26,6 @@ const OPTIONAL_ASSETS = [
   './icon-512.png',
   `./apple-touch-icon.png?v=${APP_VERSION}`
 ];
-
-// Тяжёлые неизменные сторонние библиотеки: живут в отдельном кэше VENDOR_CACHE_NAME,
-// чтобы не перекачивать ~882 КБ SheetJS по мобильной сети на каждое минорное обновление
-const VENDOR_ASSETS = [
-  './xlsx.full.min.js'
-];
-
-function isValidJsResponse(resp) {
-  if (!resp || resp.status !== 200) return false;
-  const ct = (resp.headers && resp.headers.get('content-type')) || '';
-  return /javascript|ecmascript/i.test(ct);
-}
 
 function isValidResponseForUrl(urlStr, resp) {
   if (!resp || resp.status !== 200) return false;
@@ -80,56 +67,37 @@ async function cleanRedirectedResponse(resp) {
 // чтобы не удалять кэш работающей вкладки до явного подтверждения пользователя (SKIP_WAITING) или перезапуска
 self.addEventListener('install', (event) => {
   event.waitUntil(
-    Promise.all([
-      caches.open(CACHE_NAME).then(async (cache) => {
-        await Promise.all(
-          CORE_ASSETS.map(async (url) => {
+    caches.open(CACHE_NAME).then(async (cache) => {
+      await Promise.all(
+        CORE_ASSETS.map(async (url) => {
+          const resp = await fetch(new Request(url, { cache: 'reload' }));
+          if (!isValidResponseForUrl(url, resp)) {
+            const ct = (resp && resp.headers && resp.headers.get('content-type')) || 'none';
+            throw new Error(`Core asset fetch invalid (${resp ? resp.status : 'no-response'}, ct=${ct}): ${url}`);
+          }
+          const cleanResp = (url === './' || url === './index.html')
+            ? await cleanRedirectedResponse(resp)
+            : resp;
+          await cache.put(url, cleanResp);
+        })
+      );
+      await Promise.all(
+        OPTIONAL_ASSETS.map(async (url) => {
+          try {
             const resp = await fetch(new Request(url, { cache: 'reload' }));
-            if (!isValidResponseForUrl(url, resp)) {
-              const ct = (resp && resp.headers && resp.headers.get('content-type')) || 'none';
-              throw new Error(`Core asset fetch invalid (${resp ? resp.status : 'no-response'}, ct=${ct}): ${url}`);
+            if (isValidResponseForUrl(url, resp)) {
+              await cache.put(url, resp);
             }
-            const cleanResp = (url === './' || url === './index.html')
-              ? await cleanRedirectedResponse(resp)
-              : resp;
-            await cache.put(url, cleanResp);
-          })
-        );
-        await Promise.all(
-          OPTIONAL_ASSETS.map(async (url) => {
-            try {
-              const resp = await fetch(new Request(url, { cache: 'reload' }));
-              if (isValidResponseForUrl(url, resp)) {
-                await cache.put(url, resp);
-              }
-            } catch (err) {
-              console.warn('Не удалось закэшировать опциональный ресурс:', url, err);
-            }
-          })
-        );
-      }),
-      caches.open(VENDOR_CACHE_NAME).then(async (vCache) => {
-        await Promise.all(
-          VENDOR_ASSETS.map(async (url) => {
-            try {
-              const existing = await vCache.match(url);
-              if (!isValidJsResponse(existing)) {
-                const resp = await fetch(new Request(url, { cache: 'reload' }));
-                if (isValidJsResponse(resp)) {
-                  await vCache.put(url, resp);
-                }
-              }
-            } catch (err) {
-              console.warn('Не удалось закэшировать vendor-ресурс:', url, err);
-            }
-          })
-        );
-      })
-    ])
+          } catch (err) {
+            console.warn('Не удалось закэшировать опциональный ресурс:', url, err);
+          }
+        })
+      );
+    })
   );
 });
 
-// Активация: удаляем только устаревшие кэши ЭТОГО приложения (по префиксу), не затрагивая чужие PWA на том же origin
+// Активация: удаляем устаревшие кэши ЭТОГО приложения (включая старый vendor-кэш SheetJS), не затрагивая чужие PWA на том же origin
 self.addEventListener('activate', (event) => {
   event.waitUntil(
     caches.keys().then((keys) => {
@@ -137,7 +105,7 @@ self.addEventListener('activate', (event) => {
         keys
           .filter((key) =>
             (key.startsWith(CACHE_PREFIX) && key !== CACHE_NAME) ||
-            (key.startsWith(VENDOR_CACHE_PREFIX) && key !== VENDOR_CACHE_NAME)
+            key.startsWith(LEGACY_VENDOR_CACHE_PREFIX)
           )
           .map((key) => caches.delete(key))
       );
@@ -216,29 +184,8 @@ self.addEventListener('fetch', (event) => {
     return;
   }
 
-  // Скрипты, стили, иконки, SheetJS: строгое совпадение внутри CACHE_NAME (без смешивания версий JS/CSS)
+  // Скрипты, стили и иконки: строгое совпадение внутри CACHE_NAME (без смешивания версий JS/CSS)
   const reqUrl = new URL(request.url);
-  if (reqUrl.pathname.endsWith('/xlsx.full.min.js')) {
-    event.respondWith(
-      caches.open(VENDOR_CACHE_NAME).then(async (vCache) => {
-        const cached = await vCache.match(request, { ignoreSearch: true });
-        if (isValidJsResponse(cached)) return cached;
-        try {
-          const net = await fetchNoCacheWithTimeout(request.url, 15000);
-          if (isValidJsResponse(net)) {
-            event.waitUntil(vCache.put('./xlsx.full.min.js', net.clone()).catch(() => {}));
-            return net;
-          }
-        } catch (e) {}
-        return new Response('Библиотека Excel недоступна в оффлайн-режиме', {
-          status: 503,
-          headers: { 'Content-Type': 'text/plain; charset=utf-8' }
-        });
-      })
-    );
-    return;
-  }
-
   const isVersionedCode = /\.(js|css)$/i.test(reqUrl.pathname) && reqUrl.search.includes('v=');
 
   event.respondWith(

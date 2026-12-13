@@ -47,8 +47,6 @@ object FileShareHelper {
             val resolvedMime = when {
                 !mimeType.isNullOrBlank() -> mimeType
                 safeName.endsWith(".csv", ignoreCase = true) -> "text/csv"
-                safeName.endsWith(".xlsx", ignoreCase = true) ->
-                    "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
                 safeName.endsWith(".txt", ignoreCase = true) -> "text/plain"
                 else -> "application/octet-stream"
             }

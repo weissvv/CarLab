@@ -189,7 +189,7 @@ function loadAppContext(extraGlobals = {}) {
   win.globalThis = win;
 
   const ctx = vm.createContext(win);
-  for (const file of ['elm327.js', 'native-ble.js', 'm73.js', 'logger.js', 'dashboard-widgets.js', 'app.js']) {
+  for (const file of ['src/elm327.js', 'src/native-ble.js', 'src/m73.js', 'src/logger.js', 'src/dashboard-widgets.js', 'src/app.js']) {
     const src = fs.readFileSync(path.join(ROOT, file), 'utf8');
     vm.runInContext(src, ctx, { filename: file });
   }
@@ -639,32 +639,32 @@ test('M73Application evaluateAdcHealth reflects missing channels and neutral orb
   assert.strictEqual(getOrCreateEl('adcSummaryOrb').className, 'adc-status-orb status-orb-neutral');
 });
 
-// 16. Синхронность версии v57.6 во всех файлах + 45k RawLogger, скрытие Евро-2 и UI без msValue
-test('Version 57.6, 45k RawCommandLogger, and UI fixes are consistent across files', () => {
+// 16. Синхронность версии v57.7 во всех файлах + 45k RawLogger, src/, без XLSX и UI без msValue
+test('Version 57.7, src/ layout, CSV-only logger, and UI fixes are consistent across files', () => {
   const swSrc = fs.readFileSync(path.join(ROOT, 'sw.js'), 'utf8');
   const htmlSrc = fs.readFileSync(path.join(ROOT, 'index.html'), 'utf8');
-  const cssSrc = fs.readFileSync(path.join(ROOT, 'styles.css'), 'utf8');
-  const appSrc = fs.readFileSync(path.join(ROOT, 'app.js'), 'utf8');
-  const logSrc = fs.readFileSync(path.join(ROOT, 'logger.js'), 'utf8');
+  const cssSrc = fs.readFileSync(path.join(ROOT, 'src', 'styles.css'), 'utf8');
+  const appSrc = fs.readFileSync(path.join(ROOT, 'src', 'app.js'), 'utf8');
+  const logSrc = fs.readFileSync(path.join(ROOT, 'src', 'logger.js'), 'utf8');
   const pkgJson = JSON.parse(fs.readFileSync(path.join(ROOT, 'package.json'), 'utf8'));
   const capJson = JSON.parse(fs.readFileSync(path.join(ROOT, 'capacitor.config.json'), 'utf8'));
   const srcJson = JSON.parse(fs.readFileSync(path.join(ROOT, 'source.json'), 'utf8'));
 
-  assert.ok(swSrc.includes("const APP_VERSION = '57.6'"), 'sw.js APP_VERSION must be 57.6');
-  assert.ok(swSrc.includes('./native-ble.js?v=${APP_VERSION}'), 'sw.js CORE_ASSETS must include native-ble.js');
-  assert.ok(swSrc.includes("const VENDOR_CACHE_PREFIX = 'm73-vendor-cache-'"), 'sw.js must define VENDOR_CACHE_PREFIX');
-  assert.ok(swSrc.includes('function isValidJsResponse('), 'sw.js must validate JS Content-Type for vendor cache');
+  assert.ok(swSrc.includes("const APP_VERSION = '57.7'"), 'sw.js APP_VERSION must be 57.7');
+  assert.ok(swSrc.includes('./src/native-ble.js?v=${APP_VERSION}'), 'sw.js CORE_ASSETS must include src/native-ble.js');
+  assert.ok(swSrc.includes("const LEGACY_VENDOR_CACHE_PREFIX = 'm73-vendor-cache-'"), 'sw.js must clean up legacy vendor cache');
+  assert.ok(!fs.existsSync(path.join(ROOT, 'xlsx.full.min.js')), 'xlsx.full.min.js must be removed');
   assert.ok(swSrc.includes('async function cleanRedirectedResponse('), 'sw.js must unwrap redirected navigate responses');
   assert.ok(
-    htmlSrc.includes('styles.css?v=57.6') && htmlSrc.includes('native-ble.js?v=57.6') && htmlSrc.includes('>v57.6<'),
-    'index.html must reference v57.6 and load native-ble.js'
+    htmlSrc.includes('src/styles.css?v=57.7') && htmlSrc.includes('src/native-ble.js?v=57.7') && htmlSrc.includes('>v57.7<'),
+    'index.html must reference v57.7 and load src/ assets'
   );
-  assert.ok(!htmlSrc.includes('57.5'), 'index.html must not contain stale 57.5 references');
+  assert.ok(!htmlSrc.includes('57.6') && !htmlSrc.includes('btnExportXlsx'), 'index.html must not contain stale 57.6 or XLSX references');
   assert.ok(!htmlSrc.includes('msValue'), 'index.html must omit msValue from cadence pill');
   assert.ok(/\.adc-row-muted\s*\{\s*display:\s*none\s*!important;/m.test(cssSrc), 'styles.css must hide .adc-row-muted rows');
-  assert.ok(appSrc.includes("const APP_VERSION = 'v57.6'"), 'app.js APP_VERSION must be v57.6');
-  assert.ok(logSrc.includes("'v57.6'") && !logSrc.includes("'v57.5'"), 'logger.js fallback version must be v57.6');
-  assert.strictEqual(pkgJson.version, '57.6.0', 'package.json version must be 57.6.0');
+  assert.ok(appSrc.includes("const APP_VERSION = 'v57.7'"), 'app.js APP_VERSION must be v57.7');
+  assert.ok(logSrc.includes("'v57.7'") && !logSrc.includes("'v57.6'"), 'logger.js fallback version must be v57.7');
+  assert.strictEqual(pkgJson.version, '57.7.0', 'package.json version must be 57.7.0');
   assert.strictEqual(
     pkgJson.dependencies && pkgJson.dependencies['m73-ble-plugin'],
     'file:./native/m73-ble-plugin',
@@ -1486,7 +1486,7 @@ test('scripts/prepare-ios.mjs and scripts/update-source-json.mjs work end-to-end
     const outWww = path.join(tmpDir, 'www');
     execFileSync(process.execPath, [path.join(ROOT, 'scripts', 'prepare-ios.mjs'), '--out-dir', outWww], { stdio: 'pipe' });
     assert.ok(fs.existsSync(path.join(outWww, 'index.html')), 'www/index.html must be copied');
-    assert.ok(fs.existsSync(path.join(outWww, 'native-ble.js')), 'www/native-ble.js must be copied');
+    assert.ok(fs.existsSync(path.join(outWww, 'src', 'native-ble.js')), 'www/src/native-ble.js must be copied');
     assert.ok(!fs.existsSync(path.join(outWww, 'sw.js')), 'www/sw.js must NOT be copied to native bundle');
 
     const fakeIosAppDir = path.join(tmpDir, 'ios', 'App', 'App');
@@ -1627,8 +1627,8 @@ test('NativeElm327BLE records RTT, _waitWhileHidden holds on _nativeBgActive rac
 // 49. v57.4: Монохромный док, полировка осциллографа/виджетов/терминала, тост (.visible) и режим уведомлений (confirmDialogMono)
 test('v57.4 UI polish: monochrome dock, SVG resize, toast, alert monoText, and purge unit format', async () => {
   const htmlSrc = fs.readFileSync(path.join(ROOT, 'index.html'), 'utf8');
-  const cssSrc = fs.readFileSync(path.join(ROOT, 'styles.css'), 'utf8');
-  const widgetsSrc = fs.readFileSync(path.join(ROOT, 'dashboard-widgets.js'), 'utf8');
+  const cssSrc = fs.readFileSync(path.join(ROOT, 'src', 'styles.css'), 'utf8');
+  const widgetsSrc = fs.readFileSync(path.join(ROOT, 'src', 'dashboard-widgets.js'), 'utf8');
 
   assert.ok(!cssSrc.includes('.dock-glider::after'), 'Monochrome dock must remove .dock-glider::after blue indicator');
   assert.ok(cssSrc.includes('.app-toast.visible'), 'styles.css must define .app-toast.visible matching showToast()');
@@ -1673,9 +1673,9 @@ test('v57.4 UI polish: monochrome dock, SVG resize, toast, alert monoText, and p
 // 50. v57.5: Кросс-проверка DOM ID/CSS-классов, безопасность GitHub Actions и Swift BLE контракты
 test('v57.5 static integrity: DOM IDs, CSS classes, CI injection guard, and Swift handoff safety', () => {
   const html = fs.readFileSync(path.join(ROOT, 'index.html'), 'utf8');
-  const css = fs.readFileSync(path.join(ROOT, 'styles.css'), 'utf8');
-  const appSrc = fs.readFileSync(path.join(ROOT, 'app.js'), 'utf8');
-  const widgetsSrc = fs.readFileSync(path.join(ROOT, 'dashboard-widgets.js'), 'utf8');
+  const css = fs.readFileSync(path.join(ROOT, 'src', 'styles.css'), 'utf8');
+  const appSrc = fs.readFileSync(path.join(ROOT, 'src', 'app.js'), 'utf8');
+  const widgetsSrc = fs.readFileSync(path.join(ROOT, 'src', 'dashboard-widgets.js'), 'utf8');
   const ciSrc = fs.readFileSync(path.join(ROOT, '.github', 'workflows', 'ios-release.yml'), 'utf8');
   const transportSwift = fs.readFileSync(
     path.join(ROOT, 'native', 'm73-ble-plugin', 'ios', 'Sources', 'M73BlePlugin', 'BleTransportManager.swift'),
@@ -2257,7 +2257,7 @@ test('Android Capacitor support: prepare-android.mjs, Android platform UI, and K
     const outWww = path.join(tmpDir, 'www');
     execFileSync(process.execPath, [path.join(ROOT, 'scripts', 'prepare-android.mjs'), '--out-dir', outWww], { stdio: 'pipe' });
     assert.ok(fs.existsSync(path.join(outWww, 'index.html')), 'www/index.html must be copied');
-    assert.ok(fs.existsSync(path.join(outWww, 'native-ble.js')), 'www/native-ble.js must be copied');
+    assert.ok(fs.existsSync(path.join(outWww, 'src', 'native-ble.js')), 'www/src/native-ble.js must be copied');
     assert.ok(!fs.existsSync(path.join(outWww, 'sw.js')), 'www/sw.js must NOT be copied to Android bundle');
 
     const fakeAndroid = path.join(tmpDir, 'android');

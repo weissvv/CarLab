@@ -10,11 +10,11 @@
   <meta name="apple-mobile-web-app-capable" content="yes">
   <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
   <meta name="apple-mobile-web-app-title" content="М73 Диагностика">
-  <link rel="apple-touch-icon" href="apple-touch-icon.png?v=57.6">
-  <link rel="icon" type="image/png" href="icon-192.png?v=57.6">
+  <link rel="apple-touch-icon" href="apple-touch-icon.png?v=57.7">
+  <link rel="icon" type="image/png" href="icon-192.png?v=57.7">
   <title>Диагностика М73 — Лада Приора</title>
   
-  <link rel="stylesheet" href="styles.css?v=57.6">
+  <link rel="stylesheet" href="src/styles.css?v=57.7">
   <link rel="manifest" href="manifest.json">
 </head>
 <body>
@@ -24,7 +24,7 @@
     <header class="glass-navbar">
       <div class="navbar-brand">
         <span class="status-pulse" id="connIndicator"></span>
-        <div class="brand-title-row"><h1 class="brand-name">М73</h1><span class="app-version-badge" id="appVersionBadge">v57.6</span></div>
+        <div class="brand-title-row"><h1 class="brand-name">М73</h1><span class="app-version-badge" id="appVersionBadge">v57.7</span></div>
         <span class="status-text" id="connStateText">Не подключено</span>
       </div>
 
@@ -491,11 +491,8 @@
                     <span class="rec-beacon" id="loggerStatusDot"></span>
                     <span id="recBtnLabel">Запись</span>
                   </button>
-                  <button id="btnExportCsv" class="glass-btn btn-primary-glass" type="button" disabled title="Компактный экспорт CSV (OpenDiag / ReadLogs / Excel)">
+                  <button id="btnExportCsv" class="glass-btn btn-primary-glass" type="button" disabled title="Экспорт лога в CSV (OpenDiag / ReadLogs / Excel)">
                     CSV
-                  </button>
-                  <button id="btnExportXlsx" class="glass-btn btn-glass-secondary" type="button" disabled title="Экспорт в таблицу Microsoft Excel (.xlsx)">
-                    XLSX
                   </button>
                 </div>
               </div>
@@ -532,7 +529,6 @@
                 <div class="trip-saved-actions">
                   <button id="btnRetrySaveTrip" class="glass-btn btn-glass-secondary btn-compact" type="button" style="display: none;" title="Повторить сохранение в память устройства">Повторить</button>
                   <button id="btnQuickExport" class="glass-btn btn-primary-glass btn-compact" type="button" title="Скачать CSV (OpenDiag / ReadLogs / Excel)">CSV</button>
-                  <button id="btnQuickExportXlsx" class="glass-btn btn-glass-secondary btn-compact" type="button" title="Скачать таблицу Excel (.xlsx)">XLSX</button>
                 </div>
               </div>
             </div>
@@ -1547,11 +1543,11 @@
 
   <div id="appToast" class="app-toast" role="status" aria-live="polite"></div>
 
-  <script src="elm327.js?v=57.6"></script>
-  <script src="native-ble.js?v=57.6"></script>
-  <script src="m73.js?v=57.6"></script>
-  <script src="logger.js?v=57.6"></script>
-  <script src="dashboard-widgets.js?v=57.6"></script>
-  <script src="app.js?v=57.6"></script>
+  <script src="src/elm327.js?v=57.7"></script>
+  <script src="src/native-ble.js?v=57.7"></script>
+  <script src="src/m73.js?v=57.7"></script>
+  <script src="src/logger.js?v=57.7"></script>
+  <script src="src/dashboard-widgets.js?v=57.7"></script>
+  <script src="src/app.js?v=57.7"></script>
 </body>
 </html>

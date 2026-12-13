@@ -3,7 +3,7 @@
  * Полная русификация, строгая визуальная иерархия и эргономика интерфейса.
  */
 
-const APP_VERSION = 'v57.6';
+const APP_VERSION = 'v57.7';
 window.M73_APP_VERSION = APP_VERSION;
 
 /**
@@ -314,7 +314,6 @@ class M73Application {
     // Логгер
     this.btnToggleLog = document.getElementById('btnToggleLog');
     this.btnExportCsv = document.getElementById('btnExportCsv');
-    this.btnExportXlsx = document.getElementById('btnExportXlsx');
     this.loggerStatusDot = document.getElementById('loggerStatusDot');
     this.loggerStatsText = document.getElementById('loggerStatsText');
     this.recBtnLabel = document.getElementById('recBtnLabel');
@@ -327,7 +326,6 @@ class M73Application {
     this.tripSavedDetails = document.getElementById('tripSavedDetails');
     this.btnRetrySaveTrip = document.getElementById('btnRetrySaveTrip');
     this.btnQuickExport = document.getElementById('btnQuickExport');
-    this.btnQuickExportXlsx = document.getElementById('btnQuickExportXlsx');
     this.historyModal = document.getElementById('historyModal');
     this.historyList = document.getElementById('historyList');
     this.btnCloseHistory = document.getElementById('btnCloseHistory');
@@ -889,18 +887,12 @@ class M73Application {
         Promise.resolve(this.logger.exportToCsv()).catch((err) => {
           this.showAlert('Ошибка экспорта CSV: ' + ((err && err.message) || err), { title: 'Экспорт лога' });
         });
-      } else if (e.target.closest('#btnExportXlsx')) {
-        Promise.resolve(this.logger.exportToXlsx()).catch((err) => {
-          this.showAlert('Ошибка экспорта XLSX: ' + ((err && err.message) || err), { title: 'Экспорт лога' });
-        });
       } else if (e.target.closest('#btnRetrySaveTrip')) {
         this.retrySaveUnsavedTrip();
       } else if (e.target.closest('#btnOpenHistory')) {
         this.openHistoryModal();
       } else if (e.target.closest('#btnQuickExport')) {
-        this._exportLastAutoSavedTrip('csv');
-      } else if (e.target.closest('#btnQuickExportXlsx')) {
-        this._exportLastAutoSavedTrip('xlsx');
+        this._exportLastAutoSavedTrip();
       } else {
         const regBtn = findRegBtn(e.target);
         if (regBtn) {
@@ -1011,8 +1003,7 @@ class M73Application {
         const id = Number(btn.getAttribute('data-trip-id'));
         if (!id) return;
         const action = btn.getAttribute('data-trip-action');
-        if (action === 'csv') this.exportHistoryTrip(id, 'csv');
-        else if (action === 'xlsx') this.exportHistoryTrip(id, 'xlsx');
+        if (action === 'csv') this.exportHistoryTrip(id);
         else if (action === 'delete') this.deleteHistoryTrip(id);
       });
     }
@@ -1969,7 +1960,6 @@ class M73Application {
     this._setConnectionStatus("Не подключено", 'normal');
     if (this.btnToggleLog) this.btnToggleLog.disabled = true;
     if (this.btnExportCsv) this.btnExportCsv.disabled = this.logger.records.length === 0;
-    if (this.btnExportXlsx) this.btnExportXlsx.disabled = this.logger.records.length === 0;
     if (this.hzValue) this._updateText(this.hzValue, "0.0");
     this._nativeSuffixSynced = false;
     this._lastSyncedNativeSuffix = null;
@@ -3767,7 +3757,6 @@ class M73Application {
       );
     }
     if (this.btnExportCsv) this.btnExportCsv.disabled = true;
-    if (this.btnExportXlsx) this.btnExportXlsx.disabled = true;
     if (this.tripSavedAlert) this.tripSavedAlert.style.display = 'none';
     if (this.isNativeApp) this._syncNativeBgConfig();
   }
@@ -3783,7 +3772,6 @@ class M73Application {
       if (this.recBtnLabel) this.recBtnLabel.textContent = "Запись";
       if (this.loggerStatsText) this._updateText(this.loggerStatsText, `Запись завершена • ${this.logger.records.length} точек`);
       if (this.btnExportCsv) this.btnExportCsv.disabled = this.logger.records.length === 0;
-      if (this.btnExportXlsx) this.btnExportXlsx.disabled = this.logger.records.length === 0;
       if (saved) {
         this.lastAutoSavedTrip = saved;
         this.showTripSavedBanner(saved);
@@ -3862,7 +3850,7 @@ class M73Application {
     }
   }
 
-  async _exportLastAutoSavedTrip(format) {
+  async _exportLastAutoSavedTrip() {
     try {
       const meta = this.lastAutoSavedTrip;
       if (meta && meta.id && !this.logger.hasUnsavedTrip) {
@@ -3876,19 +3864,11 @@ class M73Application {
             this.showAlert('Поездка не найдена в памяти устройства (возможно, была удалена из истории).', { title: 'Экспорт лога' });
             return;
           }
-          if (format === 'xlsx') {
-            await this.logger.exportToXlsx(trip.records, trip.fileName, trip.columns, trip.flagRange);
-          } else {
-            await this.logger.exportToCsv(trip.records, trip.fileName, trip.columns, trip.flagRange);
-          }
+          await this.logger.exportToCsv(trip.records, trip.fileName, trip.columns, trip.flagRange);
           return;
         }
       }
-      if (format === 'xlsx') {
-        await this.logger.exportToXlsx();
-      } else {
-        await this.logger.exportToCsv();
-      }
+      await this.logger.exportToCsv();
     } catch (e) {
       this.showAlert('Ошибка экспорта поездки: ' + ((e && e.message) || e), { title: 'Экспорт лога' });
     }
@@ -3958,14 +3938,6 @@ class M73Application {
         btnCsv.title = 'Скачать компактный CSV';
         btnCsv.textContent = 'CSV';
 
-        const btnXlsx = document.createElement('button');
-        btnXlsx.type = 'button';
-        btnXlsx.className = 'glass-btn btn-glass-secondary btn-compact';
-        btnXlsx.setAttribute('data-trip-action', 'xlsx');
-        btnXlsx.setAttribute('data-trip-id', String(t.id));
-        btnXlsx.title = 'Скачать таблицу Excel';
-        btnXlsx.textContent = 'XLSX';
-
         const btnDel = document.createElement('button');
         btnDel.type = 'button';
         btnDel.className = 'glass-btn btn-glass-danger btn-compact';
@@ -3975,7 +3947,6 @@ class M73Application {
         btnDel.textContent = '×';
 
         actions.appendChild(btnCsv);
-        actions.appendChild(btnXlsx);
         actions.appendChild(btnDel);
 
         row.appendChild(info);
@@ -3995,15 +3966,11 @@ class M73Application {
     }
   }
 
-  async exportHistoryTrip(id, format = 'csv') {
+  async exportHistoryTrip(id) {
     try {
       const trip = await this.logger.storage.getTrip(id);
       if (trip && trip.records) {
-        if (format === 'xlsx') {
-          await this.logger.exportToXlsx(trip.records, trip.fileName, trip.columns, trip.flagRange);
-        } else {
-          await this.logger.exportToCsv(trip.records, trip.fileName, trip.columns, trip.flagRange);
-        }
+        await this.logger.exportToCsv(trip.records, trip.fileName, trip.columns, trip.flagRange);
       }
     } catch (e) {
       this.showAlert("Ошибка экспорта: " + e.message, { title: "Ошибка экспорта" });
@@ -5807,19 +5774,6 @@ class M73Application {
 window.addEventListener('DOMContentLoaded', () => {
   const app = new M73Application();
   window.M73App = app;
-
-  // Отложенный прогрев SheetJS только в простое (не мешает подключению BLE и старту опроса)
-  const scheduleXlsxWarmup = () => {
-    if (app.connecting || app.elm.isConnected || (app.logger && app.logger.isRecording)) return;
-    if (app.logger && typeof app.logger.ensureXlsxLoaded === 'function') {
-      app.logger.ensureXlsxLoaded().catch(() => {});
-    }
-  };
-  if (typeof window.requestIdleCallback === 'function') {
-    window.requestIdleCallback(() => setTimeout(scheduleXlsxWarmup, 2500), { timeout: 6000 });
-  } else {
-    setTimeout(scheduleXlsxWarmup, 4000);
-  }
 
   if ('serviceWorker' in navigator && !(window.M73Native && window.M73Native.isNative())) {
     const hadController = Boolean(navigator.serviceWorker.controller);
