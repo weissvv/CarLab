@@ -17,17 +17,20 @@ import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
+import android.location.LocationManager
 import android.os.Build
 import android.os.Handler
 import android.os.HandlerThread
 import android.os.Looper
 import android.os.SystemClock
+import androidx.core.location.LocationManagerCompat
 import java.io.ByteArrayOutputStream
 import java.nio.charset.StandardCharsets
 import java.util.Locale
 import java.util.UUID
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.Executors
+import java.util.concurrent.RejectedExecutionException
 import java.util.concurrent.TimeUnit
 
 data class M73BleProfile(
@@ -68,6 +71,9 @@ class BleTransportManager(private val context: Context) {
         private val CCCD_UUID: UUID = UUID.fromString("00002902-0000-1000-8000-00805F9B34FB")
         private const val GATT_WRITE_SUCCESS = 0
         private const val GATT_WRITE_BUSY = 201
+        private const val GATT_ERROR_133 = 133
+        private const val MAX_RX_BUFFER_BYTES = 65_536
+        private const val SCAN_EMIT_THROTTLE_MS = 600L
 
         val candidateProfiles: List<M73BleProfile> = listOf(
             M73BleProfile(
@@ -119,6 +125,7 @@ class BleTransportManager(private val context: Context) {
         val fromBackground: Boolean,
         val gen: Int,
         val isStream: Boolean = false,
+        val streamGen: Long = 0L,
         val streamTarget: String = "",
         val expectedHeader: String = "",
         val minHexLen: Int = 0,
@@ -136,13 +143,21 @@ class BleTransportManager(private val context: Context) {
         val chunkSize: Int,
         val writeType: Int,
         val commandRef: QueuedCommand,
-        var fallbackRunnable: Runnable? = null
+        var fallbackRunnable: Runnable? = null,
+        var retryRunnable: Runnable? = null
+    )
+
+    private data class ScanEmitRecord(
+        val atMonoMs: Long,
+        val rssi: Int,
+        val name: String
     )
 
     private val bleThread = HandlerThread("M73BleThread").apply { start() }
     private val bleHandler = Handler(bleThread.looper)
     private val mainHandler = Handler(Looper.getMainLooper())
-    private val callbackExecutor = Executors.newCachedThreadPool { r ->
+    // Однопоточный executor гарантирует строгий FIFO-порядок для pollFrame / pollError / send / streamStopWaiters
+    private val callbackExecutor = Executors.newSingleThreadExecutor { r ->
         Thread(r, "M73BleCb").apply { isDaemon = true }
     }
     private val stateSnapshotLock = Any()
@@ -153,6 +168,8 @@ class BleTransportManager(private val context: Context) {
         get() = bluetoothManager?.adapter
 
     private val discoveredDevices = HashMap<String, BluetoothDevice>()
+    private val discoveredDeviceNames = HashMap<String, String>()
+    private val lastScanEmitByMac = HashMap<String, ScanEmitRecord>()
     private var scanShowAll = false
     private var isScanning = false
     private var activeScanner: BluetoothLeScanner? = null
@@ -164,18 +181,24 @@ class BleTransportManager(private val context: Context) {
     private var txCharacteristic: BluetoothGattCharacteristic? = null
     private var rxCharacteristic: BluetoothGattCharacteristic? = null
     private var gattConnected = false
+    private var portReady = false
+    private var portBoundForDiscovery = false
 
     private var forceWriteWithResponse = false
     private var maxWritePayload = 20
     private val encodedCmdCache = HashMap<String, ByteArray>()
     private var activeChunkWrite: ChunkWriteState? = null
+    private var inFlightWriteCmdRef: QueuedCommand? = null
 
     private var connectTimeoutRunnable: Runnable? = null
+    private var connectDelayRunnable: Runnable? = null
     private var mtuFallbackRunnable: Runnable? = null
     private var connectCompletion: ((Result<ConnectedDeviceInfo>) -> Unit)? = null
     private var connectTargetGatt: BluetoothGatt? = null
     private var connectTargetId: String? = null
     private var connectTargetName: String? = null
+    private var connectTargetDevice: BluetoothDevice? = null
+    private var connectGatt133Retried = false
     private var servicesDiscoveryStarted = false
     private var isUserDisconnecting = false
 
@@ -229,14 +252,17 @@ class BleTransportManager(private val context: Context) {
                         stopScanLocked()
                     }
                     if (activeGatt != null || connectTargetGatt != null || connectCompletion != null) {
+                        val wasConnected = (activeGatt != null && portReady)
                         connGen += 1
                         resetInternalStateLocked(
                             rejectMessage = "Bluetooth выключен",
                             clearPeripheral = true,
                             disconnectExisting = true
                         )
-                        val cb = onDisconnect
-                        mainHandler.post { cb?.invoke(false) }
+                        if (wasConnected) {
+                            val cb = onDisconnect
+                            mainHandler.post { cb?.invoke(false) }
+                        }
                     }
                 }
             }
@@ -256,11 +282,19 @@ class BleTransportManager(private val context: Context) {
     val connectedDeviceInfo: ConnectedDeviceInfo?
         get() = synchronized(stateSnapshotLock) { _connectedInfoSnapshot }
 
+    private fun dispatchCallback(block: () -> Unit) {
+        if (callbackExecutor.isShutdown) return
+        try {
+            callbackExecutor.execute(block)
+        } catch (_: RejectedExecutionException) {
+        }
+    }
+
     private fun monotonicNowMs(): Long = SystemClock.elapsedRealtime()
 
     private fun syncSnapshotsLocked() {
-        val connected = activeGatt != null && gattConnected && txCharacteristic != null && rxCharacteristic != null
-        val info = if (activeGatt != null && gattConnected && !activeDeviceId.isNullOrEmpty()) {
+        val connected = portReady && activeGatt != null && gattConnected && txCharacteristic != null && rxCharacteristic != null
+        val info = if (connected && !activeDeviceId.isNullOrEmpty()) {
             ConnectedDeviceInfo(activeDeviceId!!, activeDeviceName ?: "ELM327 BLE")
         } else {
             null
@@ -350,9 +384,22 @@ class BleTransportManager(private val context: Context) {
             bleHandler.post {
                 if (!isScanning) return@post
                 discoveredDevices[device.address] = device
+                if (advName.isNotEmpty()) {
+                    discoveredDeviceNames[device.address] = advName
+                }
                 if (!scanShowAll && !matched) return@post
-                val displayName = advName.ifEmpty { "BLE-устройство" }
+                val displayName = (discoveredDeviceNames[device.address] ?: advName).ifEmpty { "BLE-устройство" }
                 val id = device.address
+                val nowMono = monotonicNowMs()
+                val prev = lastScanEmitByMac[id]
+                if (prev != null &&
+                    (nowMono - prev.atMonoMs) < SCAN_EMIT_THROTTLE_MS &&
+                    kotlin.math.abs(prev.rssi - rssi) < 3 &&
+                    prev.name == displayName
+                ) {
+                    return@post
+                }
+                lastScanEmitByMac[id] = ScanEmitRecord(nowMono, rssi, displayName)
                 val cb = onDeviceFound
                 mainHandler.post { cb?.invoke(id, displayName, rssi, matched) }
             }
@@ -371,12 +418,21 @@ class BleTransportManager(private val context: Context) {
         bleHandler.post {
             val errMsg = checkBluetoothReadyError()
             if (errMsg != null) {
-                callbackExecutor.execute { completion(Result.failure(M73BleError.ScanError(errMsg))) }
+                dispatchCallback { completion(Result.failure(M73BleError.ScanError(errMsg))) }
                 return@post
+            }
+            if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S) {
+                val lm = context.getSystemService(Context.LOCATION_SERVICE) as? LocationManager
+                if (lm != null && !LocationManagerCompat.isLocationEnabled(lm)) {
+                    dispatchCallback {
+                        completion(Result.failure(M73BleError.ScanError("Для поиска BLE на Android 6–11 включите системную Геолокацию (GPS) в шторке Android.")))
+                    }
+                    return@post
+                }
             }
             val scanner = bluetoothAdapter?.bluetoothLeScanner
             if (scanner == null) {
-                callbackExecutor.execute {
+                dispatchCallback {
                     completion(Result.failure(M73BleError.ScanError("BLE-сканер Android недоступен. Проверьте включение Bluetooth.")))
                 }
                 return@post
@@ -385,6 +441,7 @@ class BleTransportManager(private val context: Context) {
             stopScanLocked()
             scanShowAll = showAll
             discoveredDevices.clear()
+            lastScanEmitByMac.clear()
             activeScanner = scanner
             isScanning = true
 
@@ -395,17 +452,17 @@ class BleTransportManager(private val context: Context) {
             try {
                 // Сканируем без жёсткого фильтра сервисов: многие ELM327 BLE не кладут FFF0 в advertisement
                 scanner.startScan(null, settings, leScanCallback)
-                callbackExecutor.execute { completion(Result.success(Unit)) }
+                dispatchCallback { completion(Result.success(Unit)) }
             } catch (se: SecurityException) {
                 isScanning = false
                 activeScanner = null
-                callbackExecutor.execute {
+                dispatchCallback {
                     completion(Result.failure(M73BleError.ScanError("Нет разрешения Bluetooth для поиска адаптеров.")))
                 }
             } catch (e: Exception) {
                 isScanning = false
                 activeScanner = null
-                callbackExecutor.execute {
+                dispatchCallback {
                     completion(Result.failure(M73BleError.ScanError("Не удалось запустить поиск BLE: ${e.message ?: "ошибка"}")))
                 }
             }
@@ -439,17 +496,18 @@ class BleTransportManager(private val context: Context) {
         bleHandler.post {
             val errMsg = checkBluetoothReadyError()
             if (errMsg != null) {
-                callbackExecutor.execute { completion(Result.failure(M73BleError.ScanError(errMsg))) }
+                dispatchCallback { completion(Result.failure(M73BleError.ScanError(errMsg))) }
                 return@post
             }
             val normalizedId = deviceId.trim().uppercase(Locale.US)
             if (!BluetoothAdapter.checkBluetoothAddress(normalizedId)) {
-                callbackExecutor.execute {
+                dispatchCallback {
                     completion(Result.failure(M73BleError.ScanError("Некорректный MAC-адрес устройства: $deviceId")))
                 }
                 return@post
             }
 
+            val wasScanning = isScanning
             stopScanLocked()
             isUserDisconnecting = false
 
@@ -462,64 +520,81 @@ class BleTransportManager(private val context: Context) {
             connGen += 1
             val myGen = connGen
 
-            val proceedConnect = {
-                if (myGen == connGen) {
-                    val adapter = bluetoothAdapter
-                    val device = discoveredDevices[normalizedId] ?: try {
-                        adapter?.getRemoteDevice(normalizedId)
-                    } catch (_: Exception) {
-                        null
+            // Сохраняем connectCompletion ДО отложенного запуска, чтобы отмена/новый connect в 250-мс окне не повесила Promise
+            connectCompletion = completion
+            connectTargetId = normalizedId
+            connectGatt133Retried = false
+
+            val proceedConnect = Runnable {
+                connectDelayRunnable = null
+                if (myGen != connGen || connectCompletion !== completion) {
+                    return@Runnable
+                }
+                val adapter = bluetoothAdapter
+                val device = discoveredDevices[normalizedId] ?: try {
+                    adapter?.getRemoteDevice(normalizedId)
+                } catch (_: Exception) {
+                    null
+                }
+
+                if (device == null) {
+                    failConnectLocked(M73BleError.ScanError("Адаптер не найден. Выберите устройство из списка заново."))
+                } else {
+                    discoveredDevices[normalizedId] = device
+                    val cachedName = discoveredDeviceNames[normalizedId]
+                    val resolvedName = cachedName?.takeIf { it.isNotBlank() } ?: try {
+                        device.name?.takeIf { it.isNotBlank() } ?: "ELM327 BLE"
+                    } catch (_: SecurityException) {
+                        "ELM327 BLE"
                     }
+                    connectTargetDevice = device
+                    connectTargetName = resolvedName
+                    servicesDiscoveryStarted = false
+                    portBoundForDiscovery = false
+                    maxWritePayload = 20
 
-                    if (device == null) {
-                        callbackExecutor.execute {
-                            completion(Result.failure(M73BleError.ScanError("Адаптер не найден. Выберите устройство из списка заново.")))
-                        }
-                    } else {
-                        discoveredDevices[normalizedId] = device
-                        val resolvedName = try {
-                            device.name?.takeIf { it.isNotBlank() } ?: "ELM327 BLE"
-                        } catch (_: SecurityException) {
-                            "ELM327 BLE"
-                        }
-                        connectTargetId = normalizedId
-                        connectTargetName = resolvedName
-                        connectCompletion = completion
-                        servicesDiscoveryStarted = false
-                        maxWritePayload = 20
-
-                        val timeoutRun = Runnable {
-                            if (myGen != connGen || connectCompletion == null) return@Runnable
-                            failConnectLocked(M73BleError.Timeout("подключение GATT", 0))
-                        }
-                        connectTimeoutRunnable = timeoutRun
-                        bleHandler.postDelayed(timeoutRun, maxOf(4000, timeoutMs).toLong())
-
-                        try {
-                            val gatt = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
-                                device.connectGatt(context, false, gattCallback, BluetoothDevice.TRANSPORT_LE)
-                            } else {
-                                device.connectGatt(context, false, gattCallback)
-                            }
-                            if (gatt == null) {
-                                failConnectLocked(M73BleError.ScanError("Android не смог открыть GATT-соединение"))
-                            } else {
-                                connectTargetGatt = gatt
-                            }
-                        } catch (se: SecurityException) {
-                            failConnectLocked(M73BleError.ScanError("Нет разрешения BLUETOOTH_CONNECT для подключения."))
-                        } catch (e: Exception) {
-                            failConnectLocked(M73BleError.ScanError("Ошибка GATT connect: ${e.message ?: "неизвестная ошибка"}"))
-                        }
+                    val timeoutRun = Runnable {
+                        if (myGen != connGen || connectCompletion == null) return@Runnable
+                        failConnectLocked(M73BleError.Timeout("подключение GATT", 0))
                     }
+                    connectTimeoutRunnable = timeoutRun
+                    bleHandler.postDelayed(timeoutRun, maxOf(4000, timeoutMs).toLong())
+
+                    openGattConnectionLocked(device)
                 }
             }
 
-            if (hadExisting) {
-                bleHandler.postDelayed(proceedConnect, 250L)
-            } else {
-                proceedConnect()
+            val delayMs = when {
+                hadExisting -> 250L
+                wasScanning -> 120L
+                else -> 0L
             }
+            if (delayMs > 0L) {
+                connectDelayRunnable = proceedConnect
+                bleHandler.postDelayed(proceedConnect, delayMs)
+            } else {
+                proceedConnect.run()
+            }
+        }
+    }
+
+    @SuppressLint("MissingPermission")
+    private fun openGattConnectionLocked(device: BluetoothDevice) {
+        try {
+            val gatt = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+                device.connectGatt(context, false, gattCallback, BluetoothDevice.TRANSPORT_LE)
+            } else {
+                device.connectGatt(context, false, gattCallback)
+            }
+            if (gatt == null) {
+                failConnectLocked(M73BleError.ScanError("Android не смог открыть GATT-соединение"))
+            } else {
+                connectTargetGatt = gatt
+            }
+        } catch (se: SecurityException) {
+            failConnectLocked(M73BleError.ScanError("Нет разрешения BLUETOOTH_CONNECT для подключения."))
+        } catch (e: Exception) {
+            failConnectLocked(M73BleError.ScanError("Ошибка GATT connect: ${e.message ?: "неизвестная ошибка"}"))
         }
     }
 
@@ -532,7 +607,7 @@ class BleTransportManager(private val context: Context) {
                 clearPeripheral = true,
                 disconnectExisting = true
             )
-            completion?.let { cb -> callbackExecutor.execute(cb) }
+            completion?.let { cb -> dispatchCallback { cb() } }
         }
     }
 
@@ -546,16 +621,16 @@ class BleTransportManager(private val context: Context) {
     ) {
         bleHandler.post {
             if (!fromBackground && backgroundSessionActive) {
-                callbackExecutor.execute { completion(Result.failure(M73BleError.BgHandoff())) }
+                dispatchCallback { completion(Result.failure(M73BleError.BgHandoff())) }
                 return@post
             }
             if (fromBackground && !backgroundSessionActive) {
-                callbackExecutor.execute { completion(Result.failure(M73BleError.BgHandoff())) }
+                dispatchCallback { completion(Result.failure(M73BleError.BgHandoff())) }
                 return@post
             }
 
-            if (activeGatt == null || !gattConnected || txCharacteristic == null || rxCharacteristic == null) {
-                callbackExecutor.execute { completion(Result.failure(M73BleError.NotConnected())) }
+            if (!portReady || activeGatt == null || !gattConnected || txCharacteristic == null || rxCharacteristic == null) {
+                dispatchCallback { completion(Result.failure(M73BleError.NotConnected())) }
                 return@post
             }
 
@@ -625,7 +700,7 @@ class BleTransportManager(private val context: Context) {
                 return@post
             }
             if (completion != null) {
-                callbackExecutor.execute(completion)
+                dispatchCallback { completion() }
             }
         }
     }
@@ -634,7 +709,7 @@ class BleTransportManager(private val context: Context) {
         if (streamStopWaiters.isEmpty()) return
         val waiters = ArrayList(streamStopWaiters)
         streamStopWaiters.clear()
-        callbackExecutor.execute {
+        dispatchCallback {
             for (cb in waiters) cb()
         }
     }
@@ -685,7 +760,7 @@ class BleTransportManager(private val context: Context) {
                 clearActiveChunkWriteLocked()
                 rxData.reset()
                 active.completion?.let { comp ->
-                    callbackExecutor.execute { comp(Result.failure(M73BleError.BgHandoff())) }
+                    dispatchCallback { comp(Result.failure(M73BleError.BgHandoff())) }
                 }
             }
 
@@ -696,7 +771,7 @@ class BleTransportManager(private val context: Context) {
                     if (cmd.fromBackground && !cmd.settled) {
                         cmd.settled = true
                         cmd.completion?.let { comp ->
-                            callbackExecutor.execute { comp(Result.failure(M73BleError.BgHandoff())) }
+                            dispatchCallback { comp(Result.failure(M73BleError.BgHandoff())) }
                         }
                     } else {
                         remaining.addLast(cmd)
@@ -734,7 +809,7 @@ class BleTransportManager(private val context: Context) {
                 clearActiveChunkWriteLocked()
                 rxData.reset()
                 active.completion?.let { comp ->
-                    callbackExecutor.execute { comp(Result.failure(M73BleError.BgHandoff())) }
+                    dispatchCallback { comp(Result.failure(M73BleError.BgHandoff())) }
                 }
             }
 
@@ -745,7 +820,7 @@ class BleTransportManager(private val context: Context) {
                     if (!cmd.fromBackground && !cmd.settled) {
                         cmd.settled = true
                         cmd.completion?.let { comp ->
-                            callbackExecutor.execute { comp(Result.failure(M73BleError.BgHandoff())) }
+                            dispatchCallback { comp(Result.failure(M73BleError.BgHandoff())) }
                         }
                     } else {
                         remaining.addLast(cmd)
@@ -860,6 +935,7 @@ class BleTransportManager(private val context: Context) {
             fromBackground = false,
             gen = connGen,
             isStream = true,
+            streamGen = streamGen,
             streamTarget = target,
             expectedHeader = expectedHeader,
             minHexLen = minHexLen,
@@ -904,17 +980,19 @@ class BleTransportManager(private val context: Context) {
                 if (next.isCrProbe) {
                     crRepeatState = CrRepeatState.DISABLED
                 }
-                streamActive = false
-                flushStreamStopWaitersLocked()
-                val errCb = onStreamError
-                val target = next.streamTarget
-                val msg = "Таймаут ответа от ELM327 на команду: $cmdName"
-                callbackExecutor.execute {
-                    errCb?.invoke(target, msg, "TIMEOUT_$zeroRxCount", "", rttMs, zeroRxCount)
+                if (next.streamGen == streamGen) {
+                    streamActive = false
+                    flushStreamStopWaitersLocked()
+                    val errCb = onStreamError
+                    val target = next.streamTarget
+                    val msg = "Таймаут ответа от ELM327 на команду: $cmdName"
+                    dispatchCallback {
+                        errCb?.invoke(target, msg, "TIMEOUT_$zeroRxCount", "", rttMs, zeroRxCount)
+                    }
                 }
             } else {
                 next.completion?.let { comp ->
-                    callbackExecutor.execute {
+                    dispatchCallback {
                         comp(Result.failure(M73BleError.Timeout(cmdName, zeroRxCount)))
                     }
                 }
@@ -949,7 +1027,7 @@ class BleTransportManager(private val context: Context) {
         if (next.gen != connGen || gatt == null || !gattConnected || txChar == null) {
             next.settled = true
             next.completion?.let { comp ->
-                callbackExecutor.execute { comp(Result.failure(M73BleError.NotConnected())) }
+                dispatchCallback { comp(Result.failure(M73BleError.NotConnected())) }
             }
             processQueueIfNeededLocked()
             return
@@ -974,7 +1052,9 @@ class BleTransportManager(private val context: Context) {
 
     private fun clearActiveChunkWriteLocked() {
         activeChunkWrite?.fallbackRunnable?.let { bleHandler.removeCallbacks(it) }
+        activeChunkWrite?.retryRunnable?.let { bleHandler.removeCallbacks(it) }
         activeChunkWrite = null
+        inFlightWriteCmdRef = null
     }
 
     @SuppressLint("MissingPermission")
@@ -1048,15 +1128,18 @@ class BleTransportManager(private val context: Context) {
             return
         }
 
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
-            writeStatus == GATT_WRITE_BUSY &&
-            retryBusyCount < 4
-        ) {
-            bleHandler.postDelayed({
+        val isBusyStatus = (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU && writeStatus == GATT_WRITE_BUSY) ||
+            (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU && writeStatus == -1)
+        if (isBusyStatus && retryBusyCount < 4) {
+            state.retryRunnable?.let { bleHandler.removeCallbacks(it) }
+            val retryRun = Runnable {
+                state.retryRunnable = null
                 if (activeChunkWrite === state) {
                     writeNextChunkLocked(gatt, txChar, state, retryBusyCount + 1)
                 }
-            }, 12L)
+            }
+            state.retryRunnable = retryRun
+            bleHandler.postDelayed(retryRun, 14L)
             return
         }
 
@@ -1065,11 +1148,14 @@ class BleTransportManager(private val context: Context) {
             return
         }
 
+        inFlightWriteCmdRef = state.commandRef
         state.offset = end
         if (state.offset >= state.payload.size) {
-            clearActiveChunkWriteLocked()
-        } else {
-            // Ждём onCharacteristicWrite, но страхуемся 25 мс таймером для старых стеков без callback на NO_RESPONSE
+            state.fallbackRunnable?.let { bleHandler.removeCallbacks(it) }
+            state.retryRunnable?.let { bleHandler.removeCallbacks(it) }
+            activeChunkWrite = null
+        } else if (state.writeType == BluetoothGattCharacteristic.WRITE_TYPE_NO_RESPONSE) {
+            // Ждём onCharacteristicWrite, но страхуемся 70 мс таймером для старых стеков без callback на NO_RESPONSE
             state.fallbackRunnable?.let { bleHandler.removeCallbacks(it) }
             val fb = Runnable {
                 if (activeChunkWrite === state && state.offset < state.payload.size) {
@@ -1077,7 +1163,7 @@ class BleTransportManager(private val context: Context) {
                 }
             }
             state.fallbackRunnable = fb
-            bleHandler.postDelayed(fb, 25L)
+            bleHandler.postDelayed(fb, 70L)
         }
     }
 
@@ -1100,12 +1186,12 @@ class BleTransportManager(private val context: Context) {
             val target = current.streamTarget
             val rttMs = (monotonicNowMs() - current.startMonoMs).toInt()
             val zeroRx = _consecutiveZeroRxTimeouts
-            callbackExecutor.execute {
+            dispatchCallback {
                 errCb?.invoke(target, errMsg, "WRITE_ERR", "", rttMs, zeroRx)
             }
         } else {
             current.completion?.let { comp ->
-                callbackExecutor.execute { comp(Result.failure(M73BleError.ScanError(errMsg))) }
+                dispatchCallback { comp(Result.failure(M73BleError.ScanError(errMsg))) }
             }
         }
         processQueueIfNeededLocked()
@@ -1131,14 +1217,20 @@ class BleTransportManager(private val context: Context) {
     ) {
         connectTimeoutRunnable?.let { bleHandler.removeCallbacks(it) }
         connectTimeoutRunnable = null
+        connectDelayRunnable?.let { bleHandler.removeCallbacks(it) }
+        connectDelayRunnable = null
         mtuFallbackRunnable?.let { bleHandler.removeCallbacks(it) }
         mtuFallbackRunnable = null
         servicesDiscoveryStarted = false
+        portBoundForDiscovery = false
+        portReady = false
+        connectTargetDevice = null
+        connectGatt133Retried = false
 
         val pendingConnect = connectCompletion
         if (pendingConnect != null) {
             connectCompletion = null
-            callbackExecutor.execute { pendingConnect(Result.failure(M73BleError.ScanError(rejectMessage))) }
+            dispatchCallback { pendingConnect(Result.failure(M73BleError.ScanError(rejectMessage))) }
         }
         val targetGatt = connectTargetGatt
         connectTargetGatt = null
@@ -1167,7 +1259,7 @@ class BleTransportManager(private val context: Context) {
             active.timeoutRunnable = null
             activeCommand = null
             active.completion?.let { comp ->
-                callbackExecutor.execute { comp(Result.failure(M73BleError.ScanError(rejectMessage))) }
+                dispatchCallback { comp(Result.failure(M73BleError.ScanError(rejectMessage))) }
             }
         }
         while (pendingCommands.isNotEmpty()) {
@@ -1177,7 +1269,7 @@ class BleTransportManager(private val context: Context) {
                 pending.timeoutRunnable?.let { bleHandler.removeCallbacks(it) }
                 pending.timeoutRunnable = null
                 pending.completion?.let { comp ->
-                    callbackExecutor.execute { comp(Result.failure(M73BleError.ScanError(rejectMessage))) }
+                    dispatchCallback { comp(Result.failure(M73BleError.ScanError(rejectMessage))) }
                 }
             }
         }
@@ -1219,11 +1311,30 @@ class BleTransportManager(private val context: Context) {
                     return@post
                 }
 
-                if (status != BluetoothGatt.GATT_SUCCESS && newState != BluetoothProfile.STATE_CONNECTED) {
+                if (status != BluetoothGatt.GATT_SUCCESS) {
                     if (isTarget && connectCompletion != null) {
+                        val retryDev = connectTargetDevice
+                        if (status == GATT_ERROR_133 && !connectGatt133Retried && retryDev != null) {
+                            connectGatt133Retried = true
+                            val myGen = connGen
+                            connectTargetGatt = null
+                            closeGattQuietly(gatt)
+                            emitLog("warn", "Android GATT 133 при подключении, автоповтор через 300 мс...")
+                            val retryRun = Runnable {
+                                connectDelayRunnable = null
+                                if (myGen == connGen && connectCompletion != null) {
+                                    openGattConnectionLocked(retryDev)
+                                }
+                            }
+                            connectDelayRunnable = retryRun
+                            bleHandler.postDelayed(retryRun, 300L)
+                            return@post
+                        }
                         failConnectLocked(M73BleError.ScanError("Ошибка подключения GATT (status=$status)"))
                     } else if (isActive) {
                         handleUnexpectedDisconnectLocked(gatt)
+                    } else {
+                        closeGattQuietly(gatt)
                     }
                     return@post
                 }
@@ -1236,7 +1347,7 @@ class BleTransportManager(private val context: Context) {
                     gattConnected = true
                     emitLog("info", "GATT подключен, поиск BLE-порта...")
 
-                    // Сначала запрашиваем MTU 185 (с fallback 650 мс на discoverServices, т.к. некоторые клоны не шлют onMtuChanged)
+                    // Сначала запрашиваем MTU 185 (с fallback 1200 мс на discoverServices под Android 14+ MTU 517 и медленные клоны)
                     servicesDiscoveryStarted = false
                     val fallback = Runnable {
                         if (connectTargetGatt === gatt && !servicesDiscoveryStarted) {
@@ -1244,7 +1355,7 @@ class BleTransportManager(private val context: Context) {
                         }
                     }
                     mtuFallbackRunnable = fallback
-                    bleHandler.postDelayed(fallback, 650L)
+                    bleHandler.postDelayed(fallback, 1200L)
 
                     val mtuRequested = try {
                         gatt.requestMtu(185)
@@ -1286,6 +1397,7 @@ class BleTransportManager(private val context: Context) {
         override fun onServicesDiscovered(gatt: BluetoothGatt, status: Int) {
             bleHandler.post {
                 if (connectTargetGatt !== gatt || connectCompletion == null) return@post
+                if (portBoundForDiscovery) return@post
                 if (status != BluetoothGatt.GATT_SUCCESS) {
                     failConnectLocked(M73BleError.PortDiscoveryFailed("Ошибка поиска GATT-сервисов (status=$status)"))
                     return@post
@@ -1342,6 +1454,7 @@ class BleTransportManager(private val context: Context) {
             bleHandler.post {
                 if (connectTargetGatt !== gatt || connectCompletion == null) return@post
                 if (descriptor.uuid != CCCD_UUID) return@post
+                if (descriptor.characteristic?.uuid != rxCharacteristic?.uuid) return@post
                 if (status != BluetoothGatt.GATT_SUCCESS) {
                     failConnectLocked(M73BleError.PortDiscoveryFailed("Ошибка включения уведомлений BLE (status=$status)"))
                     return@post
@@ -1357,9 +1470,11 @@ class BleTransportManager(private val context: Context) {
         ) {
             bleHandler.post {
                 if (activeGatt !== gatt) return@post
+                val writeCmdRef = inFlightWriteCmdRef
+                inFlightWriteCmdRef = null
                 if (status != BluetoothGatt.GATT_SUCCESS) {
                     val current = activeCommand
-                    if (current != null && !current.settled) {
+                    if (current != null && !current.settled && (writeCmdRef == null || writeCmdRef === current)) {
                         failActiveWriteLocked(current, "Ошибка записи BLE (status=$status)")
                     }
                     return@post
@@ -1368,6 +1483,8 @@ class BleTransportManager(private val context: Context) {
                 if (chunkState != null && chunkState.offset < chunkState.payload.size) {
                     chunkState.fallbackRunnable?.let { bleHandler.removeCallbacks(it) }
                     chunkState.fallbackRunnable = null
+                    chunkState.retryRunnable?.let { bleHandler.removeCallbacks(it) }
+                    chunkState.retryRunnable = null
                     val tx = txCharacteristic
                     if (tx != null) {
                         writeNextChunkLocked(gatt, tx, chunkState, retryBusyCount = 0)
@@ -1431,6 +1548,8 @@ class BleTransportManager(private val context: Context) {
         rx: BluetoothGattCharacteristic,
         profileName: String
     ) {
+        portBoundForDiscovery = true
+        portReady = false
         activeGatt = gatt
         activeDeviceId = connectTargetId ?: gatt.device?.address
         activeDeviceName = connectTargetName ?: try {
@@ -1440,7 +1559,7 @@ class BleTransportManager(private val context: Context) {
         }
         txCharacteristic = tx
         rxCharacteristic = rx
-        syncSnapshotsLocked()
+        // НЕ публикуем isConnected = true до подтверждения CCCD в completeConnectSuccessLocked()
 
         emitLog("info", "Определен тип порта: $profileName")
 
@@ -1485,10 +1604,15 @@ class BleTransportManager(private val context: Context) {
     private fun completeConnectSuccessLocked(gatt: BluetoothGatt) {
         connectTimeoutRunnable?.let { bleHandler.removeCallbacks(it) }
         connectTimeoutRunnable = null
+        connectDelayRunnable?.let { bleHandler.removeCallbacks(it) }
+        connectDelayRunnable = null
         mtuFallbackRunnable?.let { bleHandler.removeCallbacks(it) }
         mtuFallbackRunnable = null
         connectTargetGatt = null
+        connectTargetDevice = null
         servicesDiscoveryStarted = false
+        portBoundForDiscovery = false
+        portReady = true
         syncSnapshotsLocked()
 
         val pending = connectCompletion ?: return
@@ -1497,7 +1621,7 @@ class BleTransportManager(private val context: Context) {
         val id = activeDeviceId ?: gatt.device?.address ?: ""
         val name = activeDeviceName ?: "ELM327 BLE"
         emitLog("info", "Порт BLE успешно открыт и готов к работе!")
-        callbackExecutor.execute {
+        dispatchCallback {
             pending(Result.success(ConnectedDeviceInfo(id, name)))
         }
     }
@@ -1505,9 +1629,14 @@ class BleTransportManager(private val context: Context) {
     private fun failConnectLocked(error: Throwable) {
         connectTimeoutRunnable?.let { bleHandler.removeCallbacks(it) }
         connectTimeoutRunnable = null
+        connectDelayRunnable?.let { bleHandler.removeCallbacks(it) }
+        connectDelayRunnable = null
         mtuFallbackRunnable?.let { bleHandler.removeCallbacks(it) }
         mtuFallbackRunnable = null
         servicesDiscoveryStarted = false
+        portBoundForDiscovery = false
+        portReady = false
+        connectTargetDevice = null
 
         val target = connectTargetGatt
         connectTargetGatt = null
@@ -1528,7 +1657,7 @@ class BleTransportManager(private val context: Context) {
 
         val pending = connectCompletion ?: return
         connectCompletion = null
-        callbackExecutor.execute { pending(Result.failure(error)) }
+        dispatchCallback { pending(Result.failure(error)) }
     }
 
     private fun handleUnexpectedDisconnectLocked(gatt: BluetoothGatt) {
@@ -1551,7 +1680,7 @@ class BleTransportManager(private val context: Context) {
     // MARK: - RX Processing & 0-Hop Stream Validation
 
     private fun isValidStreamFrame(raw: String, expectedHeader: String, minHexLen: Int): Boolean {
-        val headerBytes = expectedHeader.toByteArray(StandardCharsets.US_ASCII)
+        val headerBytes = expectedHeader.uppercase(Locale.US).toByteArray(StandardCharsets.US_ASCII)
         if (headerBytes.isEmpty()) return false
         val rawBytes = raw.toByteArray(StandardCharsets.UTF_8)
         val cleanBytes = ByteArray(rawBytes.size)
@@ -1647,6 +1776,9 @@ class BleTransportManager(private val context: Context) {
             return
         }
 
+        if (rxData.size() + data.size > MAX_RX_BUFFER_BYTES) {
+            rxData.reset()
+        }
         rxData.write(data)
         if (hasPrompt) {
             current.settled = true
@@ -1667,10 +1799,13 @@ class BleTransportManager(private val context: Context) {
                     } else {
                         crRepeatState = CrRepeatState.DISABLED
                         lastSentWireCmd = null
-                        if (streamActive && !backgroundSessionActive && pendingCommands.isEmpty() && !drainingBgTransition) {
+                        if (current.streamGen == streamGen && streamActive && !backgroundSessionActive && pendingCommands.isEmpty() && !drainingBgTransition) {
                             dispatchNextStreamCommandLocked()
-                            return
+                        } else {
+                            flushStreamStopWaitersLocked()
+                            processQueueIfNeededLocked()
                         }
+                        return
                     }
                 }
 
@@ -1683,26 +1818,28 @@ class BleTransportManager(private val context: Context) {
                     val frameCb = onStreamFrame
 
                     // 0-HOP: немедленно ставим следующий BLE TX прямо на bleHandler ДО передачи результата в JS
-                    if (streamActive && !backgroundSessionActive && pendingCommands.isEmpty() && !drainingBgTransition) {
+                    if (current.streamGen == streamGen && streamActive && !backgroundSessionActive && pendingCommands.isEmpty() && !drainingBgTransition) {
                         dispatchNextStreamCommandLocked()
                     } else {
                         flushStreamStopWaitersLocked()
                         processQueueIfNeededLocked()
                     }
 
-                    callbackExecutor.execute {
+                    dispatchCallback {
                         frameCb?.invoke(target, fullResponse, rttMs, wallMs)
                     }
                 } else {
                     lastSentWireCmd = null
-                    val wasStreamActive = streamActive
-                    streamActive = false
-                    flushStreamStopWaitersLocked()
-                    if (wasStreamActive) {
-                        val errCb = onStreamError
-                        val target = current.streamTarget
-                        callbackExecutor.execute {
-                            errCb?.invoke(target, "Пустой кадр $target", "BAD_FRAME", fullResponse, rttMs, 0)
+                    if (current.streamGen == streamGen) {
+                        val wasStreamActive = streamActive
+                        streamActive = false
+                        flushStreamStopWaitersLocked()
+                        if (wasStreamActive) {
+                            val errCb = onStreamError
+                            val target = current.streamTarget
+                            dispatchCallback {
+                                errCb?.invoke(target, "Пустой кадр $target", "BAD_FRAME", fullResponse, rttMs, 0)
+                            }
                         }
                     }
                     processQueueIfNeededLocked()
@@ -1711,7 +1848,7 @@ class BleTransportManager(private val context: Context) {
             }
 
             val comp = current.completion
-            callbackExecutor.execute {
+            dispatchCallback {
                 comp?.invoke(Result.success(CommandResponse(fullResponse, rttMs, 0)))
             }
             processQueueIfNeededLocked()

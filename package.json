@@ -1,6 +1,6 @@
 {
   "name": "carlab",
-  "version": "58.0.0",
+  "version": "58.1.0",
   "private": true,
   "description": "CarLab — PWA and native iOS/Android automotive diagnostic scanner (Itelma/Avtel M73 and future VAZ/OBD-II ECUs) via ELM327 BLE",
   "scripts": {

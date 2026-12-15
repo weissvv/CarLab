@@ -130,6 +130,7 @@ public final class BleTransportManager: NSObject, CBCentralManagerDelegate, CBPe
         let fromBackground: Bool
         let gen: Int
         let isStream: Bool
+        let streamGen: UInt64
         let streamTarget: String
         let expectedHeader: String
         let minHexLen: Int
@@ -145,6 +146,7 @@ public final class BleTransportManager: NSObject, CBCentralManagerDelegate, CBPe
             fromBackground: Bool,
             gen: Int,
             isStream: Bool = false,
+            streamGen: UInt64 = 0,
             streamTarget: String = "",
             expectedHeader: String = "",
             minHexLen: Int = 0,
@@ -156,6 +158,7 @@ public final class BleTransportManager: NSObject, CBCentralManagerDelegate, CBPe
             self.fromBackground = fromBackground
             self.gen = gen
             self.isStream = isStream
+            self.streamGen = streamGen
             self.streamTarget = streamTarget
             self.expectedHeader = expectedHeader
             self.minHexLen = minHexLen
@@ -164,6 +167,27 @@ public final class BleTransportManager: NSObject, CBCentralManagerDelegate, CBPe
         }
     }
 
+    private final class PendingChunkWrite {
+        let payload: Data
+        var offset: Int
+        let chunkSize: Int
+        let writeType: CBCharacteristicWriteType
+        let commandRef: QueuedCommand
+        let txChar: CBCharacteristic
+        var fallbackTimer: DispatchSourceTimer?
+
+        init(payload: Data, offset: Int, chunkSize: Int, writeType: CBCharacteristicWriteType, commandRef: QueuedCommand, txChar: CBCharacteristic) {
+            self.payload = payload
+            self.offset = offset
+            self.chunkSize = chunkSize
+            self.writeType = writeType
+            self.commandRef = commandRef
+            self.txChar = txChar
+        }
+    }
+
+    private static let maxRxBufferBytes = 65_536
+
     private enum CrRepeatState {
         case disabled
         case untested
@@ -171,6 +195,7 @@ public final class BleTransportManager: NSObject, CBCentralManagerDelegate, CBPe
     }
 
     private let bleQueue = DispatchQueue(label: "io.github.weissvv.carlab.ble", qos: .userInteractive)
+    private let callbackQueue = DispatchQueue(label: "io.github.weissvv.carlab.ble.cb", qos: .userInitiated)
     private let stateSnapshotLock = NSLock()
     private var centralManager: CBCentralManager!
 
@@ -184,11 +209,13 @@ public final class BleTransportManager: NSObject, CBCentralManagerDelegate, CBPe
     private var activePeripheral: CBPeripheral?
     private var txCharacteristic: CBCharacteristic?
     private var rxCharacteristic: CBCharacteristic?
+    private var portReady = false
 
     private var forceWriteWithResponse = false
     private var cachedMaxWriteNoResp = 20
     private var cachedMaxWriteWithResp = 20
     private var encodedCmdCache: [String: Data] = [:]
+    private var activeChunkWrite: PendingChunkWrite?
 
     private var connectTimeoutTimer: DispatchSourceTimer?
     private var connectCompletion: ((Result<(id: String, name: String), Error>) -> Void)?
@@ -250,16 +277,33 @@ public final class BleTransportManager: NSObject, CBCentralManagerDelegate, CBPe
     public var onStreamFrame: ((_ target: String, _ response: String, _ rttMs: Int, _ timestampMs: Int64) -> Void)?
     public var onStreamError: ((_ target: String, _ message: String, _ code: String, _ rawResponse: String, _ rttMs: Int, _ zeroRxTimeouts: Int) -> Void)?
 
+    public func configureCallbacks(
+        onDeviceFound: ((_ id: String, _ name: String, _ rssi: Int, _ matchedService: Bool) -> Void)?,
+        onLog: ((_ level: String, _ message: String) -> Void)?,
+        onDisconnect: ((_ explicit: Bool) -> Void)?,
+        onStreamFrame: ((_ target: String, _ response: String, _ rttMs: Int, _ timestampMs: Int64) -> Void)?,
+        onStreamError: ((_ target: String, _ message: String, _ code: String, _ rawResponse: String, _ rttMs: Int, _ zeroRxTimeouts: Int) -> Void)?
+    ) {
+        bleQueue.async {
+            self.onDeviceFound = onDeviceFound
+            self.onLog = onLog
+            self.onDisconnect = onDisconnect
+            self.onStreamFrame = onStreamFrame
+            self.onStreamError = onStreamError
+        }
+    }
+
     private func monotonicNowMs() -> UInt64 {
         return DispatchTime.now().uptimeNanoseconds / 1_000_000
     }
 
     private func syncSnapshotsLocked() {
-        let connected = activePeripheral != nil &&
+        let connected = portReady &&
+            activePeripheral != nil &&
             activePeripheral?.state == .connected &&
             txCharacteristic != nil &&
             rxCharacteristic != nil
-        let info: (id: String, name: String)? = (activePeripheral != nil && activePeripheral?.state == .connected)
+        let info: (id: String, name: String)? = (connected && activePeripheral != nil)
             ? (activePeripheral!.identifier.uuidString, activePeripheral!.name ?? "ELM327 BLE")
             : nil
         let zeroRx = _consecutiveZeroRxTimeouts
@@ -346,7 +390,7 @@ public final class BleTransportManager: NSObject, CBCentralManagerDelegate, CBPe
     private func replacePendingPowerOnAction(action: @escaping () -> Void, onCancel: @escaping () -> Void) {
         if let prev = pendingPowerOnAction {
             pendingPowerOnAction = nil
-            DispatchQueue.global(qos: .userInitiated).async {
+            self.callbackQueue.async {
                 prev.onCancel()
             }
         }
@@ -356,7 +400,7 @@ public final class BleTransportManager: NSObject, CBCentralManagerDelegate, CBPe
     private func clearPendingPowerOnAction() {
         if let prev = pendingPowerOnAction {
             pendingPowerOnAction = nil
-            DispatchQueue.global(qos: .userInitiated).async {
+            self.callbackQueue.async {
                 prev.onCancel()
             }
         }
@@ -396,7 +440,12 @@ public final class BleTransportManager: NSObject, CBCentralManagerDelegate, CBPe
                 let myGen = self.connGen
 
                 let proceedConnect = {
-                    guard myGen == self.connGen else { return }
+                    guard myGen == self.connGen else {
+                        self.callbackQueue.async {
+                            completion(.failure(M73BleError.scanError("Подключение отменено")))
+                        }
+                        return
+                    }
 
                     var peripheral = self.discoveredPeripherals[uuid]
                     if peripheral == nil {
@@ -548,7 +597,7 @@ public final class BleTransportManager: NSObject, CBCentralManagerDelegate, CBPe
                 return
             }
             if let completion = completion {
-                DispatchQueue.global(qos: .userInitiated).async {
+                self.callbackQueue.async {
                     completion()
                 }
             }
@@ -559,7 +608,7 @@ public final class BleTransportManager: NSObject, CBCentralManagerDelegate, CBPe
         guard !streamStopWaiters.isEmpty else { return }
         let waiters = streamStopWaiters
         streamStopWaiters.removeAll()
-        DispatchQueue.global(qos: .userInitiated).async {
+        self.callbackQueue.async {
             for cb in waiters { cb() }
         }
     }
@@ -613,7 +662,7 @@ public final class BleTransportManager: NSObject, CBCentralManagerDelegate, CBPe
                 self.activeCommand = nil
                 self.rxData.removeAll(keepingCapacity: true)
                 if let comp = active.completion {
-                    DispatchQueue.global(qos: .userInitiated).async {
+                    self.callbackQueue.async {
                         comp(.failure(M73BleError.bgHandoff))
                     }
                 }
@@ -625,7 +674,7 @@ public final class BleTransportManager: NSObject, CBCentralManagerDelegate, CBPe
                     if cmd.fromBackground && !cmd.settled {
                         cmd.settled = true
                         if let comp = cmd.completion {
-                            DispatchQueue.global(qos: .userInitiated).async {
+                            self.callbackQueue.async {
                                 comp(.failure(M73BleError.bgHandoff))
                             }
                         }
@@ -682,7 +731,7 @@ public final class BleTransportManager: NSObject, CBCentralManagerDelegate, CBPe
                 self.activeCommand = nil
                 self.rxData.removeAll(keepingCapacity: true)
                 if let comp = active.completion {
-                    DispatchQueue.global(qos: .userInitiated).async {
+                    self.callbackQueue.async {
                         comp(.failure(M73BleError.bgHandoff))
                     }
                 }
@@ -694,7 +743,7 @@ public final class BleTransportManager: NSObject, CBCentralManagerDelegate, CBPe
                     if !cmd.fromBackground && !cmd.settled {
                         cmd.settled = true
                         if let comp = cmd.completion {
-                            DispatchQueue.global(qos: .userInitiated).async {
+                            self.callbackQueue.async {
                                 comp(.failure(M73BleError.bgHandoff))
                             }
                         }
@@ -714,6 +763,7 @@ public final class BleTransportManager: NSObject, CBCentralManagerDelegate, CBPe
     }
 
     private func scheduleAdaptiveResyncLocked(startedAtMonoMs: UInt64, delayMs: Int) {
+        clearActiveChunkWriteLocked()
         resyncTimer?.cancel()
         let delayTimer = DispatchSource.makeTimerSource(queue: bleQueue)
         delayTimer.schedule(deadline: .now() + .milliseconds(delayMs))
@@ -783,6 +833,7 @@ public final class BleTransportManager: NSObject, CBCentralManagerDelegate, CBPe
             fromBackground: false,
             gen: connGen,
             isStream: true,
+            streamGen: streamGen,
             streamTarget: target,
             expectedHeader: expectedHeader,
             minHexLen: minHexLen,
@@ -828,16 +879,18 @@ public final class BleTransportManager: NSObject, CBCentralManagerDelegate, CBPe
                 if next.isCrProbe {
                     self.crRepeatState = .disabled
                 }
-                self.streamActive = false
-                self.flushStreamStopWaitersLocked()
-                let errCb = self.onStreamError
-                let target = next.streamTarget
-                let msg = "Таймаут ответа от ELM327 на команду: \(cmdName)"
-                DispatchQueue.global(qos: .userInitiated).async {
-                    errCb?(target, msg, "TIMEOUT_\(zeroRxCount)", "", rttMs, zeroRxCount)
+                if next.streamGen == self.streamGen {
+                    self.streamActive = false
+                    self.flushStreamStopWaitersLocked()
+                    let errCb = self.onStreamError
+                    let target = next.streamTarget
+                    let msg = "Таймаут ответа от ELM327 на команду: \(cmdName)"
+                    self.callbackQueue.async {
+                        errCb?(target, msg, "TIMEOUT_\(zeroRxCount)", "", rttMs, zeroRxCount)
+                    }
                 }
             } else if let comp = next.completion {
-                DispatchQueue.global(qos: .userInitiated).async {
+                self.callbackQueue.async {
                     comp(.failure(M73BleError.timeout(cmdName, zeroRxCount)))
                 }
             }
@@ -872,7 +925,7 @@ public final class BleTransportManager: NSObject, CBCentralManagerDelegate, CBPe
               let txChar = txCharacteristic else {
             next.settled = true
             if let comp = next.completion {
-                DispatchQueue.global(qos: .userInitiated).async {
+                self.callbackQueue.async {
                     comp(.failure(M73BleError.notConnected))
                 }
             }
@@ -903,6 +956,12 @@ public final class BleTransportManager: NSObject, CBCentralManagerDelegate, CBPe
         return payload
     }
 
+    private func clearActiveChunkWriteLocked() {
+        activeChunkWrite?.fallbackTimer?.cancel()
+        activeChunkWrite?.fallbackTimer = nil
+        activeChunkWrite = nil
+    }
+
     private func writeCommandPayload(_ command: String, peripheral: CBPeripheral, txChar: CBCharacteristic, commandRef: QueuedCommand) {
         guard let payload = encodeCommandPayload(command) else { return }
 
@@ -912,34 +971,71 @@ public final class BleTransportManager: NSObject, CBCentralManagerDelegate, CBPe
         let writeType: CBCharacteristicWriteType = useWithResponse ? .withResponse : .withoutResponse
 
         let maxLen = useWithResponse ? cachedMaxWriteWithResp : cachedMaxWriteNoResp
-        let chunkSize = min(payload.count, maxLen)
+        let chunkSize = max(1, min(payload.count, maxLen))
+        clearActiveChunkWriteLocked()
 
         if payload.count <= chunkSize {
             peripheral.writeValue(payload, for: txChar, type: writeType)
             return
         }
 
-        writeChunkedPayload(payload, offset: 0, chunkSize: chunkSize, peripheral: peripheral, txChar: txChar, writeType: writeType, commandRef: commandRef)
+        let state = PendingChunkWrite(
+            payload: payload,
+            offset: 0,
+            chunkSize: chunkSize,
+            writeType: writeType,
+            commandRef: commandRef,
+            txChar: txChar
+        )
+        activeChunkWrite = state
+        writeNextChunkLocked(peripheral: peripheral, state: state)
     }
 
-    private func writeChunkedPayload(
-        _ payload: Data,
-        offset: Int,
-        chunkSize: Int,
-        peripheral: CBPeripheral,
-        txChar: CBCharacteristic,
-        writeType: CBCharacteristicWriteType,
-        commandRef: QueuedCommand
-    ) {
-        guard self.activeCommand === commandRef, !commandRef.settled, peripheral.state == .connected else { return }
-        let end = min(offset + chunkSize, payload.count)
-        let chunk = payload.subdata(in: offset..<end)
-        peripheral.writeValue(chunk, for: txChar, type: writeType)
-        if end < payload.count {
-            bleQueue.asyncAfter(deadline: .now() + .milliseconds(15)) { [weak self] in
-                self?.writeChunkedPayload(payload, offset: end, chunkSize: chunkSize, peripheral: peripheral, txChar: txChar, writeType: writeType, commandRef: commandRef)
-            }
+    private func writeNextChunkLocked(peripheral: CBPeripheral, state: PendingChunkWrite) {
+        guard activeChunkWrite === state,
+              activeCommand === state.commandRef,
+              !state.commandRef.settled,
+              peripheral.state == .connected else {
+            clearActiveChunkWriteLocked()
+            return
         }
+        guard state.offset < state.payload.count else {
+            clearActiveChunkWriteLocked()
+            return
+        }
+        if state.writeType == .withoutResponse && !peripheral.canSendWriteWithoutResponse {
+            // Ждём вызова peripheralIsReady(toSendWriteWithoutResponse:) от CoreBluetooth
+            return
+        }
+        let end = min(state.offset + state.chunkSize, state.payload.count)
+        let chunk = state.payload.subdata(in: state.offset..<end)
+        state.offset = end
+        peripheral.writeValue(chunk, for: state.txChar, type: state.writeType)
+        if state.offset >= state.payload.count {
+            clearActiveChunkWriteLocked()
+            return
+        }
+        if state.writeType == .withoutResponse {
+            state.fallbackTimer?.cancel()
+            let t = DispatchSource.makeTimerSource(queue: bleQueue)
+            t.schedule(deadline: .now() + .milliseconds(15))
+            t.setEventHandler { [weak self, weak peripheral] in
+                guard let self = self, let p = peripheral, self.activeChunkWrite === state else { return }
+                state.fallbackTimer = nil
+                self.writeNextChunkLocked(peripheral: p, state: state)
+            }
+            state.fallbackTimer = t
+            t.resume()
+        }
+    }
+
+    public func peripheralIsReady(toSendWriteWithoutResponse peripheral: CBPeripheral) {
+        guard activePeripheral?.identifier == peripheral.identifier,
+              let state = activeChunkWrite,
+              state.writeType == .withoutResponse else { return }
+        state.fallbackTimer?.cancel()
+        state.fallbackTimer = nil
+        writeNextChunkLocked(peripheral: peripheral, state: state)
     }
 
     private func resetInternalState(rejectMessage: String, clearPeripheral: Bool, disconnectExisting: Bool) {
@@ -947,7 +1043,7 @@ public final class BleTransportManager: NSObject, CBCentralManagerDelegate, CBPe
         connectTimeoutTimer = nil
         if let pendingConnect = connectCompletion {
             connectCompletion = nil
-            DispatchQueue.global(qos: .userInitiated).async {
+            self.callbackQueue.async {
                 pendingConnect(.failure(M73BleError.scanError(rejectMessage)))
             }
         }
@@ -960,6 +1056,7 @@ public final class BleTransportManager: NSObject, CBCentralManagerDelegate, CBPe
         portBoundForDiscovery = false
         pendingRestoredPeripheral = nil
 
+        clearActiveChunkWriteLocked()
         resyncTimer?.cancel()
         resyncTimer = nil
         bgDrainTimer?.cancel()
@@ -977,7 +1074,7 @@ public final class BleTransportManager: NSObject, CBCentralManagerDelegate, CBPe
             active.timer = nil
             activeCommand = nil
             if let comp = active.completion {
-                DispatchQueue.global(qos: .userInitiated).async {
+                self.callbackQueue.async {
                     comp(.failure(M73BleError.scanError(rejectMessage)))
                 }
             }
@@ -987,7 +1084,7 @@ public final class BleTransportManager: NSObject, CBCentralManagerDelegate, CBPe
             pending.timer?.cancel()
             pending.timer = nil
             if let comp = pending.completion {
-                DispatchQueue.global(qos: .userInitiated).async {
+                self.callbackQueue.async {
                     comp(.failure(M73BleError.scanError(rejectMessage)))
                 }
             }
@@ -1010,6 +1107,7 @@ public final class BleTransportManager: NSObject, CBCentralManagerDelegate, CBPe
             activePeripheral = nil
             txCharacteristic = nil
             rxCharacteristic = nil
+            portReady = false
         }
         syncSnapshotsLocked()
     }
@@ -1029,7 +1127,20 @@ public final class BleTransportManager: NSObject, CBCentralManagerDelegate, CBPe
                 pendingPowerOnAction = nil
                 pending.action()
             }
-        } else if central.state != .unknown && central.state != .resetting {
+        } else if central.state == .resetting {
+            // При перезапуске bluetoothd все CBPeripheral становятся невалидными, didDisconnectPeripheral может не прийти
+            isScanning = false
+            discoveredPeripherals.removeAll()
+            pendingRestoredPeripheral = nil
+            if activePeripheral != nil || connectCompletion != nil {
+                connGen += 1
+                resetInternalState(rejectMessage: "Системный перезапуск Bluetooth", clearPeripheral: true, disconnectExisting: false)
+                let cb = onDisconnect
+                DispatchQueue.main.async {
+                    cb?(false)
+                }
+            }
+        } else if central.state != .unknown {
             pendingRestoredPeripheral = nil
             if let pending = pendingPowerOnAction {
                 pendingPowerOnAction = nil
@@ -1119,7 +1230,7 @@ public final class BleTransportManager: NSObject, CBCentralManagerDelegate, CBPe
         let pending = connectCompletion
         connectCompletion = nil
         let msg = error?.localizedDescription ?? "Не удалось подключиться к GATT адаптера"
-        DispatchQueue.global(qos: .userInitiated).async {
+        self.callbackQueue.async {
             pending?(.failure(M73BleError.scanError(msg)))
         }
     }
@@ -1143,13 +1254,18 @@ public final class BleTransportManager: NSObject, CBCentralManagerDelegate, CBPe
             connectTimeoutTimer?.cancel()
             connectTimeoutTimer = nil
             connectTargetPeripheral = nil
-        pendingPrioritizedServiceUUIDs.removeAll()
-        pendingDiscoveryServiceUUIDs.removeAll()
-        portBoundForDiscovery = false
-        pendingRestoredPeripheral = nil
+            pendingPrioritizedServiceUUIDs.removeAll()
+            pendingDiscoveryServiceUUIDs.removeAll()
+            portBoundForDiscovery = false
+            pendingRestoredPeripheral = nil
             connectCompletion = nil
+            activePeripheral = nil
+            txCharacteristic = nil
+            rxCharacteristic = nil
+            portReady = false
+            syncSnapshotsLocked()
             let errMsg = error?.localizedDescription ?? "Соединение разорвано при подключении"
-            DispatchQueue.global(qos: .userInitiated).async {
+            callbackQueue.async {
                 pendingConnect(.failure(M73BleError.scanError(errMsg)))
             }
             return
@@ -1272,6 +1388,7 @@ public final class BleTransportManager: NSObject, CBCentralManagerDelegate, CBPe
         activePeripheral = peripheral
         txCharacteristic = tx
         rxCharacteristic = rx
+        portReady = rx.isNotifying
         cachedMaxWriteNoResp = max(20, min(185, peripheral.maximumWriteValueLength(for: .withoutResponse)))
         cachedMaxWriteWithResp = max(20, min(185, peripheral.maximumWriteValueLength(for: .withResponse)))
         syncSnapshotsLocked()
@@ -1296,10 +1413,17 @@ public final class BleTransportManager: NSObject, CBCentralManagerDelegate, CBPe
             if isConnecting {
                 failConnect("Ошибка включения уведомлений BLE: \(err.localizedDescription)")
             } else {
+                activePeripheral = nil
+                txCharacteristic = nil
+                rxCharacteristic = nil
+                portReady = false
+                syncSnapshotsLocked()
                 emitLog("warn", "Ошибка восстановления уведомлений BLE: \(err.localizedDescription)")
             }
             return
         }
+        portReady = characteristic.isNotifying
+        syncSnapshotsLocked()
         if isConnecting {
             completeConnectSuccess(peripheral: peripheral)
         }
@@ -1313,13 +1437,15 @@ public final class BleTransportManager: NSObject, CBCentralManagerDelegate, CBPe
         pendingDiscoveryServiceUUIDs.removeAll()
         portBoundForDiscovery = false
         pendingRestoredPeripheral = nil
+        portReady = true
+        syncSnapshotsLocked()
         guard let pending = connectCompletion else { return }
         connectCompletion = nil
 
         let id = peripheral.identifier.uuidString
         let name = peripheral.name ?? "ELM327 BLE"
         emitLog("info", "Порт BLE успешно открыт и готов к работе!")
-        DispatchQueue.global(qos: .userInitiated).async {
+        callbackQueue.async {
             pending(.success((id: id, name: name)))
         }
     }
@@ -1338,17 +1464,26 @@ public final class BleTransportManager: NSObject, CBCentralManagerDelegate, CBPe
         activePeripheral = nil
         txCharacteristic = nil
         rxCharacteristic = nil
+        portReady = false
         syncSnapshotsLocked()
         guard let pending = connectCompletion else { return }
         connectCompletion = nil
-        DispatchQueue.global(qos: .userInitiated).async {
+        callbackQueue.async {
             pending(.failure(M73BleError.portDiscoveryFailed(message)))
         }
     }
 
     public func peripheral(_ peripheral: CBPeripheral, didWriteValueFor characteristic: CBCharacteristic, error: Error?) {
+        guard activePeripheral?.identifier == peripheral.identifier else { return }
+        if error == nil {
+            if let state = activeChunkWrite, state.writeType == .withResponse {
+                writeNextChunkLocked(peripheral: peripheral, state: state)
+            }
+            return
+        }
         guard let err = error else { return }
         emitLog("warn", "BLE writeWithResponse error: \(err.localizedDescription)")
+        clearActiveChunkWriteLocked()
         if let current = activeCommand, !current.settled {
             current.settled = true
             current.timer?.cancel()
@@ -1359,17 +1494,19 @@ public final class BleTransportManager: NSObject, CBCentralManagerDelegate, CBPe
             lastSentWireCmd = nil
             let errMsg = "Ошибка записи BLE: \(err.localizedDescription)"
             if current.isStream {
-                streamActive = false
-                flushStreamStopWaitersLocked()
-                let errCb = onStreamError
-                let target = current.streamTarget
-                let rttMs = Int(monotonicNowMs() &- current.startMonoMs)
-                let zeroRx = _consecutiveZeroRxTimeouts
-                DispatchQueue.global(qos: .userInitiated).async {
-                    errCb?(target, errMsg, "WRITE_ERR", "", rttMs, zeroRx)
+                if current.streamGen == streamGen {
+                    streamActive = false
+                    flushStreamStopWaitersLocked()
+                    let errCb = onStreamError
+                    let target = current.streamTarget
+                    let rttMs = Int(monotonicNowMs() &- current.startMonoMs)
+                    let zeroRx = _consecutiveZeroRxTimeouts
+                    callbackQueue.async {
+                        errCb?(target, errMsg, "WRITE_ERR", "", rttMs, zeroRx)
+                    }
                 }
             } else if let comp = current.completion {
-                DispatchQueue.global(qos: .userInitiated).async {
+                callbackQueue.async {
                     comp(.failure(M73BleError.scanError(errMsg)))
                 }
             }
@@ -1379,7 +1516,7 @@ public final class BleTransportManager: NSObject, CBCentralManagerDelegate, CBPe
 
     /// Быстрая ASCII-валидация сырого кадра без Regex (<10 мкс на bleQueue)
     private func isValidStreamFrame(_ raw: String, expectedHeader: String, minHexLen: Int) -> Bool {
-        let headerBytes = Array(expectedHeader.utf8)
+        let headerBytes = Array(expectedHeader.uppercased().utf8)
         guard !headerBytes.isEmpty else { return false }
         var cleanBytes: [UInt8] = []
         cleanBytes.reserveCapacity(raw.utf8.count)
@@ -1470,12 +1607,16 @@ public final class BleTransportManager: NSObject, CBCentralManagerDelegate, CBPe
             return
         }
 
+        if rxData.count + data.count > Self.maxRxBufferBytes {
+            rxData.removeAll(keepingCapacity: true)
+        }
         rxData.append(data)
         if hasPrompt {
             current.settled = true
             current.timer?.cancel()
             current.timer = nil
             activeCommand = nil
+            clearActiveChunkWriteLocked()
 
             let fullResponse = decodeAndCleanRxDataLocked()
             let nowMono = monotonicNowMs()
@@ -1489,10 +1630,13 @@ public final class BleTransportManager: NSObject, CBCentralManagerDelegate, CBPe
                     } else {
                         crRepeatState = .disabled
                         lastSentWireCmd = nil
-                        if streamActive && !backgroundSessionActive && pendingCommands.isEmpty && !drainingBgTransition {
+                        if current.streamGen == streamGen && streamActive && !backgroundSessionActive && pendingCommands.isEmpty && !drainingBgTransition {
                             dispatchNextStreamCommandLocked()
-                            return
+                        } else {
+                            flushStreamStopWaitersLocked()
+                            processQueueIfNeeded()
                         }
+                        return
                     }
                 }
 
@@ -1505,26 +1649,28 @@ public final class BleTransportManager: NSObject, CBCentralManagerDelegate, CBPe
                     let frameCb = onStreamFrame
 
                     // 0-HOP: немедленно ставим следующий BLE TX прямо на bleQueue ДО передачи результата в JS
-                    if streamActive && !backgroundSessionActive && pendingCommands.isEmpty && !drainingBgTransition {
+                    if current.streamGen == streamGen && streamActive && !backgroundSessionActive && pendingCommands.isEmpty && !drainingBgTransition {
                         dispatchNextStreamCommandLocked()
                     } else {
                         flushStreamStopWaitersLocked()
                         processQueueIfNeeded()
                     }
 
-                    DispatchQueue.global(qos: .userInitiated).async {
+                    callbackQueue.async {
                         frameCb?(target, fullResponse, rttMs, wallMs)
                     }
                 } else {
                     lastSentWireCmd = nil
-                    let wasStreamActive = streamActive
-                    streamActive = false
-                    flushStreamStopWaitersLocked()
-                    if wasStreamActive {
-                        let errCb = onStreamError
-                        let target = current.streamTarget
-                        DispatchQueue.global(qos: .userInitiated).async {
-                            errCb?(target, "Пустой кадр \(target)", "BAD_FRAME", fullResponse, rttMs, 0)
+                    if current.streamGen == streamGen {
+                        let wasStreamActive = streamActive
+                        streamActive = false
+                        flushStreamStopWaitersLocked()
+                        if wasStreamActive {
+                            let errCb = onStreamError
+                            let target = current.streamTarget
+                            callbackQueue.async {
+                                errCb?(target, "Пустой кадр \(target)", "BAD_FRAME", fullResponse, rttMs, 0)
+                            }
                         }
                     }
                     processQueueIfNeeded()
@@ -1533,7 +1679,7 @@ public final class BleTransportManager: NSObject, CBCentralManagerDelegate, CBPe
             }
 
             let comp = current.completion
-            DispatchQueue.global(qos: .userInitiated).async {
+            callbackQueue.async {
                 comp?(.success((response: fullResponse, rttMs: rttMs, zeroRxTimeouts: 0)))
             }
             processQueueIfNeeded()

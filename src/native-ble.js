@@ -200,7 +200,9 @@
       this.consecutiveZeroRxTimeouts = 0;
       this._userCancelled = false;
       this._connGen = 0;
+      this._connectingGen = 0;
       this._listenersReady = false;
+      this._listenerHandles = [];
       this._ensurePluginListeners();
     }
 
@@ -212,14 +214,27 @@
       if (this._listenersReady || !M73Native.isNative()) return;
       this._listenersReady = true;
 
-      M73Native.addListener('log', (ev) => {
+      const register = (eventName, fn) => {
+        const handlePromise = M73Native.addListener(eventName, fn);
+        if (handlePromise && typeof handlePromise.then === 'function') {
+          handlePromise.then((h) => {
+            if (h) this._listenerHandles.push(h);
+          }).catch(() => {});
+        }
+      };
+
+      register('log', (ev) => {
         if (ev && ev.msg) {
           this.log(ev.type || 'info', ev.msg);
         }
       });
 
-      M73Native.addListener('disconnected', (ev) => {
+      register('disconnected', (ev) => {
         const explicit = Boolean(ev && ev.explicit);
+        // Не даём запоздавшему событию disconnected от старой сессии сорвать активную фазу _connectById()
+        if (this._connectingGen !== 0 && this._connectingGen === this._connGen && !explicit) {
+          return;
+        }
         this._connGen += 1;
         this.isConnected = false;
         this.consecutiveZeroRxTimeouts = 0;
@@ -231,7 +246,7 @@
         }
       });
 
-      M73Native.addListener('pollFrame', (ev) => {
+      register('pollFrame', (ev) => {
         if (!ev || !this.isConnected) return;
         this.consecutiveZeroRxTimeouts = 0;
         const resp = typeof ev.response === 'string' ? ev.response : '';
@@ -242,7 +257,7 @@
         this.log('rx', resp || '<пустой ответ>', rttMs !== undefined ? { rttMs, stream: true } : { stream: true });
       });
 
-      M73Native.addListener('pollError', (ev) => {
+      register('pollError', (ev) => {
         if (!ev || !this.isConnected) return;
         const code = String(ev.code || '');
         const msg = String(ev.message || 'Ошибка потокового опроса');
@@ -263,6 +278,17 @@
       });
     }
 
+    destroyListeners() {
+      const handles = this._listenerHandles.slice();
+      this._listenerHandles = [];
+      this._listenersReady = false;
+      for (const h of handles) {
+        if (h && typeof h.remove === 'function') {
+          try { h.remove(); } catch (e) {}
+        }
+      }
+    }
+
     supportsPollingStream() {
       return M73Native.supportsPollingStream();
     }
@@ -280,12 +306,18 @@
     async requestAndConnect() {
       this._ensurePluginListeners();
       this._userCancelled = false;
+      const prevGen = this._connGen;
 
       if (!global.M73App || typeof global.M73App.pickNativeBleDevice !== 'function') {
         throw new Error('Диалог выбора нативного BLE-адаптера не инициализирован');
       }
 
       const selected = await global.M73App.pickNativeBleDevice(this);
+      if (this._userCancelled || prevGen !== this._connGen) {
+        const cancelErr = new Error('Подключение отменено пользователем');
+        cancelErr.isCancelled = true;
+        throw cancelErr;
+      }
       if (!selected || !selected.id) {
         const cancelErr = new Error('Поиск устройства отменен пользователем');
         cancelErr.isCancelled = true;
@@ -313,14 +345,32 @@
 
     async _connectById(deviceId, deviceName, timeoutMs) {
       const myGen = ++this._connGen;
+      this._connectingGen = myGen;
+      // Синхронно сбрасываем статус подключения ДО нативного connect() (нативный слой сразу закрывает старый порт)
+      this.isConnected = false;
+      this.consecutiveZeroRxTimeouts = 0;
+      if (this.device && this.device.gatt) {
+        this.device.gatt.connected = false;
+      }
       this.log('info', `Подключение к GATT серверу адаптера "${deviceName}"...`);
-      const info = await M73Native.connect(deviceId, timeoutMs);
+      let info;
+      try {
+        info = await M73Native.connect(deviceId, timeoutMs);
+      } finally {
+        if (this._connectingGen === myGen) {
+          this._connectingGen = 0;
+        }
+      }
       if (this._userCancelled || myGen !== this._connGen) {
         if (this._userCancelled) {
           await M73Native.disconnect();
           const cancelErr = new Error('Подключение отменено пользователем');
           cancelErr.isCancelled = true;
           throw cancelErr;
+        }
+        // Если не стартовала более новая попытка подключения, закрываем «осиротевший» нативный канал
+        if (this._connectingGen === 0) {
+          await M73Native.disconnect();
         }
         throw new Error('Соединение разорвано во время подключения');
       }
@@ -340,8 +390,8 @@
       if (!this.isConnected) {
         throw new Error('Адаптер не подключен');
       }
-      const trimmed = String(command || '').trim();
-      this.log('tx', trimmed, { timeoutMs, writeMode: 'native' });
+      const trimmed = (command === null || command === undefined) ? '' : String(command).trim();
+      this.log('tx', trimmed || '<CR>', { timeoutMs, writeMode: 'native' });
       try {
         const res = await M73Native.send(trimmed, timeoutMs);
         const resp = (res && typeof res.response === 'string') ? res.response : '';
@@ -376,6 +426,7 @@
 
     async disconnect() {
       this._userCancelled = true;
+      this._connectingGen = 0;
       this._connGen += 1;
       this.isConnected = false;
       this.consecutiveZeroRxTimeouts = 0;

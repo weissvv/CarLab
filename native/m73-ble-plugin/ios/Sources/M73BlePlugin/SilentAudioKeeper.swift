@@ -4,12 +4,13 @@ import AVFoundation
 public final class SilentAudioKeeper: NSObject, AVAudioPlayerDelegate {
 
     private var player: AVAudioPlayer?
-    private var isActive = false
+    private var shouldBeActive = false
     private var observersRegistered = false
 
     public func start() {
         DispatchQueue.main.async {
-            self.startOnMain()
+            self.shouldBeActive = true
+            self.startOnMain(forceRecreate: false)
         }
     }
 
@@ -19,9 +20,13 @@ public final class SilentAudioKeeper: NSObject, AVAudioPlayerDelegate {
         }
     }
 
-    private func startOnMain() {
-        guard !isActive else { return }
+    private func startOnMain(forceRecreate: Bool) {
+        guard shouldBeActive else { return }
         registerObserversIfNeeded()
+
+        if !forceRecreate, let p = player, p.isPlaying {
+            return
+        }
 
         let session = AVAudioSession.sharedInstance()
         do {
@@ -33,24 +38,30 @@ public final class SilentAudioKeeper: NSObject, AVAudioPlayerDelegate {
         }
 
         do {
-            let wavData = buildSilentWavData()
-            let p = try AVAudioPlayer(data: wavData)
-            p.delegate = self
-            p.numberOfLoops = -1
-            p.volume = 0.01
-            p.prepareToPlay()
-            if p.play() {
+            if forceRecreate || player == nil {
+                player?.stop()
+                let wavData = buildSilentWavData()
+                let p = try AVAudioPlayer(data: wavData)
+                p.delegate = self
+                p.numberOfLoops = -1
+                p.volume = 0.01
+                p.prepareToPlay()
                 player = p
-                isActive = true
+            }
+            if let p = player, !p.isPlaying {
+                if !p.play() {
+                    // Во время звонка / Siri play() может вернуть false — освобождаем сессию до .ended, сохраняя shouldBeActive
+                    try? session.setActive(false, options: [.notifyOthersOnDeactivation])
+                }
             }
         } catch {
             player = nil
-            isActive = false
+            try? session.setActive(false, options: [.notifyOthersOnDeactivation])
         }
     }
 
     private func stopOnMain() {
-        isActive = false
+        shouldBeActive = false
         player?.stop()
         player = nil
         let session = AVAudioSession.sharedInstance()
@@ -73,33 +84,42 @@ public final class SilentAudioKeeper: NSObject, AVAudioPlayerDelegate {
             name: AVAudioSession.routeChangeNotification,
             object: AVAudioSession.sharedInstance()
         )
+        NotificationCenter.default.addObserver(
+            self,
+            selector: #selector(handleMediaServicesReset(_:)),
+            name: AVAudioSession.mediaServicesWereResetNotification,
+            object: AVAudioSession.sharedInstance()
+        )
     }
 
     @objc private func handleInterruption(_ notification: Notification) {
         let rawType = notification.userInfo?[AVAudioSessionInterruptionTypeKey] as? UInt
         DispatchQueue.main.async {
-            guard self.isActive,
+            guard self.shouldBeActive,
                   let raw = rawType,
                   let type = AVAudioSession.InterruptionType(rawValue: raw) else {
                 return
             }
             if type == .ended {
-                let session = AVAudioSession.sharedInstance()
-                try? session.setCategory(.playback, mode: .default, options: [.mixWithOthers])
-                try? session.setActive(true)
-                if let p = self.player, !p.isPlaying {
-                    p.play()
-                }
+                self.startOnMain(forceRecreate: false)
             }
         }
     }
 
     @objc private func handleRouteChange(_ notification: Notification) {
         DispatchQueue.main.async {
-            guard self.isActive else { return }
-            if let p = self.player, !p.isPlaying {
-                p.play()
+            guard self.shouldBeActive else { return }
+            if self.player == nil || self.player?.isPlaying == false {
+                self.startOnMain(forceRecreate: false)
             }
+        }
+    }
+
+    @objc private func handleMediaServicesReset(_ notification: Notification) {
+        DispatchQueue.main.async {
+            self.player = nil
+            guard self.shouldBeActive else { return }
+            self.startOnMain(forceRecreate: true)
         }
     }
 

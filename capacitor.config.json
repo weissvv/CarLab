@@ -10,7 +10,8 @@
   },
   "android": {
     "backgroundColor": "#000000",
-    "allowMixedContent": false
+    "allowMixedContent": false,
+    "adjustMarginsForEdgeToEdge": "force"
   },
   "server": {
     "iosScheme": "capacitor",

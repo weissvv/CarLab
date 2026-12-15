@@ -3,7 +3,7 @@
  * Полная русификация, строгая визуальная иерархия и эргономика интерфейса.
  */
 
-const APP_VERSION = 'v58.0';
+const APP_VERSION = 'v58.1';
 window.M73_APP_VERSION = APP_VERSION;
 
 /**
@@ -572,17 +572,25 @@ class M73Application {
               await swReg.update();
               if (!swReg.waiting && swReg.installing) {
                 const installing = swReg.installing;
-                await new Promise((resolve) => {
-                  const timer = setTimeout(resolve, 4000);
-                  const onState = () => {
-                    if (installing.state === 'installed' || installing.state === 'redundant') {
+                if (installing.state !== 'installed' && installing.state !== 'redundant') {
+                  await new Promise((resolve) => {
+                    let done = false;
+                    const finish = () => {
+                      if (done) return;
+                      done = true;
                       clearTimeout(timer);
                       installing.removeEventListener('statechange', onState);
                       resolve();
-                    }
-                  };
-                  installing.addEventListener('statechange', onState);
-                });
+                    };
+                    const onState = () => {
+                      if (installing.state === 'installed' || installing.state === 'redundant') {
+                        finish();
+                      }
+                    };
+                    const timer = setTimeout(finish, 4000);
+                    installing.addEventListener('statechange', onState);
+                  });
+                }
               }
               if (swReg.waiting) {
                 this._swUpdateReady = true;
@@ -634,10 +642,10 @@ class M73Application {
         this.showAlert(
           `${updatePendingNote}Service Worker: ${swStatus}\n\n` +
           `Обновления ${APP_VERSION}:\n` +
-          "1) Единый бренд CarLab: новая иконка Liquid Glass, идентификатор io.github.weissvv.carlab, обновлённые имена логов CarLab_*.csv / .txt и очистка устаревших кэшей\n" +
-          "2) Поддержка ЭБУ Итэлма / Автэл М73 (ВАЗ / LADA) с архитектурой для дальнейшего расширения под другие блоки ВАЗ и OBD-II\n" +
-          "3) Фоновая работа BLE (iOS CoreBluetooth / Android Foreground Service) и бесшовная пауза опроса K-Line при сворачивании в браузере\n" +
-          "4) Логи и PWA: чанковое хранилище поездок в IndexedDB v3 (O(1) без фризов), защита несохранённой поездки в ОЗУ и безопасное обновление SW без Version Skew",
+          "1) Аудит надёжности BLE: исправлено подключение Web Bluetooth, устранены гонки фонового поллинга iOS/Android, добавлен авто-повтор Android GATT 133 и FIFO-очереди 0-hop стрима\n" +
+          "2) Безопасность ЭБУ М73: корректная обработка ResponsePending (7F .. 78) с префиксами, проверка AT SH и повтор выключения актуаторов, защита парсера 21 03 от вложенных байтов\n" +
+          "3) Android и iOS: стабильный Foreground Service (connectedDevice + POST_NOTIFICATIONS), защита от потери фоновых поездок и OOM, сохранение экспортов в Загрузки/CarLab\n" +
+          "4) PWA и хранилище: корректная работа privacy.html в Service Worker и прогрессивная очистка IndexedDB при нехватке квоты",
           { title: `CarLab — ${APP_VERSION}` }
         );
       });
@@ -683,11 +691,12 @@ class M73Application {
     if (this.isNativeApp && window.M73Native) {
       window.M73Native.addListener('scanResult', (dev) => this._handleNativeScanResult(dev));
       window.M73Native.addListener('appBackground', () => {
+        // Всегда останавливаем нативный 0-hop стрим при сворачивании (включая вкладку АЦП без записи)
+        this._wakeNativeStream();
         if (this._shouldArmNativeBg()) {
           this._nativeBgActive = true;
           this._nativeBgPendingResume = true;
           if (!this._hiddenAt) this._hiddenAt = Date.now();
-          this._wakeNativeStream();
         } else if (this.logger && this.logger.isRecording) {
           this._nativeBgPendingResume = true;
         }
@@ -1615,8 +1624,13 @@ class M73Application {
       this._setConnectionStatus("Связь приостановлена (в фоне)", 'warn');
       this.connIndicator.className = 'status-pulse reconnecting';
     } else {
-      // Страница активна: пробуем тихо восстановить связь
-      await this.performSilentReconnect();
+      // Если перед обрывом велась фоновая запись — сначала забираем и импортируем её кадры до реконнекта и новых точек
+      if (this.isNativeApp && window.M73Native && this._nativeBgPendingResume) {
+        try { await this._triggerNativeForegroundResume(); } catch (e) {}
+      }
+      if (this.shouldBeConnected && !this.userExplicitDisconnect && !this._disconnecting && !this.isReconnecting && !this.elm.isConnected) {
+        await this.performSilentReconnect();
+      }
     }
   }
 
@@ -1679,6 +1693,10 @@ class M73Application {
         window.M73Native.startBackgroundPolling();
         return;
       }
+      if (this.isNativeApp && window.M73Native) {
+        // Если фоновый поллинг не включён (например вкладка АЦП без записи), всё равно останавливаем 0-hop стрим
+        this._wakeNativeStream();
+      }
       // Безопасность: не оставляем ручное удержание оборотов/РХХ/КПА активным при сворачивании приложения
       if (this.activeRegulator) {
         this.elm.log('warn', 'Приложение свёрнуто — возвращаем управление регулятором ЭБУ');
@@ -1726,6 +1744,10 @@ class M73Application {
    */
   async performSilentReconnect(maxRetries = 3) {
     if (this.isReconnecting) return;
+    if (this.isNativeApp && window.M73Native && this._nativeBgPendingResume && !this._nativeResumePromise) {
+      try { await this._triggerNativeForegroundResume(); } catch (e) {}
+      if (this.isReconnecting || this.userExplicitDisconnect || this._disconnecting) return;
+    }
     if (!this.elm.device) {
       await this.handleDisconnectedState();
       return;
@@ -1874,8 +1896,11 @@ class M73Application {
       if (this.btnToggleLog) this.btnToggleLog.disabled = false;
       this.elm.log('info', 'Связь с ЭБУ М73 успешно восстановлена! Логирование продолжается.');
 
-      this.startContinuousPolling();
       await this.wakeLockMgr.request();
+      if (reconnSeq !== this._connectSeq || !this.elm.isConnected || this.userExplicitDisconnect || this._disconnecting) {
+        return;
+      }
+      this.startContinuousPolling();
       if (this.isNativeApp && window.M73Native) {
         await window.M73Native.setAudioKeepAlive(this._nativeBgAudioEnabled);
         this._syncNativeBgConfig();
@@ -2333,7 +2358,8 @@ class M73Application {
       }
 
       if (fiOk) {
-        for (const cmd of ItelmaM73Protocol.CORE_ELM_CMDS) {
+        const coreCmds = this._getCoreBusRestoreCmds();
+        for (const cmd of coreCmds) {
           if (shouldAbort()) {
             abortedByBg = document.visibilityState === 'hidden';
             return { fastOk: false, fiResp, data: null, bleDead: false };
@@ -2402,6 +2428,9 @@ class M73Application {
       while (this.isPolling && this.elm.isConnected) {
         if (this._nativeResumePromise) {
           try { await this._nativeResumePromise; } catch (e) {}
+          if (!this.isPolling || !this.elm.isConnected) break;
+        } else if (this.isNativeApp && window.M73Native && this._nativeBgPendingResume && document.visibilityState === 'visible') {
+          try { await this._triggerNativeForegroundResume(); } catch (e) {}
           if (!this.isPolling || !this.elm.isConnected) break;
         }
         if (document.visibilityState === 'hidden' || this._nativeBgActive) {
@@ -3835,6 +3864,8 @@ class M73Application {
   }
 
   async retrySaveUnsavedTrip() {
+    if (this._retryingUnsavedTrip) return;
+    this._retryingUnsavedTrip = true;
     try {
       const saved = await this.logger.retrySaveUnsaved(this.peakRpm || 0);
       if (saved) {
@@ -3847,6 +3878,8 @@ class M73Application {
         'Повторное сохранение не удалось: ' + ((e && e.message) || e) + '\n\nВы можете выгрузить поездку из ОЗУ кнопкой CSV.',
         { title: 'Ошибка памяти' }
       );
+    } finally {
+      this._retryingUnsavedTrip = false;
     }
   }
 
@@ -4040,29 +4073,56 @@ class M73Application {
           </div>
         `;
       } else {
-        this.dtcList.innerHTML = errors.map(e => {
+        this.dtcList.innerHTML = '';
+        const frag = document.createDocumentFragment();
+        errors.forEach(e => {
           const badgeClass = e.isActive ? 'badge-health-danger' : 'badge-health-warn';
           const itemClass = e.isActive ? 'dtc-item dtc-item-active' : 'dtc-item dtc-item-stored';
           const statusLabel = e.statusText || 'Сохранённая';
           const hexByte = typeof e.statusByte === 'number'
             ? `0x${e.statusByte.toString(16).toUpperCase().padStart(2, '0')}`
             : '';
-          const milBadge = (typeof e.statusByte === 'number' && (e.statusByte & 0x80) !== 0)
-            ? '<span class="badge-health badge-health-danger" title="Запрос лампы Check Engine (бит 0x80)">MIL</span>'
-            : '';
-          return `
-          <div class="${itemClass}">
-            <div style="display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-bottom: 4px; flex-wrap: wrap;">
-              <div class="dtc-code" style="margin-bottom: 0;">${e.code}</div>
-              <div style="display: flex; align-items: center; gap: 6px;">
-                ${milBadge}
-                <span class="badge-health ${badgeClass}"${hexByte ? ` title="statusOfDTC: ${hexByte}"` : ''}>${statusLabel}${hexByte ? ` (${hexByte})` : ''}</span>
-              </div>
-            </div>
-            <div class="dtc-desc">${e.desc}</div>
-          </div>
-        `;
-        }).join('');
+
+          const itemEl = document.createElement('div');
+          itemEl.className = itemClass;
+
+          const topRow = document.createElement('div');
+          topRow.style.cssText = 'display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-bottom: 4px; flex-wrap: wrap;';
+
+          const codeEl = document.createElement('div');
+          codeEl.className = 'dtc-code';
+          codeEl.style.marginBottom = '0';
+          codeEl.textContent = String(e.code || '');
+
+          const badgesWrap = document.createElement('div');
+          badgesWrap.style.cssText = 'display: flex; align-items: center; gap: 6px;';
+
+          if (typeof e.statusByte === 'number' && (e.statusByte & 0x80) !== 0) {
+            const milEl = document.createElement('span');
+            milEl.className = 'badge-health badge-health-danger';
+            milEl.title = 'Запрос лампы Check Engine (бит 0x80)';
+            milEl.textContent = 'MIL';
+            badgesWrap.appendChild(milEl);
+          }
+
+          const statusEl = document.createElement('span');
+          statusEl.className = `badge-health ${badgeClass}`;
+          if (hexByte) statusEl.title = `statusOfDTC: ${hexByte}`;
+          statusEl.textContent = `${statusLabel}${hexByte ? ` (${hexByte})` : ''}`;
+          badgesWrap.appendChild(statusEl);
+
+          topRow.appendChild(codeEl);
+          topRow.appendChild(badgesWrap);
+
+          const descEl = document.createElement('div');
+          descEl.className = 'dtc-desc';
+          descEl.textContent = String(e.desc || '');
+
+          itemEl.appendChild(topRow);
+          itemEl.appendChild(descEl);
+          frag.appendChild(itemEl);
+        });
+        this.dtcList.appendChild(frag);
       }
     } catch (err) {
       const errDiv = document.createElement('div');
@@ -4255,8 +4315,8 @@ class M73Application {
         this.activeRegulator = null;
         this._updateRegulatorUI(key, false);
         await this.m73.restoreRegulatorBusConfig();
-      } else if (this._cancelRegulatorRequested) {
-        // Если во время ожидания ответа пользователь нажал «Штатно (ЭБУ)» или сменил вкладку — немедленно возвращаем управление ЭБУ
+      } else if (isRegAborted()) {
+        // Если во время ожидания ответа пользователь нажал «Штатно (ЭБУ)», сменил вкладку или свернул приложение — возвращаем управление ЭБУ
         this._pendingReleases.add(cfg.idHex); // уставка уже ушла — вернуть управление в _finishBusy()
         this.activeRegulator = null;
         this._updateRegulatorUI(key, false);
@@ -4323,7 +4383,7 @@ class M73Application {
       }
       if (runDeferredRestore && canTouchBus()) {
         try {
-          for (const cmd of [...ItelmaM73Protocol.CORE_ELM_CMDS, "AT H0", "AT SH 81 10 F1"]) {
+          for (const cmd of [...this._getCoreBusRestoreCmds(), "AT H0", "AT SH 81 10 F1"]) {
             if (!canTouchBus()) break;
             await this.elm.send(cmd, 500);
           }
@@ -4340,8 +4400,32 @@ class M73Application {
         if (prevPolling && canTouchBus() && (forceRestartPolling || (this.m73 && this.m73.isInitialized))) {
           this.startContinuousPolling();
         }
+        // Если приложение ушло в фон, пока канал был занят сервисной операцией, запускаем нативный фоновый опрос сразу после освобождения
+        if (
+          document.visibilityState === 'hidden' &&
+          this.isNativeApp &&
+          window.M73Native &&
+          !this._nativeBgActive &&
+          this._shouldArmNativeBg()
+        ) {
+          this._nativeBgActive = true;
+          this._nativeBgPendingResume = true;
+          this._wakeNativeStream();
+          this._syncNativeBgConfig();
+          window.M73Native.startBackgroundPolling();
+        }
       }
     }
+  }
+
+  _getCoreBusRestoreCmds() {
+    const useStable = Boolean(this.m73 && this.m73._useStableSuffixTiming);
+    if (!useStable) return ItelmaM73Protocol.CORE_ELM_CMDS;
+    return ItelmaM73Protocol.CORE_ELM_CMDS.map((cmd) => {
+      if (cmd === 'AT AT 2') return 'AT AT 0';
+      if (cmd === 'AT ST 10') return 'AT ST 19';
+      return cmd;
+    });
   }
 
   async releaseRegulator(key) {
@@ -4714,7 +4798,7 @@ class M73Application {
     const prevPolling = this.isPolling || this.shouldBeConnected;
     await this.stopPolling();
     try {
-      for (const cmd of [...ItelmaM73Protocol.CORE_ELM_CMDS, "AT H0", "AT SH 81 10 F1"]) {
+      for (const cmd of [...this._getCoreBusRestoreCmds(), "AT H0", "AT SH 81 10 F1"]) {
         if (!this.elm.isConnected || this._disconnecting || this.isReconnecting) break;
         await this.elm.send(cmd, 500);
       }
@@ -5251,7 +5335,8 @@ class M73Application {
         }
         // Если в терминале ранее меняли AT E1/H1/L1/S1/SH/ST — временно возвращаем штатный формат для надёжного чтения 21 01
         if (this._terminalDirtySession) {
-          for (const restoreCmd of ["AT E0", "AT L0", "AT S0", "AT AL", "AT ST 10", "AT H0", "AT SH 81 10 F1"]) {
+          const stRestore = (this.m73 && this.m73._useStableSuffixTiming) ? "AT ST 19" : "AT ST 10";
+          for (const restoreCmd of ["AT E0", "AT L0", "AT S0", "AT AL", stRestore, "AT H0", "AT SH 81 10 F1"]) {
             await this.elm.send(restoreCmd, 500).catch(() => {});
           }
         }
@@ -5306,6 +5391,7 @@ class M73Application {
     this.isActuatorBusy = true;
     if (this.isNativeApp) this._syncNativeBgConfig();
     const prevPolling = this.isPolling || this.shouldBeConnected;
+    await this.stopPolling();
     try {
       await this.elm.send(cmd, isSlowAtReset ? 2000 : 1200);
       // Ответ автоматически отобразится через callback this.elm.onLog
@@ -5350,7 +5436,8 @@ class M73Application {
       activeRegulatorId: (this.activeRegulator && this.activeRegulator.idHex) ? this.activeRegulator.idHex : '',
       tripId: (this.logger && this.logger.isRecording && this.logger.currentTripId) ? this.logger.currentTripId : 0,
       tripStartedAt: (this.logger && this.logger.isRecording && this.logger.startWallTime) ? this.logger.startWallTime : 0,
-      audioKeepAlive: Boolean(this._nativeBgAudioEnabled)
+      audioKeepAlive: Boolean(this._nativeBgAudioEnabled),
+      useStableSuffixTiming: Boolean(this.m73 && this.m73._useStableSuffixTiming)
     });
   }
 
@@ -5525,9 +5612,11 @@ class M73Application {
     if (!window.M73Native) return;
     let res = null;
     let shouldTriggerReconnect = false;
+    let stopSucceeded = false;
     this._nativeBgPendingResume = false;
     try {
       res = await window.M73Native.stopBackgroundPolling();
+      stopSucceeded = true;
       if (!res) return;
 
       const events = Array.isArray(res.events) ? res.events : [];
@@ -5551,13 +5640,17 @@ class M73Application {
       let lastImportedTs = 0;
       let checkpointSavedOk = true;
       let hasUnimportedTripFrames = false;
+      let hitMaxRecords = false;
+      let skippedOlderTripFrames = 0;
       const maxTripRecords = (typeof TripLogger !== 'undefined' && TripLogger.MAX_RECORDS) ? TripLogger.MAX_RECORDS : 45000;
+      const targetTripId = this.logger ? this.logger.currentTripId : null;
+      const targetRecords = this.logger ? this.logger.records : null;
       const tripIdMatches = !(
         this.logger &&
         this.logger.isRecording &&
         Number(res.tripId) > 0 &&
-        this.logger.currentTripId &&
-        Number(res.tripId) !== Number(this.logger.currentTripId)
+        targetTripId &&
+        Number(res.tripId) !== Number(targetTripId)
       );
 
       if (frames.length > 0 && this.m73) {
@@ -5581,12 +5674,25 @@ class M73Application {
           if (parsed.rpm > (this.peakRpm || 0)) {
             this.peakRpm = parsed.rpm;
           }
-          if (tripIdMatches && this.logger && this.logger.isRecording) {
-            if (this.logger.records.length >= maxTripRecords) continue;
+          const sameActiveTrip = Boolean(
+            tripIdMatches &&
+            this.logger &&
+            this.logger.isRecording &&
+            this.logger.records === targetRecords &&
+            this.logger.currentTripId === targetTripId
+          );
+          if (sameActiveTrip) {
+            if (this.logger.records.length >= maxTripRecords) {
+              hitMaxRecords = true;
+              continue;
+            }
             const startMs = this.logger.startWallTime || fr.timestampMs || Date.now();
             const ts = fr.timestampMs || startMs;
             const relSec = Math.max(0, ts - startMs) / 1000;
-            if (relSec <= lastExistingSec + 0.0005) continue;
+            if (relSec <= lastExistingSec + 0.0005) {
+              if (Number(res.tripId) > 0) skippedOlderTripFrames++;
+              continue;
+            }
             lastExistingSec = relSec;
             lastImportedTs = Math.max(lastImportedTs, ts);
             const prevLen = this.logger.records.length;
@@ -5598,8 +5704,11 @@ class M73Application {
             });
             if (this.logger.records.length > prevLen) {
               importedCount++;
+              if (this.logger.records.length >= maxTripRecords) {
+                hitMaxRecords = true;
+              }
             }
-          } else if (Number(res.tripId) > 0) {
+          } else if (Number(res.tripId) > 0 && !hitMaxRecords) {
             hasUnimportedTripFrames = true;
           }
           // Не блокируем Main Thread на >16 мс при возврате после многочасовой фоновой записи
@@ -5612,7 +5721,13 @@ class M73Application {
             this.updateDashboardUI(lastParsed);
           } catch (e) {}
         }
-        if (importedCount > 0 && this.logger && this.logger.isRecording) {
+        const stillSameTrip = Boolean(
+          this.logger &&
+          this.logger.isRecording &&
+          this.logger.records === targetRecords &&
+          this.logger.currentTripId === targetTripId
+        );
+        if (importedCount > 0 && stillSameTrip) {
           if (lastImportedTs > 0 && (Date.now() - lastImportedTs) < 2500) {
             this.logger.lastFrameTime = performance.now() - Math.max(0, Date.now() - lastImportedTs);
           }
@@ -5631,6 +5746,8 @@ class M73Application {
       if (hasUnimportedTripFrames) {
         checkpointSavedOk = false;
         this._logSys('warn', `NATIVE_BG_PRESERVED_FILE file=${res.sessionFile || ''} frames=${frames.length} rec=${this.logger && this.logger.isRecording ? 1 : 0}`);
+      } else if (skippedOlderTripFrames > 0 && importedCount === 0 && !hitMaxRecords && Number(res.tripId) > 0) {
+        this._logSys('warn', `NATIVE_BG_SKIPPED_OLDER frames=${skippedOlderTripFrames} file=${res.sessionFile || ''}`);
       }
 
       if (res.sessionFile && checkpointSavedOk) {
@@ -5656,6 +5773,10 @@ class M73Application {
       }
       this._syncNativeBgConfig();
     } catch (e) {
+      if (!stopSucceeded) {
+        this._nativeBgPendingResume = true;
+      }
+      this._logSys('err', `NATIVE_BG_RESUME_ERR ${(e && e.message) || e}`);
     } finally {
       this._nativeBgActive = false;
       this._wakeBgPause();

@@ -48,6 +48,7 @@ class Elm327BLE {
     if (this.rxCharacteristic) {
       try { this.rxCharacteristic.removeEventListener('characteristicvaluechanged', this._rxHandler); } catch (e) {}
     }
+    this.service = null;
     this.txCharacteristic = null;
     this.rxCharacteristic = null;
     this.server = null;
@@ -96,36 +97,39 @@ class Elm327BLE {
 
   // 128-битные строковые UUID (строго требуется для iOS WebKit / Bluefy)
   static get CANDIDATE_SERVICES() {
-    return [
-      // 1. Стандартный чип BLE (Vgate, Viecar, OBD BLE, PIC18F25K80)
-      {
-        name: "FFF0 (Стандартный SPP BLE)",
-        service: "0000fff0-0000-1000-8000-00805f9b34fb",
-        tx: "0000fff2-0000-1000-8000-00805f9b34fb",
-        rx: "0000fff1-0000-1000-8000-00805f9b34fb"
-      },
-      // 2. Альтернативный чип CC2541 / HM-10 (FFE0)
-      {
-        name: "FFE0 (HM-10 / CC2541)",
-        service: "0000ffe0-0000-1000-8000-00805f9b34fb",
-        tx: "0000ffe1-0000-1000-8000-00805f9b34fb",
-        rx: "0000ffe1-0000-1000-8000-00805f9b34fb"
-      },
-      // 3. Nordic UART Service
-      {
-        name: "Nordic UART",
-        service: "6e400001-b5a3-f393-e0a9-e50e24dcca9e",
-        tx: "6e400002-b5a3-f393-e0a9-e50e24dcca9e",
-        rx: "6e400003-b5a3-f393-e0a9-e50e24dcca9e"
-      },
-      // 4. OBDLink / Carista
-      {
-        name: "18F0 (OBDLink)",
-        service: "000018f0-0000-1000-8000-00805f9b34fb",
-        tx: "00002af0-0000-1000-8000-00805f9b34fb",
-        rx: "00002af1-0000-1000-8000-00805f9b34fb"
-      }
-    ];
+    if (!Elm327BLE._CANDIDATE_SERVICES) {
+      Elm327BLE._CANDIDATE_SERVICES = [
+        // 1. Стандартный чип BLE (Vgate, Viecar, OBD BLE, PIC18F25K80)
+        {
+          name: "FFF0 (Стандартный SPP BLE)",
+          service: "0000fff0-0000-1000-8000-00805f9b34fb",
+          tx: "0000fff2-0000-1000-8000-00805f9b34fb",
+          rx: "0000fff1-0000-1000-8000-00805f9b34fb"
+        },
+        // 2. Альтернативный чип CC2541 / HM-10 (FFE0)
+        {
+          name: "FFE0 (HM-10 / CC2541)",
+          service: "0000ffe0-0000-1000-8000-00805f9b34fb",
+          tx: "0000ffe1-0000-1000-8000-00805f9b34fb",
+          rx: "0000ffe1-0000-1000-8000-00805f9b34fb"
+        },
+        // 3. Nordic UART Service
+        {
+          name: "Nordic UART",
+          service: "6e400001-b5a3-f393-e0a9-e50e24dcca9e",
+          tx: "6e400002-b5a3-f393-e0a9-e50e24dcca9e",
+          rx: "6e400003-b5a3-f393-e0a9-e50e24dcca9e"
+        },
+        // 4. OBDLink / Carista
+        {
+          name: "18F0 (OBDLink)",
+          service: "000018f0-0000-1000-8000-00805f9b34fb",
+          tx: "00002af0-0000-1000-8000-00805f9b34fb",
+          rx: "00002af1-0000-1000-8000-00805f9b34fb"
+        }
+      ];
+    }
+    return Elm327BLE._CANDIDATE_SERVICES;
   }
 
   log(type, msg, meta = null) {
@@ -136,10 +140,10 @@ class Elm327BLE {
     let timer = null;
     let timedOut = false;
     const connectPromise = device.gatt.connect();
-    // Защита от «зомби-подключения»: закрываем поздний gatt.connect() только если это всё ещё то же поколение
-    // (либо другое устройство), чтобы никогда не оборвать более новую успешную попытку реконнекта
+    // Защита от «зомби-подключения»: закрываем поздний gatt.connect(), если это всё ещё то же поколение,
+    // устройство сменилось или пользователь явно отменил подключение
     connectPromise.then(() => {
-      if (timedOut && (expectedGen === this._connGen || device !== this.device)) {
+      if (timedOut && (expectedGen === this._connGen || device !== this.device || this._userCancelled)) {
         this._safeCloseGatt(device);
       }
     }).catch(() => {});
@@ -338,12 +342,12 @@ class Elm327BLE {
       throw cancelErr;
     }
 
-    const connectGen = ++this._connGen;
     if (this.device && this.device !== selectedDevice) {
       try { this.device.removeEventListener('gattserverdisconnected', this._gattHandler); } catch (e) {}
       this._safeCloseGatt(this.device);
     }
-    this._resetActiveState(null);
+    this._resetActiveState(null, true);
+    const connectGen = this._connGen;
     this.device = selectedDevice;
 
     this.log('info', `Выбран адаптер: ${this.device.name || 'Безымянный'}`);
@@ -354,7 +358,9 @@ class Elm327BLE {
     const server = await this._connectGattWithTimeout(this.device, 9000, connectGen);
 
     if (connectGen !== this._connGen) {
-      if (selectedDevice !== this.device) this._safeCloseGatt(selectedDevice);
+      if (selectedDevice !== this.device || this._userCancelled) {
+        this._safeCloseGatt(selectedDevice);
+      }
       if (this._userCancelled) {
         const cancelErr = new Error("Подключение отменено пользователем");
         cancelErr.isCancelled = true;
@@ -375,6 +381,9 @@ class Elm327BLE {
     }
 
     if (connectGen !== this._connGen) {
+      if (selectedDevice !== this.device || this._userCancelled) {
+        this._safeCloseGatt(selectedDevice);
+      }
       if (this._userCancelled) {
         const cancelErr = new Error("Подключение отменено пользователем");
         cancelErr.isCancelled = true;
@@ -424,9 +433,13 @@ class Elm327BLE {
     this.device.addEventListener('gattserverdisconnected', this._gattHandler);
 
     this.log('info', 'Подключение к GATT серверу адаптера...');
-    const server = await this._connectGattWithTimeout(this.device, 9000, reconnectGen);
+    const targetDevice = this.device;
+    const server = await this._connectGattWithTimeout(targetDevice, 9000, reconnectGen);
 
     if (reconnectGen !== this._connGen) {
+      if (this._userCancelled || targetDevice !== this.device) {
+        this._safeCloseGatt(targetDevice);
+      }
       throw new Error("Переподключение прервано");
     }
     this.server = server;
@@ -436,12 +449,15 @@ class Elm327BLE {
     } catch (discErr) {
       if (reconnectGen === this._connGen) {
         this._resetActiveState("Ошибка открытия BLE-порта", true);
-        this._safeCloseGatt(this.device);
+        this._safeCloseGatt(targetDevice);
       }
       throw discErr;
     }
 
     if (reconnectGen !== this._connGen) {
+      if (this._userCancelled || targetDevice !== this.device) {
+        this._safeCloseGatt(targetDevice);
+      }
       throw new Error("Переподключение прервано");
     }
 
@@ -533,6 +549,9 @@ class Elm327BLE {
   }
 
   _onDataReceived(event) {
+    if (this.rxCharacteristic && event && event.target && event.target !== this.rxCharacteristic && ('uuid' in event.target)) {
+      return;
+    }
     this.consecutiveZeroRxTimeouts = 0;
     const value = event.target.value;
     if (!this.activeResolver) {
@@ -584,7 +603,9 @@ class Elm327BLE {
       this.rxBuffer = "";
       if (this._decoder) this._decoder.decode();
 
-      const trimmed = typeof command === 'string' ? command.trim() : String(command).trim();
+      const trimmed = (command === null || command === undefined)
+        ? ''
+        : (typeof command === 'string' ? command.trim() : String(command).trim());
       const cacheKey = trimmed;
       let data = this._encodedCmdCache.get(cacheKey);
       if (!data) {
@@ -699,7 +720,15 @@ class Elm327BLE {
 
       // Не допускаем параллельной BLE-записи, если предыдущая команда истекла по таймауту, пока writePromise ещё в полёте
       if (this._activeWritePromise) {
-        await Promise.race([this._activeWritePromise, new Promise(r => setTimeout(r, 800))]);
+        let waitTimer = null;
+        try {
+          await Promise.race([
+            this._activeWritePromise,
+            new Promise(r => { waitTimer = setTimeout(r, 800); })
+          ]);
+        } finally {
+          if (waitTimer) clearTimeout(waitTimer);
+        }
         if (sendGen !== this._connGen || !this.isConnected || !this.txCharacteristic) {
           throw new Error("Адаптер не подключен");
         }

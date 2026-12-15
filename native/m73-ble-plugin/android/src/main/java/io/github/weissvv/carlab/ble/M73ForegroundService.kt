@@ -1,5 +1,6 @@
 package io.github.weissvv.carlab.ble
 
+import android.Manifest
 import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
@@ -7,6 +8,7 @@ import android.app.PendingIntent
 import android.app.Service
 import android.content.Context
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.content.pm.ServiceInfo
 import android.os.Build
 import android.os.IBinder
@@ -25,41 +27,120 @@ class M73ForegroundService : Service() {
         private const val EXTRA_IS_RECORDING = "isRecording"
         private const val WAKE_LOCK_TIMEOUT_MS = 6L * 60L * 60L * 1000L
 
+        private val stateLock = Any()
+
+        @Volatile
+        private var activeInstance: M73ForegroundService? = null
+
+        @Volatile
+        var isServiceRunning: Boolean = false
+            private set
+
+        val isWakeLockHeld: Boolean
+            get() = activeInstance?.wakeLock?.isHeld == true
+
+        @Volatile
+        var lastStartError: String? = null
+            private set
+
+        @Volatile
+        private var currentRecordingState: Boolean? = null
+
+        @Volatile
+        private var startRequested: Boolean = false
+
+        fun statusSummary(): String {
+            val errPart = lastStartError?.takeIf { it.isNotEmpty() }?.let { " err=$it" } ?: ""
+            return "run=${if (isServiceRunning) 1 else 0} wl=${if (isWakeLockHeld) 1 else 0}$errPart"
+        }
+
+        private fun hasConnectedDevicePermission(context: Context): Boolean {
+            if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S) return true
+            return ContextCompat.checkSelfPermission(
+                context,
+                Manifest.permission.BLUETOOTH_CONNECT
+            ) == PackageManager.PERMISSION_GRANTED
+        }
+
         fun start(context: Context, isRecording: Boolean) {
+            if (!hasConnectedDevicePermission(context)) {
+                lastStartError = "MissingBluetoothConnect"
+                return
+            }
+            val existing: M73ForegroundService?
+            synchronized(stateLock) {
+                startRequested = true
+                existing = if (isServiceRunning) activeInstance else null
+                if (existing != null && existing.wakeLock?.isHeld == true && currentRecordingState == isRecording) {
+                    return
+                }
+            }
+            if (existing != null) {
+                existing.updateRunningState(isRecording)
+                return
+            }
             val intent = Intent(context, M73ForegroundService::class.java).apply {
                 action = ACTION_START
                 putExtra(EXTRA_IS_RECORDING, isRecording)
             }
             try {
                 ContextCompat.startForegroundService(context, intent)
-            } catch (_: Exception) {
+            } catch (e: Exception) {
+                synchronized(stateLock) {
+                    startRequested = false
+                }
+                lastStartError = "${e.javaClass.simpleName}:${e.message ?: "startFailed"}"
             }
         }
 
         fun stop(context: Context) {
-            val intent = Intent(context, M73ForegroundService::class.java).apply {
-                action = ACTION_STOP
+            val shouldCallStopService: Boolean
+            synchronized(stateLock) {
+                val wasRequested = startRequested
+                startRequested = false
+                currentRecordingState = null
+                // Если startForegroundService() уже вызван, но onStartCommand ещё не пришёл — НЕ вызываем stopService()
+                // в гонке (риск ForegroundServiceDidNotStartInTimeException на Android 8-11): onStartCommand сам
+                // вызовет обязательный startForeground() и немедленно завершится через stopSelf(startId).
+                shouldCallStopService = isServiceRunning
+                if (!isServiceRunning && !wasRequested) {
+                    return
+                }
             }
-            try {
-                context.stopService(intent)
-            } catch (_: Exception) {
+            if (shouldCallStopService) {
+                val intent = Intent(context, M73ForegroundService::class.java).apply {
+                    action = ACTION_STOP
+                }
+                try {
+                    context.stopService(intent)
+                } catch (_: Exception) {
+                }
             }
         }
     }
 
+    @Volatile
     private var wakeLock: PowerManager.WakeLock? = null
 
     override fun onBind(intent: Intent?): IBinder? = null
 
-    override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
-        if (intent?.action == ACTION_STOP) {
-            releaseWakeLock()
-            stopForegroundCompat()
-            stopSelf()
-            return START_NOT_STICKY
+    private fun updateRunningState(isRecording: Boolean) {
+        synchronized(stateLock) {
+            if (!startRequested || !isServiceRunning) return
+            currentRecordingState = isRecording
         }
+        try {
+            ensureChannel()
+            val nm = getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager
+            nm?.notify(NOTIFICATION_ID, buildNotification(isRecording))
+        } catch (_: Exception) {
+        }
+        acquireWakeLock()
+    }
 
+    override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         val isRecording = intent?.getBooleanExtra(EXTRA_IS_RECORDING, false) ?: false
+        val isStopAction = (intent?.action == ACTION_STOP)
         ensureChannel()
         val notification = buildNotification(isRecording)
         try {
@@ -73,8 +154,37 @@ class M73ForegroundService : Service() {
             } else {
                 startForeground(NOTIFICATION_ID, notification)
             }
-        } catch (_: Exception) {
-            stopSelf()
+            val shouldStopNow = synchronized(stateLock) {
+                if (isStopAction || !startRequested) {
+                    isServiceRunning = false
+                    currentRecordingState = null
+                    if (activeInstance === this) activeInstance = null
+                    true
+                } else {
+                    activeInstance = this
+                    isServiceRunning = true
+                    currentRecordingState = isRecording
+                    lastStartError = null
+                    false
+                }
+            }
+            if (shouldStopNow) {
+                // stop() успел прийти до onStartCommand — после обязательного startForeground сразу гасим конкретный startId
+                releaseWakeLock()
+                stopForegroundCompat()
+                stopSelf(startId)
+                return START_NOT_STICKY
+            }
+        } catch (e: Exception) {
+            lastStartError = "${e.javaClass.simpleName}:${e.message ?: "fgFailed"}"
+            synchronized(stateLock) {
+                isServiceRunning = false
+                currentRecordingState = null
+                startRequested = false
+                if (activeInstance === this) activeInstance = null
+            }
+            releaseWakeLock()
+            stopSelf(startId)
             return START_NOT_STICKY
         }
 
@@ -85,6 +195,13 @@ class M73ForegroundService : Service() {
     override fun onDestroy() {
         releaseWakeLock()
         stopForegroundCompat()
+        synchronized(stateLock) {
+            if (activeInstance === this) {
+                activeInstance = null
+                isServiceRunning = false
+                currentRecordingState = null
+            }
+        }
         super.onDestroy()
     }
 
@@ -143,14 +260,17 @@ class M73ForegroundService : Service() {
     }
 
     private fun acquireWakeLock() {
-        if (wakeLock?.isHeld == true) return
+        if (wakeLock?.isHeld == true) {
+            return
+        }
         try {
             val pm = getSystemService(Context.POWER_SERVICE) as? PowerManager ?: return
             wakeLock = pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "CarLab:BleBackgroundPoll").apply {
                 setReferenceCounted(false)
                 acquire(WAKE_LOCK_TIMEOUT_MS)
             }
-        } catch (_: Exception) {
+        } catch (e: Exception) {
+            lastStartError = "WakeLock:${e.javaClass.simpleName}:${e.message ?: "err"}"
         }
     }
 

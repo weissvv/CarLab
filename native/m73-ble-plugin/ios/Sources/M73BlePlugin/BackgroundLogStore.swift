@@ -39,27 +39,64 @@ public struct BackgroundSessionPayload {
 
 public final class BackgroundLogStore {
 
+    private static let maxFramesPerSession = 45_000
+    private static let maxSessionFileBytes: UInt64 = 20 * 1024 * 1024
+
     private let ioQueue = DispatchQueue(label: "io.github.weissvv.carlab.bgstore", qos: .utility)
     private var activeHandle: FileHandle?
     private var activeFileName: String?
     private var framesSinceSync = 0
+    private var activeFrameCount = 0
+    private var activeFileBytes: UInt64 = 0
+    private var limitReachedLogged = false
 
     private var sessionsDirectory: URL? {
+        guard let base = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first else {
+            return nil
+        }
+        var dir = base.appendingPathComponent("M73_BgSessions", isDirectory: true).standardizedFileURL
+        if !FileManager.default.fileExists(atPath: dir.path) {
+            try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+            var rv = URLResourceValues()
+            rv.isExcludedFromBackup = true
+            try? dir.setResourceValues(rv)
+        }
+        return dir
+    }
+
+    private var legacyDocumentsSessionsDirectory: URL? {
         guard let docs = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask).first else {
             return nil
         }
-        let dir = docs.appendingPathComponent("M73_BgSessions", isDirectory: true)
-        if !FileManager.default.fileExists(atPath: dir.path) {
-            try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        let dir = docs.appendingPathComponent("M73_BgSessions", isDirectory: true).standardizedFileURL
+        return FileManager.default.fileExists(atPath: dir.path) ? dir : nil
+    }
+
+    private func isSafeSessionFileName(_ name: String) -> Bool {
+        guard name.hasPrefix("bg_"), name.hasSuffix(".jsonl") else { return false }
+        let middle = name.dropFirst(3).dropLast(6)
+        guard !middle.isEmpty else { return false }
+        return middle.unicodeScalars.allSatisfy { sc in
+            (sc.value >= 0x30 && sc.value <= 0x39) ||
+            (sc.value >= 0x41 && sc.value <= 0x5A) ||
+            (sc.value >= 0x61 && sc.value <= 0x7A) ||
+            sc.value == 0x5F || sc.value == 0x2D
         }
-        return dir
+    }
+
+    private func resolveSessionFileURL(fileName: String, in dir: URL) -> URL? {
+        let candidate = URL(fileURLWithPath: fileName).lastPathComponent
+        guard isSafeSessionFileName(candidate) else { return nil }
+        let url = dir.appendingPathComponent(candidate).standardizedFileURL
+        guard url.deletingLastPathComponent() == dir.standardizedFileURL else { return nil }
+        return url
     }
 
     public func openOrAppendSession(tripId: Int64, tripStartedAt: Int64, pollCmd: String) -> String? {
         return ioQueue.sync {
             guard let dir = sessionsDirectory else { return nil }
             let fileName = "bg_\(tripId > 0 ? tripId : Int64(Date().timeIntervalSince1970 * 1000)).jsonl"
-            let url = dir.appendingPathComponent(fileName)
+            guard let url = resolveSessionFileURL(fileName: fileName, in: dir) else { return nil }
 
             if activeFileName == fileName, activeHandle != nil {
                 return fileName
@@ -67,7 +104,8 @@ public final class BackgroundLogStore {
 
             closeActiveHandleInternal()
 
-            let isNew = !FileManager.default.fileExists(atPath: url.path)
+            let existingSize = (try? FileManager.default.attributesOfItem(atPath: url.path)[.size] as? UInt64) ?? 0
+            let isNew = !FileManager.default.fileExists(atPath: url.path) || existingSize == 0
             if isNew {
                 let header: [String: Any] = [
                     "type": "header",
@@ -86,10 +124,13 @@ public final class BackgroundLogStore {
             guard let handle = try? FileHandle(forUpdating: url) else {
                 return nil
             }
-            _ = try? handle.seekToEnd()
+            let endPos = (try? handle.seekToEnd()) ?? existingSize
             activeHandle = handle
             activeFileName = fileName
             framesSinceSync = 0
+            activeFrameCount = 0
+            activeFileBytes = endPos
+            limitReachedLogged = false
             return fileName
         }
     }
@@ -97,6 +138,22 @@ public final class BackgroundLogStore {
     public func appendFrame(timestampMs: Int64, rttMs: Int, hex: String) {
         ioQueue.async {
             guard let handle = self.activeHandle else { return }
+            if self.activeFrameCount >= Self.maxFramesPerSession || self.activeFileBytes >= Self.maxSessionFileBytes {
+                if !self.limitReachedLogged {
+                    self.limitReachedLogged = true
+                    let evt: [String: Any] = [
+                        "type": "event",
+                        "t": timestampMs,
+                        "lvl": "warn",
+                        "msg": "NATIVE_BG_STORE_LIMIT_REACHED frames=\(self.activeFrameCount) bytes=\(self.activeFileBytes)"
+                    ]
+                    if let d = self.encodeLine(evt) {
+                        try? handle.write(contentsOf: d)
+                        try? handle.synchronize()
+                    }
+                }
+                return
+            }
             let obj: [String: Any] = [
                 "type": "frame",
                 "t": timestampMs,
@@ -105,6 +162,8 @@ public final class BackgroundLogStore {
             ]
             if let data = self.encodeLine(obj) {
                 try? handle.write(contentsOf: data)
+                self.activeFrameCount += 1
+                self.activeFileBytes += UInt64(data.count)
                 self.framesSinceSync += 1
                 if self.framesSinceSync >= 10 {
                     self.framesSinceSync = 0
@@ -125,6 +184,7 @@ public final class BackgroundLogStore {
             ]
             if let data = self.encodeLine(obj) {
                 try? handle.write(contentsOf: data)
+                self.activeFileBytes += UInt64(data.count)
                 try? handle.synchronize()
             }
         }
@@ -140,106 +200,132 @@ public final class BackgroundLogStore {
 
     public func readSession(fileName: String) -> BackgroundSessionPayload? {
         return ioQueue.sync {
-            guard let dir = sessionsDirectory else { return nil }
-            let safeName = URL(fileURLWithPath: fileName).lastPathComponent
-            let url = dir.appendingPathComponent(safeName)
-            guard FileManager.default.fileExists(atPath: url.path),
-                  let content = try? String(contentsOf: url, encoding: .utf8) else {
-                return nil
-            }
-
-            var tripId: Int64 = 0
-            var tripStartedAt: Int64 = 0
-            var pollCmd = "21011"
-            var frames: [BackgroundFrameRecord] = []
-            var events: [BackgroundEventRecord] = []
-
-            let lines = content.split(separator: "\n", omittingEmptySubsequences: true)
-            for lineSub in lines {
-                guard let data = lineSub.data(using: .utf8),
-                      let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
-                      let type = json["type"] as? String else {
-                    continue
-                }
-                if type == "header" {
-                    tripId = (json["tripId"] as? NSNumber)?.int64Value ?? 0
-                    tripStartedAt = (json["tripStartedAt"] as? NSNumber)?.int64Value ?? 0
-                    if let cmd = json["pollCmd"] as? String, !cmd.isEmpty {
-                        pollCmd = cmd
-                    }
-                } else if type == "frame" {
-                    let t = (json["t"] as? NSNumber)?.int64Value ?? 0
-                    let rtt = (json["rtt"] as? NSNumber)?.intValue ?? 0
-                    let hex = (json["hex"] as? String) ?? ""
-                    if t > 0 && !hex.isEmpty {
-                        frames.append(BackgroundFrameRecord(timestampMs: t, rttMs: rtt, hex: hex))
-                    }
-                } else if type == "event" {
-                    let t = (json["t"] as? NSNumber)?.int64Value ?? 0
-                    let lvl = (json["lvl"] as? String) ?? "info"
-                    let msg = (json["msg"] as? String) ?? ""
-                    if !msg.isEmpty {
-                        events.append(BackgroundEventRecord(timestampMs: t, level: lvl, message: msg))
-                    }
-                }
-            }
-
-            return BackgroundSessionPayload(
-                sessionFile: safeName,
-                tripId: tripId,
-                tripStartedAt: tripStartedAt,
-                pollCmd: pollCmd,
-                frames: frames,
-                events: events
-            )
+            return readSessionLocked(fileName: fileName)
         }
     }
 
+    private func readSessionLocked(fileName: String) -> BackgroundSessionPayload? {
+        var targetURL: URL?
+        if let dir = sessionsDirectory,
+           let url = resolveSessionFileURL(fileName: fileName, in: dir),
+           FileManager.default.fileExists(atPath: url.path) {
+            targetURL = url
+        } else if let legacyDir = legacyDocumentsSessionsDirectory,
+                  let url = resolveSessionFileURL(fileName: fileName, in: legacyDir),
+                  FileManager.default.fileExists(atPath: url.path) {
+            targetURL = url
+        }
+        guard let url = targetURL,
+              let fileData = try? Data(contentsOf: url, options: [.mappedIfSafe]) else {
+            return nil
+        }
+
+        var tripId: Int64 = 0
+        var tripStartedAt: Int64 = 0
+        var pollCmd = "21011"
+        var frames: [BackgroundFrameRecord] = []
+        var events: [BackgroundEventRecord] = []
+
+        // Делим по байту LF (0x0A) без декодирования всего файла в String, чтобы битая последняя UTF-8 строка не потеряла поездку
+        let count = fileData.count
+        var lineStart = 0
+        while lineStart < count {
+            var lineEnd = lineStart
+            while lineEnd < count && fileData[lineEnd] != 0x0A {
+                lineEnd += 1
+            }
+            if lineEnd > lineStart {
+                let slice = fileData.subdata(in: lineStart..<lineEnd)
+                if let json = try? JSONSerialization.jsonObject(with: slice) as? [String: Any],
+                   let type = json["type"] as? String {
+                    if type == "header" {
+                        tripId = (json["tripId"] as? NSNumber)?.int64Value ?? 0
+                        tripStartedAt = (json["tripStartedAt"] as? NSNumber)?.int64Value ?? 0
+                        if let cmd = json["pollCmd"] as? String, !cmd.isEmpty {
+                            pollCmd = cmd
+                        }
+                    } else if type == "frame" {
+                        let t = (json["t"] as? NSNumber)?.int64Value ?? 0
+                        let rtt = (json["rtt"] as? NSNumber)?.intValue ?? 0
+                        let hex = (json["hex"] as? String) ?? ""
+                        if t > 0 && !hex.isEmpty && frames.count < Self.maxFramesPerSession {
+                            frames.append(BackgroundFrameRecord(timestampMs: t, rttMs: rtt, hex: hex))
+                        }
+                    } else if type == "event" {
+                        let t = (json["t"] as? NSNumber)?.int64Value ?? 0
+                        let lvl = (json["lvl"] as? String) ?? "info"
+                        let msg = (json["msg"] as? String) ?? ""
+                        if !msg.isEmpty {
+                            events.append(BackgroundEventRecord(timestampMs: t, level: lvl, message: msg))
+                        }
+                    }
+                }
+            }
+            lineStart = lineEnd + 1
+        }
+
+        return BackgroundSessionPayload(
+            sessionFile: url.lastPathComponent,
+            tripId: tripId,
+            tripStartedAt: tripStartedAt,
+            pollCmd: pollCmd,
+            frames: frames,
+            events: events
+        )
+    }
+
     public func findPendingSession() -> BackgroundSessionPayload? {
-        let candidates: [(name: String, isActive: Bool)] = ioQueue.sync {
-            guard let dir = sessionsDirectory,
-                  let files = try? FileManager.default.contentsOfDirectory(
+        return ioQueue.sync {
+            var allFiles: [URL] = []
+            for dir in [sessionsDirectory, legacyDocumentsSessionsDirectory].compactMap({ $0 }) {
+                if let files = try? FileManager.default.contentsOfDirectory(
                     at: dir,
                     includingPropertiesForKeys: [.contentModificationDateKey],
                     options: [.skipsHiddenFiles]
-                  ) else {
-                return []
+                ) {
+                    allFiles.append(contentsOf: files.filter { isSafeSessionFileName($0.lastPathComponent) })
+                }
             }
-            let jsonlFiles = files.filter { $0.lastPathComponent.hasPrefix("bg_") && $0.pathExtension == "jsonl" }
-            let sorted = jsonlFiles.sorted { a, b in
+            let sorted = allFiles.sorted { a, b in
                 let da = (try? a.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate) ?? .distantPast
                 let db = (try? b.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate) ?? .distantPast
                 return da > db
             }
-            return sorted.map { ($0.lastPathComponent, $0.lastPathComponent == self.activeFileName) }
-        }
-        for item in candidates {
-            if item.isActive { continue }
-            guard let payload = readSession(fileName: item.name) else { continue }
-            if !payload.frames.isEmpty {
-                return payload
+            for fileURL in sorted {
+                let name = fileURL.lastPathComponent
+                if name == activeFileName { continue }
+                guard let payload = readSessionLocked(fileName: name) else { continue }
+                if !payload.frames.isEmpty {
+                    return payload
+                }
+                // Атомарно удаляем пустые осиротевшие файлы внутри того же ioQueue.sync (без TOCTOU)
+                try? FileManager.default.removeItem(at: fileURL)
             }
-            // Удаляем пустые осиротевшие файлы без кадров, чтобы они не скрывали более старую непустую поездку
-            deleteSession(fileName: item.name)
+            return nil
         }
-        return nil
     }
 
     public func deleteSession(fileName: String?) {
         ioQueue.sync {
-            guard let dir = sessionsDirectory else { return }
+            let dirs = [sessionsDirectory, legacyDocumentsSessionsDirectory].compactMap { $0 }
             if let fileName = fileName, !fileName.isEmpty {
                 let safeName = URL(fileURLWithPath: fileName).lastPathComponent
+                guard isSafeSessionFileName(safeName) else { return }
                 if activeFileName == safeName {
                     closeActiveHandleInternal()
                 }
-                let url = dir.appendingPathComponent(safeName)
-                try? FileManager.default.removeItem(at: url)
+                for dir in dirs {
+                    if let url = resolveSessionFileURL(fileName: safeName, in: dir) {
+                        try? FileManager.default.removeItem(at: url)
+                    }
+                }
             } else {
                 closeActiveHandleInternal()
-                if let files = try? FileManager.default.contentsOfDirectory(at: dir, includingPropertiesForKeys: nil) {
-                    for f in files where f.pathExtension == "jsonl" {
-                        try? FileManager.default.removeItem(at: f)
+                for dir in dirs {
+                    if let files = try? FileManager.default.contentsOfDirectory(at: dir, includingPropertiesForKeys: nil) {
+                        for f in files where isSafeSessionFileName(f.lastPathComponent) {
+                            try? FileManager.default.removeItem(at: f)
+                        }
                     }
                 }
             }
@@ -254,6 +340,9 @@ public final class BackgroundLogStore {
         activeHandle = nil
         activeFileName = nil
         framesSinceSync = 0
+        activeFrameCount = 0
+        activeFileBytes = 0
+        limitReachedLogged = false
     }
 
     private func encodeLine(_ dict: [String: Any]) -> Data? {

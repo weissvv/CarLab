@@ -1,5 +1,5 @@
-// Сервис-воркер CarLab для 100% оффлайн работы приложения в машине без интернета (v58.0)
-const APP_VERSION = '58.0';
+// Сервис-воркер CarLab для 100% оффлайн работы приложения в машине без интернета (v58.1)
+const APP_VERSION = '58.1';
 const CACHE_PREFIX = 'carlab-cache-';
 const CACHE_NAME = `${CACHE_PREFIX}v${APP_VERSION}`;
 const LEGACY_M73_CACHE_PREFIX = 'm73-diag-cache-';
@@ -149,10 +149,45 @@ self.addEventListener('fetch', (event) => {
     return;
   }
 
-  // Открытие страницы: Cache-First из CACHE_NAME текущей активной версии SW —
-  // мгновенный запуск в гараже (0 мс) и гарантированное совпадение версий HTML и JS/CSS.
-  // Новая версия целиком кэшируется в фоне новым SW и активируется по кнопке обновления или при холодном запуске.
+  // Открытие страницы: Cache-First из CACHE_NAME только для оболочки приложения (index.html / корень),
+  // а отдельные HTML-документы (например privacy.html) обслуживаются через Network-First без подмены на index.html.
   if (request.mode === 'navigate') {
+    const navUrl = new URL(request.url);
+    const scopePath = (self.registration && self.registration.scope)
+      ? new URL(self.registration.scope).pathname
+      : '/';
+    const normalizedScope = scopePath.endsWith('/') ? scopePath : `${scopePath}/`;
+    const isAppShellNav = (
+      navUrl.pathname === normalizedScope ||
+      navUrl.pathname === normalizedScope.slice(0, -1) ||
+      navUrl.pathname === `${normalizedScope}index.html`
+    );
+
+    if (!isAppShellNav) {
+      event.respondWith(
+        caches.open(CACHE_NAME).then(async (cache) => {
+          try {
+            const networkResponse = await fetchNoCacheWithTimeout(request.url, 5000);
+            if (networkResponse) {
+              if (isValidResponseForUrl(navUrl.pathname, networkResponse)) {
+                const cleanResp = await cleanRedirectedResponse(networkResponse);
+                event.waitUntil(cache.put(request, cleanResp.clone()).catch(() => {}));
+                return cleanResp;
+              }
+              return networkResponse;
+            }
+          } catch (e) {}
+          const cachedDoc = await cache.match(request);
+          if (cachedDoc) return cachedDoc.redirected ? cleanRedirectedResponse(cachedDoc) : cachedDoc;
+          return new Response('Страница недоступна в оффлайн-режиме', {
+            status: 503,
+            headers: { 'Content-Type': 'text/plain; charset=utf-8' }
+          });
+        })
+      );
+      return;
+    }
+
     event.respondWith(
       caches.open(CACHE_NAME).then(async (cache) => {
         const cached = (await cache.match('./index.html')) || (await cache.match('./'));
@@ -162,7 +197,7 @@ self.addEventListener('fetch', (event) => {
 
         try {
           const networkResponse = await fetchNoCacheWithTimeout(request.url, 3000);
-          if (networkResponse && networkResponse.status === 200) {
+          if (isValidResponseForUrl('./index.html', networkResponse)) {
             const cleanResp = await cleanRedirectedResponse(networkResponse);
             const checkClone = cleanResp.clone();
             const storeClone = cleanResp.clone();
@@ -203,6 +238,10 @@ self.addEventListener('fetch', (event) => {
           if (!isVersionedCode || reqUrl.searchParams.get('v') === APP_VERSION) {
             event.waitUntil(cache.put(request, clone).catch(() => {}));
           }
+          return networkResponse;
+        }
+        // Реальные ошибки 4xx (например 404) возвращаем как есть без кэширования и без подмены на 503 Оффлайн
+        if (networkResponse && networkResponse.status >= 400 && networkResponse.status < 500) {
           return networkResponse;
         }
       } catch (e) {}

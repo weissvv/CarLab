@@ -847,6 +847,7 @@ class DashboardWidgetManager {
       this.o2Canvas = null;
       this.o2Ctx = null;
       this._valO2VoltEl = null;
+      this._invalidateOscLayoutCache();
     }
     widgetEl.removeAttribute('data-widget-id');
     // Снимаем id со всех дочерних элементов уходящего виджета, чтобы быстрое повторное добавление не породило дублей ID
@@ -1059,10 +1060,14 @@ class DashboardWidgetManager {
       this.o2Canvas = document.getElementById('canvasO2');
       this.o2Ctx = this.o2Canvas ? this.o2Canvas.getContext('2d') : null;
       this._valO2VoltEl = null;
+      this._invalidateOscLayoutCache();
       this._bindOscWidgetEvents(widgetEl);
       this._updateOscUIElements();
       this._syncOscDisplaysFromHistory();
-      setTimeout(() => this.drawOscilloscope(), 50);
+      setTimeout(() => {
+        this._invalidateOscLayoutCache();
+        this.drawOscilloscope();
+      }, 50);
     }
 
     if (item.id === 'ecu-flags') {
@@ -1312,6 +1317,7 @@ class DashboardWidgetManager {
           this.maxO2Points = pts;
           try { localStorage.setItem('carlab_osc_points', pts); } catch (e) {}
           while (this.oscHistory.length > this.maxOscPoints) this.oscHistory.shift();
+          this._syncOscDisplaysFromHistory();
           this.drawOscilloscope();
         });
       });
@@ -1524,7 +1530,7 @@ class DashboardWidgetManager {
    * Совместимость со старым API ДК1
    */
   updateO2(volt) {
-    if (typeof volt !== 'number' || isNaN(volt)) return;
+    if (typeof volt !== 'number' || !Number.isFinite(volt)) return;
     if (this.oscChannel === 'o2Volt') {
       if (!this.isOscPaused) {
         const now = performance.now();
@@ -1547,8 +1553,9 @@ class DashboardWidgetManager {
     const ch = this.oscChannels[this.oscChannel] || this.oscChannels['o2Volt'];
     const val = ch.extract(data);
 
-    if (val !== undefined && val !== null && !isNaN(val)) {
+    if (val !== undefined && val !== null && val !== '') {
       const num = Number(val);
+      if (!Number.isFinite(num)) return;
 
       // Обновляем мини-значение на плитке виджета (кэшированный элемент + JS dirty check)
       if (!this._valO2VoltEl || !this._valO2VoltEl.isConnected) {

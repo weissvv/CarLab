@@ -3871,6 +3871,49 @@ body.keyboard-open .dock-peek-handle {
   }
 }
 
+/* В нативном Android-приложении отступы статус-бара и системной навигации держит
+   CapacitorWebView (adjustMarginsForEdgeToEdge: "force"), поэтому WebView уже ограничен
+   безопасной зоной — обнуляем дублирующий CSS env(safe-area-inset-*) на Android */
+html.native-android-app .glass-navbar {
+  padding: 6px 14px;
+  min-height: 44px;
+}
+
+@media (max-width: 400px) {
+  html.native-android-app .glass-navbar {
+    padding: 5px 10px;
+  }
+}
+
+html.native-android-app .main-content {
+  padding: 8px 12px 84px 12px;
+}
+
+html.native-android-app .terminal-panel {
+  height: calc(100dvh - 170px);
+}
+
+html.native-android-app .liquid-dock {
+  bottom: 10px;
+}
+
+html.native-android-app .liquid-dock.dock-hidden {
+  transform: translate3d(0, calc(100% + 28px), 0) scale(0.92);
+}
+
+html.native-android-app .dock-reveal-handle {
+  height: 28px;
+  padding-bottom: 6px;
+}
+
+html.native-android-app .modal-backdrop {
+  padding: 16px;
+}
+
+html.native-android-app .app-toast {
+  top: 64px;
+}
+
 /* Доступность: видимый фокус клавиатуры и поддержка уменьшения анимации */
 button:focus-visible,
 select:focus-visible,

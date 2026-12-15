@@ -222,11 +222,17 @@ class TripStorage {
       try {
         await writeTx();
       } catch (err) {
-        const isQuota = Boolean(err && (err.name === 'QuotaExceededError' || /quota/i.test(err.message || '')));
-        if (!isQuota) throw err;
-        // Освобождаем место (удаляем старейшие поездки кроме текущей) и повторяем запись один раз
+        const isQuota = (e) => Boolean(e && (e.name === 'QuotaExceededError' || /quota/i.test(e.message || '')));
+        if (!isQuota(err)) throw err;
+        // Прогрессивная очистка: сначала оставляем до 3 поездок, при повторном QuotaExceededError — удаляем все старые поездки ради текущей
         await this._pruneOldTrips(3, tripId);
-        await writeTx();
+        try {
+          await writeTx();
+        } catch (err2) {
+          if (!isQuota(err2)) throw err2;
+          await this._pruneOldTrips(1, tripId);
+          await writeTx();
+        }
       }
 
       if (!skipPrune) {
@@ -581,6 +587,7 @@ class TripLogger {
     const prevTripId = this.currentTripId;
     const tripId = prevTripId || Date.now();
     const recordsAtStart = this.records;
+    const epochAtStart = this._storageEpoch || 0;
     const targetCount = recordsAtStart.length;
     // Для несохранённой прошлой поездки берём её собственный tripMaxRpm (если накоплен), чтобы новые кадры не искажали пик
     const effectiveMaxRpm = (this.tripMaxRpm && this.tripMaxRpm > 0) ? this.tripMaxRpm : (maxRpm || 0);
@@ -591,7 +598,11 @@ class TripLogger {
       false,
       0
     );
-    if (this.records === recordsAtStart && (this.currentTripId === prevTripId || this.currentTripId === tripId)) {
+    if (
+      this.records === recordsAtStart &&
+      (this._storageEpoch || 0) === epochAtStart &&
+      (this.currentTripId === prevTripId || this.currentTripId === tripId)
+    ) {
       this.currentTripId = tripId;
       this.lastSavedTrip = saved;
       this._lastSavedRecordCount = targetCount;
@@ -899,7 +910,10 @@ class TripLogger {
 
     if (typeof window !== 'undefined' && window.M73Native && window.M73Native.isNative()) {
       const base64Data = await window.M73Native.blobToBase64(blob);
-      await window.M73Native.saveAndShareFile(fileName, base64Data, 'text/csv');
+      const res = await window.M73Native.saveAndShareFile(fileName, base64Data, 'text/csv');
+      if (res && res.savedToDownloads && res.publicPath && window.M73App && typeof window.M73App.showToast === 'function') {
+        window.M73App.showToast(`Сохранено: ${res.publicPath}`, 3500);
+      }
       return;
     }
 
@@ -1258,7 +1272,7 @@ class RawCommandLogger {
   constructor(capacity = 45000) {
     this.capacity = capacity;
     this.storage = new RawLogStorage();
-    this.appVersion = (typeof window !== 'undefined' && window.M73_APP_VERSION) ? window.M73_APP_VERSION : 'v58.0';
+    this.appVersion = (typeof window !== 'undefined' && window.M73_APP_VERSION) ? window.M73_APP_VERSION : 'v58.1';
     this._resetRing();
   }
 
@@ -1484,7 +1498,7 @@ class RawCommandLogger {
     lines.push('================================================================================');
     lines.push('CARLAB — RAW DIAGNOSTIC FLIGHT LOG');
     lines.push('================================================================================');
-    lines.push(`App Version:    ${snapshot.appVersion || ((typeof window !== 'undefined' && window.M73_APP_VERSION) || 'v58.0')}`);
+    lines.push(`App Version:    ${snapshot.appVersion || ((typeof window !== 'undefined' && window.M73_APP_VERSION) || 'v58.1')}`);
     lines.push(`Session ID:     ${snapshot.id}`);
     lines.push(`Started At:     ${RawCommandLogger.formatDateTimeMs(snapshot.startedAt || snapshot.id)} (${new Date(snapshot.startedAt || snapshot.id).toISOString()})`);
     if (snapshot.connectedAt) {
@@ -1573,7 +1587,10 @@ class RawCommandLogger {
 
     if (typeof window !== 'undefined' && window.M73Native && window.M73Native.isNative()) {
       const base64Data = await window.M73Native.blobToBase64(blob);
-      await window.M73Native.saveAndShareFile(fileName, base64Data, 'text/plain');
+      const res = await window.M73Native.saveAndShareFile(fileName, base64Data, 'text/plain');
+      if (res && res.savedToDownloads && res.publicPath && window.M73App && typeof window.M73App.showToast === 'function') {
+        window.M73App.showToast(`Сохранено: ${res.publicPath}`, 3500);
+      }
       return true;
     }
 

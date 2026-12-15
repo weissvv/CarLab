@@ -47,6 +47,12 @@ data class BackgroundSessionPayload(
 
 class BackgroundLogStore(private val context: Context) {
 
+    companion object {
+        private const val MAX_FRAMES_PER_SESSION = 45_000
+        private const val MAX_SESSION_FILE_BYTES = 20L * 1024L * 1024L
+        private val SAFE_SESSION_NAME_REGEX = Regex("^bg_[A-Za-z0-9_-]+\\.jsonl$")
+    }
+
     private val ioExecutor = Executors.newSingleThreadExecutor { r ->
         Thread(r, "M73BgStore").apply { isDaemon = true }
     }
@@ -54,6 +60,9 @@ class BackgroundLogStore(private val context: Context) {
     private var activeStream: FileOutputStream? = null
     private var activeFileName: String? = null
     private var framesSinceSync = 0
+    private var activeFrameCount = 0
+    private var activeFileBytes = 0L
+    private var limitReachedLogged = false
 
     private fun sessionsDirectory(): File? {
         val dir = File(context.filesDir, "M73_BgSessions")
@@ -63,13 +72,41 @@ class BackgroundLogStore(private val context: Context) {
         return if (dir.exists() && dir.isDirectory) dir else null
     }
 
+    private fun isSafeSessionFileName(name: String): Boolean = SAFE_SESSION_NAME_REGEX.matches(name)
+
+    private fun resolveSessionFile(dir: File, fileName: String): File? {
+        val base = File(fileName).name
+        if (!isSafeSessionFileName(base)) return null
+        val target = File(dir, base)
+        return try {
+            val dirCanon = dir.canonicalPath
+            val fileCanon = target.canonicalPath
+            if (fileCanon.startsWith(dirCanon + File.separator)) target else null
+        } catch (_: Exception) {
+            null
+        }
+    }
+
+    fun shutdown() {
+        try {
+            if (!ioExecutor.isShutdown) {
+                ioExecutor.submit { closeActiveHandleInternal() }.get()
+            }
+        } catch (_: InterruptedException) {
+            Thread.currentThread().interrupt()
+        } catch (_: Exception) {
+        }
+        ioExecutor.shutdownNow()
+    }
+
     fun openOrAppendSession(tripId: Long, tripStartedAt: Long, pollCmd: String): String? {
+        if (ioExecutor.isShutdown) return null
         return try {
             ioExecutor.submit<String?> {
                 val dir = sessionsDirectory() ?: return@submit null
                 val suffix = if (tripId > 0L) tripId else System.currentTimeMillis()
                 val fileName = "bg_$suffix.jsonl"
-                val file = File(dir, fileName)
+                val file = resolveSessionFile(dir, fileName) ?: return@submit null
 
                 if (activeFileName == fileName && activeStream != null) {
                     return@submit fileName
@@ -77,190 +114,255 @@ class BackgroundLogStore(private val context: Context) {
 
                 closeActiveHandleInternal()
 
-                val isNew = !file.exists()
+                val isNew = !file.exists() || file.length() == 0L
                 val fos = FileOutputStream(file, true)
-                if (isNew) {
-                    val header = JSONObject().apply {
-                        put("type", "header")
-                        put("tripId", tripId)
-                        put("tripStartedAt", tripStartedAt)
-                        put("pollCmd", pollCmd)
-                        put("startedAt", System.currentTimeMillis())
+                try {
+                    if (isNew) {
+                        val header = JSONObject().apply {
+                            put("type", "header")
+                            put("tripId", tripId)
+                            put("tripStartedAt", tripStartedAt)
+                            put("pollCmd", pollCmd)
+                            put("startedAt", System.currentTimeMillis())
+                        }
+                        val headerBytes = (header.toString() + "\n").toByteArray(StandardCharsets.UTF_8)
+                        fos.write(headerBytes)
+                        fos.flush()
+                        try {
+                            fos.fd.sync()
+                        } catch (_: Exception) {
+                        }
                     }
-                    fos.write((header.toString() + "\n").toByteArray(StandardCharsets.UTF_8))
-                    fos.fd.sync()
+                } catch (writeErr: Exception) {
+                    try {
+                        fos.close()
+                    } catch (_: Exception) {
+                    }
+                    throw writeErr
                 }
                 activeStream = fos
                 activeFileName = fileName
                 framesSinceSync = 0
+                activeFrameCount = 0
+                activeFileBytes = file.length()
+                limitReachedLogged = false
                 fileName
             }.get()
+        } catch (_: InterruptedException) {
+            Thread.currentThread().interrupt()
+            null
         } catch (_: Exception) {
             null
         }
     }
 
     fun appendFrame(timestampMs: Long, rttMs: Int, hex: String) {
-        ioExecutor.execute {
-            val fos = activeStream ?: return@execute
-            try {
-                val obj = JSONObject().apply {
-                    put("type", "frame")
-                    put("t", timestampMs)
-                    put("rtt", rttMs)
-                    put("hex", hex)
+        if (ioExecutor.isShutdown) return
+        try {
+            ioExecutor.execute {
+                val fos = activeStream ?: return@execute
+                try {
+                    if (activeFrameCount >= MAX_FRAMES_PER_SESSION || activeFileBytes >= MAX_SESSION_FILE_BYTES) {
+                        if (!limitReachedLogged) {
+                            limitReachedLogged = true
+                            val evt = JSONObject().apply {
+                                put("type", "event")
+                                put("t", timestampMs)
+                                put("lvl", "warn")
+                                put("msg", "NATIVE_BG_STORE_LIMIT_REACHED frames=$activeFrameCount bytes=$activeFileBytes")
+                            }
+                            fos.write((evt.toString() + "\n").toByteArray(StandardCharsets.UTF_8))
+                            fos.flush()
+                            try { fos.fd.sync() } catch (_: Exception) {}
+                        }
+                        return@execute
+                    }
+                    val obj = JSONObject().apply {
+                        put("type", "frame")
+                        put("t", timestampMs)
+                        put("rtt", rttMs)
+                        put("hex", hex)
+                    }
+                    val bytes = (obj.toString() + "\n").toByteArray(StandardCharsets.UTF_8)
+                    fos.write(bytes)
+                    activeFrameCount += 1
+                    activeFileBytes += bytes.size.toLong()
+                    framesSinceSync += 1
+                    if (framesSinceSync >= 10) {
+                        framesSinceSync = 0
+                        fos.flush()
+                        try {
+                            fos.fd.sync()
+                        } catch (_: Exception) {
+                        }
+                    }
+                } catch (_: Exception) {
                 }
-                fos.write((obj.toString() + "\n").toByteArray(StandardCharsets.UTF_8))
-                framesSinceSync += 1
-                if (framesSinceSync >= 10) {
-                    framesSinceSync = 0
+            }
+        } catch (_: Exception) {
+        }
+    }
+
+    fun appendEvent(timestampMs: Long, level: String, msg: String) {
+        if (ioExecutor.isShutdown) return
+        try {
+            ioExecutor.execute {
+                val fos = activeStream ?: return@execute
+                try {
+                    val obj = JSONObject().apply {
+                        put("type", "event")
+                        put("t", timestampMs)
+                        put("lvl", level)
+                        put("msg", msg)
+                    }
+                    val bytes = (obj.toString() + "\n").toByteArray(StandardCharsets.UTF_8)
+                    fos.write(bytes)
+                    activeFileBytes += bytes.size.toLong()
                     fos.flush()
                     try {
                         fos.fd.sync()
                     } catch (_: Exception) {
                     }
-                }
-            } catch (_: Exception) {
-            }
-        }
-    }
-
-    fun appendEvent(timestampMs: Long, level: String, msg: String) {
-        ioExecutor.execute {
-            val fos = activeStream ?: return@execute
-            try {
-                val obj = JSONObject().apply {
-                    put("type", "event")
-                    put("t", timestampMs)
-                    put("lvl", level)
-                    put("msg", msg)
-                }
-                fos.write((obj.toString() + "\n").toByteArray(StandardCharsets.UTF_8))
-                fos.flush()
-                try {
-                    fos.fd.sync()
                 } catch (_: Exception) {
                 }
-            } catch (_: Exception) {
             }
+        } catch (_: Exception) {
         }
     }
 
     fun closeActiveSession(): String? {
+        if (ioExecutor.isShutdown) return null
         return try {
             ioExecutor.submit<String?> {
                 val name = activeFileName
                 closeActiveHandleInternal()
                 name
             }.get()
+        } catch (_: InterruptedException) {
+            Thread.currentThread().interrupt()
+            null
         } catch (_: Exception) {
             null
         }
     }
 
     fun readSession(fileName: String): BackgroundSessionPayload? {
+        if (ioExecutor.isShutdown) return null
         return try {
             ioExecutor.submit<BackgroundSessionPayload?> {
-                val dir = sessionsDirectory() ?: return@submit null
-                val safeName = File(fileName).name
-                val file = File(dir, safeName)
-                if (!file.exists() || !file.isFile) return@submit null
-                val content = file.readText(StandardCharsets.UTF_8)
-
-                var tripId = 0L
-                var tripStartedAt = 0L
-                var pollCmd = "21011"
-                val frames = ArrayList<BackgroundFrameRecord>()
-                val events = ArrayList<BackgroundEventRecord>()
-
-                content.lineSequence().forEach { rawLine ->
-                    val line = rawLine.trim()
-                    if (line.isEmpty()) return@forEach
-                    val json = try {
-                        JSONObject(line)
-                    } catch (_: Exception) {
-                        return@forEach
-                    }
-                    when (json.optString("type", "")) {
-                        "header" -> {
-                            tripId = json.optLong("tripId", 0L)
-                            tripStartedAt = json.optLong("tripStartedAt", 0L)
-                            val cmd = json.optString("pollCmd", "")
-                            if (cmd.isNotEmpty()) pollCmd = cmd
-                        }
-                        "frame" -> {
-                            val t = json.optLong("t", 0L)
-                            val rtt = json.optInt("rtt", 0)
-                            val hex = json.optString("hex", "")
-                            if (t > 0L && hex.isNotEmpty()) {
-                                frames.add(BackgroundFrameRecord(t, rtt, hex))
-                            }
-                        }
-                        "event" -> {
-                            val t = json.optLong("t", 0L)
-                            val lvl = json.optString("lvl", "info")
-                            val msg = json.optString("msg", "")
-                            if (msg.isNotEmpty()) {
-                                events.add(BackgroundEventRecord(t, lvl, msg))
-                            }
-                        }
-                    }
-                }
-
-                BackgroundSessionPayload(
-                    sessionFile = safeName,
-                    tripId = tripId,
-                    tripStartedAt = tripStartedAt,
-                    pollCmd = pollCmd,
-                    frames = frames,
-                    events = events
-                )
+                readSessionLocked(fileName)
             }.get()
+        } catch (_: InterruptedException) {
+            Thread.currentThread().interrupt()
+            null
         } catch (_: Exception) {
             null
         }
     }
 
-    fun findPendingSession(): BackgroundSessionPayload? {
-        val candidates: List<Pair<String, Boolean>> = try {
-            ioExecutor.submit<List<Pair<String, Boolean>>> {
-                val dir = sessionsDirectory() ?: return@submit emptyList()
-                val files = dir.listFiles { f ->
-                    f.isFile && f.name.startsWith("bg_") && f.name.endsWith(".jsonl")
-                } ?: return@submit emptyList()
-                files.sortedByDescending { it.lastModified() }
-                    .map { it.name to (it.name == activeFileName) }
-            }.get()
-        } catch (_: Exception) {
-            emptyList()
+    private fun readSessionLocked(fileName: String): BackgroundSessionPayload? {
+        val dir = sessionsDirectory() ?: return null
+        val file = resolveSessionFile(dir, fileName) ?: return null
+        if (!file.exists() || !file.isFile) return null
+
+        var tripId = 0L
+        var tripStartedAt = 0L
+        var pollCmd = "21011"
+        val frames = ArrayList<BackgroundFrameRecord>()
+        val events = ArrayList<BackgroundEventRecord>()
+
+        file.bufferedReader(StandardCharsets.UTF_8).useLines { lines ->
+            lines.forEach { rawLine ->
+                val line = rawLine.trim()
+                if (line.isEmpty()) return@forEach
+                val json = try {
+                    JSONObject(line)
+                } catch (_: Exception) {
+                    return@forEach
+                }
+                when (json.optString("type", "")) {
+                    "header" -> {
+                        tripId = json.optLong("tripId", 0L)
+                        tripStartedAt = json.optLong("tripStartedAt", 0L)
+                        val cmd = json.optString("pollCmd", "")
+                        if (cmd.isNotEmpty()) pollCmd = cmd
+                    }
+                    "frame" -> {
+                        val t = json.optLong("t", 0L)
+                        val rtt = json.optInt("rtt", 0)
+                        val hex = json.optString("hex", "")
+                        if (t > 0L && hex.isNotEmpty() && frames.size < MAX_FRAMES_PER_SESSION) {
+                            frames.add(BackgroundFrameRecord(t, rtt, hex))
+                        }
+                    }
+                    "event" -> {
+                        val t = json.optLong("t", 0L)
+                        val lvl = json.optString("lvl", "info")
+                        val msg = json.optString("msg", "")
+                        if (msg.isNotEmpty()) {
+                            events.add(BackgroundEventRecord(t, lvl, msg))
+                        }
+                    }
+                }
+            }
         }
 
-        for ((name, isActive) in candidates) {
-            if (isActive) continue
-            val payload = readSession(name) ?: continue
-            if (payload.frames.isNotEmpty()) {
-                return payload
-            }
-            deleteSession(name)
+        return BackgroundSessionPayload(
+            sessionFile = file.name,
+            tripId = tripId,
+            tripStartedAt = tripStartedAt,
+            pollCmd = pollCmd,
+            frames = frames,
+            events = events
+        )
+    }
+
+    fun findPendingSession(): BackgroundSessionPayload? {
+        if (ioExecutor.isShutdown) return null
+        return try {
+            ioExecutor.submit<BackgroundSessionPayload?> {
+                val dir = sessionsDirectory() ?: return@submit null
+                val files = dir.listFiles { f ->
+                    f.isFile && isSafeSessionFileName(f.name)
+                } ?: return@submit null
+                val sorted = files.sortedByDescending { it.lastModified() }
+                for (file in sorted) {
+                    if (file.name == activeFileName) continue
+                    val payload = readSessionLocked(file.name) ?: continue
+                    if (payload.frames.isNotEmpty()) {
+                        return@submit payload
+                    }
+                    // Атомарно удаляем пустой файл внутри того же ioExecutor (без TOCTOU)
+                    file.delete()
+                }
+                null
+            }.get()
+        } catch (_: InterruptedException) {
+            Thread.currentThread().interrupt()
+            null
+        } catch (_: Exception) {
+            null
         }
-        return null
     }
 
     fun deleteSession(fileName: String?) {
+        if (ioExecutor.isShutdown) return
         try {
             ioExecutor.submit {
                 val dir = sessionsDirectory() ?: return@submit
                 if (!fileName.isNullOrEmpty()) {
-                    val safeName = File(fileName).name
-                    if (activeFileName == safeName) {
+                    val file = resolveSessionFile(dir, fileName) ?: return@submit
+                    if (activeFileName == file.name) {
                         closeActiveHandleInternal()
                     }
-                    File(dir, safeName).delete()
+                    file.delete()
                 } else {
                     closeActiveHandleInternal()
-                    dir.listFiles { f -> f.isFile && f.name.endsWith(".jsonl") }?.forEach { it.delete() }
+                    dir.listFiles { f -> f.isFile && isSafeSessionFileName(f.name) }?.forEach { it.delete() }
                 }
             }.get()
+        } catch (_: InterruptedException) {
+            Thread.currentThread().interrupt()
         } catch (_: Exception) {
         }
     }
@@ -283,5 +385,8 @@ class BackgroundLogStore(private val context: Context) {
         activeStream = null
         activeFileName = null
         framesSinceSync = 0
+        activeFrameCount = 0
+        activeFileBytes = 0L
+        limitReachedLogged = false
     }
 }

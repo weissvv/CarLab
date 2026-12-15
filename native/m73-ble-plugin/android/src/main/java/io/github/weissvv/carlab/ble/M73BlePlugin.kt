@@ -4,6 +4,8 @@ import android.Manifest
 import android.content.pm.PackageManager
 import android.os.Build
 import android.view.WindowManager
+import androidx.activity.OnBackPressedCallback
+import androidx.core.app.ActivityCompat
 import androidx.core.content.ContextCompat
 import androidx.core.content.pm.PackageInfoCompat
 import com.getcapacitor.JSArray
@@ -15,6 +17,7 @@ import com.getcapacitor.annotation.CapacitorPlugin
 import com.getcapacitor.annotation.Permission
 import com.getcapacitor.annotation.PermissionCallback
 import java.util.concurrent.Executors
+import java.util.concurrent.RejectedExecutionException
 
 @CapacitorPlugin(
     name = "M73Ble",
@@ -43,11 +46,61 @@ class M73BlePlugin : Plugin() {
     private lateinit var logStore: BackgroundLogStore
     private lateinit var bgPoller: BackgroundPoller
 
-    private val workerExecutor = Executors.newCachedThreadPool { r ->
-        Thread(r, "M73PluginWork").apply { isDaemon = true }
+    // Последовательная очередь для операций управления сессией (FIFO без гонок disconnect/stopBackgroundPolling)
+    private val sessionExecutor = Executors.newSingleThreadExecutor { r ->
+        Thread(r, "M73PluginSession").apply { isDaemon = true }
+    }
+    // Отдельная очередь для файлового экспорта (не блокирует сессионные команды)
+    private val ioExecutor = Executors.newSingleThreadExecutor { r ->
+        Thread(r, "M73PluginIO").apply { isDaemon = true }
     }
     private val audioLock = Any()
     private var _audioEnabled = true
+    private var backPressedCallback: OnBackPressedCallback? = null
+    @Volatile
+    private var notificationsRequestedOnce = false
+
+    private fun runOnSessionExecutor(call: PluginCall? = null, block: () -> Unit) {
+        if (sessionExecutor.isShutdown) {
+            call?.reject("Плагин остановлен")
+            return
+        }
+        try {
+            sessionExecutor.execute(block)
+        } catch (_: RejectedExecutionException) {
+            call?.reject("Плагин остановлен")
+        }
+    }
+
+    private fun runOnIoExecutor(call: PluginCall? = null, block: () -> Unit) {
+        if (ioExecutor.isShutdown) {
+            call?.reject("Плагин остановлен")
+            return
+        }
+        try {
+            ioExecutor.execute(block)
+        } catch (_: RejectedExecutionException) {
+            call?.reject("Плагин остановлен")
+        }
+    }
+
+    private fun requestPostNotificationsIfNeeded() {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU || notificationsRequestedOnce) return
+        val act = activity ?: return
+        if (ContextCompat.checkSelfPermission(act, Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED) {
+            notificationsRequestedOnce = true
+            return
+        }
+        notificationsRequestedOnce = true
+        act.runOnUiThread {
+            if (!act.isFinishing && !act.isDestroyed) {
+                try {
+                    ActivityCompat.requestPermissions(act, arrayOf(Manifest.permission.POST_NOTIFICATIONS), 7309)
+                } catch (_: Exception) {
+                }
+            }
+        }
+    }
 
     private var audioEnabled: Boolean
         get() = synchronized(audioLock) { _audioEnabled }
@@ -79,6 +132,9 @@ class M73BlePlugin : Plugin() {
         }
 
         transport.onDisconnect = { explicit ->
+            if (!bgPoller.isRunning) {
+                M73ForegroundService.stop(appCtx)
+            }
             val data = JSObject().apply {
                 put("explicit", explicit)
             }
@@ -106,6 +162,43 @@ class M73BlePlugin : Plugin() {
             }
             notifyListeners("pollError", data)
         }
+
+        registerBackPressHandler()
+    }
+
+    private fun registerBackPressHandler() {
+        val act = activity ?: return
+        act.runOnUiThread {
+            if (backPressedCallback != null || act.isFinishing || act.isDestroyed) return@runOnUiThread
+            val cb = object : OnBackPressedCallback(true) {
+                override fun handleOnBackPressed() {
+                    // При активном BLE или фоновой записи сворачиваем приложение вместо уничтожения Activity
+                    if (transport.isConnected || bgPoller.isRunning) {
+                        act.moveTaskToBack(true)
+                    } else {
+                        isEnabled = false
+                        try {
+                            act.onBackPressedDispatcher.onBackPressed()
+                        } finally {
+                            isEnabled = true
+                        }
+                    }
+                }
+            }
+            act.onBackPressedDispatcher.addCallback(act, cb)
+            backPressedCallback = cb
+        }
+    }
+
+    private fun getLongCompat(call: PluginCall, key: String, defaultValue: Long = 0L): Long {
+        val raw = call.data?.opt(key) ?: return defaultValue
+        return when (raw) {
+            is Long -> raw
+            is Int -> raw.toLong()
+            is Number -> raw.toLong()
+            is String -> raw.toLongOrNull() ?: raw.toDoubleOrNull()?.toLong() ?: defaultValue
+            else -> defaultValue
+        }
     }
 
     override fun handleOnStop() {
@@ -127,16 +220,27 @@ class M73BlePlugin : Plugin() {
     }
 
     override fun handleOnDestroy() {
+        backPressedCallback?.remove()
+        backPressedCallback = null
         try {
             bgPoller.configure(BackgroundConfig())
-            bgPoller.stopAndCollect()
+            bgPoller.shutdown()
+        } catch (_: Exception) {
+        }
+        try {
+            logStore.shutdown()
+        } catch (_: Exception) {
+        }
+        try {
+            context?.applicationContext?.let { M73ForegroundService.stop(it) }
         } catch (_: Exception) {
         }
         try {
             transport.destroy()
         } catch (_: Exception) {
         }
-        workerExecutor.shutdownNow()
+        sessionExecutor.shutdownNow()
+        ioExecutor.shutdownNow()
         super.handleOnDestroy()
     }
 
@@ -261,9 +365,11 @@ class M73BlePlugin : Plugin() {
 
     @PluginMethod
     fun disconnect(call: PluginCall) {
-        workerExecutor.execute {
+        val appCtx = context.applicationContext
+        runOnSessionExecutor(call) {
             bgPoller.configure(BackgroundConfig())
-            bgPoller.stopAndCollect()
+            bgPoller.stopWithoutCollect()
+            M73ForegroundService.stop(appCtx)
             transport.stopPollingStream(null)
             transport.disconnect {
                 call.resolve()
@@ -384,15 +490,27 @@ class M73BlePlugin : Plugin() {
 
     @PluginMethod
     fun configureBackgroundPolling(call: PluginCall) {
+        val armed = call.getBoolean("armed", false) ?: false
+        val tripId = getLongCompat(call, "tripId", 0L)
+        val tripStartedAt = getLongCompat(call, "tripStartedAt", 0L)
         val cfg = BackgroundConfig(
-            armed = call.getBoolean("armed", false) ?: false,
+            armed = armed,
             pollCmd = call.getString("pollCmd", "21011") ?: "21011",
             activeRegulatorId = call.getString("activeRegulatorId")?.takeIf { it.isNotEmpty() },
-            tripId = (call.getDouble("tripId") ?: 0.0).toLong(),
-            tripStartedAt = (call.getDouble("tripStartedAt") ?: 0.0).toLong(),
-            audioKeepAlive = call.getBoolean("audioKeepAlive", audioEnabled) ?: audioEnabled
+            tripId = tripId,
+            tripStartedAt = tripStartedAt,
+            audioKeepAlive = call.getBoolean("audioKeepAlive", audioEnabled) ?: audioEnabled,
+            useStableSuffixTiming = call.getBoolean("useStableSuffixTiming", false) ?: false
         )
         bgPoller.configure(cfg)
+        // Запускаем Foreground Service заранее, пока приложение на переднем плане (до onStop и сна экрана)
+        val appCtx = context.applicationContext
+        if (armed && transport.isConnected) {
+            requestPostNotificationsIfNeeded()
+            M73ForegroundService.start(appCtx, tripId > 0L)
+        } else if (!armed && !bgPoller.isRunning) {
+            M73ForegroundService.stop(appCtx)
+        }
         call.resolve()
     }
 
@@ -404,7 +522,7 @@ class M73BlePlugin : Plugin() {
 
     @PluginMethod
     fun stopBackgroundPolling(call: PluginCall) {
-        workerExecutor.execute {
+        runOnSessionExecutor(call) {
             val result = bgPoller.stopAndCollect()
             call.resolve(result)
         }
@@ -412,11 +530,11 @@ class M73BlePlugin : Plugin() {
 
     @PluginMethod
     fun getPendingBackgroundLog(call: PluginCall) {
-        workerExecutor.execute {
+        runOnSessionExecutor(call) {
             val payload = logStore.findPendingSession()
             if (payload == null || payload.frames.isEmpty()) {
                 call.resolve(JSObject().put("hasPending", false))
-                return@execute
+                return@runOnSessionExecutor
             }
             val framesArr = JSArray()
             payload.frames.forEach { framesArr.put(it.toJSObject()) }
@@ -439,7 +557,7 @@ class M73BlePlugin : Plugin() {
     @PluginMethod
     fun clearPendingBackgroundLog(call: PluginCall) {
         val sessionFile = call.getString("sessionFile")
-        workerExecutor.execute {
+        runOnSessionExecutor(call) {
             logStore.deleteSession(sessionFile)
             call.resolve()
         }
@@ -454,7 +572,7 @@ class M73BlePlugin : Plugin() {
             return
         }
         val mimeType = call.getString("mimeType")
-        workerExecutor.execute {
+        runOnIoExecutor(call) {
             FileShareHelper.saveAndShare(
                 context = context.applicationContext,
                 activity = activity,
@@ -463,7 +581,14 @@ class M73BlePlugin : Plugin() {
                 mimeType = mimeType
             ) { res ->
                 res.fold(
-                    onSuccess = { path -> call.resolve(JSObject().put("path", path)) },
+                    onSuccess = { info ->
+                        val out = JSObject().apply {
+                            put("path", info.privatePath)
+                            put("publicPath", info.publicPath ?: "")
+                            put("savedToDownloads", info.savedToDownloads)
+                        }
+                        call.resolve(out)
+                    },
                     onFailure = { err -> call.reject(err.message ?: "Ошибка экспорта файла") }
                 )
             }
@@ -473,7 +598,7 @@ class M73BlePlugin : Plugin() {
     @PluginMethod
     fun getAppInfo(call: PluginCall) {
         val ctx = context
-        var version = "58.0.0"
+        var version = "58.1.0"
         var build = "1"
         val bundleId = ctx?.packageName ?: "io.github.weissvv.carlab"
         try {

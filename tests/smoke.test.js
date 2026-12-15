@@ -1,7 +1,7 @@
 'use strict';
 
 /**
- * Автономный smoke-набор регрессионных тестов для CarLab (v58.0).
+ * Автономный smoke-набор регрессионных тестов для CarLab (v58.1).
  * Запуск: node tests/smoke.test.js
  * Не подключается в index.html и sw.js.
  */
@@ -639,8 +639,8 @@ test('M73Application evaluateAdcHealth reflects missing channels and neutral orb
   assert.strictEqual(getOrCreateEl('adcSummaryOrb').className, 'adc-status-orb status-orb-neutral');
 });
 
-// 16. Синхронность версии v58.0 и бренда CarLab во всех файлах + 45k RawLogger, src/, без XLSX и UI без msValue
-test('Version 58.0, CarLab branding, src/ layout, CSV-only logger, and UI fixes are consistent across files', () => {
+// 16. Синхронность версии v58.1 и бренда CarLab во всех файлах + 45k RawLogger, src/, без XLSX и UI без msValue
+test('Version 58.1, CarLab branding, src/ layout, CSV-only logger, and UI fixes are consistent across files', () => {
   const swSrc = fs.readFileSync(path.join(ROOT, 'sw.js'), 'utf8');
   const htmlSrc = fs.readFileSync(path.join(ROOT, 'index.html'), 'utf8');
   const cssSrc = fs.readFileSync(path.join(ROOT, 'src', 'styles.css'), 'utf8');
@@ -651,7 +651,7 @@ test('Version 58.0, CarLab branding, src/ layout, CSV-only logger, and UI fixes 
   const srcJson = JSON.parse(fs.readFileSync(path.join(ROOT, 'source.json'), 'utf8'));
   const manifestJson = JSON.parse(fs.readFileSync(path.join(ROOT, 'manifest.json'), 'utf8'));
 
-  assert.ok(swSrc.includes("const APP_VERSION = '58.0'"), 'sw.js APP_VERSION must be 58.0');
+  assert.ok(swSrc.includes("const APP_VERSION = '58.1'"), 'sw.js APP_VERSION must be 58.1');
   assert.ok(swSrc.includes("const CACHE_PREFIX = 'carlab-cache-'"), 'sw.js CACHE_PREFIX must be carlab-cache-');
   assert.ok(swSrc.includes("const LEGACY_M73_CACHE_PREFIX = 'm73-diag-cache-'"), 'sw.js must clean up legacy m73-diag-cache-*');
   assert.ok(swSrc.includes('./src/native-ble.js?v=${APP_VERSION}'), 'sw.js CORE_ASSETS must include src/native-ble.js');
@@ -659,17 +659,17 @@ test('Version 58.0, CarLab branding, src/ layout, CSV-only logger, and UI fixes 
   assert.ok(!fs.existsSync(path.join(ROOT, 'xlsx.full.min.js')), 'xlsx.full.min.js must be removed');
   assert.ok(swSrc.includes('async function cleanRedirectedResponse('), 'sw.js must unwrap redirected navigate responses');
   assert.ok(
-    htmlSrc.includes('src/styles.css?v=58.0') && htmlSrc.includes('src/native-ble.js?v=58.0') && htmlSrc.includes('>v58.0<') && htmlSrc.includes('>CarLab<'),
-    'index.html must reference CarLab v58.0 and load src/ assets'
+    htmlSrc.includes('src/styles.css?v=58.1') && htmlSrc.includes('src/native-ble.js?v=58.1') && htmlSrc.includes('>v58.1<') && htmlSrc.includes('>CarLab<'),
+    'index.html must reference CarLab v58.1 and load src/ assets'
   );
-  assert.ok(!htmlSrc.includes('57.7') && !htmlSrc.includes('btnExportXlsx') && !/приор/i.test(htmlSrc), 'index.html must not contain stale 57.7, Priora, or XLSX references');
+  assert.ok(!htmlSrc.includes('58.0') && !htmlSrc.includes('btnExportXlsx') && !/приор/i.test(htmlSrc), 'index.html must not contain stale 58.0, Priora, or XLSX references');
   assert.ok(!htmlSrc.includes('msValue'), 'index.html must omit msValue from cadence pill');
   assert.ok(/\.adc-row-muted\s*\{\s*display:\s*none\s*!important;/m.test(cssSrc), 'styles.css must hide .adc-row-muted rows');
-  assert.ok(appSrc.includes("const APP_VERSION = 'v58.0'"), 'app.js APP_VERSION must be v58.0');
-  assert.ok(logSrc.includes("'v58.0'") && !logSrc.includes("'v57.7'"), 'logger.js fallback version must be v58.0');
+  assert.ok(appSrc.includes("const APP_VERSION = 'v58.1'"), 'app.js APP_VERSION must be v58.1');
+  assert.ok(logSrc.includes("'v58.1'") && !logSrc.includes("'v58.0'"), 'logger.js fallback version must be v58.1');
   assert.ok(logSrc.includes('CarLab_Trip_') && logSrc.includes('CarLab_RawLog_'), 'logger.js must export CarLab_*.csv and CarLab_*.txt');
   assert.strictEqual(pkgJson.name, 'carlab', 'package.json name must be carlab');
-  assert.strictEqual(pkgJson.version, '58.0.0', 'package.json version must be 58.0.0');
+  assert.strictEqual(pkgJson.version, '58.1.0', 'package.json version must be 58.1.0');
   assert.strictEqual(manifestJson.name, 'CarLab', 'manifest.json name must be CarLab');
   assert.strictEqual(manifestJson.short_name, 'CarLab', 'manifest.json short_name must be CarLab');
   assert.strictEqual(
@@ -2358,12 +2358,316 @@ test('Android Capacitor support: prepare-android.mjs, Android platform UI, and K
     assert.ok(pluginKt.includes(`fun ${m}(call: PluginCall)`), `M73BlePlugin.kt must implement @PluginMethod ${m}`);
   }
   assert.ok(pluginKt.includes('@CapacitorPlugin(') && pluginKt.includes('name = "M73Ble"'), 'M73BlePlugin.kt must declare @CapacitorPlugin(name = "M73Ble")');
+  assert.ok(!pluginKt.includes('call.getDouble("tripId")') && pluginKt.includes('getLongCompat(call, "tripId"'), 'M73BlePlugin.kt must read 64-bit tripId via Long-safe helper instead of PluginCall.getDouble');
+  assert.ok(pluginKt.includes('OnBackPressedCallback') && pluginKt.includes('moveTaskToBack(true)'), 'M73BlePlugin.kt must minimize task on Back press when BLE is active');
+  assert.ok(pluginKt.includes('M73ForegroundService.start(appCtx, tripId > 0L)'), 'M73BlePlugin.kt must proactively start M73ForegroundService in foreground when armed');
   assert.ok(transportKt.includes('BluetoothDevice.TRANSPORT_LE') && transportKt.includes('CONNECTION_PRIORITY_HIGH'), 'BleTransportManager.kt must use TRANSPORT_LE and CONNECTION_PRIORITY_HIGH');
   assert.ok(transportKt.includes('0x3E.toByte()') && transportKt.includes('fun startPollingStream('), 'BleTransportManager.kt must implement binary 0x3E RX and 0-hop polling stream');
-  assert.ok(pollerKt.includes('NATIVE_BG_REINIT_VERIFY_FAIL') && pollerKt.includes('M73ForegroundService.start('), 'BackgroundPoller.kt must verify K-Line reinit and run M73ForegroundService');
-  assert.ok(serviceKt.includes('FOREGROUND_SERVICE_TYPE_CONNECTED_DEVICE') && serviceKt.includes('PARTIAL_WAKE_LOCK'), 'M73ForegroundService.kt must use connectedDevice FGS type and partial WakeLock');
+  assert.ok(pollerKt.includes('NATIVE_BG_REINIT_VERIFY_FAIL') && pollerKt.includes('M73ForegroundService.start(') && pollerKt.includes('tripId=${cfg.tripId}'), 'BackgroundPoller.kt must verify K-Line reinit, run M73ForegroundService, and log tripId/FGS diagnostics');
+  assert.ok(serviceKt.includes('FOREGROUND_SERVICE_TYPE_CONNECTED_DEVICE') && serviceKt.includes('PARTIAL_WAKE_LOCK') && serviceKt.includes('fun statusSummary()'), 'M73ForegroundService.kt must use connectedDevice FGS type, partial WakeLock, and statusSummary diagnostics');
+  const shareKt = fs.readFileSync(path.join(androidBleDir, 'FileShareHelper.kt'), 'utf8');
+  assert.ok(shareKt.includes('MediaStore.Downloads.EXTERNAL_CONTENT_URI') && shareKt.includes('savedToDownloads'), 'FileShareHelper.kt must save public copy to Downloads/CarLab via MediaStore.Downloads');
+  const capCfg = JSON.parse(fs.readFileSync(path.join(ROOT, 'capacitor.config.json'), 'utf8'));
+  assert.strictEqual(capCfg.android && capCfg.android.adjustMarginsForEdgeToEdge, 'force', 'capacitor.config.json must enable adjustMarginsForEdgeToEdge=force on Android');
+  const stylesCss = fs.readFileSync(path.join(ROOT, 'src', 'styles.css'), 'utf8');
+  assert.ok(stylesCss.includes('html.native-android-app .glass-navbar'), 'styles.css must reset duplicate safe-area-inset-top on native Android navbar');
   assert.ok(manifestXml.includes('neverForLocation') && manifestXml.includes('foregroundServiceType="connectedDevice"') && manifestXml.includes('M73FileProvider'), 'AndroidManifest.xml must declare neverForLocation, connectedDevice FGS, and isolated M73FileProvider');
   assert.ok(androidCi.includes('prepare-android.mjs') && androidCi.includes('apksigner') && androidCi.includes('verify --verbose') && androidCi.includes('GH_REPO:'), 'android-release.yml must run prepare-android.mjs, verify signed APK, and pass GH_REPO to gh release');
+});
+
+test('initEcu aborts AT FI retries immediately on BG_HANDOFF', async () => {
+  const env = loadAppContext();
+  let fiCalls = 0;
+  const fakeElm = {
+    isConnected: true,
+    log() {},
+    async send(cmd) {
+      if (cmd === 'AT FI') {
+        fiCalls++;
+        const err = new Error('BG_HANDOFF');
+        err.isBgHandoff = true;
+        throw err;
+      }
+      return 'OK';
+    }
+  };
+  const m73 = new env.ctx.ItelmaM73Protocol(fakeElm);
+  m73.delay = async () => {};
+  let caught = null;
+  try {
+    await m73.initEcu({ preserveSuffix: true });
+  } catch (e) {
+    caught = e;
+  }
+  assert.ok(caught && caught.isBgHandoff, 'initEcu must rethrow BG_HANDOFF error');
+  assert.strictEqual(fiCalls, 1, 'initEcu must not retry AT FI after BG_HANDOFF');
+});
+
+test('Elm327BLE requestAndConnect succeeds end-to-end without _connGen mismatch and closes GATT on cancel', async () => {
+  const env = loadAppContext();
+  let gattDisconnectCalls = 0;
+  const fakeChar = {
+    uuid: '0000fff1-0000-1000-8000-00805f9b34fb',
+    properties: { notify: true, write: true, writeWithoutResponse: true },
+    addEventListener() {},
+    removeEventListener() {},
+    async startNotifications() {}
+  };
+  const fakeService = {
+    async getCharacteristic() { return fakeChar; }
+  };
+  const fakeServer = {
+    async getPrimaryService() { return fakeService; }
+  };
+  const fakeDevice = {
+    name: 'OBD BLE',
+    addEventListener() {},
+    removeEventListener() {},
+    gatt: {
+      connected: false,
+      async connect() {
+        this.connected = true;
+        return fakeServer;
+      },
+      disconnect() {
+        this.connected = false;
+        gattDisconnectCalls++;
+      }
+    }
+  };
+  env.ctx.navigator.bluetooth = {
+    async requestDevice() { return fakeDevice; }
+  };
+
+  const elm = new env.ctx.Elm327BLE();
+  elm._queueDepth = 2; // Имитируем оставшуюся глубину от прошлой сессии
+  await elm.requestAndConnect();
+  assert.strictEqual(elm.isConnected, true, 'requestAndConnect must finish with isConnected=true');
+  assert.strictEqual(elm._queueDepth, 0, 'requestAndConnect must reset _queueDepth');
+  assert.strictEqual(elm.rxCharacteristic, fakeChar, 'requestAndConnect must bind rxCharacteristic');
+
+  // Проверяем закрытие GATT при отмене в silentReconnect во время gatt.connect()
+  fakeDevice.gatt.connected = false;
+  let resolveGatt;
+  fakeDevice.gatt.connect = () => new Promise((r) => { resolveGatt = r; });
+  const reconnP = elm.silentReconnect();
+  await Promise.resolve();
+  assert.strictEqual(typeof resolveGatt, 'function', 'silentReconnect must enter gatt.connect()');
+  await elm.disconnect();
+  fakeDevice.gatt.connected = true;
+  resolveGatt(fakeServer);
+  await assert.rejects(() => reconnP, /прервано/);
+  assert.ok(gattDisconnectCalls >= 1, 'Cancelled silentReconnect must close late GATT connection');
+});
+
+test('ItelmaM73Protocol safety: BUSINIT+7F3078 keeps actuator OFF, header check blocks 6103 inside 6101, resetWithInit failed on BG_HANDOFF, NaN guard', async () => {
+  const env = loadAppContext();
+  const sent = [];
+  const fakeElm = {
+    isConnected: true,
+    log() {},
+    async send(cmd) {
+      sent.push(cmd);
+      if (cmd === '300901') return '70 09 01';
+      if (cmd === '300906FF') return 'BUS INIT: ...OK\r\n7F 30 78';
+      if (cmd === '30090600') return '70 09 06';
+      if (cmd === '300900') return '70 09 00';
+      return 'OK';
+    }
+  };
+  const m73 = new env.ctx.ItelmaM73Protocol(fakeElm);
+  m73.delay = async () => {};
+
+  await assert.rejects(() => m73.runActuatorTest('pump_on'), /7F 30 78/);
+  assert.ok(sent.includes('30090600'), 'runActuatorTest must still send 30 09 06 00 after BUSINIT+7F3078 ResponsePending');
+
+  // Подстрока 6103 внутри полезной нагрузки 6101 не должна приниматься как кадр АЦП 2103
+  const sample6101 = buildSample6101Hex();
+  const poisoned6101 = sample6101.slice(0, 20) + '6103' + sample6101.slice(24);
+  assert.strictEqual(m73.parseFrame2103(poisoned6101), null, 'parseFrame2103 must reject 6103 bytes embedded inside 6101 frame');
+
+  // resetWithInit при BG_HANDOFF возвращает failed (команда не отправлялась)
+  m73.isInitialized = true;
+  fakeElm.send = async (cmd) => {
+    if (cmd === '1101') {
+      const err = new Error('BG_HANDOFF');
+      err.isBgHandoff = true;
+      throw err;
+    }
+    return 'OK';
+  };
+  const resetRes = await m73.resetWithInit();
+  assert.strictEqual(resetRes, 'failed', 'resetWithInit must return failed on BG_HANDOFF');
+
+  // setActuatorSetpoint отклоняет NaN
+  await assert.rejects(() => m73.setActuatorSetpoint('41', NaN), /Некорректное значение/);
+});
+
+test('NativeElm327BLE resets isConnected synchronously on _connectById and ignores stale disconnected during connect', async () => {
+  const listeners = {};
+  let resolveConnect;
+  const mockPlugin = {
+    addListener(name, fn) {
+      listeners[name] = fn;
+      return Promise.resolve({ remove() { delete listeners[name]; } });
+    },
+    connect() {
+      return new Promise((r) => { resolveConnect = r; });
+    },
+    async disconnect() {}
+  };
+  const env = loadAppContext({
+    Capacitor: {
+      isNativePlatform: () => true,
+      getPlatform: () => 'ios',
+      Plugins: { M73Ble: mockPlugin }
+    }
+  });
+  const ble = new env.ctx.NativeElm327BLE();
+  ble.isConnected = true;
+  ble.device = { id: 'DEV-1', name: 'OBD', gatt: { connected: true } };
+
+  const p = ble._connectById('DEV-1', 'OBD', 5000);
+  assert.strictEqual(ble.isConnected, false, '_connectById must reset isConnected=false immediately');
+  assert.strictEqual(ble.device.gatt.connected, false, '_connectById must reset gatt.connected=false immediately');
+  // Запоздавшее disconnected от прошлой сессии не должно срывать текущий connect()
+  listeners.disconnected({ explicit: false });
+  resolveConnect({ id: 'DEV-1', name: 'OBD' });
+  await p;
+  assert.strictEqual(ble.isConnected, true, '_connectById must finish connected despite stale disconnected');
+});
+
+test('TripStorage QuotaExceededError progressively prunes down to 1 trip when <=2 old trips exist', async () => {
+  const env = loadAppContext();
+  const storage = new env.ctx.TripLogger().storage;
+  const prunedLimits = [];
+  let writeAttempts = 0;
+  storage._withDb = async () => {
+    writeAttempts++;
+    if (writeAttempts < 3) {
+      const err = new Error('QuotaExceededError');
+      err.name = 'QuotaExceededError';
+      throw err;
+    }
+    return { id: 999 };
+  };
+  storage._pruneOldTrips = async (maxCount) => {
+    prunedLimits.push(maxCount);
+    return true;
+  };
+  const res = await storage.saveTrip([[0, 800]], 800, 999, true, 0);
+  assert.ok(res && res.id === 999, 'saveTrip must succeed after progressive prune');
+  assert.deepStrictEqual(prunedLimits, [3, 1], 'QuotaExceededError must fall back from _pruneOldTrips(3) to _pruneOldTrips(1)');
+});
+
+test('Service Worker routes privacy.html via Network-First instead of serving cached index.html', async () => {
+  const swCode = fs.readFileSync(path.join(ROOT, 'sw.js'), 'utf8');
+  let fetchListener = null;
+  const cacheMap = new Map([
+    ['./index.html', { status: 200, redirected: false, body: 'INDEX_SHELL' }]
+  ]);
+  const fakeCache = {
+    async match(req) {
+      const key = typeof req === 'string' ? req : req.url;
+      return cacheMap.get(key) || null;
+    },
+    async put(req, resp) {
+      const key = typeof req === 'string' ? req : req.url;
+      cacheMap.set(key, resp);
+    }
+  };
+  const sandbox = {
+    URL,
+    Headers: globalThis.Headers,
+    Response: globalThis.Response,
+    Request: globalThis.Request,
+    AbortController: globalThis.AbortController,
+    setTimeout,
+    clearTimeout,
+    console,
+    caches: { async open() { return fakeCache; } },
+    fetch: async (url) => ({
+      status: 200,
+      redirected: false,
+      headers: { get: (k) => (k.toLowerCase() === 'content-type' ? 'text/html; charset=utf-8' : null) },
+      clone() { return this; },
+      body: 'PRIVACY_DOC:' + url
+    }),
+    self: {
+      location: { origin: 'https://weissvv.github.io' },
+      registration: { scope: 'https://weissvv.github.io/CarLab/' },
+      addEventListener(type, fn) { if (type === 'fetch') fetchListener = fn; }
+    }
+  };
+  vm.runInNewContext(swCode, sandbox, { filename: 'sw.js' });
+  assert.ok(fetchListener, 'SW must register fetch listener');
+
+  let privacyRespPromise = null;
+  fetchListener({
+    request: {
+      mode: 'navigate',
+      method: 'GET',
+      cache: 'default',
+      url: 'https://weissvv.github.io/CarLab/privacy.html',
+      headers: { has: () => false }
+    },
+    respondWith(p) { privacyRespPromise = p; },
+    waitUntil() {}
+  });
+  const privacyResp = await privacyRespPromise;
+  assert.ok(String(privacyResp.body).startsWith('PRIVACY_DOC:'), 'privacy.html must be fetched from network, not replaced by index.html');
+
+  let shellRespPromise = null;
+  fetchListener({
+    request: {
+      mode: 'navigate',
+      method: 'GET',
+      cache: 'default',
+      url: 'https://weissvv.github.io/CarLab/',
+      headers: { has: () => false }
+    },
+    respondWith(p) { shellRespPromise = p; },
+    waitUntil() {}
+  });
+  const shellResp = await shellRespPromise;
+  assert.strictEqual(shellResp.body, 'INDEX_SHELL', 'App root navigation must still serve cached index.html');
+});
+
+test('Audit hardening integrity: native Swift/Kotlin concurrency, path safety, FGS, ProGuard, Manifest, and CI release race', async () => {
+  const { pathToFileURL } = require('url');
+  const { patchAndroidManifestXml } = await import(pathToFileURL(path.join(ROOT, 'scripts', 'prepare-android.mjs')).href);
+  const patchedManifest = patchAndroidManifestXml(
+    '<application android:allowBackup="true"><activity android:configChanges="orientation|screenSize"/></application>'
+  );
+  assert.ok(patchedManifest.includes('android:allowBackup="false"'), 'patchAndroidManifestXml must disable allowBackup');
+  assert.ok(patchedManifest.includes('density|fontScale|layoutDirection'), 'patchAndroidManifestXml must preserve Activity on density/fontScale/layoutDirection');
+
+  const pluginSwift = fs.readFileSync(path.join(ROOT, 'native', 'm73-ble-plugin', 'ios', 'Sources', 'M73BlePlugin', 'M73BlePlugin.swift'), 'utf8');
+  const transportSwift = fs.readFileSync(path.join(ROOT, 'native', 'm73-ble-plugin', 'ios', 'Sources', 'M73BlePlugin', 'BleTransportManager.swift'), 'utf8');
+  const storeSwift = fs.readFileSync(path.join(ROOT, 'native', 'm73-ble-plugin', 'ios', 'Sources', 'M73BlePlugin', 'BackgroundLogStore.swift'), 'utf8');
+  const audioSwift = fs.readFileSync(path.join(ROOT, 'native', 'm73-ble-plugin', 'ios', 'Sources', 'M73BlePlugin', 'SilentAudioKeeper.swift'), 'utf8');
+  assert.ok(!pluginSwift.includes('lazy var bgPoller'), 'M73BlePlugin.swift must not use non-thread-safe lazy var bgPoller');
+  assert.ok(pluginSwift.includes('self.audioKeeper.stop()') && pluginSwift.includes('stopWithoutCollect()'), 'M73BlePlugin.swift must stop audioKeeper on disconnect and use stopWithoutCollect');
+  assert.ok(transportSwift.includes('private var portReady = false') && transportSwift.includes('central.state == .resetting') && transportSwift.includes('private let callbackQueue'), 'BleTransportManager.swift must gate isConnected with portReady, handle .resetting, and use serial callbackQueue');
+  assert.ok(storeSwift.includes('isSafeSessionFileName') && storeSwift.includes('applicationSupportDirectory') && storeSwift.includes('maxFramesPerSession'), 'BackgroundLogStore.swift must validate filenames, cap session size, and store in Application Support');
+  assert.ok(audioSwift.includes('mediaServicesWereResetNotification'), 'SilentAudioKeeper.swift must handle mediaServicesWereResetNotification');
+
+  const androidBleDir = path.join(ROOT, 'native', 'm73-ble-plugin', 'android', 'src', 'main', 'java', 'io', 'github', 'weissvv', 'carlab', 'ble');
+  const transportKt = fs.readFileSync(path.join(androidBleDir, 'BleTransportManager.kt'), 'utf8');
+  const serviceKt = fs.readFileSync(path.join(androidBleDir, 'M73ForegroundService.kt'), 'utf8');
+  const storeKt = fs.readFileSync(path.join(androidBleDir, 'BackgroundLogStore.kt'), 'utf8');
+  const shareKt = fs.readFileSync(path.join(androidBleDir, 'FileShareHelper.kt'), 'utf8');
+  const pollerKt = fs.readFileSync(path.join(androidBleDir, 'BackgroundPoller.kt'), 'utf8');
+  assert.ok(transportKt.includes('private var portReady = false') && transportKt.includes('private var portBoundForDiscovery = false') && transportKt.includes('newSingleThreadExecutor'), 'BleTransportManager.kt must wait for CCCD before portReady, guard onServicesDiscovered, and use serial callbackExecutor');
+  assert.ok(serviceKt.includes('stopSelf(startId)') && serviceKt.includes('hasConnectedDevicePermission'), 'M73ForegroundService.kt must check BLUETOOTH_CONNECT and stop via stopSelf(startId)');
+  assert.ok(storeKt.includes('SAFE_SESSION_NAME_REGEX') && storeKt.includes('bufferedReader(StandardCharsets.UTF_8).useLines'), 'BackgroundLogStore.kt must validate filenames and stream-read JSONL');
+  assert.ok(shareKt.includes('ClipData.newRawUri') && shareKt.includes('sanitizeFileName'), 'FileShareHelper.kt must sanitize filename and attach ClipData URI permission');
+  assert.ok(pollerKt.includes('SystemClock.elapsedRealtime()'), 'BackgroundPoller.kt backoff must use monotonic elapsedRealtime');
+  assert.ok(fs.existsSync(path.join(ROOT, 'native', 'm73-ble-plugin', 'android', 'consumer-rules.pro')), 'Android plugin must ship consumer-rules.pro for R8');
+
+  const iosCi = fs.readFileSync(path.join(ROOT, '.github', 'workflows', 'ios-release.yml'), 'utf8');
+  const androidCi = fs.readFileSync(path.join(ROOT, '.github', 'workflows', 'android-release.yml'), 'utf8');
+  assert.ok(iosCi.includes('|| true') && androidCi.includes('|| true'), 'Release workflows must tolerate concurrent gh release create');
 });
 
 (async () => {

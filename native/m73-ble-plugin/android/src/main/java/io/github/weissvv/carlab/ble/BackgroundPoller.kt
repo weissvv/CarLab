@@ -1,6 +1,7 @@
 package io.github.weissvv.carlab.ble
 
 import android.content.Context
+import android.os.SystemClock
 import com.getcapacitor.JSArray
 import com.getcapacitor.JSObject
 import java.nio.charset.StandardCharsets
@@ -15,7 +16,8 @@ data class BackgroundConfig(
     var activeRegulatorId: String? = null,
     var tripId: Long = 0L,
     var tripStartedAt: Long = 0L,
-    var audioKeepAlive: Boolean = true
+    var audioKeepAlive: Boolean = true,
+    var useStableSuffixTiming: Boolean = false
 )
 
 class BackgroundPoller(
@@ -49,6 +51,7 @@ class BackgroundPoller(
         get() = synchronized(stateLock) { running }
 
     fun startIfArmed(reason: String) {
+        if (pollerExecutor.isShutdown) return
         val cfg: BackgroundConfig
         val myToken: Long
         val latch: CountDownLatch
@@ -71,39 +74,127 @@ class BackgroundPoller(
 
         val persistTrip = cfg.tripId > 0L
         M73ForegroundService.start(context, persistTrip)
-        transport.interruptForegroundPendingForBackground(needsDrainDelay = true)
 
-        if (persistTrip) {
-            val openedFile = logStore.openOrAppendSession(cfg.tripId, cfg.tripStartedAt, cfg.pollCmd)
+        // Все блокирующие переходы (interruptForegroundPendingForBackground, openOrAppendSession, runLoop)
+        // выполняются последовательно на pollerExecutor без блокировки Main Thread и без гонки с stopAndCollect()
+        try {
+            pollerExecutor.execute {
+                try {
+                    if (shouldStop() || !isCurrentToken(myToken) || !transport.isConnected) {
+                        return@execute
+                    }
+                    transport.interruptForegroundPendingForBackground(needsDrainDelay = true)
+                    if (shouldStop() || !isCurrentToken(myToken) || !transport.isConnected) {
+                        transport.setBackgroundSessionActive(false)
+                        return@execute
+                    }
+
+                    if (persistTrip) {
+                        val openedFile = logStore.openOrAppendSession(cfg.tripId, cfg.tripStartedAt, cfg.pollCmd)
+                        synchronized(stateLock) {
+                            if (myToken == sessionToken) {
+                                sessionFileName = openedFile
+                            }
+                        }
+                    } else {
+                        synchronized(stateLock) {
+                            if (myToken == sessionToken) {
+                                sessionFileName = null
+                            }
+                        }
+                    }
+
+                    recordEvent(
+                        level = "sys",
+                        msg = "NATIVE_BG_POLL_START reason=$reason cmd=${cfg.pollCmd} tripId=${cfg.tripId} persist=${if (persistTrip) 1 else 0} fgs=(${M73ForegroundService.statusSummary()}) reg=${cfg.activeRegulatorId ?: "none"}"
+                    )
+
+                    runLoop(cfg, myToken)
+                } finally {
+                    var isCurrentSession = false
+                    var keepServiceAlive = false
+                    synchronized(stateLock) {
+                        if (myToken == sessionToken) {
+                            running = false
+                            isCurrentSession = true
+                            keepServiceAlive = config.armed && transport.isConnected
+                        }
+                    }
+                    if (isCurrentSession && !keepServiceAlive) {
+                        M73ForegroundService.stop(context)
+                    }
+                    latch.countDown()
+                }
+            }
+        } catch (_: Exception) {
             synchronized(stateLock) {
-                sessionFileName = openedFile
+                if (myToken == sessionToken) {
+                    running = false
+                    stopLatch = null
+                }
             }
-        } else {
-            synchronized(stateLock) {
-                sessionFileName = null
-            }
-        }
-
-        recordEvent(
-            level = "sys",
-            msg = "NATIVE_BG_POLL_START reason=$reason cmd=${cfg.pollCmd} reg=${cfg.activeRegulatorId ?: "none"}"
-        )
-
-        pollerExecutor.execute {
-            try {
-                runLoop(cfg, myToken)
-            } finally {
-                latch.countDown()
-            }
+            latch.countDown()
         }
     }
 
-    fun stopAndCollect(): JSObject {
+    fun stopWithoutCollect(waitMs: Long = 2500L) {
         val wasRunning: Boolean
+        val stoppedToken: Long
         val latch: CountDownLatch?
         synchronized(stateLock) {
             wasRunning = running
             stopRequested = true
+            stoppedToken = sessionToken
+            latch = stopLatch
+        }
+
+        transport.interruptBackgroundPendingForForeground()
+
+        if (wasRunning && latch != null && waitMs > 0L) {
+            try {
+                latch.await(waitMs, TimeUnit.MILLISECONDS)
+            } catch (_: InterruptedException) {
+                Thread.currentThread().interrupt()
+            }
+        }
+
+        val isStillSameSession: Boolean
+        synchronized(stateLock) {
+            isStillSameSession = (sessionToken == stoppedToken)
+            if (isStillSameSession) {
+                running = false
+                stopLatch = null
+                releasedRegulatorId = null
+                busDirty = false
+                sessionFileName = null
+                lastMonitorFrame = null
+                inMemoryEvents.clear()
+            }
+        }
+
+        if (isStillSameSession) {
+            transport.setBackgroundSessionActive(false)
+            logStore.closeActiveSession()
+            val keepServiceAlive = synchronized(stateLock) { config.armed } && transport.isConnected
+            if (!keepServiceAlive) {
+                M73ForegroundService.stop(context)
+            }
+        }
+    }
+
+    fun shutdown() {
+        stopWithoutCollect(waitMs = 400L)
+        pollerExecutor.shutdownNow()
+    }
+
+    fun stopAndCollect(): JSObject {
+        val wasRunning: Boolean
+        val stoppedToken: Long
+        val latch: CountDownLatch?
+        synchronized(stateLock) {
+            wasRunning = running
+            stopRequested = true
+            stoppedToken = sessionToken
             latch = stopLatch
         }
 
@@ -111,37 +202,46 @@ class BackgroundPoller(
 
         if (wasRunning && latch != null) {
             try {
-                latch.await(1800L, TimeUnit.MILLISECONDS)
+                latch.await(2500L, TimeUnit.MILLISECONDS)
             } catch (_: InterruptedException) {
                 Thread.currentThread().interrupt()
             }
         }
-        transport.setBackgroundSessionActive(false)
 
+        val isStillSameSession: Boolean
         val fallbackFile: String?
         val relReg: String?
         val dirty: Boolean
         val monitorFrame: BackgroundFrameRecord?
         val memEvents: List<BackgroundEventRecord>
         synchronized(stateLock) {
-            fallbackFile = sessionFileName
-            relReg = releasedRegulatorId
-            dirty = busDirty
-            monitorFrame = lastMonitorFrame
-            memEvents = ArrayList(inMemoryEvents)
-            running = false
-            stopLatch = null
-            releasedRegulatorId = null
-            busDirty = false
-            sessionFileName = null
-            lastMonitorFrame = null
-            inMemoryEvents.clear()
+            isStillSameSession = (sessionToken == stoppedToken)
+            fallbackFile = if (isStillSameSession) sessionFileName else null
+            relReg = if (isStillSameSession) releasedRegulatorId else null
+            dirty = if (isStillSameSession) busDirty else false
+            monitorFrame = if (isStillSameSession) lastMonitorFrame else null
+            memEvents = if (isStillSameSession) ArrayList(inMemoryEvents) else emptyList()
+            if (isStillSameSession) {
+                running = false
+                stopLatch = null
+                releasedRegulatorId = null
+                busDirty = false
+                sessionFileName = null
+                lastMonitorFrame = null
+                inMemoryEvents.clear()
+            }
         }
 
-        val closedName = logStore.closeActiveSession() ?: fallbackFile
+        var closedName = fallbackFile
+        if (isStillSameSession) {
+            transport.setBackgroundSessionActive(false)
+            closedName = logStore.closeActiveSession() ?: fallbackFile
+            val keepServiceAlive = synchronized(stateLock) { config.armed } && transport.isConnected
+            if (!keepServiceAlive) {
+                M73ForegroundService.stop(context)
+            }
+        }
         val payload = if (!closedName.isNullOrEmpty()) logStore.readSession(closedName) else null
-
-        M73ForegroundService.stop(context)
 
         val framesArr = JSArray()
         when {
@@ -169,72 +269,51 @@ class BackgroundPoller(
         }
     }
 
+    private fun isCurrentToken(token: Long): Boolean = synchronized(stateLock) { token == sessionToken }
+
     private fun runLoop(initialCfg: BackgroundConfig, token: Long) {
-        try {
-            val regId = initialCfg.activeRegulatorId
-            if (!regId.isNullOrEmpty()) {
-                releaseRegulatorInBackground(regId)
-            } else {
-                val dirty = synchronized(stateLock) { busDirty }
-                if (dirty) {
-                    restoreStandardBus()
-                }
+        val regId = initialCfg.activeRegulatorId
+        if (!regId.isNullOrEmpty()) {
+            releaseRegulatorInBackground(regId)
+        } else {
+            val dirty = synchronized(stateLock) { busDirty }
+            if (dirty) {
+                restoreStandardBus()
             }
+        }
 
-            var failures = 0
-            var recoveryAttempts = 0
-            var nextRecoveryAtMs = 0L
-            val backoffScheduleMs = longArrayOf(2000L, 5000L, 10000L, 15000L)
+        var failures = 0
+        var recoveryAttempts = 0
+        var nextRecoveryAtMs = 0L
+        val backoffScheduleMs = longArrayOf(2000L, 5000L, 10000L, 15000L)
 
-            while (!shouldStop() && transport.isConnected) {
-                val pollCmd = currentPollCmd()
-                val res = transport.sendSync(pollCmd, timeoutMs = 1200, fromBackground = true)
-                if (shouldStop()) break
+        while (!shouldStop() && isCurrentToken(token) && transport.isConnected) {
+            val pollCmd = currentPollCmd()
+            val res = transport.sendSync(pollCmd, timeoutMs = 1200, fromBackground = true)
+            if (shouldStop() || !isCurrentToken(token)) break
 
-                res.fold(
-                    onSuccess = { value ->
-                        val cleanFrame = extractCleanFrameHex(value.response, expectedHeader = "6101", minHexLen = 148)
-                        if (cleanFrame != null) {
-                            if (failures > 0) {
-                                recordEvent("sys", "NATIVE_BG_RECOVERED after=$failures")
-                            }
-                            failures = 0
-                            recoveryAttempts = 0
-                            nextRecoveryAtMs = 0L
-                            val ts = System.currentTimeMillis()
-                            if (initialCfg.tripId > 0L) {
-                                logStore.appendFrame(ts, value.rttMs, cleanFrame)
-                            } else {
-                                synchronized(stateLock) {
-                                    lastMonitorFrame = BackgroundFrameRecord(ts, value.rttMs, cleanFrame)
-                                }
-                            }
+            res.fold(
+                onSuccess = { value ->
+                    val cleanFrame = extractCleanFrameHex(value.response, expectedHeader = "6101", minHexLen = 148)
+                    if (cleanFrame != null) {
+                        if (failures > 0) {
+                            recordEvent("sys", "NATIVE_BG_RECOVERED after=$failures")
+                        }
+                        failures = 0
+                        recoveryAttempts = 0
+                        nextRecoveryAtMs = 0L
+                        val ts = System.currentTimeMillis()
+                        if (initialCfg.tripId > 0L) {
+                            logStore.appendFrame(ts, value.rttMs, cleanFrame)
                         } else {
-                            failures += 1
-                            val snippet = sanitizeSnippet(value.response, maxLen = 32)
-                            recordEvent("warn", "NATIVE_BG_BAD_FRAME #$failures len=${value.response.length} raw=$snippet")
-                            val resState = handleFailure(
-                                failures,
-                                recoveryAttempts,
-                                nextRecoveryAtMs,
-                                backoffScheduleMs,
-                                persistTrip = initialCfg.tripId > 0L
-                            )
-                            failures = resState.failures
-                            recoveryAttempts = resState.recoveryAttempts
-                            nextRecoveryAtMs = resState.nextRecoveryAtMs
+                            synchronized(stateLock) {
+                                lastMonitorFrame = BackgroundFrameRecord(ts, value.rttMs, cleanFrame)
+                            }
                         }
-                    },
-                    onFailure = { err ->
-                        if ((err as? M73BleError)?.isBgHandoff == true) {
-                            return
-                        }
+                    } else {
                         failures += 1
-                        recordEvent("warn", "NATIVE_BG_POLL_FAIL #$failures err=${err.message ?: "error"}")
-                        if (!transport.isConnected) {
-                            recordEvent("err", "NATIVE_BG_BLE_DISCONNECTED")
-                            return
-                        }
+                        val snippet = sanitizeSnippet(value.response, maxLen = 32)
+                        recordEvent("warn", "NATIVE_BG_BAD_FRAME #$failures len=${value.response.length} raw=$snippet")
                         val resState = handleFailure(
                             failures,
                             recoveryAttempts,
@@ -246,19 +325,29 @@ class BackgroundPoller(
                         recoveryAttempts = resState.recoveryAttempts
                         nextRecoveryAtMs = resState.nextRecoveryAtMs
                     }
-                )
-            }
-        } finally {
-            var isCurrentSession = false
-            synchronized(stateLock) {
-                if (token == sessionToken) {
-                    running = false
-                    isCurrentSession = true
+                },
+                onFailure = { err ->
+                    if ((err as? M73BleError)?.isBgHandoff == true) {
+                        return
+                    }
+                    failures += 1
+                    recordEvent("warn", "NATIVE_BG_POLL_FAIL #$failures err=${err.message ?: "error"}")
+                    if (!transport.isConnected) {
+                        recordEvent("err", "NATIVE_BG_BLE_DISCONNECTED")
+                        return
+                    }
+                    val resState = handleFailure(
+                        failures,
+                        recoveryAttempts,
+                        nextRecoveryAtMs,
+                        backoffScheduleMs,
+                        persistTrip = initialCfg.tripId > 0L
+                    )
+                    failures = resState.failures
+                    recoveryAttempts = resState.recoveryAttempts
+                    nextRecoveryAtMs = resState.nextRecoveryAtMs
                 }
-            }
-            if (isCurrentSession) {
-                M73ForegroundService.stop(context)
-            }
+            )
         }
     }
 
@@ -278,7 +367,7 @@ class BackgroundPoller(
         var f = failures
         var attempts = recoveryAttempts
         var nextAt = nextRecoveryAtMs
-        val now = System.currentTimeMillis()
+        val now = SystemClock.elapsedRealtime()
 
         if (f >= 3 && now >= nextAt && !shouldStop() && transport.isConnected) {
             val backoffMs = backoffScheduleMs[minOf(attempts, backoffScheduleMs.size - 1)]
@@ -288,7 +377,7 @@ class BackgroundPoller(
                 return FailureState(0, 0, 0L)
             } else {
                 attempts += 1
-                nextAt = System.currentTimeMillis() + backoffMs
+                nextAt = SystemClock.elapsedRealtime() + backoffMs
             }
         }
 
@@ -342,41 +431,51 @@ class BackgroundPoller(
 
     private fun restoreStandardBus() {
         if (shouldStop() || !transport.isConnected) return
+        val useStable = isStableSuffixTimingEnabled()
+        val atCmd = if (useStable) "AT AT 0" else "AT AT 2"
+        val stCmd = if (useStable) "AT ST 19" else "AT ST 10"
         val sh = transport.sendSync("AT SH 81 10 F1", 800, true)
         if (shouldStop() || !transport.isConnected) return
-        val at2 = transport.sendSync("AT AT 2", 500, true)
+        val atRes = transport.sendSync(atCmd, 500, true)
         if (shouldStop() || !transport.isConnected) return
-        val st = transport.sendSync("AT ST 10", 500, true)
-        if (isAtOk(sh) && isAtOk(at2) && isAtOk(st)) {
+        val st = transport.sendSync(stCmd, 500, true)
+        if (isAtOk(sh) && isAtOk(atRes) && isAtOk(st)) {
             synchronized(stateLock) { busDirty = false }
         }
     }
 
     private fun tryFastKlineReinit(attemptNumber: Int, persistTrip: Boolean): Boolean {
+        if (transport.consecutiveZeroRxTimeouts >= 3) {
+            recordEvent("warn", "NATIVE_BG_SKIP_REINIT_BLE_SILENT zeroRx=${transport.consecutiveZeroRxTimeouts}")
+            return false
+        }
         synchronized(stateLock) { busDirty = true }
         recordEvent("info", "NATIVE_BG_ATFI attempt=$attemptNumber")
 
         if (shouldStop() || !transport.isConnected) return false
         transport.sendSync("AT AT 0", 500, true)
+        if (transport.consecutiveZeroRxTimeouts >= 3) return false
         if (shouldStop() || !transport.isConnected) return false
         transport.sendSync("AT ST 40", 500, true)
+        if (transport.consecutiveZeroRxTimeouts >= 3) return false
         if (shouldStop() || !transport.isConnected) return false
         transport.sendSync("AT SH 81 10 F1", 500, true)
+        if (transport.consecutiveZeroRxTimeouts >= 3) return false
         sleepInterruptible(220)
 
         var fiOk = false
         for (fiTry in 1..2) {
-            if (shouldStop() || !transport.isConnected) break
+            if (shouldStop() || !transport.isConnected || transport.consecutiveZeroRxTimeouts >= 3) break
             val resp = transport.sendSync("ATFI", 2200, true)
             if (resp.isSuccess && isFastInitOk(resp.getOrNull()?.response ?: "")) {
                 fiOk = true
                 break
             }
-            if (fiTry == 1 && !shouldStop() && transport.isConnected) {
+            if (fiTry == 1 && !shouldStop() && transport.isConnected && transport.consecutiveZeroRxTimeouts < 3) {
                 transport.sendSync("AT SP 5", 500, true)
-                if (shouldStop() || !transport.isConnected) break
+                if (shouldStop() || !transport.isConnected || transport.consecutiveZeroRxTimeouts >= 3) break
                 transport.sendSync("AT IIA 10", 500, true)
-                if (shouldStop() || !transport.isConnected) break
+                if (shouldStop() || !transport.isConnected || transport.consecutiveZeroRxTimeouts >= 3) break
                 transport.sendSync("AT SH 81 10 F1", 500, true)
                 sleepInterruptible(300)
             }
@@ -387,10 +486,13 @@ class BackgroundPoller(
             return false
         }
 
-        val coreCmds = listOf("AT E0", "AT L0", "AT AL", "AT AT 2", "AT S0", "AT SW 00", "AT ST 10", "AT H0", "AT SH 81 10 F1")
+        val useStable = isStableSuffixTimingEnabled()
+        val atCmd = if (useStable) "AT AT 0" else "AT AT 2"
+        val stCmd = if (useStable) "AT ST 19" else "AT ST 10"
+        val coreCmds = listOf("AT E0", "AT L0", "AT AL", atCmd, "AT S0", "AT SW 00", stCmd, "AT H0", "AT SH 81 10 F1")
         var allOk = true
         for (cmd in coreCmds) {
-            if (shouldStop() || !transport.isConnected) return false
+            if (shouldStop() || !transport.isConnected || transport.consecutiveZeroRxTimeouts >= 3) return false
             val r = transport.sendSync(cmd, 800, true)
             if (!isAtOk(r)) {
                 allOk = false
@@ -405,6 +507,7 @@ class BackgroundPoller(
 
         val verifyCmd = currentPollCmd()
         val verifyRes = transport.sendSync(verifyCmd, 1200, true)
+        if (shouldStop()) return false
         return verifyRes.fold(
             onSuccess = { valOk ->
                 val cleanFrame = extractCleanFrameHex(valOk.response, expectedHeader = "6101", minHexLen = 148)
@@ -498,7 +601,7 @@ class BackgroundPoller(
      * Однопроходный разбор непрерывного hex-кадра начиная с expectedHeader (6101) без аллокации Regex.
      */
     private fun extractCleanFrameHex(raw: String, expectedHeader: String, minHexLen: Int): String? {
-        val headerBytes = expectedHeader.toByteArray(StandardCharsets.US_ASCII)
+        val headerBytes = expectedHeader.uppercase(Locale.US).toByteArray(StandardCharsets.US_ASCII)
         if (headerBytes.isEmpty()) return null
         val rawBytes = raw.toByteArray(StandardCharsets.UTF_8)
         val clean = ByteArray(rawBytes.size)
@@ -551,6 +654,10 @@ class BackgroundPoller(
         config.pollCmd.ifEmpty { "21011" }
     }
 
+    private fun isStableSuffixTimingEnabled(): Boolean = synchronized(stateLock) {
+        config.useStableSuffixTiming
+    }
+
     private fun shouldStop(): Boolean = synchronized(stateLock) { stopRequested }
 
     private fun isAtOk(res: Result<CommandResponse>): Boolean {
@@ -562,10 +669,13 @@ class BackgroundPoller(
     private fun isFastInitOk(raw: String): Boolean {
         val clean = raw.filterNot { it.isWhitespace() }.uppercase(Locale.US)
         if (clean.isEmpty()) return false
-        if (clean.contains("ERROR") || clean.contains("UNABLE") || clean.contains("FAILED") || clean.contains("?")) {
+        if (clean.contains("ERROR") || clean.contains("NODATA") || clean.contains("UNABLE") ||
+            clean.contains("FAILED") || clean.contains("?") || clean.contains("CANBUS") ||
+            clean.contains("BUSBUSY") || clean.contains("FBERROR") || clean.contains("DATAERROR")
+        ) {
             return false
         }
-        return clean.contains("BUSINIT:OK") || clean.contains("BUSINITOK") || clean.contains("C1EA8F") || clean.contains("OK")
+        return clean.contains("BUSINIT:OK") || clean.contains("BUSINITOK") || clean.contains("C1") || clean.contains("8110F1") || clean.contains("OK")
     }
 
     private fun cleanHex(raw: String): String {

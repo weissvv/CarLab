@@ -8,6 +8,7 @@ public struct BackgroundConfig {
     public var tripId: Int64 = 0
     public var tripStartedAt: Int64 = 0
     public var audioKeepAlive: Bool = true
+    public var useStableSuffixTiming: Bool = false
 }
 
 public final class BackgroundPoller {
@@ -68,31 +69,96 @@ public final class BackgroundPoller {
         stateLock.unlock()
 
         beginBackgroundTaskIfNeeded()
-        transport.interruptForegroundPendingForBackground(needsDrainDelay: true)
 
-        if persistTrip {
-            let openedFile = logStore.openOrAppendSession(
-                tripId: cfg.tripId,
-                tripStartedAt: cfg.tripStartedAt,
-                pollCmd: cfg.pollCmd
+        // Все переходы (interruptForegroundPendingForBackground, openOrAppendSession, runLoop) сериализованы
+        // на pollerQueue с проверкой stopRequested и sessionToken, что исключает гонку с stopAndCollect()
+        pollerQueue.async { [weak self] in
+            defer {
+                if let self = self {
+                    var isCurrentSession = false
+                    self.stateLock.lock()
+                    if myToken == self.sessionToken {
+                        self.running = false
+                        isCurrentSession = true
+                    }
+                    self.stateLock.unlock()
+                    if isCurrentSession {
+                        self.endBackgroundTaskIfNeeded()
+                    }
+                }
+                group.leave()
+            }
+
+            guard let self = self, !self.shouldStop(), self.isCurrentToken(myToken), self.transport.isConnected else {
+                return
+            }
+
+            self.transport.interruptForegroundPendingForBackground(needsDrainDelay: true)
+
+            guard !self.shouldStop(), self.isCurrentToken(myToken), self.transport.isConnected else {
+                self.transport.setBackgroundSessionActive(false)
+                return
+            }
+
+            if persistTrip {
+                let openedFile = self.logStore.openOrAppendSession(
+                    tripId: cfg.tripId,
+                    tripStartedAt: cfg.tripStartedAt,
+                    pollCmd: cfg.pollCmd
+                )
+                self.stateLock.lock()
+                if myToken == self.sessionToken {
+                    self.sessionFileName = openedFile
+                }
+                self.stateLock.unlock()
+            } else {
+                self.stateLock.lock()
+                if myToken == self.sessionToken {
+                    self.sessionFileName = nil
+                }
+                self.stateLock.unlock()
+            }
+
+            self.recordEvent(
+                level: "sys",
+                msg: "NATIVE_BG_POLL_START reason=\(reason) cmd=\(cfg.pollCmd) reg=\(cfg.activeRegulatorId ?? "none")"
             )
-            stateLock.lock()
-            sessionFileName = openedFile
-            stateLock.unlock()
-        } else {
-            stateLock.lock()
-            sessionFileName = nil
-            stateLock.unlock()
+
+            self.runLoop(initialCfg: cfg, token: myToken)
+        }
+    }
+
+    public func stopWithoutCollect() {
+        stateLock.lock()
+        let wasRunning = running
+        stopRequested = true
+        let stoppedToken = sessionToken
+        let group = stopGroup
+        stateLock.unlock()
+
+        transport.interruptBackgroundPendingForForeground()
+
+        if wasRunning, let g = group {
+            _ = g.wait(timeout: .now() + .milliseconds(2500))
         }
 
-        recordEvent(
-            level: "sys",
-            msg: "NATIVE_BG_POLL_START reason=\(reason) cmd=\(cfg.pollCmd) reg=\(cfg.activeRegulatorId ?? "none")"
-        )
+        stateLock.lock()
+        let isStillSameSession = (sessionToken == stoppedToken)
+        if isStillSameSession {
+            running = false
+            stopGroup = nil
+            releasedRegulatorId = nil
+            busDirty = false
+            sessionFileName = nil
+            lastMonitorFrame = nil
+            inMemoryEvents.removeAll()
+        }
+        stateLock.unlock()
 
-        pollerQueue.async { [weak self] in
-            self?.runLoop(initialCfg: cfg, token: myToken)
-            group.leave()
+        if isStillSameSession {
+            transport.setBackgroundSessionActive(false)
+            _ = logStore.closeActiveSession()
+            endBackgroundTaskIfNeeded()
         }
     }
 
@@ -100,6 +166,7 @@ public final class BackgroundPoller {
         stateLock.lock()
         let wasRunning = running
         stopRequested = true
+        let stoppedToken = sessionToken
         let group = stopGroup
         stateLock.unlock()
 
@@ -108,32 +175,38 @@ public final class BackgroundPoller {
         transport.interruptBackgroundPendingForForeground()
 
         if wasRunning, let g = group {
-            _ = g.wait(timeout: .now() + .milliseconds(1800))
+            _ = g.wait(timeout: .now() + .milliseconds(2500))
         }
-        transport.setBackgroundSessionActive(false)
 
         stateLock.lock()
-        let fallbackFile = sessionFileName
-        let relReg = releasedRegulatorId
-        let dirty = busDirty
-        let monitorFrame = lastMonitorFrame
-        let memEvents = inMemoryEvents
-        running = false
-        stopGroup = nil
-        releasedRegulatorId = nil
-        busDirty = false
-        sessionFileName = nil
-        lastMonitorFrame = nil
-        inMemoryEvents.removeAll()
+        let isStillSameSession = (sessionToken == stoppedToken)
+        let fallbackFile = isStillSameSession ? sessionFileName : nil
+        let relReg = isStillSameSession ? releasedRegulatorId : nil
+        let dirty = isStillSameSession ? busDirty : false
+        let monitorFrame = isStillSameSession ? lastMonitorFrame : nil
+        let memEvents = isStillSameSession ? inMemoryEvents : []
+        if isStillSameSession {
+            running = false
+            stopGroup = nil
+            releasedRegulatorId = nil
+            busDirty = false
+            sessionFileName = nil
+            lastMonitorFrame = nil
+            inMemoryEvents.removeAll()
+        }
         stateLock.unlock()
 
-        let closedName = logStore.closeActiveSession() ?? fallbackFile
+        var closedName: String? = fallbackFile
+        if isStillSameSession {
+            transport.setBackgroundSessionActive(false)
+            closedName = logStore.closeActiveSession() ?? fallbackFile
+            endBackgroundTaskIfNeeded()
+        }
+
         var payload: BackgroundSessionPayload?
         if let name = closedName, !name.isEmpty {
             payload = logStore.readSession(fileName: name)
         }
-
-        endBackgroundTaskIfNeeded()
 
         let framesDicts: [[String: Any]]
         if let p = payload {
@@ -163,20 +236,14 @@ public final class BackgroundPoller {
         ]
     }
 
-    private func runLoop(initialCfg: BackgroundConfig, token: UInt64) {
-        defer {
-            var isCurrentSession = false
-            stateLock.lock()
-            if token == sessionToken {
-                running = false
-                isCurrentSession = true
-            }
-            stateLock.unlock()
-            if isCurrentSession {
-                endBackgroundTaskIfNeeded()
-            }
-        }
+    private func isCurrentToken(_ token: UInt64) -> Bool {
+        stateLock.lock()
+        let ok = (token == sessionToken)
+        stateLock.unlock()
+        return ok
+    }
 
+    private func runLoop(initialCfg: BackgroundConfig, token: UInt64) {
         // 1. Если перед уходом в фон был активен регулятор ИМ — немедленно возвращаем управление ЭБУ
         if let regId = initialCfg.activeRegulatorId, !regId.isEmpty {
             releaseRegulatorInBackground(regId)
@@ -313,12 +380,15 @@ public final class BackgroundPoller {
 
     private func restoreStandardBus() {
         guard !shouldStop(), transport.isConnected else { return }
+        let useStable = isStableSuffixTimingEnabled()
+        let atCmd = useStable ? "AT AT 0" : "AT AT 2"
+        let stCmd = useStable ? "AT ST 19" : "AT ST 10"
         let sh = transport.sendSync(command: "AT SH 81 10 F1", timeoutMs: 800, fromBackground: true)
         guard !shouldStop(), transport.isConnected else { return }
-        let at2 = transport.sendSync(command: "AT AT 2", timeoutMs: 500, fromBackground: true)
+        let atRes = transport.sendSync(command: atCmd, timeoutMs: 500, fromBackground: true)
         guard !shouldStop(), transport.isConnected else { return }
-        let st = transport.sendSync(command: "AT ST 10", timeoutMs: 500, fromBackground: true)
-        if isAtOk(sh) && isAtOk(at2) && isAtOk(st) {
+        let st = transport.sendSync(command: stCmd, timeoutMs: 500, fromBackground: true)
+        if isAtOk(sh) && isAtOk(atRes) && isAtOk(st) {
             stateLock.lock()
             busDirty = false
             stateLock.unlock()
@@ -326,6 +396,10 @@ public final class BackgroundPoller {
     }
 
     private func tryFastKlineReinit(attemptNumber: Int, persistTrip: Bool) -> Bool {
+        if transport.consecutiveZeroRxTimeouts >= 3 {
+            recordEvent(level: "warn", msg: "NATIVE_BG_SKIP_REINIT_BLE_SILENT zeroRx=\(transport.consecutiveZeroRxTimeouts)")
+            return false
+        }
         stateLock.lock()
         busDirty = true
         stateLock.unlock()
@@ -334,25 +408,28 @@ public final class BackgroundPoller {
 
         guard !shouldStop(), transport.isConnected else { return false }
         _ = transport.sendSync(command: "AT AT 0", timeoutMs: 500, fromBackground: true)
+        if transport.consecutiveZeroRxTimeouts >= 3 { return false }
         guard !shouldStop(), transport.isConnected else { return false }
         _ = transport.sendSync(command: "AT ST 40", timeoutMs: 500, fromBackground: true)
+        if transport.consecutiveZeroRxTimeouts >= 3 { return false }
         guard !shouldStop(), transport.isConnected else { return false }
         _ = transport.sendSync(command: "AT SH 81 10 F1", timeoutMs: 500, fromBackground: true)
+        if transport.consecutiveZeroRxTimeouts >= 3 { return false }
         sleepInterruptible(220)
 
         var fiOk = false
         for fiTry in 1...2 {
-            if shouldStop() || !transport.isConnected { break }
+            if shouldStop() || !transport.isConnected || transport.consecutiveZeroRxTimeouts >= 3 { break }
             let resp = transport.sendSync(command: "ATFI", timeoutMs: 2200, fromBackground: true)
             if case .success(let val) = resp, isFastInitOk(val.response) {
                 fiOk = true
                 break
             }
-            if fiTry == 1 && !shouldStop() && transport.isConnected {
+            if fiTry == 1 && !shouldStop() && transport.isConnected && transport.consecutiveZeroRxTimeouts < 3 {
                 _ = transport.sendSync(command: "AT SP 5", timeoutMs: 500, fromBackground: true)
-                if shouldStop() || !transport.isConnected { break }
+                if shouldStop() || !transport.isConnected || transport.consecutiveZeroRxTimeouts >= 3 { break }
                 _ = transport.sendSync(command: "AT IIA 10", timeoutMs: 500, fromBackground: true)
-                if shouldStop() || !transport.isConnected { break }
+                if shouldStop() || !transport.isConnected || transport.consecutiveZeroRxTimeouts >= 3 { break }
                 _ = transport.sendSync(command: "AT SH 81 10 F1", timeoutMs: 500, fromBackground: true)
                 sleepInterruptible(300)
             }
@@ -363,10 +440,13 @@ public final class BackgroundPoller {
             return false
         }
 
-        let coreCmds = ["AT E0", "AT L0", "AT AL", "AT AT 2", "AT S0", "AT SW 00", "AT ST 10", "AT H0", "AT SH 81 10 F1"]
+        let useStable = isStableSuffixTimingEnabled()
+        let atCmd = useStable ? "AT AT 0" : "AT AT 2"
+        let stCmd = useStable ? "AT ST 19" : "AT ST 10"
+        let coreCmds = ["AT E0", "AT L0", "AT AL", atCmd, "AT S0", "AT SW 00", stCmd, "AT H0", "AT SH 81 10 F1"]
         var allOk = true
         for cmd in coreCmds {
-            if shouldStop() || !transport.isConnected { return false }
+            if shouldStop() || !transport.isConnected || transport.consecutiveZeroRxTimeouts >= 3 { return false }
             let r = transport.sendSync(command: cmd, timeoutMs: 800, fromBackground: true)
             if !isAtOk(r) {
                 allOk = false
@@ -384,6 +464,7 @@ public final class BackgroundPoller {
         // Контрольный кадр 21011/2101: подтверждаем живой ответ ЭБУ до сброса backoff (как в JS _tryFastKlineReinit)
         let verifyCmd = currentPollCmd()
         let verifyRes = transport.sendSync(command: verifyCmd, timeoutMs: 1200, fromBackground: true)
+        guard !shouldStop() else { return false }
         switch verifyRes {
         case .success(let val):
             if let cleanFrame = extractCleanFrameHex(val.response, expectedHeader: "6101", minHexLen: 148) {
@@ -515,6 +596,13 @@ public final class BackgroundPoller {
         return cmd
     }
 
+    private func isStableSuffixTimingEnabled() -> Bool {
+        stateLock.lock()
+        let v = config.useStableSuffixTiming
+        stateLock.unlock()
+        return v
+    }
+
     private func shouldStop() -> Bool {
         stateLock.lock()
         let v = stopRequested
@@ -531,10 +619,12 @@ public final class BackgroundPoller {
     private func isFastInitOk(_ raw: String) -> Bool {
         let clean = raw.replacingOccurrences(of: "\\s+", with: "", options: .regularExpression).uppercased()
         if clean.isEmpty { return false }
-        if clean.contains("ERROR") || clean.contains("UNABLE") || clean.contains("FAILED") || clean.contains("?") {
+        if clean.contains("ERROR") || clean.contains("NODATA") || clean.contains("UNABLE") ||
+           clean.contains("FAILED") || clean.contains("?") || clean.contains("CANBUS") ||
+           clean.contains("BUSBUSY") || clean.contains("FBERROR") || clean.contains("DATAERROR") {
             return false
         }
-        return clean.contains("BUSINIT:OK") || clean.contains("BUSINITOK") || clean.contains("C1EA8F") || clean.contains("OK")
+        return clean.contains("BUSINIT:OK") || clean.contains("BUSINITOK") || clean.contains("C1") || clean.contains("8110F1") || clean.contains("OK")
     }
 
     private func cleanHex(_ raw: String) -> String {
@@ -546,11 +636,16 @@ public final class BackgroundPoller {
     }
 
     private func beginBackgroundTaskIfNeeded() {
-        DispatchQueue.main.async {
+        let startBlock = {
             guard self.bgTaskId == .invalid else { return }
             self.bgTaskId = UIApplication.shared.beginBackgroundTask(withName: "M73BleBackgroundHandoff") { [weak self] in
                 self?.endBackgroundTaskOnMainSync()
             }
+        }
+        if Thread.isMainThread {
+            startBlock()
+        } else {
+            DispatchQueue.main.async(execute: startBlock)
         }
     }
 

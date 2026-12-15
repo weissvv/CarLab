@@ -109,6 +109,24 @@ function patchStylesXml(xmlText) {
   );
 }
 
+function patchAndroidManifestXml(xmlText) {
+  let next = xmlText;
+  if (next.includes('android:allowBackup="true"')) {
+    next = next.replace('android:allowBackup="true"', 'android:allowBackup="false"');
+  }
+  next = next.replace(
+    /(android:configChanges=")([^"]+)(")/,
+    (match, prefix, value, suffix) => {
+      const parts = value.split('|').filter(Boolean);
+      for (const extra of ['density', 'fontScale', 'layoutDirection']) {
+        if (!parts.includes(extra)) parts.push(extra);
+      }
+      return `${prefix}${parts.join('|')}${suffix}`;
+    }
+  );
+  return next;
+}
+
 function updateLauncherIcons(androidDir) {
   const icon512 = path.join(ROOT_DIR, 'icon-512.png');
   const icon192 = path.join(ROOT_DIR, 'icon-192.png');
@@ -136,12 +154,17 @@ function updateLauncherIcons(androidDir) {
     const src = fs.existsSync(preferredSrc) ? preferredSrc : icon512;
     const dir = path.join(resDir, folder);
     if (!fs.existsSync(dir)) continue;
-    for (const fileName of ['ic_launcher.png', 'ic_launcher_round.png', 'ic_launcher_foreground.png']) {
+    for (const fileName of ['ic_launcher.png', 'ic_launcher_round.png']) {
       const dst = path.join(dir, fileName);
       if (fs.existsSync(dst)) {
         fs.copyFileSync(src, dst);
         updated += 1;
       }
+    }
+    // Без mipmap-anydpi-v26 файл ic_launcher_foreground.png не используется — удаляем, чтобы не раздувать APK
+    const fgDst = path.join(dir, 'ic_launcher_foreground.png');
+    if (fs.existsSync(fgDst)) {
+      fs.rmSync(fgDst, { force: true });
     }
   }
   if (updated > 0) {
@@ -154,6 +177,7 @@ function postSyncAndroid({ androidDir, version, build }) {
   const capSettingsPath = path.join(androidDir, 'capacitor.settings.gradle');
   const rootBuildGradlePath = path.join(androidDir, 'build.gradle');
   const appBuildGradlePath = path.join(androidDir, 'app', 'build.gradle');
+  const appManifestPath = path.join(androidDir, 'app', 'src', 'main', 'AndroidManifest.xml');
   const stringsXmlPath = path.join(androidDir, 'app', 'src', 'main', 'res', 'values', 'strings.xml');
   const stylesXmlPath = path.join(androidDir, 'app', 'src', 'main', 'res', 'values', 'styles.xml');
 
@@ -191,6 +215,11 @@ function postSyncAndroid({ androidDir, version, build }) {
   const patchedAppGradle = patchAppBuildGradle(rawAppGradle, { version, build });
   fs.writeFileSync(appBuildGradlePath, patchedAppGradle, 'utf8');
 
+  if (fs.existsSync(appManifestPath)) {
+    const rawManifest = fs.readFileSync(appManifestPath, 'utf8');
+    fs.writeFileSync(appManifestPath, patchAndroidManifestXml(rawManifest), 'utf8');
+  }
+
   if (fs.existsSync(stringsXmlPath)) {
     const rawStrings = fs.readFileSync(stringsXmlPath, 'utf8');
     fs.writeFileSync(stringsXmlPath, patchStringsXml(rawStrings), 'utf8');
@@ -226,6 +255,7 @@ export {
   KOTLIN_VERSION,
   patchRootBuildGradle,
   patchAppBuildGradle,
+  patchAndroidManifestXml,
   patchStringsXml,
   patchStylesXml,
   prepareWebAssets,

@@ -218,10 +218,11 @@ jobs:
 
           RELEASE_NOTES=$'Нативные сборки **CarLab** (`io.github.weissvv.carlab`):\n\n- **Android:** `CarLab-'"${TAG_NAME}"$'.apk` (прямая установка на смартфон)\n- **iOS (SideStore / AltStore):** `CarLab-'"${TAG_NAME}"$'-unsigned.ipa` (источник: `https://weissvv.github.io/CarLab/source.json`)\n- **Веб / PWA:** https://weissvv.github.io/CarLab/'
 
-          if gh release view "$TAG_NAME" -R "$GH_REPO" >/dev/null 2>&1; then
-            gh release upload "$TAG_NAME" "$APK_NAME" -R "$GH_REPO" --clobber
-          else
-            gh release create "$TAG_NAME" "$APK_NAME" -R "$GH_REPO" \
+          # Исключаем гонку между параллельными Android и iOS release-воркфлоу на одном теге
+          if ! gh release view "$TAG_NAME" -R "$GH_REPO" >/dev/null 2>&1; then
+            gh release create "$TAG_NAME" -R "$GH_REPO" \
               --title "CarLab ${TAG_NAME}" \
-              --notes "$RELEASE_NOTES"
+              --notes "$RELEASE_NOTES" || true
           fi
+          gh release view "$TAG_NAME" -R "$GH_REPO" >/dev/null 2>&1
+          gh release upload "$TAG_NAME" "$APK_NAME" -R "$GH_REPO" --clobber

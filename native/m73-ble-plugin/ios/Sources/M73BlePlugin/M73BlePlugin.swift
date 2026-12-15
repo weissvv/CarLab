@@ -27,10 +27,27 @@ public class M73BlePlugin: CAPPlugin, CAPBridgedPlugin {
         CAPPluginMethod(name: "getAppInfo", returnType: CAPPluginReturnPromise)
     ]
 
-    private let transport = BleTransportManager()
-    private let logStore = BackgroundLogStore()
-    private let audioKeeper = SilentAudioKeeper()
-    private lazy var bgPoller = BackgroundPoller(transport: transport, logStore: logStore)
+    private final class PluginCore {
+        let transport: BleTransportManager
+        let logStore: BackgroundLogStore
+        let audioKeeper: SilentAudioKeeper
+        let bgPoller: BackgroundPoller
+
+        init() {
+            let transport = BleTransportManager()
+            let logStore = BackgroundLogStore()
+            self.transport = transport
+            self.logStore = logStore
+            self.audioKeeper = SilentAudioKeeper()
+            self.bgPoller = BackgroundPoller(transport: transport, logStore: logStore)
+        }
+    }
+
+    private let core = PluginCore()
+    private var transport: BleTransportManager { core.transport }
+    private var logStore: BackgroundLogStore { core.logStore }
+    private var audioKeeper: SilentAudioKeeper { core.audioKeeper }
+    private var bgPoller: BackgroundPoller { core.bgPoller }
 
     private let audioLock = NSLock()
     private var _audioEnabled = true
@@ -49,51 +66,64 @@ public class M73BlePlugin: CAPPlugin, CAPBridgedPlugin {
         }
     }
 
+    private func emitEventOnMain(_ eventName: String, data: [String: Any]) {
+        if Thread.isMainThread {
+            notifyListeners(eventName, data: data)
+        } else {
+            DispatchQueue.main.async { [weak self] in
+                self?.notifyListeners(eventName, data: data)
+            }
+        }
+    }
+
     public override func load() {
         super.load()
 
-        transport.onDeviceFound = { [weak self] id, name, rssi, matchedService in
-            self?.notifyListeners("scanResult", data: [
-                "id": id,
-                "name": name,
-                "rssi": rssi,
-                "matchedService": matchedService
-            ])
-        }
-
-        transport.onLog = { [weak self] level, message in
-            self?.notifyListeners("log", data: [
-                "type": level,
-                "msg": message
-            ])
-        }
-
-        transport.onDisconnect = { [weak self] explicit in
-            guard let self = self else { return }
-            self.notifyListeners("disconnected", data: [
-                "explicit": explicit
-            ])
-        }
-
-        transport.onStreamFrame = { [weak self] target, response, rttMs, timestampMs in
-            self?.notifyListeners("pollFrame", data: [
-                "target": target,
-                "response": response,
-                "rttMs": rttMs,
-                "timestampMs": Double(timestampMs)
-            ])
-        }
-
-        transport.onStreamError = { [weak self] target, message, code, rawResponse, rttMs, zeroRxTimeouts in
-            self?.notifyListeners("pollError", data: [
-                "target": target,
-                "message": message,
-                "code": code,
-                "rawResponse": rawResponse,
-                "rttMs": rttMs,
-                "zeroRxTimeouts": zeroRxTimeouts
-            ])
-        }
+        transport.configureCallbacks(
+            onDeviceFound: { [weak self] id, name, rssi, matchedService in
+                self?.emitEventOnMain("scanResult", data: [
+                    "id": id,
+                    "name": name,
+                    "rssi": rssi,
+                    "matchedService": matchedService
+                ])
+            },
+            onLog: { [weak self] level, message in
+                self?.emitEventOnMain("log", data: [
+                    "type": level,
+                    "msg": message
+                ])
+            },
+            onDisconnect: { [weak self] explicit in
+                guard let self = self else { return }
+                // Останавливаем фоновый аудио-keepalive при разрыве BLE (в том числе в фоне, когда WebView приостановлен)
+                self.audioKeeper.stop()
+                self.emitEventOnMain("disconnected", data: [
+                    "explicit": explicit
+                ])
+            },
+            onStreamFrame: { [weak self] target, response, rttMs, timestampMs in
+                let payload: [String: Any] = [
+                    "target": target,
+                    "response": response,
+                    "rttMs": rttMs,
+                    "timestampMs": Double(timestampMs)
+                ]
+                DispatchQueue.main.async {
+                    self?.notifyListeners("pollFrame", data: payload)
+                }
+            },
+            onStreamError: { [weak self] target, message, code, rawResponse, rttMs, zeroRxTimeouts in
+                self?.emitEventOnMain("pollError", data: [
+                    "target": target,
+                    "message": message,
+                    "code": code,
+                    "rawResponse": rawResponse,
+                    "rttMs": rttMs,
+                    "zeroRxTimeouts": zeroRxTimeouts
+                ])
+            }
+        )
 
         NotificationCenter.default.addObserver(
             self,
@@ -166,11 +196,17 @@ public class M73BlePlugin: CAPPlugin, CAPBridgedPlugin {
     @objc func disconnect(_ call: CAPPluginCall) {
         let resetConfig = BackgroundConfig()
         bgPoller.configure(resetConfig)
-        _ = bgPoller.stopAndCollect()
         audioKeeper.stop()
-        transport.stopPollingStream(completion: nil)
-        transport.disconnect {
-            call.resolve()
+        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+            guard let self = self else {
+                call.resolve()
+                return
+            }
+            self.bgPoller.stopWithoutCollect()
+            self.transport.stopPollingStream(completion: nil)
+            self.transport.disconnect {
+                call.resolve()
+            }
         }
     }
 
@@ -283,6 +319,7 @@ public class M73BlePlugin: CAPPlugin, CAPBridgedPlugin {
             cfg.tripStartedAt = Int64(tStart)
         }
         cfg.audioKeepAlive = call.getBool("audioKeepAlive") ?? audioEnabled
+        cfg.useStableSuffixTiming = call.getBool("useStableSuffixTiming") ?? false
         bgPoller.configure(cfg)
         call.resolve()
     }
@@ -334,7 +371,7 @@ public class M73BlePlugin: CAPPlugin, CAPBridgedPlugin {
         FileShareHelper.saveAndShare(
             fileName: fileName,
             base64Data: base64Data,
-            from: bridge?.viewController
+            viewControllerProvider: { [weak self] in self?.bridge?.viewController }
         ) { result in
             switch result {
             case .success(let path):
@@ -347,7 +384,7 @@ public class M73BlePlugin: CAPPlugin, CAPBridgedPlugin {
 
     @objc func getAppInfo(_ call: CAPPluginCall) {
         let info = Bundle.main.infoDictionary ?? [:]
-        let version = (info["CFBundleShortVersionString"] as? String) ?? "58.0.0"
+        let version = (info["CFBundleShortVersionString"] as? String) ?? "58.1.0"
         let build = (info["CFBundleVersion"] as? String) ?? "1"
         let bundleId = Bundle.main.bundleIdentifier ?? "io.github.weissvv.carlab"
         call.resolve([
