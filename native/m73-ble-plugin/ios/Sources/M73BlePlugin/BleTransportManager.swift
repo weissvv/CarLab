@@ -451,7 +451,7 @@ public final class BleTransportManager: NSObject, CBCentralManagerDelegate, CBPe
                     }
                     if let powerErr = self.isPowerStateError(self.centralManager.state) {
                         self.callbackQueue.async {
-                            completion(.failure(M73BleError.bluetoothUnavailable(powerErr)))
+                            completion(.failure(M73BleError.scanError(powerErr)))
                         }
                         return
                     }
@@ -1441,7 +1441,7 @@ public final class BleTransportManager: NSObject, CBCentralManagerDelegate, CBPe
             if characteristic.isNotifying {
                 completeConnectSuccess(peripheral: peripheral)
             } else {
-                failConnect(M73BleError.portDiscoveryFailed("Адаптер отклонил включение RX-уведомлений BLE"))
+                failConnect("Адаптер отклонил включение RX-уведомлений BLE")
             }
         }
     }
