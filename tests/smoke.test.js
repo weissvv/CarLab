@@ -1,7 +1,7 @@
 'use strict';
 
 /**
- * Автономный smoke-набор регрессионных тестов для CarLab (v60.1).
+ * Автономный smoke-набор регрессионных тестов для CarLab (v60.2).
  * Запуск: node tests/smoke.test.js
  * Не подключается в index.html и sw.js.
  */
@@ -653,8 +653,8 @@ test('M73Application evaluateAdcHealth reflects missing channels and neutral orb
   assert.strictEqual(getOrCreateEl('adcSummaryOrb').className, 'adc-status-orb status-orb-neutral');
 });
 
-// 16. Синхронность версии v60.1 и бренда CarLab во всех файлах + 45k RawLogger, src/, без XLSX и UI без msValue
-test('Version 60.1, CarLab branding, src/ layout, CSV-only logger, and UI fixes are consistent across files', () => {
+// 16. Синхронность версии v60.2 и бренда CarLab во всех файлах + 45k RawLogger, src/, без XLSX и UI без msValue
+test('Version 60.2, CarLab branding, src/ layout, CSV-only logger, and UI fixes are consistent across files', () => {
   const swSrc = fs.readFileSync(path.join(ROOT, 'sw.js'), 'utf8');
   const htmlSrc = fs.readFileSync(path.join(ROOT, 'index.html'), 'utf8');
   const cssSrc = fs.readFileSync(path.join(ROOT, 'src', 'styles.css'), 'utf8');
@@ -665,7 +665,7 @@ test('Version 60.1, CarLab branding, src/ layout, CSV-only logger, and UI fixes 
   const srcJson = JSON.parse(fs.readFileSync(path.join(ROOT, 'source.json'), 'utf8'));
   const manifestJson = JSON.parse(fs.readFileSync(path.join(ROOT, 'manifest.json'), 'utf8'));
 
-  assert.ok(swSrc.includes("const APP_VERSION = '60.1'"), 'sw.js APP_VERSION must be 60.1');
+  assert.ok(swSrc.includes("const APP_VERSION = '60.2'"), 'sw.js APP_VERSION must be 60.2');
   assert.ok(swSrc.includes("const CACHE_PREFIX = 'carlab-cache-'"), 'sw.js CACHE_PREFIX must be carlab-cache-');
   assert.ok(swSrc.includes("const LEGACY_M73_CACHE_PREFIX = 'm73-diag-cache-'"), 'sw.js must clean up legacy m73-diag-cache-*');
   assert.ok(swSrc.includes('./src/native-ble.js?v=${APP_VERSION}'), 'sw.js CORE_ASSETS must include src/native-ble.js');
@@ -677,30 +677,30 @@ test('Version 60.1, CarLab branding, src/ layout, CSV-only logger, and UI fixes 
     swSrc.includes('./src/speed-test.js?v=${APP_VERSION}') &&
     swSrc.includes('./src/vehicle-profiles.js?v=${APP_VERSION}') &&
     swSrc.includes('./src/formula-engine.js?v=${APP_VERSION}'),
-    'sw.js CORE_ASSETS must include all v60.1 multi-protocol & SpeedTest modules'
+    'sw.js CORE_ASSETS must include all v60.2 multi-protocol & SpeedTest modules'
   );
   assert.ok(swSrc.includes("const LEGACY_VENDOR_CACHE_PREFIX = 'm73-vendor-cache-'"), 'sw.js must clean up legacy vendor cache');
   assert.ok(!fs.existsSync(path.join(ROOT, 'xlsx.full.min.js')), 'xlsx.full.min.js must be removed');
   assert.ok(swSrc.includes('async function cleanRedirectedResponse('), 'sw.js must unwrap redirected navigate responses');
   assert.ok(
-    htmlSrc.includes('src/styles.css?v=60.1') &&
-    htmlSrc.includes('src/native-ble.js?v=60.1') &&
-    htmlSrc.includes('src/obd2-protocol.js?v=60.1') &&
-    htmlSrc.includes('src/vaz-protocols.js?v=60.1') &&
-    htmlSrc.includes('src/vag-tp20.js?v=60.1') &&
-    htmlSrc.includes('src/speed-test.js?v=60.1') &&
-    htmlSrc.includes('>v60.1<') &&
+    htmlSrc.includes('src/styles.css?v=60.2') &&
+    htmlSrc.includes('src/native-ble.js?v=60.2') &&
+    htmlSrc.includes('src/obd2-protocol.js?v=60.2') &&
+    htmlSrc.includes('src/vaz-protocols.js?v=60.2') &&
+    htmlSrc.includes('src/vag-tp20.js?v=60.2') &&
+    htmlSrc.includes('src/speed-test.js?v=60.2') &&
+    htmlSrc.includes('>v60.2<') &&
     htmlSrc.includes('>CarLab<'),
-    'index.html must reference CarLab v60.1 and load src/ assets'
+    'index.html must reference CarLab v60.2 and load src/ assets'
   );
-  assert.ok(!htmlSrc.includes('58.0') && !htmlSrc.includes('58.1') && !htmlSrc.includes('59.0') && !htmlSrc.includes('60.0') && !htmlSrc.includes('btnExportXlsx') && !/приор/i.test(htmlSrc), 'index.html must not contain stale versions, Priora, or XLSX references');
+  assert.ok(!htmlSrc.includes('58.0') && !htmlSrc.includes('58.1') && !htmlSrc.includes('59.0') && !htmlSrc.includes('60.0') && !htmlSrc.includes('60.1') && !htmlSrc.includes('btnExportXlsx') && !/приор/i.test(htmlSrc), 'index.html must not contain stale versions, Priora, or XLSX references');
   assert.ok(!htmlSrc.includes('msValue'), 'index.html must omit msValue from cadence pill');
   assert.ok(/\.adc-row-muted\s*\{\s*display:\s*none\s*!important;/m.test(cssSrc), 'styles.css must hide .adc-row-muted rows');
-  assert.ok(appSrc.includes("const APP_VERSION = 'v60.1'"), 'app.js APP_VERSION must be v60.1');
-  assert.ok(logSrc.includes("'v60.1'") && !logSrc.includes("'v60.0'"), 'logger.js fallback version must be v60.1');
+  assert.ok(appSrc.includes("const APP_VERSION = 'v60.2'"), 'app.js APP_VERSION must be v60.2');
+  assert.ok(logSrc.includes("'v60.2'") && !logSrc.includes("'v60.1'") && !logSrc.includes("'v60.0'"), 'logger.js fallback version must be v60.2');
   assert.ok(logSrc.includes('CarLab_Trip_') && logSrc.includes('CarLab_RawLog_'), 'logger.js must export CarLab_*.csv and CarLab_*.txt');
   assert.strictEqual(pkgJson.name, 'carlab', 'package.json name must be carlab');
-  assert.strictEqual(pkgJson.version, '60.1.0', 'package.json version must be 60.1.0');
+  assert.strictEqual(pkgJson.version, '60.2.0', 'package.json version must be 60.2.0');
   assert.strictEqual(manifestJson.name, 'CarLab', 'manifest.json name must be CarLab');
   assert.strictEqual(manifestJson.short_name, 'CarLab', 'manifest.json short_name must be CarLab');
   assert.strictEqual(
@@ -3890,6 +3890,358 @@ test('P1 managers: Cyrillic IDs + QuotaExceededError + CSV BOM/bad formula, Spee
   app.widgetManager.updateDynamicWidgets({ [firstExtra.field]: Infinity }, { skipOscFeed: true });
   const extraEl = ctx.document.getElementById(`val_${firstExtra.id}`);
   assert.strictEqual(extraEl.textContent, '—', `updateDynamicWidgets must guard Infinity with "—", got "${extraEl.textContent}"`);
+});
+
+// 82. v60.2: Полное удаление #obdExtendedPanel, .obd-ext-* и методов _rebuildObdExtendedGrid/_updateObdExtendedValues
+test('v60.2: #obdExtendedPanel, .obd-ext-* styles, and legacy OBD extended panel methods are completely removed', () => {
+  const html = fs.readFileSync(path.join(ROOT, 'index.html'), 'utf8');
+  const css = fs.readFileSync(path.join(ROOT, 'src', 'styles.css'), 'utf8');
+  const appSrc = fs.readFileSync(path.join(ROOT, 'src', 'app.js'), 'utf8');
+  const ktSrc = fs.readFileSync(
+    path.join(ROOT, 'native', 'm73-ble-plugin', 'android', 'src', 'main', 'java', 'io', 'github', 'weissvv', 'carlab', 'ble', 'M73BlePlugin.kt'),
+    'utf8'
+  );
+  const swiftSrc = fs.readFileSync(
+    path.join(ROOT, 'native', 'm73-ble-plugin', 'ios', 'Sources', 'M73BlePlugin', 'M73BlePlugin.swift'),
+    'utf8'
+  );
+
+  assert.ok(!html.includes('obdExtendedPanel') && !html.includes('obdExtendedGrid'), 'index.html must not contain #obdExtendedPanel or #obdExtendedGrid');
+  assert.ok(!css.includes('.obd-ext-'), 'styles.css must not contain .obd-ext-* classes');
+  assert.ok(!appSrc.includes('obdExtendedPanel') && !appSrc.includes('_rebuildObdExtendedGrid') && !appSrc.includes('_updateObdExtendedValues'), 'app.js must not reference obdExtendedPanel or its legacy methods');
+  assert.ok(ktSrc.includes('"60.2.0"'), 'M73BlePlugin.kt fallback version must be 60.2.0');
+  assert.ok(swiftSrc.includes('"60.2.0"'), 'M73BlePlugin.swift fallback version must be 60.2.0');
+});
+
+// Вспомогательная фабрика DOM-дерева с querySelector/querySelectorAll для интеграционных тестов виджетов v60.2
+function makeInteractiveDashboardEnv() {
+  const env = loadAppContext();
+  const { doc, getOrCreateEl, elements } = env;
+
+  function patchTreeOps(el) {
+    if (!el || el._treePatched) return el;
+    el._treePatched = true;
+    let _innerHtml = el.innerHTML || '';
+    Object.defineProperty(el, 'innerHTML', {
+      get() { return _innerHtml; },
+      set(val) {
+        _innerHtml = String(val || '');
+        if (_innerHtml === '' && Array.isArray(el.children)) {
+          for (const ch of el.children) {
+            if (ch) { ch.parentNode = null; ch.isConnected = false; }
+          }
+          el.children.length = 0;
+        }
+      },
+      configurable: true
+    });
+    const origAppend = el.appendChild.bind(el);
+    el.appendChild = (child) => {
+      if (!child) return child;
+      if (child.isFragment && Array.isArray(child.children)) {
+        for (const item of child.children.slice()) {
+          el.appendChild(item);
+        }
+        child.children.length = 0;
+        return child;
+      }
+      if (child.parentNode && child.parentNode !== el && Array.isArray(child.parentNode.children)) {
+        const idx = child.parentNode.children.indexOf(child);
+        if (idx >= 0) child.parentNode.children.splice(idx, 1);
+      }
+      const idxSelf = el.children.indexOf(child);
+      if (idxSelf >= 0) el.children.splice(idxSelf, 1);
+      patchTreeOps(child);
+      return origAppend(child);
+    };
+    const origSetAttr = el.setAttribute.bind(el);
+    el.setAttribute = (k, v) => {
+      origSetAttr(k, v);
+      if (k === 'id') elements.set(String(v), el);
+    };
+    el.querySelectorAll = (sel) => {
+      const res = [];
+      const walk = (node) => {
+        for (const ch of (node.children || [])) {
+          if (matchesSimpleSelector(ch, sel)) res.push(ch);
+          walk(ch);
+        }
+      };
+      walk(el);
+      return res;
+    };
+    el.querySelector = (sel) => {
+      const list = el.querySelectorAll(sel);
+      return list.length > 0 ? list[0] : null;
+    };
+    el.cloneNode = () => {
+      const cl = doc.createElement(el.tagName || 'div');
+      cl.className = el.className;
+      cl.innerHTML = el.innerHTML;
+      cl.textContent = el.textContent;
+      return cl;
+    };
+    return el;
+  }
+
+  function matchesSimpleSelector(node, sel) {
+    if (!node) return false;
+    const s = String(sel || '').trim();
+    if (s === '.dashboard-widget') return node.classList.contains('dashboard-widget');
+    if (s === '.dashboard-widget:not(.widget-leaving)') {
+      return node.classList.contains('dashboard-widget') && !node.classList.contains('widget-leaving');
+    }
+    if (s === '.widget-action-btn') return node.classList.contains('widget-action-btn');
+    if (s === '.widget-btn-resize') return node.classList.contains('widget-btn-resize');
+    if (s === '.widget-btn-remove') return node.classList.contains('widget-btn-remove');
+    if (s === '.tile-unit') return node.classList.contains('tile-unit');
+    if (s === '[id]') return Boolean(node.id);
+    const attrMatch = s.match(/^\[data-widget-id="([^"]+)"\]$/);
+    if (attrMatch) return node.getAttribute('data-widget-id') === attrMatch[1];
+    if (s.startsWith('#')) return node.id === s.slice(1);
+    return false;
+  }
+
+  const origCreate = doc.createElement.bind(doc);
+  doc.createElement = (tag) => {
+    const el = origCreate(tag);
+    el.tagName = String(tag || 'div').toUpperCase();
+    // Регистрируем динамически создаваемые элементы с id (например val_extra-stft, val_custom_*)
+    let _id = '';
+    Object.defineProperty(el, 'id', {
+      get() { return _id; },
+      set(v) {
+        _id = String(v || '');
+        if (_id) elements.set(_id, el);
+      },
+      configurable: true
+    });
+    return patchTreeOps(el);
+  };
+  doc.createDocumentFragment = () => ({
+    isFragment: true,
+    children: [],
+    appendChild(child) {
+      if (child) this.children.push(child);
+      return child;
+    }
+  });
+
+  const grid = patchTreeOps(getOrCreateEl('dashboardGrid'));
+  patchTreeOps(getOrCreateEl('galleryList'));
+  patchTreeOps(getOrCreateEl('oscWidgetChannelSelect'));
+  patchTreeOps(getOrCreateEl('oscChannelSelect'));
+  patchTreeOps(getOrCreateEl('modalOscilloscope'));
+  patchTreeOps(getOrCreateEl('speedTestModal'));
+
+  // Засеваем заводские карточки из STANDARD_WIDGETS_CATALOG как в index.html
+  for (const wMeta of env.ctx.DashboardWidgetManager.STANDARD_WIDGETS_CATALOG) {
+    const w = doc.createElement('div');
+    w.className = `dashboard-widget ${wMeta.defaultSize === 'wide' ? 'widget-wide' : 'widget-compact'}`;
+    w.setAttribute('data-widget-id', wMeta.id);
+    w.setAttribute('data-title', wMeta.title);
+    grid.appendChild(w);
+  }
+
+  const app = vm.runInContext('new M73Application()', env.ctx);
+  app._alerts = [];
+  app.showAlert = (msg, opts) => { app._alerts.push({ msg, opts }); };
+  app.showConfirm = async () => true;
+  app.delay = async () => {};
+  return { ...env, app, grid };
+}
+
+// 83. v60.2: Единая матрица совместимости виджетов, галереи и осциллографа при переключении vaz_m73 / vaz_j72 / vag_tp20 / obd2_auto
+test('v60.2: Profile switching filters dashboardGrid, gallery, and oscilloscope across vaz_m73, vaz_j72, vag_tp20, and obd2_auto', async () => {
+  const { app, grid, getOrCreateEl } = makeInteractiveDashboardEnv();
+  const wm = app.widgetManager;
+  const getGridIds = () => grid.querySelectorAll('.dashboard-widget').map(w => w.getAttribute('data-widget-id'));
+  const getGalleryIds = () => {
+    wm._populateGallery();
+    return getOrCreateEl('galleryList').children.map(r => r.getAttribute('data-id'));
+  };
+  const getOscIds = () => Object.keys(wm.oscChannels);
+
+  // 1) ВАЗ М73 (по умолчанию): полный набор М73, без OBD-II плиток
+  const m73Grid = getGridIds();
+  const m73Gallery = getGalleryIds();
+  const m73Osc = getOscIds();
+  assert.ok(m73Grid.includes('misfires') && m73Grid.includes('rough-road') && m73Grid.includes('iac') && m73Grid.includes('altitude') && m73Grid.includes('target-lambda') && m73Grid.includes('ecu-flags'), 'M73 grid must contain M73-specific widgets');
+  assert.ok(!m73Grid.includes('extra-boost') && !m73Grid.includes('extra-oil-temp') && !m73Grid.includes('extra-cat-temp'), 'M73 grid must not contain OBD-II tiles');
+  assert.ok(!m73Gallery.includes('extra-boost') && !m73Gallery.includes('extra-oil-temp') && !m73Gallery.includes('extra-fuel-level'), 'M73 gallery must hide OBD-II-only widgets');
+  assert.ok(m73Osc.includes('o2Volt') && m73Osc.includes('o2Volt2') && m73Osc.includes('sparkRetard') && !m73Osc.includes('boostKpa') && !m73Osc.includes('oilTemp'), 'M73 oscilloscope must show M73 channels only');
+
+  // 2) ВАЗ K-Line (Январь 7.2): без М73-only и без OBD-II плиток
+  await app.selectVehicleProfile('vaz_j72');
+  const j72Grid = getGridIds();
+  const j72Gallery = getGalleryIds();
+  const j72Osc = getOscIds();
+  assert.ok(j72Grid.includes('hero-gauges') && j72Grid.includes('maf') && j72Grid.includes('cycle-air') && j72Grid.includes('inj-time') && j72Grid.includes('duty') && j72Grid.includes('iac') && j72Grid.includes('ecu-flags') && j72Grid.includes('logger-card'), 'J7.2 grid must contain VAZ K-Line widgets');
+  assert.ok(!j72Grid.includes('misfires') && !j72Grid.includes('rough-road') && !j72Grid.includes('altitude') && !j72Grid.includes('target-lambda') && !j72Grid.includes('extra-boost') && !j72Grid.includes('extra-oil-temp'), 'J7.2 grid must exclude M73-only and OBD-II widgets');
+  assert.ok(!j72Gallery.includes('misfires') && !j72Gallery.includes('rough-road') && !j72Gallery.includes('extra-boost') && !j72Gallery.includes('extra-cat-temp'), 'J7.2 gallery must exclude M73-only and OBD-II widgets');
+  assert.ok(j72Osc.includes('o2Volt') && j72Osc.includes('injTime') && !j72Osc.includes('o2Volt2') && !j72Osc.includes('boostKpa'), 'J7.2 oscilloscope must show VAZ K-Line channels only');
+
+  // 3) VAG TP 2.0: только поля групп 001–005, осциллограф автоматически переключается с недоступного o2Volt на rpm
+  wm.setOscChannel('o2Volt');
+  assert.strictEqual(wm.oscChannel, 'o2Volt');
+  await app.selectVehicleProfile('vag_tp20');
+  const vagGrid = getGridIds();
+  const vagGallery = getGalleryIds();
+  const vagOsc = getOscIds();
+  assert.ok(vagGrid.includes('hero-gauges') && vagGrid.includes('temp') && vagGrid.includes('intake-temp') && vagGrid.includes('maf') && vagGrid.includes('inj-time') && vagGrid.includes('spark') && vagGrid.includes('throttle') && vagGrid.includes('voltage') && vagGrid.includes('calc-load') && vagGrid.includes('extra-stft') && vagGrid.includes('fuel-rate') && vagGrid.includes('o2-volt') && vagGrid.includes('logger-card'), 'VAG grid must include groups 001-005 widgets');
+  assert.ok(!vagGrid.includes('misfires') && !vagGrid.includes('duty') && !vagGrid.includes('iac') && !vagGrid.includes('ecu-flags') && !vagGrid.includes('extra-boost') && !vagGrid.includes('extra-ltft') && !vagGrid.includes('extra-oil-temp'), 'VAG grid must exclude unsupported M73/OBD2 widgets');
+  assert.ok(!vagGallery.includes('misfires') && !vagGallery.includes('extra-boost') && !vagGallery.includes('extra-oil-temp'), 'VAG gallery must exclude unsupported widgets');
+  assert.ok(vagOsc.includes('rpm') && vagOsc.includes('stft') && vagOsc.includes('injTime') && !vagOsc.includes('o2Volt') && !vagOsc.includes('boostKpa'), 'VAG oscilloscope must expose VAG channels only');
+  assert.strictEqual(wm.oscChannel, 'rpm', 'Oscilloscope must auto-switch to rpm when previous channel o2Volt is unavailable on VAG');
+
+  // 4) OBD-II (obd2_auto): базовые общие + OBD-II плитки в единой сетке #dashboardGrid, без M73-only
+  await app.selectVehicleProfile('obd2_auto');
+  const obdGrid = getGridIds();
+  const obdGallery = getGalleryIds();
+  const obdOsc = getOscIds();
+  assert.ok(obdGrid.includes('hero-gauges') && obdGrid.includes('extra-fuel-inst') && obdGrid.includes('extra-map') && obdGrid.includes('extra-boost') && obdGrid.includes('extra-stft') && obdGrid.includes('extra-ltft') && obdGrid.includes('extra-fuel-level') && obdGrid.includes('extra-oil-temp') && obdGrid.includes('extra-cat-temp') && obdGrid.includes('extra-ambient-temp') && obdGrid.includes('extra-fuel-pressure') && obdGrid.includes('extra-baro'), 'OBD-II grid must include all OBD-II tiles directly inside #dashboardGrid');
+  assert.ok(!obdGrid.includes('misfires') && !obdGrid.includes('inj-time') && !obdGrid.includes('duty') && !obdGrid.includes('iac') && !obdGrid.includes('rough-road') && !obdGrid.includes('ecu-flags'), 'OBD-II grid must exclude M73/VAZ K-Line widgets');
+  assert.ok(!obdGallery.includes('misfires') && !obdGallery.includes('iac') && !obdGallery.includes('rough-road'), 'OBD-II gallery must exclude M73-only widgets');
+  assert.ok(obdOsc.includes('boostKpa') && obdOsc.includes('oilTemp') && obdOsc.includes('stft') && !obdOsc.includes('injTime') && !obdOsc.includes('duty'), 'OBD-II oscilloscope must expose OBD-II channels and exclude injTime/duty');
+  const tileSelectOpts = getOrCreateEl('oscWidgetChannelSelect').children.map(o => o.value);
+  const modalSelectOpts = getOrCreateEl('oscChannelSelect').children.map(o => o.value);
+  assert.ok(tileSelectOpts.includes('boostKpa') && !tileSelectOpts.includes('injTime'), 'Oscilloscope tile <select> must match filtered OBD-II channels');
+  assert.ok(modalSelectOpts.includes('boostKpa') && !modalSelectOpts.includes('injTime'), 'Oscilloscope modal <select> must match filtered OBD-II channels');
+
+  // 5) ВАЗ CAN (Итэлма М86): работает через OBD-II/CAN группу (без М73-only пропусков и ДНД)
+  await app.selectVehicleProfile('vaz_m86');
+  const m86Grid = getGridIds();
+  assert.strictEqual(wm.activeProfileGroup, 'obd2', 'vaz_m86 must resolve to obd2 group');
+  assert.ok(m86Grid.includes('hero-gauges') && m86Grid.includes('extra-stft') && !m86Grid.includes('misfires') && !m86Grid.includes('rough-road'), 'vaz_m86 must show OBD-II/CAN widgets without M73-only widgets');
+});
+
+// 84. v60.2: Динамическая фильтрация после OBD-II initEcu() по supportedMode01Pids + Speed-Density + custom:* PIDs
+test('v60.2: Dynamic OBD-II filtering after initEcu hides unsupported PIDs, preserves Speed-Density derived widgets, and integrates custom:* PIDs', async () => {
+  const { app, grid, getOrCreateEl } = makeInteractiveDashboardEnv();
+  const wm = app.widgetManager;
+  const getGridIds = () => grid.querySelectorAll('.dashboard-widget').map(w => w.getAttribute('data-widget-id'));
+  const getGalleryIds = () => {
+    wm._populateGallery();
+    return getOrCreateEl('galleryList').children.map(r => r.getAttribute('data-id'));
+  };
+
+  // Импортируем профиль с 2 кастомными PID: один поддерживается (221001), второй отклоняется ЭБУ (221002 -> NO DATA)
+  const customProf = app.profileManager.importTorqueCsv(
+    [
+      'Name,ShortName,ModeAndPID,Equation,Min,Max,Units,Header',
+      'Темп. АКПП,ATF,221001,A-40,-40,160,°C,7E1',
+      'Давл. турбины 2,Turbo2,221002,A*2,0,500,кПа,7E1'
+    ].join('\n'),
+    'Toyota Custom Filter'
+  );
+  const pidOk = customProf.customPids[0].id;
+  const pidBad = customProf.customPids[1].id;
+
+  await app.selectVehicleProfile(customProf.id);
+  // До подключения видны оба custom PID и все OBD-II карточки
+  assert.ok(getGridIds().includes(`custom:${pidOk}`) && getGridIds().includes(`custom:${pidBad}`), 'Both custom PIDs must appear before initEcu');
+
+  // Подключаем Speed-Density ЭБУ: поддерживает ТОЛЬКО 05(ECT), 0B(MAP), 0C(RPM), 0D(Speed), 0F(IAT) — БЕЗ MAF(10), OilTemp(5C), FuelLevel(2F), CatTemp(3C), STFT(06), LTFT(07), O2(14)
+  const elm = makeFakeElm((cmd) => {
+    const up = cmd.replace(/\s+/g, '').toUpperCase();
+    if (up === 'ATDPN') return 'A6';
+    // Bitmask 0100: bits 5(05)=0x08, 11(0B)=0x20, 12(0C)=0x10, 13(0D)=0x08, 15(0F)=0x02 => 08 3A 00 00
+    if (up === '0100') return '7E8 06 41 00 08 3A 00 00';
+    if (up === '221001') return '7E9 04 62 10 01 78'; // 120 - 40 = 80 °C
+    if (up === '221002') return 'NO DATA';
+    return 'OK';
+  });
+  app.elm = elm;
+  app.protocol.elm = elm;
+  await app.protocol.initEcu();
+  app._applyProtocolCapabilitiesUI();
+
+  const idsAfterInit = getGridIds();
+  const galAfterInit = getGalleryIds();
+  const oscAfterInit = Object.keys(wm.oscChannels);
+
+  // Поддерживаемые + производные Speed-Density (maf, fuel-rate, extra-fuel-inst, extra-fuel-avg, extra-map, extra-boost) должны остаться
+  assert.ok(idsAfterInit.includes('hero-gauges') && idsAfterInit.includes('temp') && idsAfterInit.includes('intake-temp') && idsAfterInit.includes('voltage'), 'Supported base widgets must remain visible');
+  assert.ok(idsAfterInit.includes('maf') && idsAfterInit.includes('fuel-rate') && idsAfterInit.includes('extra-fuel-inst') && idsAfterInit.includes('extra-fuel-avg'), 'Speed-Density derived MAF and fuel l/100km must stay visible when MAP+RPM+Speed+IAT are supported');
+  assert.ok(idsAfterInit.includes('extra-map') && idsAfterInit.includes('extra-boost'), 'MAP and Boost must stay visible when PID 0B is supported');
+  assert.ok(idsAfterInit.includes(`custom:${pidOk}`), 'Supported custom PID must stay visible in #dashboardGrid');
+
+  // Неподдерживаемые PID (oilTemp 5C, fuelLevel 2F, catTemp 3C, stft 06, ltft 07, fuelPressure 0A, baro 33, ambient 46, throttle 11, spark 0E, calcLoad 04, unsupported custom) скрыты везде
+  for (const hiddenId of ['extra-oil-temp', 'extra-fuel-level', 'extra-cat-temp', 'extra-stft', 'extra-ltft', 'extra-fuel-pressure', 'extra-baro', 'extra-ambient-temp', 'throttle', 'spark', 'calc-load', `custom:${pidBad}`]) {
+    assert.ok(!idsAfterInit.includes(hiddenId), `Unsupported widget ${hiddenId} must be hidden from #dashboardGrid after initEcu`);
+    assert.ok(!galAfterInit.includes(hiddenId), `Unsupported widget ${hiddenId} must be hidden from gallery after initEcu`);
+  }
+  assert.ok(!oscAfterInit.includes('oilTemp') && !oscAfterInit.includes('fuelLevel') && !oscAfterInit.includes('o2Volt') && !oscAfterInit.includes(`custom:${pidBad}`), 'Unsupported channels must be hidden from oscilloscope');
+  assert.ok(oscAfterInit.includes('rpm') && oscAfterInit.includes('mapKpa') && oscAfterInit.includes('boostKpa') && oscAfterInit.includes('maf') && oscAfterInit.includes('fuelInst100') && oscAfterInit.includes(`custom:${pidOk}`), 'Supported and Speed-Density channels must remain in oscilloscope');
+  assert.strictEqual(wm.oscChannel, 'rpm', 'Oscilloscope must switch to rpm when o2Volt (PID 14) is not supported by ECU');
+
+  // Проверяем обновление custom:* карточки через updateDynamicWidgets
+  wm.updateDynamicWidgets({ rpm: 2000, mapKpa: 120, customSensors: { [pidOk]: 80 } }, { skipOscFeed: true });
+  assert.strictEqual(getOrCreateEl(`val_custom_${pidOk}`).textContent, '80.00', 'Custom PID widget value must update inside #dashboardGrid');
+
+  // Редактирование раскладки во время подключения к авто с урезанными PID не затирает временно скрытые (oilTemp) для других авто
+  wm.toggleWidgetSize(grid.querySelector('[data-widget-id="temp"]'));
+  await app.selectVehicleProfile('obd2_auto');
+  assert.ok(getGridIds().includes('extra-oil-temp'), 'Saving layout on ECU without oilTemp must preserve extra-oil-temp for full OBD-II cars');
+});
+
+// 85. v60.2: Независимое сохранение раскладок по группам профилей и корректный getActiveObdSensorIds()
+test('v60.2: Layouts persist independently per profile group and getActiveObdSensorIds collects from dashboardGrid, osc, SpeedTest, and logger', async () => {
+  const { app, grid, win } = makeInteractiveDashboardEnv();
+  const wm = app.widgetManager;
+  const getGridIds = () => grid.querySelectorAll('.dashboard-widget').map(w => w.getAttribute('data-widget-id'));
+
+  // 1) Кастомизируем раскладку М73: удаляем rough-road, меняем размер temp на wide
+  const roughEl = grid.querySelector('[data-widget-id="rough-road"]');
+  assert.ok(roughEl, 'rough-road must exist on default M73 grid');
+  wm.removeWidget(roughEl, true);
+  const tempElM73 = grid.querySelector('[data-widget-id="temp"]');
+  wm.toggleWidgetSize(tempElM73);
+  assert.strictEqual(tempElM73.classList.contains('widget-wide'), true);
+  assert.ok(win.localStorage.getItem('carlab_dashboard_layout_v2'), 'M73 layout must save under m73 key');
+
+  // 2) Переключаемся на OBD-II, кастомизируем раскладку OBD-II: удаляем extra-baro и extra-ambient-temp
+  await app.selectVehicleProfile('obd2_auto');
+  assert.strictEqual(wm.storageKey, 'carlab_dashboard_layout_v3_obd2');
+  wm.removeWidget(grid.querySelector('[data-widget-id="extra-baro"]'), true);
+  wm.removeWidget(grid.querySelector('[data-widget-id="extra-ambient-temp"]'), true);
+  assert.ok(!getGridIds().includes('extra-baro') && !getGridIds().includes('extra-ambient-temp'));
+
+  // 3) Возвращаемся на М73 — раскладка М73 не затёрта (rough-road удалён, temp wide)
+  await app.selectVehicleProfile('vaz_m73');
+  assert.strictEqual(wm.storageKey, 'carlab_dashboard_layout_v2');
+  assert.ok(!getGridIds().includes('rough-road'), 'M73 removed widget must remain removed after switching to OBD-II and back');
+  assert.strictEqual(grid.querySelector('[data-widget-id="temp"]').classList.contains('widget-wide'), true, 'M73 widget size must survive profile roundtrip');
+
+  // 4) Возвращаемся на OBD-II — раскладка OBD-II тоже сохранена
+  await app.selectVehicleProfile('obd2_auto');
+  assert.ok(!getGridIds().includes('extra-baro') && !getGridIds().includes('extra-ambient-temp'), 'OBD-II custom removals must survive profile roundtrip');
+
+  // 5) Проверяем getActiveObdSensorIds(): собирает датчики из #dashboardGrid + осциллографа + SpeedTest, а при записи лога возвращает null
+  const customProf = app.profileManager.importTorqueCsv(
+    'Name,ShortName,ModeAndPID,Equation,Min,Max,Units,Header\nТемп АКПП,ATF,221001,A-40,-40,160,°C,7E1',
+    'Poll Scope Test'
+  );
+  const customId = customProf.customPids[0].id;
+  await app.selectVehicleProfile(customProf.id);
+  wm.setOscChannel('oilTemp');
+  const activeIds = app.getActiveObdSensorIds();
+  assert.ok(Array.isArray(activeIds), 'getActiveObdSensorIds must return array when logger is idle');
+  assert.ok(activeIds.includes('rpm') && activeIds.includes('stft') && activeIds.includes('ltft') && activeIds.includes('boostKpa') && activeIds.includes('catTemp1') && activeIds.includes('oilTemp') && activeIds.includes(customId), `getActiveObdSensorIds must include visible OBD-II, osc, and custom:* sensors; got: ${activeIds.join(',')}`);
+  assert.ok(!activeIds.includes('baroKpa') && !activeIds.includes('ambientTemp'), 'getActiveObdSensorIds must NOT include sensors removed from #dashboardGrid');
+
+  // При записи CSV-лога возвращается null (опрос всех поддерживаемых PID)
+  app.logger.isRecording = true;
+  assert.strictEqual(app.getActiveObdSensorIds(), null, 'getActiveObdSensorIds must return null during active CSV recording');
+  app.logger.isRecording = false;
+
+  // При открытом SpeedTest без hero-gauges speed и rpm всё равно попадают в опрос
+  wm.removeWidget(grid.querySelector('[data-widget-id="hero-gauges"]'), true);
+  wm.setOscChannel('volt');
+  app.speedTestModal.classList.add('open');
+  const stIds = app.getActiveObdSensorIds();
+  assert.ok(stIds.includes('speed') && stIds.includes('rpm'), 'Open SpeedTest modal must force speed and rpm polling');
+  app.speedTestModal.classList.remove('open');
 });
 
 (async () => {

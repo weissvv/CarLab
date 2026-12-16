@@ -3,7 +3,7 @@
  * Полная русификация, строгая визуальная иерархия и эргономика интерфейса.
  */
 
-const APP_VERSION = 'v60.1';
+const APP_VERSION = 'v60.2';
 window.M73_APP_VERSION = APP_VERSION;
 
 /**
@@ -222,7 +222,6 @@ class M73Application {
       : { id: 'vaz_m73', name: 'ВАЗ / LADA — Итэлма / Автэл М73', shortBadge: 'М73', protocolType: 'm73' };
     this.m73 = new ItelmaM73Protocol(this.elm);
     this.protocol = this._createProtocolForProfile(this.activeProfile);
-    this._obdTileValueEls = new Map();
     this.unitPrefs = (window.UnitConverter && typeof window.UnitConverter.getPreferences === 'function')
       ? window.UnitConverter.getPreferences()
       : { pressure: 'kPa', maf: 'kg/h', temp: 'C' };
@@ -317,7 +316,7 @@ class M73Application {
     if (window.DashboardWidgetManager) {
       this.widgetManager = new DashboardWidgetManager(this);
       this.widgetManager.init();
-      this._syncLoggerAndOscForProfile();
+      this._syncLoggerAndOscForProfile({ skipOscSync: true });
     }
   }
 
@@ -526,13 +525,9 @@ class M73Application {
     this.btnConnectWifi = document.getElementById('btnConnectWifi');
     this._nativePickerTransport = 'ble';
 
-    // Мультипротокольность (v59.0): выбор профиля, расширенные датчики OBD-II, паспорт ЭБУ
+    // Мультипротокольность (v59.0+): выбор профиля, паспорт ЭБУ
     this.btnVehicleProfile = document.getElementById('btnVehicleProfile');
     this.vehicleProfileBadge = document.getElementById('vehicleProfileBadge');
-    this.obdExtendedPanel = document.getElementById('obdExtendedPanel');
-    this.obdExtendedHeading = document.getElementById('obdExtendedHeading');
-    this.obdExtendedSub = document.getElementById('obdExtendedSub');
-    this.obdExtendedGrid = document.getElementById('obdExtendedGrid');
     this.dtcPanelSubtitle = document.getElementById('dtcPanelSubtitle');
     this.btnEcuPassport = document.getElementById('btnEcuPassport');
     this.obdAdcNotice = document.getElementById('obdAdcNotice');
@@ -3185,6 +3180,7 @@ class M73Application {
               if (obdOk) {
                 this._setConnectionStatus(`Подключено (${(this.activeProfile && this.activeProfile.shortBadge) || 'OBD-II'})`, 'normal');
                 this.connIndicator.className = 'status-pulse connected';
+                this._applyProtocolCapabilitiesUI();
                 failures = 0;
                 recoveryAttempts = 0;
                 nextRecoveryAt = 0;
@@ -3397,8 +3393,13 @@ class M73Application {
     const gear = this.estimateGear(rpmVal, speedVal);
     this._updateText(this.valGearAux, gear === 'нейтраль' ? 'КПП: N' : `КПП: ${gear}`);
 
-    // Общий расчёт мгновенного и среднего расхода топлива (л/100 км) для не-OBD-II протоколов
-    if (!this.isObd2Mode()) {
+    // Общий расчёт мгновенного и среднего расхода топлива (л/100 км) для протоколов без встроенного расчёта (М73, ВАЗ K-Line, VAG TP 2.0)
+    const activeProtoForFuel = this.getActiveProtocol();
+    const hasNativeObdFuel = Boolean(
+      activeProtoForFuel &&
+      ((window.Obd2Protocol && activeProtoForFuel instanceof window.Obd2Protocol) || activeProtoForFuel._canDelegate)
+    );
+    if (!hasNativeObdFuel) {
       this._updateGenericTripFuel(data);
     }
 
@@ -3566,12 +3567,9 @@ class M73Application {
       }
     }
 
-    // Обновление модульной системы виджетов и осциллографа ДК1
+    // Обновление модульной системы виджетов (включая OBD-II / custom:* плитки) и осциллографа
     if (this.widgetManager) {
       this.widgetManager.updateDynamicWidgets(data, options);
-    }
-    if (this.isObd2Mode()) {
-      this._updateObdExtendedValues(data);
     }
   }
 
@@ -5137,7 +5135,9 @@ class M73Application {
       if (this.protocol) this.protocol.isInitialized = false;
       const ok = await activeProto.initEcu();
       reinitOk = ok !== false && Boolean(activeProto && activeProto.isInitialized);
-      if (!reinitOk && this.elm.isConnected && !this._disconnecting && !this.isReconnecting) {
+      if (reinitOk) {
+        this._applyProtocolCapabilitiesUI();
+      } else if (this.elm.isConnected && !this._disconnecting && !this.isReconnecting) {
         this._setConnectionStatus("ЭБУ не отвечает — проверьте зажигание", 'warn');
         this.connIndicator.className = 'status-pulse reconnecting';
       }
@@ -6567,15 +6567,15 @@ class M73Application {
       this.unitPrefs = { ...this.unitPrefs, ...(prefs || {}) };
     }
     this._syncUnitControlsUI();
-    if (this.isObd2Mode()) {
-      this._rebuildObdExtendedGrid();
-    }
     if (this.widgetManager) {
+      if (typeof this.widgetManager.refreshUnits === 'function') {
+        this.widgetManager.refreshUnits();
+      }
       if (typeof this.widgetManager.clearOscHistoryOnUnitChange === 'function') {
         this.widgetManager.clearOscHistoryOnUnitChange();
       }
       if (typeof this.widgetManager.syncOscChannelsForProfile === 'function') {
-        this.widgetManager.syncOscChannelsForProfile(this.activeProfile, this.protocol);
+        this.widgetManager.syncOscChannelsForProfile(this.activeProfile, this.getActiveProtocol());
       }
     }
     const activeProto = this.getActiveProtocol();
@@ -6659,10 +6659,23 @@ class M73Application {
       'extra-fuel-avg': ['fuelAvg100'],
       'extra-map': ['mapKpa'],
       'extra-boost': ['boostKpa'],
+      'extra-stft': ['stft'],
+      'extra-ltft': ['ltft'],
       'extra-oil-temp': ['oilTemp'],
       'extra-fuel-level': ['fuelLevel'],
+      'extra-cat-temp': ['catTemp1'],
+      'extra-ambient-temp': ['ambientTemp'],
+      'extra-fuel-pressure': ['fuelPressureKpa'],
+      'extra-baro': ['baroKpa'],
+      'extra-run-time': ['runTimeSec'],
       'extra-power': ['enginePower'],
       'extra-torque': ['engineTorque']
+    };
+
+    const addOscChannel = (chId) => {
+      if (!chId) return;
+      const raw = String(chId);
+      ids.add(raw.startsWith('custom:') ? raw.slice(7) : raw);
     };
 
     const grid = document.getElementById('dashboardGrid');
@@ -6672,7 +6685,12 @@ class M73Application {
         const wid = w.getAttribute && w.getAttribute('data-widget-id');
         if (!wid) continue;
         if (wid === 'o2-volt' && this.widgetManager && this.widgetManager.oscChannel) {
-          ids.add(this.widgetManager.oscChannel);
+          addOscChannel(this.widgetManager.oscChannel);
+        }
+        if (wid.startsWith('custom:')) {
+          const cid = wid.slice(7);
+          if (cid) ids.add(cid);
+          continue;
         }
         const mapped = widgetToSensors[wid];
         if (mapped) {
@@ -6683,7 +6701,7 @@ class M73Application {
 
     // Если открыт модал осциллографа — гарантируем опрос его канала
     if (this.widgetManager && this.widgetManager.modalOsc && this.widgetManager.modalOsc.classList.contains('open')) {
-      if (this.widgetManager.oscChannel) ids.add(this.widgetManager.oscChannel);
+      addOscChannel(this.widgetManager.oscChannel);
     }
 
     // Если открыт/активен SpeedTest — гарантируем опрос скорости и оборотов
@@ -6692,20 +6710,14 @@ class M73Application {
       ids.add('rpm');
     }
 
-    // Если отображается расширенная панель OBD-II — добавляем её плитки
-    if (this.obdExtendedPanel && this.obdExtendedPanel.style.display !== 'none') {
-      for (const item of this._getObdExtendedSensorsList()) {
-        if (item.customId) ids.add(item.customId);
-        else if (item.field) ids.add(item.field);
-      }
-    }
-
     return ids.size > 0 ? Array.from(ids) : null;
   }
 
-  _syncLoggerAndOscForProfile() {
-    if (this.widgetManager && typeof this.widgetManager.syncOscChannelsForProfile === 'function') {
-      this.widgetManager.syncOscChannelsForProfile(this.activeProfile, this.protocol);
+  _syncLoggerAndOscForProfile(options = null) {
+    const opts = options || {};
+    const activeProto = this.getActiveProtocol();
+    if (!opts.skipOscSync && this.widgetManager && typeof this.widgetManager.syncOscChannelsForProfile === 'function') {
+      this.widgetManager.syncOscChannelsForProfile(this.activeProfile, activeProto);
     }
     if (this.logger && typeof this.logger.configureExtraColumns === 'function') {
       if (this.isObd2Mode()) {
@@ -6721,8 +6733,9 @@ class M73Application {
           { key: 'fuelInst100', title: 'Мгновенный расход (л/100км)', isCustom: false },
           { key: 'fuelAvg100', title: 'Средний расход (л/100км)', isCustom: false }
         ];
-        const customPids = (this.protocol && Array.isArray(this.protocol.customPids))
-          ? this.protocol.customPids
+        const obdSrc = (activeProto && activeProto._canDelegate) ? activeProto._canDelegate : activeProto;
+        const customPids = (obdSrc && Array.isArray(obdSrc.customPids))
+          ? obdSrc.customPids
           : ((this.activeProfile && Array.isArray(this.activeProfile.customPids)) ? this.activeProfile.customPids : []);
         for (const cp of customPids) {
           if (!cp || !cp.id || cp.supported === false) continue;
@@ -6734,6 +6747,10 @@ class M73Application {
         this.logger.configureExtraColumns([]);
       }
     }
+  }
+
+  _applyProtocolCapabilitiesUI() {
+    this._applyActiveProfileUI();
   }
 
   _applyActiveProfileUI() {
@@ -6750,9 +6767,6 @@ class M73Application {
       this.dtcPanelSubtitle.textContent = isObd2
         ? `Ошибки двигателя и блоков — ${prof.name}`
         : 'Ошибки двигателя (ВАЗ / LADA М73)';
-    }
-    if (this.obdExtendedPanel) {
-      this.obdExtendedPanel.style.display = isObd2 ? 'block' : 'none';
     }
     if (this.obdAdcNotice) {
       this.obdAdcNotice.style.display = isObd2 ? 'block' : 'none';
@@ -6788,109 +6802,10 @@ class M73Application {
       const canScan = Boolean(isObd2 && caps.canScan !== false && activeProto && typeof activeProto.scanSupportedEcus === 'function');
       this.btnRunEcuScan.style.display = canScan ? 'inline-flex' : 'none';
     }
-    if (isObd2) {
-      this._rebuildObdExtendedGrid();
+    if (this.widgetManager && typeof this.widgetManager.applyProfileContext === 'function') {
+      this.widgetManager.applyProfileContext(this.activeProfile, activeProto);
     }
-    this._syncLoggerAndOscForProfile();
-  }
-
-  _getObdExtendedSensorsList() {
-    const base = [
-      { id: 'fuelInst100', title: 'Мгновенный расход', unit: 'л/100км', decimals: 1, field: 'fuelInst100' },
-      { id: 'fuelAvg100', title: 'Средний расход', unit: 'л/100км', decimals: 1, field: 'fuelAvg100' },
-      { id: 'mapKpa', title: 'Давление впуска', unit: 'кПа', decimals: 0, field: 'mapKpa' },
-      { id: 'boostKpa', title: 'Наддув', unit: 'кПа', decimals: 1, field: 'boostKpa' },
-      { id: 'stft', title: 'Коррекция (кр.)', unit: '%', decimals: 2, field: 'stft' },
-      { id: 'ltft', title: 'Коррекция (долг.)', unit: '%', decimals: 2, field: 'ltft' },
-      { id: 'fuelLevel', title: 'Уровень топлива', unit: '%', decimals: 1, field: 'fuelLevel' },
-      { id: 'oilTemp', title: 'Температура масла', unit: '°C', decimals: 0, field: 'oilTemp' },
-      { id: 'catTemp1', title: 'Катализатор', unit: '°C', decimals: 1, field: 'catTemp1' },
-      { id: 'ambientTemp', title: 'Наружный воздух', unit: '°C', decimals: 0, field: 'ambientTemp' },
-      { id: 'fuelPressureKpa', title: 'Давление топлива', unit: 'кПа', decimals: 0, field: 'fuelPressureKpa' },
-      { id: 'baroKpa', title: 'Атмосф. давление', unit: 'кПа', decimals: 0, field: 'baroKpa' }
-    ];
-    const custom = (this.protocol && Array.isArray(this.protocol.customPids))
-      ? this.protocol.customPids.filter(p => p.supported !== false).map(p => ({
-        id: `custom:${p.id}`,
-        customId: p.id,
-        title: p.shortTitle || p.title,
-        unit: p.unit || '',
-        decimals: Number.isFinite(p.decimals) ? p.decimals : 2
-      }))
-      : [];
-    return base.concat(custom);
-  }
-
-  _rebuildObdExtendedGrid() {
-    if (!this.obdExtendedGrid) return;
-    this._obdTileValueEls.clear();
-    this.obdExtendedGrid.innerHTML = '';
-
-    const proto = this.getActiveProtocol();
-    if (this.obdExtendedHeading && this.activeProfile) {
-      this.obdExtendedHeading.textContent = this.activeProfile.name;
-    }
-    if (this.obdExtendedSub && proto && proto.capabilities && proto.capabilities.obd2) {
-      const pidCnt = proto.supportedMode01Pids ? proto.supportedMode01Pids.size : 0;
-      const customCnt = proto.customPids ? proto.customPids.filter(p => p.supported !== false).length : 0;
-      this.obdExtendedSub.textContent = pidCnt > 0
-        ? `Доступно датчиков: ${pidCnt}${customCnt ? ` (+${customCnt} доп.)` : ''}`
-        : 'Подключитесь к автомобилю — доступные датчики определятся автоматически';
-    }
-
-    const list = this._getObdExtendedSensorsList();
-    const frag = document.createDocumentFragment();
-    for (const s of list) {
-      const tile = document.createElement('div');
-      tile.className = 'obd-ext-tile';
-
-      const lbl = document.createElement('span');
-      lbl.className = 'obd-ext-label';
-      lbl.textContent = s.title;
-
-      const row = document.createElement('div');
-      row.className = 'obd-ext-value-row';
-
-      const valEl = document.createElement('span');
-      valEl.className = 'obd-ext-val';
-      valEl.textContent = '—';
-
-      const unitEl = document.createElement('span');
-      unitEl.className = 'obd-ext-unit';
-      const dispUnit = (window.UnitConverter && s.unit)
-        ? window.UnitConverter.getDisplayUnit(s.unit, this.unitPrefs)
-        : (s.unit || '');
-      unitEl.textContent = dispUnit;
-
-      row.appendChild(valEl);
-      row.appendChild(unitEl);
-      tile.appendChild(lbl);
-      tile.appendChild(row);
-      frag.appendChild(tile);
-      this._obdTileValueEls.set(s.id, { el: valEl, unitEl, meta: s });
-    }
-    this.obdExtendedGrid.appendChild(frag);
-  }
-
-  _updateObdExtendedValues(data) {
-    if (!data || this._obdTileValueEls.size === 0) return;
-    for (const { el, unitEl, meta } of this._obdTileValueEls.values()) {
-      let val = null;
-      if (meta.customId) {
-        val = data.customSensors && data.customSensors[meta.customId] !== undefined
-          ? data.customSensors[meta.customId]
-          : null;
-      } else if (meta.field && data[meta.field] !== undefined) {
-        val = data[meta.field];
-      }
-      if (val === null || val === undefined || !Number.isFinite(Number(val))) {
-        this._updateText(el, '—');
-      } else {
-        const fmt = this._formatMetricUnit(val, meta.unit || '', meta.decimals);
-        this._updateText(el, fmt.text);
-        if (unitEl && fmt.unit !== undefined) this._updateText(unitEl, fmt.unit);
-      }
-    }
+    this._syncLoggerAndOscForProfile({ skipOscSync: Boolean(this.widgetManager && typeof this.widgetManager.applyProfileContext === 'function') });
   }
 
   _getProfileCategory(prof) {

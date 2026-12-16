@@ -538,6 +538,11 @@
       }
 
       if (!ok) return null;
+      if (this.latestData.rpm > 100 && Number.isFinite(this.latestData.maf) && this.latestData.maf > 0) {
+        this.latestData.fuelRate = _round2(this.latestData.maf / 10.95);
+      } else {
+        this.latestData.fuelRate = 0;
+      }
       this.latestData.timestamp = Date.now();
       this._pollCycleCount += 1;
       return this.latestData;

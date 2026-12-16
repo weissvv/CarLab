@@ -841,7 +841,7 @@ class M73BlePlugin : Plugin() {
     @PluginMethod
     fun getAppInfo(call: PluginCall) {
         val ctx = context
-        var version = "60.1.0"
+        var version = "60.2.0"
         var build = "1"
         val bundleId = ctx?.packageName ?: "io.github.weissvv.carlab"
         try {

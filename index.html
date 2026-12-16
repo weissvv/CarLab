@@ -12,11 +12,11 @@
   <meta name="apple-mobile-web-app-capable" content="yes">
   <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
   <meta name="apple-mobile-web-app-title" content="CarLab">
-  <link rel="apple-touch-icon" href="apple-touch-icon.png?v=60.1">
-  <link rel="icon" type="image/png" href="icon-192.png?v=60.1">
+  <link rel="apple-touch-icon" href="apple-touch-icon.png?v=60.2">
+  <link rel="icon" type="image/png" href="icon-192.png?v=60.2">
   <title>CarLab — Автодиагностика</title>
   
-  <link rel="stylesheet" href="src/styles.css?v=60.1">
+  <link rel="stylesheet" href="src/styles.css?v=60.2">
   <link rel="manifest" href="manifest.json">
 </head>
 <body>
@@ -26,7 +26,7 @@
     <header class="glass-navbar">
       <div class="navbar-brand">
         <span class="status-pulse" id="connIndicator"></span>
-        <div class="brand-title-row"><h1 class="brand-name">CarLab</h1><span class="app-version-badge" id="appVersionBadge">v60.1</span><button id="btnVehicleProfile" class="profile-pill-btn" type="button" title="Выбор автомобиля (ВАЗ / Иномарки / VAG)"><span id="vehicleProfileBadge">М73</span></button></div>
+        <div class="brand-title-row"><h1 class="brand-name">CarLab</h1><span class="app-version-badge" id="appVersionBadge">v60.2</span><button id="btnVehicleProfile" class="profile-pill-btn" type="button" title="Выбор автомобиля (ВАЗ / Иномарки / VAG)"><span id="vehicleProfileBadge">М73</span></button></div>
         <span class="status-text" id="connStateText">Не подключено</span>
       </div>
 
@@ -540,18 +540,6 @@
           </div>
 
         </div> <!-- /dashboardGrid -->
-
-        <!-- Дополнительные датчики (отображаются автоматически в режиме иномарок / расширенных профилей) -->
-        <div id="obdExtendedPanel" class="glass-card obd-ext-panel" style="display: none;">
-          <div class="panel-header">
-            <div>
-              <h2 class="panel-heading" id="obdExtendedHeading">Дополнительные датчики</h2>
-              <p class="panel-sub" id="obdExtendedSub">Подключитесь к автомобилю — доступные датчики определятся автоматически</p>
-            </div>
-            <button id="btnOpenProfileFromDash" class="glass-btn btn-glass-secondary btn-compact" type="button" data-app-action="openVehicleProfile">Авто</button>
-          </div>
-          <div id="obdExtendedGrid" class="obd-ext-grid"></div>
-        </div>
 
       </section>
 
@@ -1723,18 +1711,18 @@
 
   <div id="appToast" class="app-toast" role="status" aria-live="polite"></div>
 
-  <script src="src/elm-state.js?v=60.1"></script>
-  <script src="src/elm327.js?v=60.1"></script>
-  <script src="src/native-ble.js?v=60.1"></script>
-  <script src="src/formula-engine.js?v=60.1"></script>
-  <script src="src/m73.js?v=60.1"></script>
-  <script src="src/obd2-protocol.js?v=60.1"></script>
-  <script src="src/vaz-protocols.js?v=60.1"></script>
-  <script src="src/vag-tp20.js?v=60.1"></script>
-  <script src="src/vehicle-profiles.js?v=60.1"></script>
-  <script src="src/speed-test.js?v=60.1"></script>
-  <script src="src/logger.js?v=60.1"></script>
-  <script src="src/dashboard-widgets.js?v=60.1"></script>
-  <script src="src/app.js?v=60.1"></script>
+  <script src="src/elm-state.js?v=60.2"></script>
+  <script src="src/elm327.js?v=60.2"></script>
+  <script src="src/native-ble.js?v=60.2"></script>
+  <script src="src/formula-engine.js?v=60.2"></script>
+  <script src="src/m73.js?v=60.2"></script>
+  <script src="src/obd2-protocol.js?v=60.2"></script>
+  <script src="src/vaz-protocols.js?v=60.2"></script>
+  <script src="src/vag-tp20.js?v=60.2"></script>
+  <script src="src/vehicle-profiles.js?v=60.2"></script>
+  <script src="src/speed-test.js?v=60.2"></script>
+  <script src="src/logger.js?v=60.2"></script>
+  <script src="src/dashboard-widgets.js?v=60.2"></script>
+  <script src="src/app.js?v=60.2"></script>
 </body>
 </html>

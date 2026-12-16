@@ -17,6 +17,52 @@ function hexToRgba(hex, alpha = 1) {
   return `rgba(${(num >> 16) & 255}, ${(num >> 8) & 255}, ${num & 255}, ${alpha})`;
 }
 
+const PROFILE_GROUP_STORAGE_KEYS = {
+  m73: 'carlab_dashboard_layout_v2',
+  vaz_kline: 'carlab_dashboard_layout_v3_vaz_kline',
+  vag: 'carlab_dashboard_layout_v3_vag',
+  obd2: 'carlab_dashboard_layout_v3_obd2'
+};
+
+const REMOVED_CUSTOM_STORAGE_KEY = 'carlab_dashboard_removed_custom_v1';
+
+function getObdProtocolSource(protocol) {
+  if (!protocol) return null;
+  if (protocol._canDelegate) return protocol._canDelegate;
+  return protocol;
+}
+
+function resolveProfileGroup(profile, protocol = null) {
+  const prof = profile || {};
+  const pType = prof.protocolType || 'm73';
+  if (pType === 'm73') return 'm73';
+  if (pType === 'vag_tp20') return 'vag';
+  if (pType === 'vaz_ext') {
+    if (protocol && protocol.isInitialized) {
+      const famId = protocol.detectedFamily && protocol.detectedFamily.id;
+      if (famId === 'vaz_m73') return 'm73';
+      if (protocol.detectedBus === 'CAN' || protocol._canDelegate) return 'obd2';
+      return 'vaz_kline';
+    }
+    const fam = prof.ecuFamily || 'auto';
+    if (fam === 'vaz_m74_can' || fam === 'vaz_m75' || fam === 'vaz_m86') return 'obd2';
+    return 'vaz_kline';
+  }
+  return 'obd2';
+}
+
+function _obdHasMafOrSd(hasPid) {
+  return hasPid('10') || (hasPid('0B') && hasPid('0C'));
+}
+
+function _obdHasFuelRate(hasPid) {
+  return hasPid('5E') || _obdHasMafOrSd(hasPid);
+}
+
+function _obdHasFuelPer100(hasPid) {
+  return hasPid('0D') && _obdHasFuelRate(hasPid);
+}
+
 const OSC_CHANNELS = {
   'o2Volt': {
     id: 'o2Volt',
@@ -29,6 +75,8 @@ const OSC_CHANNELS = {
     max: 1.0,
     refLine: 0.45,
     refLabel: '0.45 В',
+    groups: ['m73', 'vaz_kline', 'obd2'],
+    obdCheck: (hasPid) => hasPid('14'),
     extract: (d) => d.o2Volt !== undefined ? d.o2Volt : (d.adc ? d.adc.o2 : null)
   },
   'o2Volt2': {
@@ -42,6 +90,8 @@ const OSC_CHANNELS = {
     max: 1.0,
     refLine: 0.60,
     refLabel: '0.60 В',
+    groups: ['m73', 'obd2'],
+    obdCheck: (hasPid) => hasPid('15'),
     extract: (d) => d.o2Volt2 !== undefined ? d.o2Volt2 : (d.adc ? d.adc.o2_2 : null)
   },
   'maf': {
@@ -55,6 +105,8 @@ const OSC_CHANNELS = {
     max: 45,
     refLine: 9.5,
     refLabel: 'ХХ 9.5 кг/ч',
+    groups: ['m73', 'vaz_kline', 'vag', 'obd2'],
+    obdCheck: _obdHasMafOrSd,
     extract: (d) => d.maf
   },
   'rpm': {
@@ -68,6 +120,8 @@ const OSC_CHANNELS = {
     max: 4000,
     refLine: 840,
     refLabel: 'ХХ 840',
+    groups: ['m73', 'vaz_kline', 'vag', 'obd2'],
+    obdCheck: (hasPid) => hasPid('0C'),
     extract: (d) => d.rpm
   },
   'spark': {
@@ -81,6 +135,8 @@ const OSC_CHANNELS = {
     max: 45,
     refLine: 10,
     refLabel: '10°',
+    groups: ['m73', 'vaz_kline', 'vag', 'obd2'],
+    obdCheck: (hasPid) => hasPid('0E'),
     extract: (d) => d.spark
   },
   'injTime': {
@@ -94,6 +150,7 @@ const OSC_CHANNELS = {
     max: 16.0,
     refLine: 3.8,
     refLabel: 'ХХ 3.8 мс',
+    groups: ['m73', 'vaz_kline', 'vag'],
     extract: (d) => d.injTime
   },
   'tps': {
@@ -107,6 +164,8 @@ const OSC_CHANNELS = {
     max: 100,
     refLine: 0,
     refLabel: '0%',
+    groups: ['m73', 'vaz_kline', 'vag', 'obd2'],
+    obdCheck: (hasPid) => hasPid('11'),
     extract: (d) => d.throttle !== undefined ? d.throttle : d.tps
   },
   'volt': {
@@ -120,6 +179,7 @@ const OSC_CHANNELS = {
     max: 15.0,
     refLine: 14.0,
     refLabel: '14.0 В',
+    groups: ['m73', 'vaz_kline', 'vag', 'obd2'],
     extract: (d) => d.voltage !== undefined ? d.voltage : (d.volt !== undefined ? d.volt : (d.adc ? d.adc.volt : null))
   },
   'speed': {
@@ -133,7 +193,39 @@ const OSC_CHANNELS = {
     max: 160,
     refLine: 60,
     refLabel: '60 км/ч',
+    groups: ['m73', 'vaz_kline', 'vag', 'obd2'],
+    obdCheck: (hasPid) => hasPid('0D'),
     extract: (d) => d.speed
+  },
+  'temp': {
+    id: 'temp',
+    title: 'Температура двигателя',
+    shortTitle: 'Темп. ОЖ',
+    unit: '°C',
+    decimals: 0,
+    color: '#FF9F0A',
+    min: 0,
+    max: 120,
+    refLine: 90,
+    refLabel: '90°C',
+    groups: ['m73', 'vaz_kline', 'vag', 'obd2'],
+    obdCheck: (hasPid) => hasPid('05'),
+    extract: (d) => d.temp
+  },
+  'calcLoad': {
+    id: 'calcLoad',
+    title: 'Расчётная нагрузка',
+    shortTitle: 'Нагрузка',
+    unit: '%',
+    decimals: 1,
+    color: '#5E5CE6',
+    min: 0,
+    max: 100,
+    refLine: 25,
+    refLabel: '25%',
+    groups: ['m73', 'vag', 'obd2'],
+    obdCheck: (hasPid) => hasPid('04'),
+    extract: (d) => d.calcLoad
   },
   'cycleAir': {
     id: 'cycleAir',
@@ -146,6 +238,8 @@ const OSC_CHANNELS = {
     max: 450,
     refLine: 95,
     refLabel: 'ХХ 95 мг',
+    groups: ['m73', 'vaz_kline', 'obd2'],
+    obdCheck: (hasPid) => hasPid('0C') && (hasPid('10') || hasPid('0B')),
     extract: (d) => d.cycleAir
   },
   'duty': {
@@ -159,6 +253,7 @@ const OSC_CHANNELS = {
     max: 80,
     refLine: 15,
     refLabel: '15%',
+    groups: ['m73', 'vaz_kline'],
     extract: (d) => d.dutyCycle !== undefined ? d.dutyCycle : d.duty
   },
   'sparkRetard': {
@@ -172,6 +267,7 @@ const OSC_CHANNELS = {
     max: 15,
     refLine: 0,
     refLabel: '0.0°',
+    groups: ['m73', 'vaz_kline'],
     extract: (d) => (d.sparkRetard !== undefined && d.sparkRetard !== null) ? Math.abs(Number(d.sparkRetard)) : null
   },
   'mapKpa': {
@@ -186,6 +282,8 @@ const OSC_CHANNELS = {
     refLine: 101,
     refLabel: '101 кПа',
     obdExtended: true,
+    groups: ['obd2'],
+    obdCheck: (hasPid) => hasPid('0B'),
     extract: (d) => d.mapKpa
   },
   'boostKpa': {
@@ -200,6 +298,8 @@ const OSC_CHANNELS = {
     refLine: 0,
     refLabel: '0 кПа',
     obdExtended: true,
+    groups: ['obd2'],
+    obdCheck: (hasPid) => hasPid('0B'),
     extract: (d) => d.boostKpa
   },
   'stft': {
@@ -214,6 +314,8 @@ const OSC_CHANNELS = {
     refLine: 0,
     refLabel: '0%',
     obdExtended: true,
+    groups: ['vag', 'obd2'],
+    obdCheck: (hasPid) => hasPid('06'),
     extract: (d) => d.stft
   },
   'ltft': {
@@ -228,6 +330,8 @@ const OSC_CHANNELS = {
     refLine: 0,
     refLabel: '0%',
     obdExtended: true,
+    groups: ['obd2'],
+    obdCheck: (hasPid) => hasPid('07'),
     extract: (d) => d.ltft
   },
   'oilTemp': {
@@ -242,6 +346,8 @@ const OSC_CHANNELS = {
     refLine: 95,
     refLabel: '95°C',
     obdExtended: true,
+    groups: ['obd2'],
+    obdCheck: (hasPid) => hasPid('5C'),
     extract: (d) => d.oilTemp
   },
   'fuelLevel': {
@@ -256,6 +362,8 @@ const OSC_CHANNELS = {
     refLine: 20,
     refLabel: '20%',
     obdExtended: true,
+    groups: ['obd2'],
+    obdCheck: (hasPid) => hasPid('2F'),
     extract: (d) => d.fuelLevel
   },
   'catTemp1': {
@@ -270,7 +378,57 @@ const OSC_CHANNELS = {
     refLine: 450,
     refLabel: '450°C',
     obdExtended: true,
+    groups: ['obd2'],
+    obdCheck: (hasPid) => hasPid('3C'),
     extract: (d) => d.catTemp1
+  },
+  'fuelPressureKpa': {
+    id: 'fuelPressureKpa',
+    title: 'Давление топлива',
+    shortTitle: 'Давл. топл.',
+    unit: 'кПа',
+    decimals: 0,
+    color: '#30D158',
+    min: 0,
+    max: 765,
+    refLine: 350,
+    refLabel: '350 кПа',
+    obdExtended: true,
+    groups: ['obd2'],
+    obdCheck: (hasPid) => hasPid('0A'),
+    extract: (d) => d.fuelPressureKpa
+  },
+  'baroKpa': {
+    id: 'baroKpa',
+    title: 'Атмосферное давление',
+    shortTitle: 'Атм. давл.',
+    unit: 'кПа',
+    decimals: 0,
+    color: '#64D2FF',
+    min: 80,
+    max: 110,
+    refLine: 101,
+    refLabel: '101 кПа',
+    obdExtended: true,
+    groups: ['obd2'],
+    obdCheck: (hasPid) => hasPid('33'),
+    extract: (d) => d.baroKpa
+  },
+  'ambientTemp': {
+    id: 'ambientTemp',
+    title: 'Наружный воздух',
+    shortTitle: 'Наруж. возд.',
+    unit: '°C',
+    decimals: 0,
+    color: '#64D2FF',
+    min: -40,
+    max: 60,
+    refLine: 20,
+    refLabel: '20°C',
+    obdExtended: true,
+    groups: ['obd2'],
+    obdCheck: (hasPid) => hasPid('46'),
+    extract: (d) => d.ambientTemp
   },
   'fuelInst100': {
     id: 'fuelInst100',
@@ -284,8 +442,128 @@ const OSC_CHANNELS = {
     refLine: 8,
     refLabel: '8 л/100',
     obdExtended: true,
+    groups: ['m73', 'vaz_kline', 'vag', 'obd2'],
+    obdCheck: _obdHasFuelPer100,
     extract: (d) => d.fuelInst100
   }
+};
+
+const STANDARD_WIDGETS_CATALOG = [
+  { id: 'hero-gauges', title: 'Спидометр и Тахометр', category: 'main', desc: 'Главные цифровые приборы скорости и оборотов', groups: ['m73', 'vaz_kline', 'vag', 'obd2'], defaultSize: 'wide' },
+  { id: 'misfires', title: 'Пропуски зажигания', category: 'main', desc: 'Счётчики пропусков по всем 4 цилиндрам', groups: ['m73'], defaultSize: 'wide' },
+  { id: 'maf', title: 'Расход воздуха', category: 'air', desc: 'Массовый расход воздуха (ДМРВ / расчётный, кг/ч)', groups: ['m73', 'vaz_kline', 'vag', 'obd2'], obdCheck: _obdHasMafOrSd },
+  { id: 'cycle-air', title: 'Цикловой воздух', category: 'air', desc: 'Наполнение цилиндра воздухом (мг/такт)', groups: ['m73', 'vaz_kline', 'obd2'], obdCheck: (hasPid) => hasPid('0C') && (hasPid('10') || hasPid('0B')) },
+  { id: 'inj-time', title: 'Время впрыска', category: 'fuel', desc: 'Время открытия форсунок (мс)', groups: ['m73', 'vaz_kline', 'vag'] },
+  { id: 'duty', title: 'Загрузка форсунок', category: 'fuel', desc: 'Процент загруженности форсунок (%)', groups: ['m73', 'vaz_kline'] },
+  { id: 'mult-adapt', title: 'Коррекция (под нагрузкой)', category: 'fuel', desc: 'Долговременная коррекция смеси в движении', groups: ['m73'] },
+  { id: 'add-adapt', title: 'Коррекция (на холостых)', category: 'fuel', desc: 'Смещение подачи топлива на холостом ходу (%)', groups: ['m73'] },
+  { id: 'spark', title: 'Зажигание и детонация', category: 'ignition', desc: 'Угол опережения зажигания и отскок при детонации', groups: ['m73', 'vaz_kline', 'vag', 'obd2'], obdCheck: (hasPid) => hasPid('0E') },
+  { id: 'throttle', title: 'Дроссельная заслонка', category: 'main', desc: 'Степень открытия дроссельной заслонки (%)', groups: ['m73', 'vaz_kline', 'vag', 'obd2'], obdCheck: (hasPid) => hasPid('11') },
+  { id: 'temp', title: 'Температура двигателя', category: 'ignition', desc: 'Температура охлаждающей жидкости со шкалой', groups: ['m73', 'vaz_kline', 'vag', 'obd2'], obdCheck: (hasPid) => hasPid('05') },
+  { id: 'intake-temp', title: 'Температура воздуха', category: 'air', desc: 'Температура воздуха на впуске', groups: ['m73', 'vaz_kline', 'vag', 'obd2'], obdCheck: (hasPid) => hasPid('0F') },
+  { id: 'voltage', title: 'Бортовая сеть', category: 'main', desc: 'Напряжение аккумулятора и генератора (В)', groups: ['m73', 'vaz_kline', 'vag', 'obd2'] },
+  { id: 'rough-road', title: 'Неровная дорога', category: 'main', desc: 'Датчик тряски кузова (ускорение в g)', groups: ['m73'] },
+  { id: 'fuel-rate', title: 'Текущий расход', category: 'fuel', desc: 'Мгновенный расход топлива в л/ч', groups: ['m73', 'vaz_kline', 'vag', 'obd2'], obdCheck: _obdHasFuelRate },
+  { id: 'iac', title: 'Регулятор холостого хода', category: 'air', desc: 'Положение клапана холостого хода (шаги)', groups: ['m73', 'vaz_kline'] },
+  { id: 'frl-load', title: 'Нагрузка двигателя', category: 'air', desc: 'Текущая нагрузка на двигатель (%)', groups: ['m73', 'obd2'], obdCheck: (hasPid) => hasPid('43') },
+  { id: 'calc-load', title: 'Расчётная нагрузка', category: 'air', desc: 'Относительное наполнение воздухом (%)', groups: ['m73', 'vag', 'obd2'], obdCheck: (hasPid) => hasPid('04') },
+  { id: 'o2-volt', title: 'График датчиков (Осциллограф)', category: 'fuel', desc: 'Живой график любого выбранного датчика', groups: ['m73', 'vaz_kline', 'vag', 'obd2'] },
+  { id: 'o2-volt2', title: 'Датчик кислорода 2', category: 'fuel', desc: 'Датчик после катализатора (В)', groups: ['m73', 'obd2'], obdCheck: (hasPid) => hasPid('15') },
+  { id: 'lambda-corr', title: 'Коррекция смеси', category: 'fuel', desc: 'Текущий коэффициент регулирования топлива', groups: ['m73', 'vaz_kline'] },
+  { id: 'target-lambda', title: 'Целевой состав смеси', category: 'fuel', desc: 'Заданный блоком состав топливной смеси', groups: ['m73', 'obd2'], obdCheck: (hasPid) => hasPid('44') },
+  { id: 'purge-rate', title: 'Продувка адсорбера', category: 'fuel', desc: 'Степень открытия клапана продувки бака (%)', groups: ['m73', 'obd2'], obdCheck: (hasPid) => hasPid('2E') },
+  { id: 'altitude', title: 'Поправка по высоте', category: 'air', desc: 'Коррекция топлива по атмосферному давлению', groups: ['m73'] },
+  { id: 'ecu-flags', title: 'Режимы работы двигателя', category: 'main', desc: 'Индикаторы холостого хода, вентиляторов и Check Engine', groups: ['m73', 'vaz_kline'], defaultSize: 'wide' },
+  { id: 'logger-card', title: 'Запись поездки (CSV)', category: 'main', desc: 'Запись поездки, автозапись и экспорт в CSV', groups: ['m73', 'vaz_kline', 'vag', 'obd2'], defaultSize: 'wide', system: true }
+];
+
+const DEFAULT_GROUP_LAYOUTS = {
+  m73: [
+    { id: 'hero-gauges', size: 'wide' },
+    { id: 'misfires', size: 'wide' },
+    { id: 'maf', size: 'compact' },
+    { id: 'cycle-air', size: 'compact' },
+    { id: 'inj-time', size: 'compact' },
+    { id: 'duty', size: 'compact' },
+    { id: 'mult-adapt', size: 'compact' },
+    { id: 'add-adapt', size: 'compact' },
+    { id: 'spark', size: 'compact' },
+    { id: 'throttle', size: 'compact' },
+    { id: 'temp', size: 'compact' },
+    { id: 'intake-temp', size: 'compact' },
+    { id: 'voltage', size: 'compact' },
+    { id: 'rough-road', size: 'compact' },
+    { id: 'fuel-rate', size: 'compact' },
+    { id: 'iac', size: 'compact' },
+    { id: 'frl-load', size: 'compact' },
+    { id: 'calc-load', size: 'compact' },
+    { id: 'o2-volt', size: 'compact' },
+    { id: 'o2-volt2', size: 'compact' },
+    { id: 'lambda-corr', size: 'compact' },
+    { id: 'target-lambda', size: 'compact' },
+    { id: 'purge-rate', size: 'compact' },
+    { id: 'altitude', size: 'compact' },
+    { id: 'ecu-flags', size: 'wide' },
+    { id: 'logger-card', size: 'wide' }
+  ],
+  vaz_kline: [
+    { id: 'hero-gauges', size: 'wide' },
+    { id: 'maf', size: 'compact' },
+    { id: 'cycle-air', size: 'compact' },
+    { id: 'inj-time', size: 'compact' },
+    { id: 'duty', size: 'compact' },
+    { id: 'spark', size: 'compact' },
+    { id: 'throttle', size: 'compact' },
+    { id: 'temp', size: 'compact' },
+    { id: 'intake-temp', size: 'compact' },
+    { id: 'voltage', size: 'compact' },
+    { id: 'fuel-rate', size: 'compact' },
+    { id: 'iac', size: 'compact' },
+    { id: 'o2-volt', size: 'compact' },
+    { id: 'ecu-flags', size: 'wide' },
+    { id: 'logger-card', size: 'wide' }
+  ],
+  vag: [
+    { id: 'hero-gauges', size: 'wide' },
+    { id: 'temp', size: 'compact' },
+    { id: 'intake-temp', size: 'compact' },
+    { id: 'maf', size: 'compact' },
+    { id: 'inj-time', size: 'compact' },
+    { id: 'spark', size: 'compact' },
+    { id: 'throttle', size: 'compact' },
+    { id: 'voltage', size: 'compact' },
+    { id: 'calc-load', size: 'compact' },
+    { id: 'extra-stft', size: 'compact' },
+    { id: 'fuel-rate', size: 'compact' },
+    { id: 'extra-fuel-inst', size: 'compact' },
+    { id: 'o2-volt', size: 'wide' },
+    { id: 'logger-card', size: 'wide' }
+  ],
+  obd2: [
+    { id: 'hero-gauges', size: 'wide' },
+    { id: 'temp', size: 'compact' },
+    { id: 'intake-temp', size: 'compact' },
+    { id: 'maf', size: 'compact' },
+    { id: 'throttle', size: 'compact' },
+    { id: 'voltage', size: 'compact' },
+    { id: 'spark', size: 'compact' },
+    { id: 'calc-load', size: 'compact' },
+    { id: 'fuel-rate', size: 'compact' },
+    { id: 'extra-fuel-inst', size: 'compact' },
+    { id: 'extra-fuel-avg', size: 'compact' },
+    { id: 'extra-map', size: 'compact' },
+    { id: 'extra-boost', size: 'compact' },
+    { id: 'extra-stft', size: 'compact' },
+    { id: 'extra-ltft', size: 'compact' },
+    { id: 'extra-fuel-level', size: 'compact' },
+    { id: 'extra-oil-temp', size: 'compact' },
+    { id: 'extra-cat-temp', size: 'compact' },
+    { id: 'extra-ambient-temp', size: 'compact' },
+    { id: 'extra-fuel-pressure', size: 'compact' },
+    { id: 'extra-baro', size: 'compact' },
+    { id: 'o2-volt', size: 'wide' },
+    { id: 'logger-card', size: 'wide' }
+  ]
 };
 
 const CUSTOM_OSC_PALETTE = ['#00F5A0', '#64D2FF', '#FFD60A', '#FF9F0A', '#BF5AF2', '#30D158', '#FF6482', '#0A84FF'];
@@ -297,7 +575,15 @@ class DashboardWidgetManager {
     this.editBar = null;
     this.galleryModal = null;
     this.isEditMode = false;
-    this.storageKey = 'carlab_dashboard_layout_v2';
+    this._activeProfile = (app && app.activeProfile) || null;
+    this._activeProtocol = (app && typeof app.getActiveProtocol === 'function') ? app.getActiveProtocol() : null;
+    this.activeProfileGroup = resolveProfileGroup(this._activeProfile, this._activeProtocol);
+    this.storageKey = this.getStorageKeyForGroup(this.activeProfileGroup);
+    this._hiddenByCapability = [];
+    this.customWidgetsCatalog = [];
+    this._removedCustomIds = this._loadRemovedCustomIds();
+    this._liveLoggerCard = null;
+    this.standardWidgetsCatalog = STANDARD_WIDGETS_CATALOG;
     
     // Универсальный осциллограф (динамический словарь: базовые + OBD-II + импортированные OBDb/Torque)
     this.oscChannels = { ...OSC_CHANNELS };
@@ -340,48 +626,55 @@ class DashboardWidgetManager {
     this._oscColorCache = new Map();
     this._oscGradCache = { tile: null, modal: null };
 
-    // Каталог скрытых датчиков, доступных для добавления
+    // Каталог дополнительных и OBD-II датчиков, доступных для единой сетки #dashboardGrid и галереи
     this.extraSensorsCatalog = [
-      { id: 'extra-fuel-inst', title: 'Мгновенный расход', unit: 'л/100км', field: 'fuelInst100', category: 'fuel', decimals: 1 },
-      { id: 'extra-fuel-avg', title: 'Средний расход за поездку', unit: 'л/100км', field: 'fuelAvg100', category: 'fuel', decimals: 1 },
-      { id: 'extra-map', title: 'Давление во впуске', unit: 'кПа', field: 'mapKpa', category: 'air', decimals: 0 },
-      { id: 'extra-boost', title: 'Давление наддува', unit: 'кПа', field: 'boostKpa', category: 'air', decimals: 1 },
-      { id: 'extra-oil-temp', title: 'Температура масла', unit: '°C', field: 'oilTemp', category: 'ignition', decimals: 0 },
-      { id: 'extra-fuel-level', title: 'Уровень топлива', unit: '%', field: 'fuelLevel', category: 'fuel', decimals: 1 },
-      { id: 'extra-power', title: 'Расчётная мощность', unit: 'л.с.', field: 'enginePower', category: 'dynamics', decimals: 1 },
-      { id: 'extra-torque', title: 'Крутящий момент', unit: 'Н·м', field: 'engineTorque', category: 'dynamics', decimals: 1 },
-      { id: 'extra-idle-target', title: 'Желаемые обороты ХХ', unit: 'об/мин', field: 'idleTarget', category: 'dynamics', decimals: 0 },
-      { id: 'extra-idle-rpm', title: 'Обороты холостого хода', unit: 'об/мин', field: 'idleRpm', category: 'dynamics', decimals: 0 },
-      { id: 'extra-air-idle', title: 'Желаемый воздух на ХХ', unit: 'кг/ч', field: 'airTargetIdle', category: 'air', decimals: 2 },
-      { id: 'extra-idle-adapt', title: 'Адаптация холостого хода', unit: '%', field: 'idleAdapt', category: 'dynamics', decimals: 2 },
-      { id: 'extra-idle-torque-i', title: 'Коррекция ХХ (плавная)', unit: '%', field: 'idleTorqueI', category: 'dynamics', decimals: 2 },
-      { id: 'extra-idle-torque-pd', title: 'Коррекция ХХ (быстрая)', unit: '%', field: 'idleTorquePD', category: 'dynamics', decimals: 2 },
-      { id: 'extra-o2-period', title: 'Период датчика кислорода 1', unit: 'с', field: 'o2Period', category: 'fuel', decimals: 2 },
-      { id: 'extra-o2-2-delay', title: 'Отклик датчика кислорода 2', unit: 'с', field: 'o2_2_integralDelay', category: 'fuel', decimals: 2 },
-      { id: 'extra-damper-adapt', title: 'Адаптация коленвала', unit: 'об/с²', field: 'damperAdapt', category: 'dynamics', decimals: 1 },
-      { id: 'extra-unbalance-rpm', title: 'Неравномерность коленвала', unit: 'об/с²', field: 'unbalanceRpm', category: 'dynamics', decimals: 1 },
-      { id: 'extra-temp-start', title: 'Температура при пуске', unit: '°C', field: 'tempAtStart', category: 'ignition', decimals: 1 },
-      { id: 'extra-time-reset', title: 'Время после сброса (мин)', unit: 'мин', field: 'timeSinceReset', category: 'main', decimals: 0 },
-      { id: 'extra-time-reset-hours', title: 'Время после сброса (ч)', unit: 'ч', field: 'timeSinceResetHours', category: 'main', decimals: 1 }
+      { id: 'extra-fuel-inst', title: 'Мгновенный расход', desc: 'Мгновенный расход топлива в движении (л/100км)', unit: 'л/100км', field: 'fuelInst100', category: 'fuel', decimals: 1, groups: ['m73', 'vaz_kline', 'vag', 'obd2'], obdCheck: _obdHasFuelPer100 },
+      { id: 'extra-fuel-avg', title: 'Средний расход', desc: 'Средний расход топлива за текущую поездку (л/100км)', unit: 'л/100км', field: 'fuelAvg100', category: 'fuel', decimals: 1, groups: ['m73', 'vaz_kline', 'vag', 'obd2'], obdCheck: _obdHasFuelPer100 },
+      { id: 'extra-map', title: 'Давление впуска', desc: 'Абсолютное давление во впускном коллекторе', unit: 'кПа', field: 'mapKpa', category: 'air', decimals: 0, groups: ['obd2'], obdCheck: (hasPid) => hasPid('0B') },
+      { id: 'extra-boost', title: 'Наддув', desc: 'Избыточное давление наддува / разрежение во впуске', unit: 'кПа', field: 'boostKpa', category: 'air', decimals: 1, groups: ['obd2'], obdCheck: (hasPid) => hasPid('0B') },
+      { id: 'extra-stft', title: 'Коррекция (кр.)', desc: 'Краткосрочная коррекция топливоподачи (%)', unit: '%', field: 'stft', category: 'fuel', decimals: 2, groups: ['vag', 'obd2'], obdCheck: (hasPid) => hasPid('06') },
+      { id: 'extra-ltft', title: 'Коррекция (долг.)', desc: 'Долгосрочная коррекция топливоподачи (%)', unit: '%', field: 'ltft', category: 'fuel', decimals: 2, groups: ['obd2'], obdCheck: (hasPid) => hasPid('07') },
+      { id: 'extra-fuel-level', title: 'Уровень топлива', desc: 'Остаток топлива в баке (%)', unit: '%', field: 'fuelLevel', category: 'fuel', decimals: 1, groups: ['obd2'], obdCheck: (hasPid) => hasPid('2F') },
+      { id: 'extra-oil-temp', title: 'Температура масла', desc: 'Температура моторного масла', unit: '°C', field: 'oilTemp', category: 'ignition', decimals: 0, groups: ['obd2'], obdCheck: (hasPid) => hasPid('5C') },
+      { id: 'extra-cat-temp', title: 'Катализатор', desc: 'Температура каталитического нейтрализатора', unit: '°C', field: 'catTemp1', category: 'ignition', decimals: 1, groups: ['obd2'], obdCheck: (hasPid) => hasPid('3C') },
+      { id: 'extra-ambient-temp', title: 'Наружный воздух', desc: 'Температура воздуха за бортом', unit: '°C', field: 'ambientTemp', category: 'air', decimals: 0, groups: ['obd2'], obdCheck: (hasPid) => hasPid('46') },
+      { id: 'extra-fuel-pressure', title: 'Давление топлива', desc: 'Давление в топливной магистрали', unit: 'кПа', field: 'fuelPressureKpa', category: 'fuel', decimals: 0, groups: ['obd2'], obdCheck: (hasPid) => hasPid('0A') },
+      { id: 'extra-baro', title: 'Атмосф. давление', desc: 'Барометрическое давление окружающей среды', unit: 'кПа', field: 'baroKpa', category: 'air', decimals: 0, groups: ['obd2'], obdCheck: (hasPid) => hasPid('33') },
+      { id: 'extra-run-time', title: 'Время после пуска', desc: 'Время работы двигателя с момента запуска (с)', unit: 'с', field: 'runTimeSec', category: 'main', decimals: 0, groups: ['obd2'], obdCheck: (hasPid) => hasPid('1F') },
+      { id: 'extra-power', title: 'Расчётная мощность', desc: 'Оценочная мощность двигателя по расходу воздуха (л.с.)', unit: 'л.с.', field: 'enginePower', category: 'dynamics', decimals: 1, groups: ['m73', 'vaz_kline', 'obd2'], obdCheck: (hasPid) => hasPid('0C') && (hasPid('10') || hasPid('0B')) },
+      { id: 'extra-torque', title: 'Крутящий момент', desc: 'Оценочный крутящий момент двигателя (Н·м)', unit: 'Н·м', field: 'engineTorque', category: 'dynamics', decimals: 1, groups: ['m73', 'vaz_kline', 'obd2'], obdCheck: (hasPid) => hasPid('0C') && (hasPid('10') || hasPid('0B')) },
+      { id: 'extra-idle-target', title: 'Желаемые обороты ХХ', unit: 'об/мин', field: 'idleTarget', category: 'dynamics', decimals: 0, groups: ['m73', 'vaz_kline'] },
+      { id: 'extra-idle-rpm', title: 'Обороты холостого хода', unit: 'об/мин', field: 'idleRpm', category: 'dynamics', decimals: 0, groups: ['m73', 'vaz_kline'] },
+      { id: 'extra-air-idle', title: 'Желаемый воздух на ХХ', unit: 'кг/ч', field: 'airTargetIdle', category: 'air', decimals: 2, groups: ['m73'] },
+      { id: 'extra-idle-adapt', title: 'Адаптация холостого хода', unit: '%', field: 'idleAdapt', category: 'dynamics', decimals: 2, groups: ['m73'] },
+      { id: 'extra-idle-torque-i', title: 'Коррекция ХХ (плавная)', unit: '%', field: 'idleTorqueI', category: 'dynamics', decimals: 2, groups: ['m73'] },
+      { id: 'extra-idle-torque-pd', title: 'Коррекция ХХ (быстрая)', unit: '%', field: 'idleTorquePD', category: 'dynamics', decimals: 2, groups: ['m73'] },
+      { id: 'extra-o2-period', title: 'Период датчика кислорода 1', unit: 'с', field: 'o2Period', category: 'fuel', decimals: 2, groups: ['m73'] },
+      { id: 'extra-o2-2-delay', title: 'Отклик датчика кислорода 2', unit: 'с', field: 'o2_2_integralDelay', category: 'fuel', decimals: 2, groups: ['m73'] },
+      { id: 'extra-damper-adapt', title: 'Адаптация коленвала', unit: 'об/с²', field: 'damperAdapt', category: 'dynamics', decimals: 1, groups: ['m73'] },
+      { id: 'extra-unbalance-rpm', title: 'Неравномерность коленвала', unit: 'об/с²', field: 'unbalanceRpm', category: 'dynamics', decimals: 1, groups: ['m73'] },
+      { id: 'extra-temp-start', title: 'Температура при пуске', unit: '°C', field: 'tempAtStart', category: 'ignition', decimals: 1, groups: ['m73'] },
+      { id: 'extra-time-reset', title: 'Время после сброса (мин)', unit: 'мин', field: 'timeSinceReset', category: 'main', decimals: 0, groups: ['m73'] },
+      { id: 'extra-time-reset-hours', title: 'Время после сброса (ч)', unit: 'ч', field: 'timeSinceResetHours', category: 'main', decimals: 1, groups: ['m73'] }
     ];
 
     this.flagsStorageKey = 'carlab_flags_layout_v1';
     this.flagsModal = null;
     this.flagsCatalog = [
-      { id: 'flagIdle', label: 'Холостой ход' },
-      { id: 'flagLambda', label: 'Контроль смеси' },
-      { id: 'flagKnock', label: 'Датчик детонации' },
-      { id: 'flagFuelCut', label: 'Отсечка топлива' },
-      { id: 'flagPump', label: 'Бензонасос' },
-      { id: 'flagFan1', label: 'Вентилятор 1' },
-      { id: 'flagFan2', label: 'Вентилятор 2' },
-      { id: 'flagMil', label: 'Check Engine', alert: true },
-      { id: 'flagO2Ready', label: 'Лямбда 1 готова' },
-      { id: 'flagAc', label: 'Кондиционер' },
-      { id: 'flagFullLoad', label: 'Полная нагрузка' },
-      { id: 'flagPurgeActive', label: 'Продувка бака' },
-      { id: 'flagRoughRoad', label: 'Неровная дорога' },
-      { id: 'flagO2Loop2', label: 'Контроль ката' }
+      { id: 'flagIdle', label: 'Холостой ход', groups: ['m73', 'vaz_kline'] },
+      { id: 'flagLambda', label: 'Контроль смеси', groups: ['m73', 'vaz_kline'] },
+      { id: 'flagKnock', label: 'Датчик детонации', groups: ['m73', 'vaz_kline'] },
+      { id: 'flagFuelCut', label: 'Отсечка топлива', groups: ['m73', 'vaz_kline'] },
+      { id: 'flagPump', label: 'Бензонасос', groups: ['m73', 'vaz_kline'] },
+      { id: 'flagFan1', label: 'Вентилятор 1', groups: ['m73', 'vaz_kline'] },
+      { id: 'flagFan2', label: 'Вентилятор 2', groups: ['m73', 'vaz_kline'] },
+      { id: 'flagMil', label: 'Check Engine', alert: true, groups: ['m73', 'vaz_kline'] },
+      { id: 'flagO2Ready', label: 'Лямбда 1 готова', groups: ['m73'] },
+      { id: 'flagAc', label: 'Кондиционер', groups: ['m73'] },
+      { id: 'flagFullLoad', label: 'Полная нагрузка', groups: ['m73', 'vaz_kline'] },
+      { id: 'flagPurgeActive', label: 'Продувка бака', groups: ['m73'] },
+      { id: 'flagRoughRoad', label: 'Неровная дорога', groups: ['m73'] },
+      { id: 'flagO2Loop2', label: 'Контроль ката', groups: ['m73'] }
     ];
     this.flagsLayout = this._loadFlagsLayout();
 
@@ -422,11 +715,16 @@ class DashboardWidgetManager {
     Array.from(this.container.querySelectorAll('.dashboard-widget')).forEach(w => {
       const id = w.getAttribute('data-widget-id');
       if (id) {
-        const clone = w.cloneNode(true);
-        clone.querySelectorAll('.widget-action-btn').forEach(b => b.remove());
-        clone.classList.remove('is-dragging', 'widget-entering', 'widget-leaving');
+        if (id === 'logger-card') {
+          this._liveLoggerCard = w;
+        }
+        const clone = w.cloneNode ? w.cloneNode(true) : null;
+        if (clone) {
+          clone.querySelectorAll('.widget-action-btn').forEach(b => b.remove());
+          clone.classList.remove('is-dragging', 'widget-entering', 'widget-leaving');
+        }
         this.standardTemplates.set(id, {
-          html: clone.innerHTML,
+          html: clone ? clone.innerHTML : w.innerHTML,
           defaultSize: w.classList.contains('widget-wide') ? 'wide' : 'compact',
           title: w.getAttribute('data-title') || id
         });
@@ -436,17 +734,364 @@ class DashboardWidgetManager {
     // Инициализация виджетов и добавление кнопок управления
     this._setupWidgets();
 
-    // Загрузка сохранённого порядка и размеров из LocalStorage
-    this._loadSavedLayout();
-
-    // Применение пользовательского порядка и состава флагов ЭБУ
-    this.applyFlagsLayout();
-
     // Привязка событий взаимодействия
     this._bindEvents();
 
     // Инициализация универсального осциллографа
     this._initOscilloscope();
+
+    // Загрузка раскладки и фильтрация виджетов/осциллографа под активный профиль
+    const initProfile = (this.app && this.app.activeProfile) || this._activeProfile;
+    const initProto = (this.app && typeof this.app.getActiveProtocol === 'function')
+      ? this.app.getActiveProtocol()
+      : this._activeProtocol;
+    if (this.standardTemplates.size > 0 || initProfile) {
+      this.applyProfileContext(initProfile, initProto, { initialInit: true });
+    } else {
+      this._loadSavedLayout();
+      this.applyFlagsLayout(true);
+    }
+  }
+
+  getStorageKeyForGroup(group) {
+    return PROFILE_GROUP_STORAGE_KEYS[group] || PROFILE_GROUP_STORAGE_KEYS.m73;
+  }
+
+  _loadRemovedCustomIds() {
+    try {
+      if (typeof localStorage === 'undefined') return new Set();
+      const raw = localStorage.getItem(REMOVED_CUSTOM_STORAGE_KEY);
+      if (!raw) return new Set();
+      const parsed = JSON.parse(raw);
+      return Array.isArray(parsed) ? new Set(parsed.filter(x => typeof x === 'string')) : new Set();
+    } catch (e) {
+      return new Set();
+    }
+  }
+
+  _saveRemovedCustomIds() {
+    try {
+      if (typeof localStorage === 'undefined') return;
+      localStorage.setItem(REMOVED_CUSTOM_STORAGE_KEY, JSON.stringify(Array.from(this._removedCustomIds)));
+    } catch (e) {}
+  }
+
+  _getObdFilterPredicate(group, protocol = null) {
+    if (group !== 'obd2') return null;
+    const obdProto = getObdProtocolSource(protocol);
+    if (obdProto && obdProto.isInitialized && obdProto.supportedMode01Pids && obdProto.supportedMode01Pids.size > 0) {
+      const pids = obdProto.supportedMode01Pids;
+      return (hex) => pids.has(hex);
+    }
+    return null;
+  }
+
+  _rebuildCustomWidgetsCatalog(profile = null, protocol = null) {
+    const group = resolveProfileGroup(profile, protocol);
+    if (group !== 'obd2') {
+      this.customWidgetsCatalog = [];
+      return this.customWidgetsCatalog;
+    }
+    const obdProto = getObdProtocolSource(protocol);
+    const customList = (obdProto && Array.isArray(obdProto.customPids))
+      ? obdProto.customPids
+      : ((profile && Array.isArray(profile.customPids)) ? profile.customPids : []);
+
+    const out = [];
+    const seen = new Set();
+    for (const cp of customList) {
+      if (!cp || !cp.id || seen.has(cp.id)) continue;
+      seen.add(cp.id);
+      const id = `custom:${cp.id}`;
+      out.push({
+        id,
+        customId: cp.id,
+        title: String(cp.shortTitle || cp.title || cp.id),
+        desc: String(cp.title || `Пользовательский датчик${cp.unit ? ` (${cp.unit})` : ''}`),
+        unit: String(cp.unit || ''),
+        decimals: Number.isFinite(cp.decimals) ? cp.decimals : 2,
+        category: 'custom',
+        groups: ['obd2'],
+        isCustom: true,
+        supported: cp.supported !== false
+      });
+    }
+    this.customWidgetsCatalog = out;
+    return out;
+  }
+
+  getWidgetMeta(widgetId) {
+    if (!widgetId) return null;
+    const std = this.standardWidgetsCatalog.find(w => w.id === widgetId);
+    if (std) return std;
+    const extra = this.extraSensorsCatalog.find(w => w.id === widgetId);
+    if (extra) return extra;
+    const custom = this.customWidgetsCatalog.find(w => w.id === widgetId);
+    if (custom) return custom;
+    return null;
+  }
+
+  isWidgetSupported(widgetId, profile = this._activeProfile, protocol = this._activeProtocol) {
+    const group = resolveProfileGroup(profile, protocol);
+    const meta = this.getWidgetMeta(widgetId);
+    if (!meta) return false;
+    if (meta.isCustom) {
+      return group === 'obd2' && meta.supported !== false;
+    }
+    if (Array.isArray(meta.groups) && !meta.groups.includes(group)) {
+      return false;
+    }
+    if (group === 'obd2' && typeof meta.obdCheck === 'function') {
+      const hasPid = this._getObdFilterPredicate(group, protocol);
+      if (hasPid && !meta.obdCheck(hasPid)) {
+        return false;
+      }
+    }
+    return true;
+  }
+
+  getSupportedWidgetsCatalog(profile = this._activeProfile, protocol = this._activeProtocol) {
+    const all = [
+      ...this.standardWidgetsCatalog,
+      ...this.extraSensorsCatalog,
+      ...this.customWidgetsCatalog
+    ];
+    return all.filter(item => this.isWidgetSupported(item.id, profile, protocol));
+  }
+
+  _clearContainerChildren() {
+    if (!this.container) return;
+    if (this._liveLoggerCard && this._liveLoggerCard.parentNode === this.container) {
+      this._liveLoggerCard.remove();
+    }
+    Array.from(this.container.children || []).forEach(ch => {
+      if (ch && typeof ch.remove === 'function') ch.remove();
+    });
+    this.container.innerHTML = '';
+  }
+
+  _buildWidgetElement(item, size = 'compact') {
+    if (item.id === 'logger-card' && this._liveLoggerCard) {
+      this._liveLoggerCard.className = `dashboard-widget ${size === 'wide' ? 'widget-wide' : 'widget-compact'}`;
+      this._liveLoggerCard.setAttribute('data-widget-id', 'logger-card');
+      this._attachWidgetControls(this._liveLoggerCard);
+      return this._liveLoggerCard;
+    }
+
+    const widgetEl = document.createElement('div');
+    const resolvedSize = size || item.defaultSize || 'compact';
+    widgetEl.className = `dashboard-widget ${resolvedSize === 'wide' ? 'widget-wide' : 'widget-compact'}`;
+    widgetEl.setAttribute('data-widget-id', item.id);
+    widgetEl.setAttribute('data-title', item.title || item.id);
+
+    const isExtraOrCustom = Boolean(item.isCustom || this.extraSensorsCatalog.some(s => s.id === item.id));
+    if (isExtraOrCustom) {
+      const card = document.createElement('div');
+      card.className = 'glass-card metric-tile';
+      const lbl = document.createElement('span');
+      lbl.className = 'tile-label';
+      lbl.textContent = String(item.title || '');
+      const valWrap = document.createElement('div');
+      valWrap.className = 'tile-val-wrap';
+      const valSpan = document.createElement('span');
+      valSpan.className = 'tile-num';
+      valSpan.id = item.isCustom ? `val_custom_${item.customId}` : `val_${item.id}`;
+      valSpan.textContent = item.isCustom ? '—' : '0';
+      const unitSpan = document.createElement('span');
+      unitSpan.className = 'tile-unit';
+      let dispUnit = String(item.unit || '');
+      if (dispUnit && typeof window !== 'undefined' && window.UnitConverter && typeof window.UnitConverter.getDisplayUnit === 'function') {
+        const prefs = (this.app && this.app.unitPrefs) || null;
+        dispUnit = window.UnitConverter.getDisplayUnit(dispUnit, prefs);
+      }
+      unitSpan.textContent = dispUnit;
+      valWrap.appendChild(valSpan);
+      valWrap.appendChild(unitSpan);
+      card.appendChild(lbl);
+      card.appendChild(valWrap);
+      widgetEl.appendChild(card);
+    } else {
+      const tpl = this.standardTemplates && this.standardTemplates.get(item.id);
+      if (tpl) {
+        widgetEl.innerHTML = tpl.html;
+      } else {
+        const card = document.createElement('div');
+        card.className = 'glass-card metric-tile';
+        const lbl = document.createElement('span');
+        lbl.className = 'tile-label';
+        lbl.textContent = String(item.title || item.id);
+        const valWrap = document.createElement('div');
+        valWrap.className = 'tile-val-wrap';
+        const valSpan = document.createElement('span');
+        valSpan.className = 'tile-num';
+        valSpan.textContent = '—';
+        valWrap.appendChild(valSpan);
+        card.appendChild(lbl);
+        card.appendChild(valWrap);
+        widgetEl.appendChild(card);
+      }
+    }
+
+    this._attachWidgetControls(widgetEl);
+    return widgetEl;
+  }
+
+  _readSavedLayoutForGroup(group) {
+    const key = this.getStorageKeyForGroup(group);
+    let raw = null;
+    let saved = null;
+    try {
+      raw = localStorage.getItem(key);
+      if (!raw) return null;
+      saved = JSON.parse(raw);
+    } catch (e) {
+      try { localStorage.removeItem(key); } catch (err) {}
+      return null;
+    }
+    if (!Array.isArray(saved) || saved.length === 0) {
+      try { localStorage.removeItem(key); } catch (e) {}
+      return null;
+    }
+
+    const hasAddAdaptInSaved = saved.some(item => item && item.id === 'add-adapt');
+    const seenIds = new Set();
+    const cleaned = [];
+
+    for (const item of saved) {
+      if (!item || typeof item.id !== 'string') continue;
+      let targetId = item.id;
+      if (group === 'm73' && targetId === 'extra-idle-air-offset') {
+        if (hasAddAdaptInSaved) continue;
+        targetId = 'add-adapt';
+      }
+      if (seenIds.has(targetId)) continue;
+      const isCustomId = targetId.startsWith('custom:');
+      const meta = this.getWidgetMeta(targetId);
+      if (!meta && !(group === 'obd2' && isCustomId)) continue;
+      if (meta && !meta.isCustom && Array.isArray(meta.groups) && !meta.groups.includes(group)) continue;
+      seenIds.add(targetId);
+      cleaned.push({
+        id: targetId,
+        size: item.size === 'wide' ? 'wide' : 'compact'
+      });
+    }
+
+    if (cleaned.length === 0) {
+      try { localStorage.removeItem(key); } catch (e) {}
+      return null;
+    }
+    return cleaned;
+  }
+
+  /**
+   * Перестраивает #dashboardGrid, галерею, флаги и осциллограф под активный профиль и возможности ЭБУ.
+   * Не перезаписывает сохранённые раскладки других групп и не стирает временно скрытые по PID виджеты.
+   */
+  applyProfileContext(profile = null, protocol = null, options = null) {
+    const opts = options || {};
+    if (this._pendingRemovals && this._pendingRemovals.size > 0) {
+      this._pendingRemovals.forEach(entry => entry.cancel());
+      this._pendingRemovals.clear();
+    }
+
+    this._activeProfile = profile || this._activeProfile || null;
+    this._activeProtocol = protocol || this._activeProtocol || null;
+
+    const group = resolveProfileGroup(this._activeProfile, this._activeProtocol);
+    this.activeProfileGroup = group;
+    this.storageKey = this.getStorageKeyForGroup(group);
+
+    this._rebuildCustomWidgetsCatalog(this._activeProfile, this._activeProtocol);
+
+    if (this.container) {
+      const savedLayout = opts.forceDefault ? null : this._readSavedLayoutForGroup(group);
+      const baseLayout = savedLayout
+        ? savedLayout.map(x => ({ id: x.id, size: x.size }))
+        : (DEFAULT_GROUP_LAYOUTS[group] || DEFAULT_GROUP_LAYOUTS.m73).map(x => ({ id: x.id, size: x.size }));
+
+      // Гарантируем наличие системной карточки логгера
+      if (!baseLayout.some(x => x.id === 'logger-card')) {
+        baseLayout.push({ id: 'logger-card', size: 'wide' });
+      }
+
+      // В режиме OBD-II автоматически добавляем новые поддерживаемые custom:* PID (если пользователь их не удалял)
+      if (group === 'obd2' && this.customWidgetsCatalog.length > 0) {
+        const presentIds = new Set(baseLayout.map(x => x.id));
+        const toInsert = [];
+        for (const cw of this.customWidgetsCatalog) {
+          if (cw.supported === false) continue;
+          if (!presentIds.has(cw.id) && !this._removedCustomIds.has(cw.id)) {
+            toInsert.push({ id: cw.id, size: 'compact' });
+            presentIds.add(cw.id);
+          }
+        }
+        if (toInsert.length > 0) {
+          let insertIdx = baseLayout.findIndex(x => x.id === 'o2-volt' || x.id === 'logger-card');
+          if (insertIdx < 0) insertIdx = baseLayout.length;
+          baseLayout.splice(insertIdx, 0, ...toInsert);
+        }
+      }
+
+      const visibleItems = [];
+      const hiddenItems = [];
+      for (const entry of baseLayout) {
+        if (this.isWidgetSupported(entry.id, this._activeProfile, this._activeProtocol)) {
+          visibleItems.push(entry);
+        } else {
+          // Сохраняем временно скрытый по возможностям конкретного ЭБУ (или другого custom-профиля) виджет
+          hiddenItems.push({ id: entry.id, size: entry.size });
+        }
+      }
+      this._hiddenByCapability = hiddenItems;
+
+      this._clearContainerChildren();
+      for (const entry of visibleItems) {
+        const meta = this.getWidgetMeta(entry.id) || { id: entry.id, title: entry.id };
+        const el = this._buildWidgetElement(meta, entry.size);
+        this.container.appendChild(el);
+      }
+
+      this._activeSensorsDirty = true;
+      this._cachedActiveSensors = null;
+      this._valO2VoltEl = null;
+      this._hudElements = null;
+
+      this.o2Canvas = document.getElementById('canvasO2');
+      this.o2Ctx = this.o2Canvas ? this.o2Canvas.getContext('2d') : null;
+      this._invalidateOscLayoutCache();
+      this._bindOscWidgetEvents(this.container);
+      this.applyFlagsLayout(true);
+    }
+
+    this.syncOscChannelsForProfile(this._activeProfile, this._activeProtocol);
+
+    if (this.galleryModal && this.galleryModal.classList.contains('open')) {
+      this._populateGallery();
+    }
+
+    if (!opts.initialInit && this.app && typeof this.app.initElements === 'function') {
+      this.app.initElements();
+      const activeProto = this._activeProtocol || (typeof this.app.getActiveProtocol === 'function' ? this.app.getActiveProtocol() : this.app.m73);
+      if (activeProto && activeProto.latestData && ((this.app.elm && this.app.elm.isConnected) || (activeProto._lastFrame2101At > 0) || (activeProto.latestData.timestamp > 0))) {
+        this.app.updateDashboardUI(activeProto.latestData, { skipOscFeed: true });
+      }
+    }
+  }
+
+  refreshUnits() {
+    this._activeSensorsDirty = true;
+    const allDynamic = [...this.extraSensorsCatalog, ...this.customWidgetsCatalog];
+    const prefs = (this.app && this.app.unitPrefs) || null;
+    for (const s of allDynamic) {
+      if (!s.unit) continue;
+      const elId = s.isCustom ? `val_custom_${s.customId}` : `val_${s.id}`;
+      const el = document.getElementById(elId);
+      if (!el) continue;
+      const unitEl = el.parentNode && el.parentNode.querySelector ? el.parentNode.querySelector('.tile-unit') : null;
+      if (unitEl && typeof window !== 'undefined' && window.UnitConverter && typeof window.UnitConverter.getDisplayUnit === 'function') {
+        unitEl.textContent = window.UnitConverter.getDisplayUnit(s.unit, prefs);
+      }
+    }
   }
 
   _setupWidgets() {
@@ -971,6 +1616,10 @@ class DashboardWidgetManager {
       this._valO2VoltEl = null;
       this._invalidateOscLayoutCache();
     }
+    if (removedId && removedId.startsWith('custom:')) {
+      this._removedCustomIds.add(removedId);
+      this._saveRemovedCustomIds();
+    }
     widgetEl.removeAttribute('data-widget-id');
     // Снимаем id со всех дочерних элементов уходящего виджета, чтобы быстрое повторное добавление не породило дублей ID
     widgetEl.querySelectorAll('[id]').forEach(el => el.removeAttribute('id'));
@@ -1033,37 +1682,7 @@ class DashboardWidgetManager {
       Array.from(this.container.querySelectorAll('.dashboard-widget')).map(w => w.getAttribute('data-widget-id'))
     );
 
-    // 1. Стандартные виджеты из фабричной раскладки
-    const standardWidgets = [
-      { id: 'hero-gauges', title: 'Спидометр и Тахометр', category: 'main', desc: 'Главные цифровые приборы скорости и оборотов' },
-      { id: 'misfires', title: 'Пропуски зажигания', category: 'main', desc: 'Счётчики пропусков по всем 4 цилиндрам' },
-      { id: 'maf', title: 'Расход воздуха', category: 'air', desc: 'Массовый расход воздуха (ДМРВ, кг/ч)' },
-      { id: 'cycle-air', title: 'Цикловой воздух', category: 'air', desc: 'Наполнение цилиндра воздухом (мг/такт)' },
-      { id: 'inj-time', title: 'Время впрыска', category: 'fuel', desc: 'Время открытия форсунок (мс)' },
-      { id: 'duty', title: 'Загрузка форсунок', category: 'fuel', desc: 'Процент загруженности форсунок (%)' },
-      { id: 'mult-adapt', title: 'Коррекция (под нагрузкой)', category: 'fuel', desc: 'Долговременная коррекция смеси в движении' },
-      { id: 'add-adapt', title: 'Коррекция (на холостых)', category: 'fuel', desc: 'Смещение подачи топлива на холостом ходу (%)' },
-      { id: 'spark', title: 'Зажигание и детонация', category: 'ignition', desc: 'Угол опережения зажигания и отскок при детонации' },
-      { id: 'throttle', title: 'Дроссельная заслонка', category: 'main', desc: 'Степень открытия дроссельной заслонки (%)' },
-      { id: 'temp', title: 'Температура двигателя', category: 'ignition', desc: 'Температура охлаждающей жидкости со шкалой' },
-      { id: 'intake-temp', title: 'Температура воздуха', category: 'air', desc: 'Температура воздуха на впуске' },
-      { id: 'voltage', title: 'Бортовая сеть', category: 'main', desc: 'Напряжение аккумулятора и генератора (В)' },
-      { id: 'rough-road', title: 'Неровная дорога', category: 'main', desc: 'Датчик тряски кузова (ускорение в g)' },
-      { id: 'fuel-rate', title: 'Текущий расход', category: 'fuel', desc: 'Мгновенный расход топлива в л/ч' },
-      { id: 'iac', title: 'Регулятор холостого хода', category: 'air', desc: 'Положение клапана холостого хода (шаги)' },
-      { id: 'frl-load', title: 'Нагрузка двигателя', category: 'air', desc: 'Текущая нагрузка на двигатель (%)' },
-      { id: 'calc-load', title: 'Расчётная нагрузка', category: 'air', desc: 'Относительное наполнение воздухом (%)' },
-      { id: 'o2-volt', title: 'График датчиков (Осциллограф)', category: 'fuel', desc: 'Живой график любого выбранного датчика' },
-      { id: 'o2-volt2', title: 'Датчик кислорода 2', category: 'fuel', desc: 'Датчик после катализатора (В)' },
-      { id: 'lambda-corr', title: 'Коррекция смеси', category: 'fuel', desc: 'Текущий коэффициент регулирования топлива' },
-      { id: 'target-lambda', title: 'Целевой состав смеси', category: 'fuel', desc: 'Заданный блоком состав топливной смеси' },
-      { id: 'purge-rate', title: 'Продувка адсорбера', category: 'fuel', desc: 'Степень открытия клапана продувки бака (%)' },
-      { id: 'altitude', title: 'Поправка по высоте', category: 'air', desc: 'Коррекция топлива по атмосферному давлению' },
-      { id: 'ecu-flags', title: 'Режимы работы двигателя', category: 'main', desc: 'Индикаторы холостого хода, вентиляторов и Check Engine' },
-      { id: 'logger-card', title: 'Запись поездки (CSV)', category: 'main', desc: 'Запись поездки, автозапись и экспорт в CSV' }
-    ];
-
-    const allItems = [...standardWidgets, ...this.extraSensorsCatalog];
+    const allItems = this.getSupportedWidgetsCatalog(this._activeProfile, this._activeProtocol);
 
     allItems.forEach(item => {
       const isAlreadyAdded = activeIds.has(item.id);
@@ -1149,61 +1768,17 @@ class DashboardWidgetManager {
     const existing = this.container.querySelector(`[data-widget-id="${item.id}"]`);
     if (existing) return;
 
-    let widgetEl = document.createElement('div');
-    widgetEl.className = 'dashboard-widget widget-compact widget-entering';
-    widgetEl.setAttribute('data-widget-id', item.id);
-    widgetEl.setAttribute('data-title', item.title);
-
-    // Если это дополнительный датчик из каталога М73 (безопасное создание через textContent без innerHTML)
-    const isExtra = this.extraSensorsCatalog.find(s => s.id === item.id);
-    if (isExtra) {
-      const card = document.createElement('div');
-      card.className = 'glass-card metric-tile';
-      const lbl = document.createElement('span');
-      lbl.className = 'tile-label';
-      lbl.textContent = String(isExtra.title || '');
-      const valWrap = document.createElement('div');
-      valWrap.className = 'tile-val-wrap';
-      const valSpan = document.createElement('span');
-      valSpan.className = 'tile-num';
-      valSpan.id = `val_${isExtra.id}`;
-      valSpan.textContent = '0';
-      const unitSpan = document.createElement('span');
-      unitSpan.className = 'tile-unit';
-      unitSpan.textContent = String(isExtra.unit || '');
-      valWrap.appendChild(valSpan);
-      valWrap.appendChild(unitSpan);
-      card.appendChild(lbl);
-      card.appendChild(valWrap);
-      widgetEl.appendChild(card);
-    } else {
-      // Восстановление стандартного виджета из эталонного шаблона, снятого с index.html при init()
-      const tpl = this.standardTemplates && this.standardTemplates.get(item.id);
-      if (tpl) {
-        widgetEl.innerHTML = tpl.html;
-        if (tpl.defaultSize === 'wide') {
-          widgetEl.classList.remove('widget-compact');
-          widgetEl.classList.add('widget-wide');
-        }
-      } else {
-        const card = document.createElement('div');
-        card.className = 'glass-card metric-tile';
-        const lbl = document.createElement('span');
-        lbl.className = 'tile-label';
-        lbl.textContent = `Датчик ${item.title || item.id}`;
-        const valWrap = document.createElement('div');
-        valWrap.className = 'tile-val-wrap';
-        const valSpan = document.createElement('span');
-        valSpan.className = 'tile-num';
-        valSpan.textContent = '—';
-        valWrap.appendChild(valSpan);
-        card.appendChild(lbl);
-        card.appendChild(valWrap);
-        widgetEl.appendChild(card);
-      }
+    if (item && typeof item.id === 'string' && item.id.startsWith('custom:') && this._removedCustomIds.has(item.id)) {
+      this._removedCustomIds.delete(item.id);
+      this._saveRemovedCustomIds();
     }
 
-    this._attachWidgetControls(widgetEl);
+    const meta = this.getWidgetMeta(item.id) || item;
+    const tpl = this.standardTemplates && this.standardTemplates.get(item.id);
+    const defaultSize = (tpl && tpl.defaultSize) || meta.defaultSize || 'compact';
+    const widgetEl = this._buildWidgetElement(meta, defaultSize);
+    widgetEl.classList.add('widget-entering');
+
     this.container.appendChild(widgetEl);
     setTimeout(() => widgetEl.classList.remove('widget-entering'), 280);
     this._activeSensorsDirty = true;
@@ -1249,6 +1824,7 @@ class DashboardWidgetManager {
   }
 
   _saveLayout() {
+    if (!this.container) return;
     const widgets = Array.from(this.container.querySelectorAll('.dashboard-widget:not(.widget-leaving)'));
     const layout = widgets
       .map(w => ({
@@ -1256,6 +1832,18 @@ class DashboardWidgetManager {
         size: w.classList.contains('widget-wide') ? 'wide' : 'compact'
       }))
       .filter(item => Boolean(item.id));
+
+    // Сохраняем также временно скрытые из-за отсутствия PID на текущем ЭБУ карточки, чтобы не затереть раскладку для других авто
+    if (Array.isArray(this._hiddenByCapability) && this._hiddenByCapability.length > 0) {
+      const present = new Set(layout.map(x => x.id));
+      for (const hidden of this._hiddenByCapability) {
+        if (hidden && hidden.id && !present.has(hidden.id)) {
+          layout.push({ id: hidden.id, size: hidden.size === 'wide' ? 'wide' : 'compact' });
+          present.add(hidden.id);
+        }
+      }
+    }
+
     try {
       localStorage.setItem(this.storageKey, JSON.stringify(layout));
     } catch (e) {}
@@ -1353,55 +1941,17 @@ class DashboardWidgetManager {
       localStorage.removeItem(this.storageKey);
     } catch (e) {}
 
-    if (!this.container || !this.standardTemplates || this.standardTemplates.size === 0) {
+    if (this.activeProfileGroup === 'obd2') {
+      this._removedCustomIds.clear();
+      this._saveRemovedCustomIds();
+    }
+
+    if (!this.container) {
       window.location.reload();
       return;
     }
 
-    const liveLoggerCard = this.container.querySelector('[data-widget-id="logger-card"]');
-    this.container.innerHTML = '';
-    this.standardTemplates.forEach((tpl, id) => {
-      if (id === 'logger-card' && liveLoggerCard) {
-        liveLoggerCard.className = `dashboard-widget ${tpl.defaultSize === 'wide' ? 'widget-wide' : 'widget-compact'}`;
-        this._attachWidgetControls(liveLoggerCard);
-        this.container.appendChild(liveLoggerCard);
-        return;
-      }
-      const widgetEl = document.createElement('div');
-      widgetEl.className = `dashboard-widget ${tpl.defaultSize === 'wide' ? 'widget-wide' : 'widget-compact'}`;
-      widgetEl.setAttribute('data-widget-id', id);
-      widgetEl.setAttribute('data-title', tpl.title);
-      widgetEl.innerHTML = tpl.html;
-      this._attachWidgetControls(widgetEl);
-      this.container.appendChild(widgetEl);
-    });
-
-    this._activeSensorsDirty = true;
-    this._cachedActiveSensors = null;
-    this._valO2VoltEl = null;
-    this._hudElements = null;
-
-    this.o2Canvas = document.getElementById('canvasO2');
-    this.o2Ctx = this.o2Canvas ? this.o2Canvas.getContext('2d') : null;
-    this._invalidateOscLayoutCache();
-    this._rebuildOscSelectElements();
-    this._bindOscWidgetEvents(this.container);
-    this._updateOscUIElements();
-    this._syncOscDisplaysFromHistory();
-    this.applyFlagsLayout(true);
-
-    if (this.app && typeof this.app.initElements === 'function') {
-      this.app.initElements();
-      const proto = typeof this.app.getActiveProtocol === 'function' ? this.app.getActiveProtocol() : this.app.m73;
-      if (proto && proto.latestData && (this.app.elm.isConnected || (proto._lastFrame2101At > 0) || (proto.latestData.timestamp > 0))) {
-        this.app.updateDashboardUI(proto.latestData, { skipOscFeed: true });
-      }
-    }
-
-    if (this.galleryModal && this.galleryModal.classList.contains('open')) {
-      this._populateGallery();
-    }
-
+    this.applyProfileContext(this._activeProfile, this._activeProtocol, { forceDefault: true });
     this.drawOscilloscope();
     if (navigator.vibrate) navigator.vibrate(25);
   }
@@ -1485,48 +2035,95 @@ class DashboardWidgetManager {
     this._syncOscDisplaysFromHistory();
   }
 
+  _getActiveOscChannel() {
+    if (this.oscChannels && this.oscChannels[this.oscChannel]) {
+      return this.oscChannels[this.oscChannel];
+    }
+    if (this.oscChannels && this.oscChannels['rpm']) {
+      return this.oscChannels['rpm'];
+    }
+    const vals = this.oscChannels ? Object.values(this.oscChannels) : [];
+    return vals[0] || OSC_CHANNELS['rpm'];
+  }
+
   /**
-   * Синхронизирует каналы осциллографа с активным профилем ЭБУ и импортированными OBDb / Torque PID.
+   * Синхронизирует каналы осциллографа с активным профилем ЭБУ, поддерживаемыми Mode 01 PID и импортированными OBDb / Torque PID.
    */
   syncOscChannelsForProfile(profile, protocol = null) {
-    const nextChannels = { ...OSC_CHANNELS };
-    const customList = (protocol && Array.isArray(protocol.customPids))
-      ? protocol.customPids
-      : ((profile && Array.isArray(profile.customPids)) ? profile.customPids : []);
+    const activeProfile = profile || this._activeProfile || null;
+    const activeProtocol = protocol || this._activeProtocol || null;
+    const group = resolveProfileGroup(activeProfile, activeProtocol);
+    const hasPid = this._getObdFilterPredicate(group, activeProtocol);
+    const prevChannel = this.oscChannel;
 
-    let colorIdx = 0;
-    for (const cp of customList) {
-      if (!cp || !cp.id || cp.supported === false) continue;
-      const key = `custom:${cp.id}`;
-      const col = CUSTOM_OSC_PALETTE[colorIdx % CUSTOM_OSC_PALETTE.length];
-      colorIdx += 1;
-      const cid = cp.id;
-      nextChannels[key] = {
-        id: key,
-        title: cp.title || cp.shortTitle || cid,
-        shortTitle: (cp.shortTitle || cp.title || cid).slice(0, 14),
-        unit: cp.unit || '',
-        decimals: Number.isFinite(cp.decimals) ? cp.decimals : 2,
-        color: col,
-        min: 0,
-        max: 100,
-        isCustom: true,
-        customId: cid,
-        extract: (d) => (d && d.customSensors && d.customSensors[cid] !== undefined) ? d.customSensors[cid] : null
-      };
+    const nextChannels = {};
+    for (const [id, ch] of Object.entries(OSC_CHANNELS)) {
+      if (Array.isArray(ch.groups) && !ch.groups.includes(group)) continue;
+      if (group === 'obd2' && hasPid && typeof ch.obdCheck === 'function' && !ch.obdCheck(hasPid)) {
+        continue;
+      }
+      nextChannels[id] = ch;
+    }
+
+    if (group === 'obd2') {
+      const obdProto = getObdProtocolSource(activeProtocol);
+      const customList = (obdProto && Array.isArray(obdProto.customPids))
+        ? obdProto.customPids
+        : ((activeProfile && Array.isArray(activeProfile.customPids)) ? activeProfile.customPids : []);
+
+      let colorIdx = 0;
+      for (const cp of customList) {
+        if (!cp || !cp.id || cp.supported === false) continue;
+        const key = `custom:${cp.id}`;
+        const col = CUSTOM_OSC_PALETTE[colorIdx % CUSTOM_OSC_PALETTE.length];
+        colorIdx += 1;
+        const cid = cp.id;
+        nextChannels[key] = {
+          id: key,
+          title: cp.title || cp.shortTitle || cid,
+          shortTitle: (cp.shortTitle || cp.title || cid).slice(0, 14),
+          unit: cp.unit || '',
+          decimals: Number.isFinite(cp.decimals) ? cp.decimals : 2,
+          color: col,
+          min: 0,
+          max: 100,
+          isCustom: true,
+          customId: cid,
+          groups: ['obd2'],
+          extract: (d) => (d && d.customSensors && d.customSensors[cid] !== undefined) ? d.customSensors[cid] : null
+        };
+      }
+    }
+
+    // Гарантируем хотя бы один канал (Обороты) при любых минимальных моках/профилях
+    if (Object.keys(nextChannels).length === 0) {
+      nextChannels.rpm = OSC_CHANNELS.rpm;
     }
 
     this.oscChannels = nextChannels;
-    // Восстанавливаем ранее выбранный custom:* канал из localStorage после загрузки профиля
-    if (this._savedOscChannel && this.oscChannels[this._savedOscChannel] && this.oscChannel === 'o2Volt' && this._savedOscChannel !== 'o2Volt') {
+
+    // Если пользовательский сохранённый канал снова доступен — восстанавливаем его
+    if (this._savedOscChannel && this.oscChannels[this._savedOscChannel]) {
       this.oscChannel = this._savedOscChannel;
     }
+    // Если текущий канал стал недоступен для профиля/ЭБУ — автоматически переключаем на «Обороты» или первый доступный
     if (!this.oscChannels[this.oscChannel]) {
-      this.oscChannel = 'o2Volt';
+      this.oscChannel = this.oscChannels.rpm ? 'rpm' : Object.keys(this.oscChannels)[0];
+    }
+
+    const channelChanged = this.oscChannel !== prevChannel;
+    if (channelChanged) {
+      this.oscHistory = [];
+      this.o2History = this.oscHistory;
+      this._lastPointTime = 0;
     }
 
     this._rebuildOscSelectElements();
     this._updateOscUIElements();
+    if (channelChanged) {
+      this._resetOscHudDisplays();
+      this.drawOscilloscope();
+    }
   }
 
   _rebuildOscSelectElements() {
@@ -1622,7 +2219,7 @@ class DashboardWidgetManager {
   }
 
   _resetOscHudDisplays() {
-    const ch = this.oscChannels[this.oscChannel] || this.oscChannels['o2Volt'];
+    const ch = this._getActiveOscChannel();
     const dec = this._getOscDisplayDecimals(ch);
     const zeroText = (0).toFixed(dec);
 
@@ -1648,7 +2245,7 @@ class DashboardWidgetManager {
       this._resetOscHudDisplays();
       return;
     }
-    const ch = this.oscChannels[this.oscChannel] || this.oscChannels['o2Volt'];
+    const ch = this._getActiveOscChannel();
     let minVal = this.oscHistory[0];
     let maxVal = this.oscHistory[0];
     for (let i = 1; i < this.oscHistory.length; i++) {
@@ -1712,7 +2309,7 @@ class DashboardWidgetManager {
   }
 
   _updateOscUIElements() {
-    const ch = this.oscChannels[this.oscChannel] || this.oscChannels['o2Volt'];
+    const ch = this._getActiveOscChannel();
     const dispUnit = this._getOscDisplayUnit(ch);
     const unitEl = document.getElementById('unitOscTile');
     if (unitEl) unitEl.textContent = dispUnit;
@@ -1813,7 +2410,7 @@ class DashboardWidgetManager {
 
   feedOscilloscope(data) {
     if (!data || this.isOscPaused) return;
-    const ch = this.oscChannels[this.oscChannel] || this.oscChannels['o2Volt'];
+    const ch = this._getActiveOscChannel();
     const rawVal = ch.extract(data);
 
     if (rawVal !== undefined && rawVal !== null && rawVal !== '') {
@@ -2040,7 +2637,7 @@ class DashboardWidgetManager {
     ctx.clearRect(0, 0, canvas.width, canvas.height);
     ctx.scale(dpr, dpr);
 
-    const ch = this.oscChannels[this.oscChannel] || this.oscChannels['o2Volt'];
+    const ch = this._getActiveOscChannel();
     const colors = this._getOscChannelColors(ch.color);
     const padTop = isModal ? 16 : 4;
     const padBottom = isModal ? 18 : 4;
@@ -2272,7 +2869,7 @@ class DashboardWidgetManager {
       this.feedOscilloscope(data);
     }
 
-    // Кэш только РЕАЛЬНО отображаемых на панели дополнительных датчиков
+    // Кэш только РЕАЛЬНО отображаемых на панели дополнительных и пользовательских датчиков
     if (
       !this._cachedActiveSensors ||
       this._activeSensorsDirty ||
@@ -2283,6 +2880,10 @@ class DashboardWidgetManager {
         const el = document.getElementById(`val_${s.id}`);
         if (el) this._cachedActiveSensors.push({ s, el });
       });
+      this.customWidgetsCatalog.forEach(cw => {
+        const el = document.getElementById(`val_custom_${cw.customId}`);
+        if (el) this._cachedActiveSensors.push({ s: cw, el });
+      });
       this._activeSensorsDirty = false;
     }
 
@@ -2290,8 +2891,12 @@ class DashboardWidgetManager {
       const item = this._cachedActiveSensors[i];
       const s = item.s;
       const el = item.el;
-      if (data[s.field] !== undefined && data[s.field] !== null) {
-        let val = Number(data[s.field]);
+      const rawVal = s.isCustom
+        ? (data.customSensors && data.customSensors[s.customId] !== undefined ? data.customSensors[s.customId] : undefined)
+        : data[s.field];
+
+      if (rawVal !== undefined && rawVal !== null) {
+        let val = Number(rawVal);
         let dec = s.decimals;
         if (Number.isFinite(val) && typeof window !== 'undefined' && window.UnitConverter && s.unit) {
           const prefs = (this.app && this.app.unitPrefs) || null;
@@ -2307,6 +2912,11 @@ class DashboardWidgetManager {
         if (el._lastText !== str) {
           el._lastText = str;
           el.textContent = str;
+        }
+      } else if (s.isCustom) {
+        if (el._lastText !== '—') {
+          el._lastText = '—';
+          el.textContent = '—';
         }
       }
     }
@@ -2359,13 +2969,18 @@ class DashboardWidgetManager {
     } catch (e) {}
   }
 
+  _getSupportedFlagsCatalog() {
+    const grp = this.activeProfileGroup || 'm73';
+    return this.flagsCatalog.filter(f => !Array.isArray(f.groups) || f.groups.includes(grp));
+  }
+
   applyFlagsLayout(skipAppSync = false) {
     const grid = this.container
       ? this.container.querySelector('.dashboard-widget[data-widget-id="ecu-flags"] .glass-chips-grid')
       : document.querySelector('.dashboard-widget[data-widget-id="ecu-flags"] .glass-chips-grid');
     if (!grid) return;
 
-    const catalogMap = new Map(this.flagsCatalog.map(f => [f.id, f]));
+    const catalogMap = new Map(this._getSupportedFlagsCatalog().map(f => [f.id, f]));
     const enabled = this.flagsLayout.filter(x => x.enabled && catalogMap.has(x.id));
 
     grid.innerHTML = '';
@@ -2465,7 +3080,7 @@ class DashboardWidgetManager {
     const listEl = document.getElementById('flagsEditorList');
     if (!listEl) return;
 
-    const catalogMap = new Map(this.flagsCatalog.map(f => [f.id, f]));
+    const catalogMap = new Map(this._getSupportedFlagsCatalog().map(f => [f.id, f]));
     const enabled = this.flagsLayout.filter(x => x.enabled && catalogMap.has(x.id));
     const disabled = this.flagsLayout.filter(x => !x.enabled && catalogMap.has(x.id));
 
@@ -2586,4 +3201,8 @@ class DashboardWidgetManager {
   }
 }
 
+DashboardWidgetManager.resolveProfileGroup = resolveProfileGroup;
+DashboardWidgetManager.DEFAULT_GROUP_LAYOUTS = DEFAULT_GROUP_LAYOUTS;
+DashboardWidgetManager.PROFILE_GROUP_STORAGE_KEYS = PROFILE_GROUP_STORAGE_KEYS;
+DashboardWidgetManager.STANDARD_WIDGETS_CATALOG = STANDARD_WIDGETS_CATALOG;
 window.DashboardWidgetManager = DashboardWidgetManager;

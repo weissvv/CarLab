@@ -1342,6 +1342,11 @@
         if (deps) {
           for (const dep of deps) expanded.add(dep);
         }
+        if (id === 'maf' && !this.supportedMode01Pids.has('10')) {
+          expanded.add('mapKpa');
+          expanded.add('intakeTemp');
+          expanded.add('rpm');
+        }
       }
       return expanded;
     }

@@ -523,7 +523,7 @@ public class M73BlePlugin: CAPPlugin, CAPBridgedPlugin {
 
     @objc func getAppInfo(_ call: CAPPluginCall) {
         let info = Bundle.main.infoDictionary ?? [:]
-        let version = (info["CFBundleShortVersionString"] as? String) ?? "60.1.0"
+        let version = (info["CFBundleShortVersionString"] as? String) ?? "60.2.0"
         let build = (info["CFBundleVersion"] as? String) ?? "1"
         let bundleId = Bundle.main.bundleIdentifier ?? "io.github.weissvv.carlab"
         call.resolve([
