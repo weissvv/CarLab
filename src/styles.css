@@ -104,6 +104,7 @@ html.native-android-app body {
   display: flex;
   justify-content: space-between;
   align-items: center;
+  gap: 6px;
   padding: calc(env(safe-area-inset-top, 0px) + 6px) max(14px, env(safe-area-inset-right, 0px)) 6px max(14px, env(safe-area-inset-left, 0px));
   min-height: calc(env(safe-area-inset-top, 0px) + 44px);
   background: rgba(12, 12, 14, 0.82);
@@ -387,6 +388,15 @@ html.native-android-app body {
   box-shadow: 
     0 4px 18px rgba(10, 132, 255, 0.35),
     inset 0 1px 1px rgba(255, 255, 255, 0.4);
+}
+
+.btn-primary-glass:disabled {
+  background: rgba(255, 255, 255, 0.06);
+  color: var(--text-tertiary);
+  border-color: rgba(255, 255, 255, 0.1);
+  border-top-color: rgba(255, 255, 255, 0.14);
+  box-shadow: none;
+  opacity: 0.6;
 }
 
 .btn-glass-secondary {
@@ -925,6 +935,10 @@ html.native-android-app body {
   width: 100%;
 }
 
+.dtc-panel-header .panel-btns #btnEcuPassport {
+  grid-column: 1 / -1;
+}
+
 .dtc-panel-header .panel-btns .glass-btn {
   width: 100%;
   justify-content: center;
@@ -1239,6 +1253,7 @@ html.native-android-app body {
   display: inline-flex;
   align-items: center;
   flex-shrink: 0;
+  white-space: nowrap;
   padding: 2px 7px;
   border-radius: 8px;
   font-size: 0.66rem;
@@ -1831,15 +1846,40 @@ body.keyboard-open .dock-peek-handle {
 /* ==========================================================================
    АДАПТИВНОСТЬ ДЛЯ КОМПАКТНЫХ ЭКРАНОВ (IPHONE SE, MINI)
    ========================================================================== */
+@media (max-width: 430px) {
+  .app-version-badge:not(.has-update) {
+    display: none;
+  }
+  .navbar-brand {
+    gap: 5px;
+    overflow: hidden;
+  }
+  .brand-title-row {
+    gap: 4px;
+    min-width: 0;
+  }
+  .navbar-right {
+    gap: 5px;
+  }
+  .profile-pill-btn {
+    padding: 2px 6px;
+    font-size: 0.65rem;
+    max-width: 72px;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+}
+
 @media (max-width: 400px) {
   .glass-navbar {
     padding: calc(env(safe-area-inset-top) + 5px) 10px 5px 10px;
   }
   .brand-name {
-    font-size: 0.95rem;
+    font-size: 0.94rem;
   }
   .cadence-pill {
-    padding: 0 8px;
+    padding: 0 7px;
     height: 28px;
     gap: 4px;
   }
@@ -2048,9 +2088,9 @@ body.keyboard-open .dock-peek-handle {
 .modal-backdrop {
   position: fixed;
   inset: 0;
-  background: rgba(0, 0, 0, 0.75);
-  backdrop-filter: blur(15px);
-  -webkit-backdrop-filter: blur(15px);
+  background: rgba(0, 0, 0, 0.84);
+  backdrop-filter: blur(18px);
+  -webkit-backdrop-filter: blur(18px);
   display: flex;
   align-items: center;
   justify-content: center;
@@ -2074,10 +2114,10 @@ body.keyboard-open .dock-peek-handle {
   max-height: 80vh;
   display: flex;
   flex-direction: column;
-  background: rgba(28, 28, 30, 0.94);
-  border: 1px solid rgba(255, 255, 255, 0.15);
+  background: rgba(22, 22, 26, 0.98);
+  border: 1px solid rgba(255, 255, 255, 0.16);
   border-radius: 24px;
-  box-shadow: 0 20px 60px rgba(0, 0, 0, 0.6);
+  box-shadow: 0 24px 64px rgba(0, 0, 0, 0.78);
   overflow: hidden;
 }
 
@@ -3979,8 +4019,109 @@ input:focus-visible {
 .profile-list {
   display: flex;
   flex-direction: column;
-  gap: 8px;
+  gap: 10px;
   margin-bottom: 14px;
+}
+
+.profile-cat-tabs {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 6px;
+}
+
+.profile-cat-tab {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 2px;
+  padding: 9px 10px;
+  border-radius: 13px;
+  background: rgba(255, 255, 255, 0.04);
+  border: 1px solid rgba(255, 255, 255, 0.1);
+  color: var(--text-primary);
+  text-align: left;
+  cursor: pointer;
+  transition: border-color 0.18s ease, background 0.18s ease, transform 0.12s ease;
+}
+
+.profile-cat-tab:active {
+  transform: scale(0.97);
+}
+
+.profile-cat-tab.active {
+  border-color: rgba(10, 132, 255, 0.72);
+  background: rgba(10, 132, 255, 0.18);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.15);
+}
+
+.profile-cat-title {
+  font-size: 0.82rem;
+  font-weight: 700;
+  line-height: 1.2;
+  color: var(--text-primary);
+}
+
+.profile-cat-sub {
+  font-size: 0.66rem;
+  line-height: 1.2;
+  color: var(--text-secondary);
+  width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.profile-cat-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.profile-section-label {
+  font-size: 0.74rem;
+  font-weight: 700;
+  color: var(--text-secondary);
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  margin-top: 4px;
+}
+
+.profile-advanced-details {
+  border-top: 1px solid rgba(255, 255, 255, 0.1);
+  padding-top: 10px;
+  margin-bottom: 12px;
+}
+
+.profile-advanced-summary {
+  font-size: 0.82rem;
+  font-weight: 600;
+  color: var(--text-secondary);
+  cursor: pointer;
+  list-style: none;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 4px 2px;
+}
+
+.profile-advanced-summary::-webkit-details-marker {
+  display: none;
+}
+
+.profile-advanced-summary::after {
+  content: '▾';
+  font-size: 0.85rem;
+  color: var(--text-tertiary);
+  transition: transform 0.18s ease;
+}
+
+.profile-advanced-details[open] .profile-advanced-summary::after {
+  transform: rotate(180deg);
+}
+
+.profile-advanced-details .profile-import-card {
+  border-top: none;
+  padding-top: 8px;
 }
 
 .profile-item-card {

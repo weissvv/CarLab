@@ -1,7 +1,7 @@
 'use strict';
 
 /**
- * Автономный smoke-набор регрессионных тестов для CarLab (v60.0).
+ * Автономный smoke-набор регрессионных тестов для CarLab (v60.1).
  * Запуск: node tests/smoke.test.js
  * Не подключается в index.html и sw.js.
  */
@@ -653,8 +653,8 @@ test('M73Application evaluateAdcHealth reflects missing channels and neutral orb
   assert.strictEqual(getOrCreateEl('adcSummaryOrb').className, 'adc-status-orb status-orb-neutral');
 });
 
-// 16. Синхронность версии v60.0 и бренда CarLab во всех файлах + 45k RawLogger, src/, без XLSX и UI без msValue
-test('Version 60.0, CarLab branding, src/ layout, CSV-only logger, and UI fixes are consistent across files', () => {
+// 16. Синхронность версии v60.1 и бренда CarLab во всех файлах + 45k RawLogger, src/, без XLSX и UI без msValue
+test('Version 60.1, CarLab branding, src/ layout, CSV-only logger, and UI fixes are consistent across files', () => {
   const swSrc = fs.readFileSync(path.join(ROOT, 'sw.js'), 'utf8');
   const htmlSrc = fs.readFileSync(path.join(ROOT, 'index.html'), 'utf8');
   const cssSrc = fs.readFileSync(path.join(ROOT, 'src', 'styles.css'), 'utf8');
@@ -665,7 +665,7 @@ test('Version 60.0, CarLab branding, src/ layout, CSV-only logger, and UI fixes 
   const srcJson = JSON.parse(fs.readFileSync(path.join(ROOT, 'source.json'), 'utf8'));
   const manifestJson = JSON.parse(fs.readFileSync(path.join(ROOT, 'manifest.json'), 'utf8'));
 
-  assert.ok(swSrc.includes("const APP_VERSION = '60.0'"), 'sw.js APP_VERSION must be 60.0');
+  assert.ok(swSrc.includes("const APP_VERSION = '60.1'"), 'sw.js APP_VERSION must be 60.1');
   assert.ok(swSrc.includes("const CACHE_PREFIX = 'carlab-cache-'"), 'sw.js CACHE_PREFIX must be carlab-cache-');
   assert.ok(swSrc.includes("const LEGACY_M73_CACHE_PREFIX = 'm73-diag-cache-'"), 'sw.js must clean up legacy m73-diag-cache-*');
   assert.ok(swSrc.includes('./src/native-ble.js?v=${APP_VERSION}'), 'sw.js CORE_ASSETS must include src/native-ble.js');
@@ -677,30 +677,30 @@ test('Version 60.0, CarLab branding, src/ layout, CSV-only logger, and UI fixes 
     swSrc.includes('./src/speed-test.js?v=${APP_VERSION}') &&
     swSrc.includes('./src/vehicle-profiles.js?v=${APP_VERSION}') &&
     swSrc.includes('./src/formula-engine.js?v=${APP_VERSION}'),
-    'sw.js CORE_ASSETS must include all v60.0 multi-protocol & SpeedTest modules'
+    'sw.js CORE_ASSETS must include all v60.1 multi-protocol & SpeedTest modules'
   );
   assert.ok(swSrc.includes("const LEGACY_VENDOR_CACHE_PREFIX = 'm73-vendor-cache-'"), 'sw.js must clean up legacy vendor cache');
   assert.ok(!fs.existsSync(path.join(ROOT, 'xlsx.full.min.js')), 'xlsx.full.min.js must be removed');
   assert.ok(swSrc.includes('async function cleanRedirectedResponse('), 'sw.js must unwrap redirected navigate responses');
   assert.ok(
-    htmlSrc.includes('src/styles.css?v=60.0') &&
-    htmlSrc.includes('src/native-ble.js?v=60.0') &&
-    htmlSrc.includes('src/obd2-protocol.js?v=60.0') &&
-    htmlSrc.includes('src/vaz-protocols.js?v=60.0') &&
-    htmlSrc.includes('src/vag-tp20.js?v=60.0') &&
-    htmlSrc.includes('src/speed-test.js?v=60.0') &&
-    htmlSrc.includes('>v60.0<') &&
+    htmlSrc.includes('src/styles.css?v=60.1') &&
+    htmlSrc.includes('src/native-ble.js?v=60.1') &&
+    htmlSrc.includes('src/obd2-protocol.js?v=60.1') &&
+    htmlSrc.includes('src/vaz-protocols.js?v=60.1') &&
+    htmlSrc.includes('src/vag-tp20.js?v=60.1') &&
+    htmlSrc.includes('src/speed-test.js?v=60.1') &&
+    htmlSrc.includes('>v60.1<') &&
     htmlSrc.includes('>CarLab<'),
-    'index.html must reference CarLab v60.0 and load src/ assets'
+    'index.html must reference CarLab v60.1 and load src/ assets'
   );
-  assert.ok(!htmlSrc.includes('58.0') && !htmlSrc.includes('58.1') && !htmlSrc.includes('59.0') && !htmlSrc.includes('btnExportXlsx') && !/приор/i.test(htmlSrc), 'index.html must not contain stale versions, Priora, or XLSX references');
+  assert.ok(!htmlSrc.includes('58.0') && !htmlSrc.includes('58.1') && !htmlSrc.includes('59.0') && !htmlSrc.includes('60.0') && !htmlSrc.includes('btnExportXlsx') && !/приор/i.test(htmlSrc), 'index.html must not contain stale versions, Priora, or XLSX references');
   assert.ok(!htmlSrc.includes('msValue'), 'index.html must omit msValue from cadence pill');
   assert.ok(/\.adc-row-muted\s*\{\s*display:\s*none\s*!important;/m.test(cssSrc), 'styles.css must hide .adc-row-muted rows');
-  assert.ok(appSrc.includes("const APP_VERSION = 'v60.0'"), 'app.js APP_VERSION must be v60.0');
-  assert.ok(logSrc.includes("'v60.0'") && !logSrc.includes("'v59.0'"), 'logger.js fallback version must be v60.0');
+  assert.ok(appSrc.includes("const APP_VERSION = 'v60.1'"), 'app.js APP_VERSION must be v60.1');
+  assert.ok(logSrc.includes("'v60.1'") && !logSrc.includes("'v60.0'"), 'logger.js fallback version must be v60.1');
   assert.ok(logSrc.includes('CarLab_Trip_') && logSrc.includes('CarLab_RawLog_'), 'logger.js must export CarLab_*.csv and CarLab_*.txt');
   assert.strictEqual(pkgJson.name, 'carlab', 'package.json name must be carlab');
-  assert.strictEqual(pkgJson.version, '60.0.0', 'package.json version must be 60.0.0');
+  assert.strictEqual(pkgJson.version, '60.1.0', 'package.json version must be 60.1.0');
   assert.strictEqual(manifestJson.name, 'CarLab', 'manifest.json name must be CarLab');
   assert.strictEqual(manifestJson.short_name, 'CarLab', 'manifest.json short_name must be CarLab');
   assert.strictEqual(
@@ -1674,7 +1674,14 @@ test('v57.4 UI polish: monochrome dock, SVG resize, toast, alert monoText, and p
   assert.ok(cssSrc.includes('.app-toast.visible'), 'styles.css must define .app-toast.visible matching showToast()');
   assert.ok(cssSrc.includes('word-break: normal;') && cssSrc.includes('overflow-wrap: anywhere;'), 'Terminal must wrap cleanly without break-all');
   assert.ok(!widgetsSrc.includes("'⤢'"), 'Jiggle resize button must use crisp SVG instead of ⤢ glyph');
-  assert.ok(htmlSrc.includes('<option value="o2Volt">ДК1</option>'), 'Mini oscilloscope widget select must use compact label ДК1');
+  assert.ok(
+    htmlSrc.includes('<option value="o2Volt">Лямбда 1</option>') &&
+    htmlSrc.includes('<option value="rpm">Обороты</option>') &&
+    htmlSrc.includes('<option value="duty">Форсунки %</option>') &&
+    !htmlSrc.includes('>RPM</option>') &&
+    !htmlSrc.includes('>Duty %</option>'),
+    'Mini oscilloscope widget select must use user-friendly Russian labels without RPM/Duty %'
+  );
   assert.ok(htmlSrc.includes('id="confirmDialogMono" class="confirm-modal-mono" hidden'), 'confirmDialogMono must use hidden attribute instead of inline display:none');
   assert.ok(!htmlSrc.includes('id="confirmDialogMono" class="confirm-modal-mono" style="display: none;"'), 'confirmDialogMono must not use inline display:none');
 
@@ -2711,8 +2718,8 @@ test('Audit hardening integrity: native Swift/Kotlin concurrency, path safety, F
   );
   assert.ok(
     iosCi.includes('NSLocalNetworkUsageDescription') &&
-    iosCi.indexOf('node scripts/prepare-ios.mjs') < iosCi.indexOf('npx cap add ios'),
-    'ios-release.yml must run prepare-ios.mjs before cap add ios and verify NSLocalNetworkUsageDescription in packaged Info.plist'
+    iosCi.indexOf('npx cap add ios --packagemanager SPM') < iosCi.indexOf('node scripts/prepare-ios.mjs'),
+    'ios-release.yml must run cap add ios --packagemanager SPM before prepare-ios.mjs (Capacitor 7 lazy SPM detection) and verify NSLocalNetworkUsageDescription in packaged Info.plist'
   );
   for (const mod of ['elm-state.js', 'formula-engine.js', 'obd2-protocol.js', 'vaz-protocols.js', 'vag-tp20.js', 'vehicle-profiles.js', 'speed-test.js']) {
     assert.ok(iosCi.includes(mod) && androidCi.includes(mod), `CI workflows must verify ${mod} inside packaged IPA/APK`);
@@ -3476,8 +3483,10 @@ test('P0 orchestration: non-M73 protocols isolate m73.isInitialized, _finishBusy
   await app._resumeFromNativeBackground();
   assert.strictEqual(app.elm.isConnected, false, 'Transport must be marked disconnected when transportConnected=false');
 
-  // 4) Кнопки Паспорта ЭБУ для VAG TP 2.0 скрывают неподдерживаемые OBD-II кнопки (C8)
+  // 4) Кнопки Паспорта ЭБУ для VAG TP 2.0 скрывают неподдерживаемые OBD-II кнопки (C8), а OBD-II скрывает M73 АЦП/Тесты
   await app.selectVehicleProfile('obd2_auto');
+  assert.strictEqual(app.m73AdcContent.style.display, 'none', 'OBD-II mode must hide M73 ADC content');
+  assert.strictEqual(app.m73ActuatorsContent.style.display, 'none', 'OBD-II mode must hide M73 actuators content');
   assert.strictEqual(app.btnRunReadiness.style.display, 'inline-flex', 'OBD-II profile must show Readiness button');
   assert.strictEqual(app.btnRunMode06.style.display, 'inline-flex', 'OBD-II profile must show Mode 06 button');
   assert.strictEqual(app.btnRunFreezeFrame.style.display, 'inline-flex', 'OBD-II profile must show FreezeFrame button');

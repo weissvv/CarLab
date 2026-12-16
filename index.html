@@ -12,11 +12,11 @@
   <meta name="apple-mobile-web-app-capable" content="yes">
   <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
   <meta name="apple-mobile-web-app-title" content="CarLab">
-  <link rel="apple-touch-icon" href="apple-touch-icon.png?v=60.0">
-  <link rel="icon" type="image/png" href="icon-192.png?v=60.0">
+  <link rel="apple-touch-icon" href="apple-touch-icon.png?v=60.1">
+  <link rel="icon" type="image/png" href="icon-192.png?v=60.1">
   <title>CarLab — Автодиагностика</title>
   
-  <link rel="stylesheet" href="src/styles.css?v=60.0">
+  <link rel="stylesheet" href="src/styles.css?v=60.1">
   <link rel="manifest" href="manifest.json">
 </head>
 <body>
@@ -26,7 +26,7 @@
     <header class="glass-navbar">
       <div class="navbar-brand">
         <span class="status-pulse" id="connIndicator"></span>
-        <div class="brand-title-row"><h1 class="brand-name">CarLab</h1><span class="app-version-badge" id="appVersionBadge">v60.0</span><button id="btnVehicleProfile" class="profile-pill-btn" type="button" title="Выбор профиля автомобиля (ВАЗ М73 / OBD-II / UDS / OBDb)"><span id="vehicleProfileBadge">М73</span></button></div>
+        <div class="brand-title-row"><h1 class="brand-name">CarLab</h1><span class="app-version-badge" id="appVersionBadge">v60.1</span><button id="btnVehicleProfile" class="profile-pill-btn" type="button" title="Выбор автомобиля (ВАЗ / Иномарки / VAG)"><span id="vehicleProfileBadge">М73</span></button></div>
         <span class="status-text" id="connStateText">Не подключено</span>
       </div>
 
@@ -141,9 +141,9 @@
           </div>
 
           <!-- Виджет 3: ДМРВ -->
-          <div class="dashboard-widget widget-compact" data-widget-id="maf" data-title="Расход воздуха (ДМРВ)">
+          <div class="dashboard-widget widget-compact" data-widget-id="maf" data-title="Расход воздуха">
             <div class="glass-card metric-tile">
-              <span class="tile-label">Расход воздуха (ДМРВ)</span>
+              <span class="tile-label">Расход воздуха</span>
               <div class="tile-val-wrap">
                 <span class="tile-num" id="valMaf">0.0</span>
                 <span class="tile-unit" id="unitMaf">кг/ч</span>
@@ -151,10 +151,10 @@
             </div>
           </div>
 
-          <!-- Виджет 4: Цикловой расход -->
-          <div class="dashboard-widget widget-compact" data-widget-id="cycle-air" data-title="Цикловой расход">
+          <!-- Виджет 4: Цикловой воздух -->
+          <div class="dashboard-widget widget-compact" data-widget-id="cycle-air" data-title="Цикловой воздух">
             <div class="glass-card metric-tile tile-featured">
-              <span class="tile-label">Цикловой расход</span>
+              <span class="tile-label">Цикловой воздух</span>
               <div class="tile-val-wrap">
                 <span class="tile-num" id="valCycleAir">0.0</span>
                 <span class="tile-unit">мг/такт</span>
@@ -162,10 +162,10 @@
             </div>
           </div>
 
-          <!-- Виджет 5: Длительность впрыска -->
-          <div class="dashboard-widget widget-compact" data-widget-id="inj-time" data-title="Длительность впрыска">
+          <!-- Виджет 5: Время впрыска -->
+          <div class="dashboard-widget widget-compact" data-widget-id="inj-time" data-title="Время впрыска">
             <div class="glass-card metric-tile">
-              <span class="tile-label">Длительность впрыска</span>
+              <span class="tile-label">Время впрыска</span>
               <div class="tile-val-wrap">
                 <span class="tile-num" id="valInjTime">0.00</span>
                 <span class="tile-unit">мс</span>
@@ -184,24 +184,24 @@
             </div>
           </div>
 
-          <!-- Виджет 7: Мультипликатив (FRA) -->
-          <div class="dashboard-widget widget-compact" data-widget-id="mult-adapt" data-title="Мультипликатив (FRA)">
+          <!-- Виджет 7: Коррекция (под нагрузкой) -->
+          <div class="dashboard-widget widget-compact" data-widget-id="mult-adapt" data-title="Коррекция (под нагрузкой)">
             <div class="glass-card metric-tile">
-              <span class="tile-label">Мультипликатив (FRA)</span>
+              <span class="tile-label">Коррекция (нагрузка)</span>
               <div class="tile-val-wrap">
                 <span class="tile-num" id="valMultAdapt">1.000</span>
-                <span class="tile-unit">множитель</span>
+                <span class="tile-unit">коэфф.</span>
               </div>
             </div>
           </div>
 
-          <!-- Виджет 8: Аддитив (TRA / ХХ) -->
-          <div class="dashboard-widget widget-compact" data-widget-id="add-adapt" data-title="Аддитив (TRA / ХХ)">
+          <!-- Виджет 8: Коррекция (на холостых) -->
+          <div class="dashboard-widget widget-compact" data-widget-id="add-adapt" data-title="Коррекция (на холостых)">
             <div class="glass-card metric-tile">
-              <span class="tile-label">Аддитив (TRA / ХХ)</span>
+              <span class="tile-label">Коррекция (холостые)</span>
               <div class="tile-val-wrap">
                 <span class="tile-num" id="valAddAdapt">0.00%</span>
-                <span class="tile-unit">смещение ХХ</span>
+                <span class="tile-unit">смещение</span>
               </div>
             </div>
           </div>
@@ -235,10 +235,10 @@
             </div>
           </div>
 
-          <!-- Виджет 11: Температура ОЖ -->
-          <div class="dashboard-widget widget-compact" data-widget-id="temp" data-title="Температура ОЖ">
+          <!-- Виджет 11: Температура двигателя -->
+          <div class="dashboard-widget widget-compact" data-widget-id="temp" data-title="Температура двигателя">
             <div class="glass-card metric-tile">
-              <span class="tile-label">Температура ОЖ</span>
+              <span class="tile-label">Температура двигателя</span>
               <div class="tile-val-wrap">
                 <span class="tile-num" id="valTemp">0</span>
                 <span class="tile-unit" id="unitTemp">°C</span>
@@ -249,10 +249,10 @@
             </div>
           </div>
 
-          <!-- Виджет 12: Температура впуска (ДТВ) -->
-          <div class="dashboard-widget widget-compact" data-widget-id="intake-temp" data-title="Температура впуска (ДТВ)">
+          <!-- Виджет 12: Температура воздуха -->
+          <div class="dashboard-widget widget-compact" data-widget-id="intake-temp" data-title="Температура воздуха">
             <div class="glass-card metric-tile">
-              <span class="tile-label">Температура впуска (ДТВ)</span>
+              <span class="tile-label">Температура воздуха</span>
               <div class="tile-val-wrap">
                 <span class="tile-num" id="valIntakeTemp">0.0</span>
                 <span class="tile-unit" id="unitIntakeTemp">°C</span>
@@ -271,19 +271,19 @@
             </div>
           </div>
 
-          <!-- Виджет 14: Неровная дорога (ДНД) -->
-          <div class="dashboard-widget widget-compact" data-widget-id="rough-road" data-title="Неровная дорога (ДНД)">
+          <!-- Виджет 14: Неровная дорога -->
+          <div class="dashboard-widget widget-compact" data-widget-id="rough-road" data-title="Неровная дорога">
             <div class="glass-card metric-tile">
-              <span class="tile-label">Неровная дорога (ДНД)</span>
+              <span class="tile-label">Неровная дорога</span>
               <div class="tile-val-wrap">
                 <span class="tile-num" id="valRoughRoad">0.00g</span>
-                <span class="tile-unit">ускорение</span>
+                <span class="tile-unit">тряска</span>
               </div>
             </div>
           </div>
 
           <!-- Виджет 15: Текущий расход топлива -->
-          <div class="dashboard-widget widget-compact" data-widget-id="fuel-rate" data-title="Текущий расход топлива">
+          <div class="dashboard-widget widget-compact" data-widget-id="fuel-rate" data-title="Текущий расход">
             <div class="glass-card metric-tile">
               <span class="tile-label">Текущий расход</span>
               <div class="tile-val-wrap">
@@ -293,10 +293,10 @@
             </div>
           </div>
 
-          <!-- Виджет 16: Позиция РХХ -->
-          <div class="dashboard-widget widget-compact" data-widget-id="iac" data-title="Позиция РХХ">
+          <!-- Виджет 16: Регулятор холостого хода -->
+          <div class="dashboard-widget widget-compact" data-widget-id="iac" data-title="Регулятор холостого хода">
             <div class="glass-card metric-tile">
-              <span class="tile-label">Позиция РХХ</span>
+              <span class="tile-label">Регулятор ХХ</span>
               <div class="tile-val-wrap">
                 <span class="tile-num" id="valIac">0</span>
                 <span class="tile-unit">шагов</span>
@@ -304,10 +304,10 @@
             </div>
           </div>
 
-          <!-- Виджет 17: Нагрузка (FRL) -->
-          <div class="dashboard-widget widget-compact" data-widget-id="frl-load" data-title="Нагрузка (FRL)">
+          <!-- Виджет 17: Нагрузка двигателя -->
+          <div class="dashboard-widget widget-compact" data-widget-id="frl-load" data-title="Нагрузка двигателя">
             <div class="glass-card metric-tile">
-              <span class="tile-label">Нагрузка (FRL)</span>
+              <span class="tile-label">Нагрузка двигателя</span>
               <div class="tile-val-wrap">
                 <span class="tile-num" id="valFrlLoad">0.0</span>
                 <span class="tile-unit">%</span>
@@ -331,19 +331,19 @@
             <div class="glass-card metric-tile o2-oscilloscope-tile">
               <div class="o2-tile-header">
                 <div class="osc-tile-title-group">
-                  <select id="oscWidgetChannelSelect" class="osc-tile-channel-select" title="Выбрать датчик для осциллографа" aria-label="Выбор канала осциллографа">
-                    <option value="o2Volt">ДК1</option>
-                    <option value="o2Volt2">ДК2</option>
-                    <option value="maf">ДМРВ</option>
-                    <option value="rpm">RPM</option>
-                    <option value="spark">УОЗ</option>
-                    <option value="sparkRetard">Отскок</option>
+                  <select id="oscWidgetChannelSelect" class="osc-tile-channel-select" title="Выбрать датчик для графика" aria-label="Выбор датчика графика">
+                    <option value="o2Volt">Лямбда 1</option>
+                    <option value="o2Volt2">Лямбда 2</option>
+                    <option value="maf">Воздух</option>
+                    <option value="rpm">Обороты</option>
+                    <option value="spark">Зажигание</option>
+                    <option value="sparkRetard">Детонация</option>
                     <option value="injTime">Впрыск</option>
                     <option value="tps">Дроссель</option>
                     <option value="volt">Бортсеть</option>
                     <option value="speed">Скорость</option>
-                    <option value="cycleAir">Цикл.</option>
-                    <option value="duty">Duty %</option>
+                    <option value="cycleAir">Цикл. воздух</option>
+                    <option value="duty">Форсунки %</option>
                   </select>
                   <button id="btnOpenOscModalFromTile" class="osc-tile-expand-btn" type="button" title="Развернуть осциллограф на весь экран" aria-label="Открыть осциллограф на весь экран">
                     <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.3" stroke-linecap="round" stroke-linejoin="round"><path d="M15 3h6v6M9 21H3v-6M21 3l-7 7M3 21l7-7"/></svg>
@@ -360,10 +360,10 @@
             </div>
           </div>
 
-          <!-- Виджет 21: ДК2 (после ката) -->
-          <div class="dashboard-widget widget-compact" data-widget-id="o2-volt2" data-title="ДК2 (после ката)">
+          <!-- Виджет 21: Датчик кислорода 2 -->
+          <div class="dashboard-widget widget-compact" data-widget-id="o2-volt2" data-title="Датчик кислорода 2">
             <div class="glass-card metric-tile">
-              <span class="tile-label">ДК2 (после ката)</span>
+              <span class="tile-label">Датчик кислорода 2</span>
               <div class="tile-val-wrap">
                 <span class="tile-num" id="valO2Volt2">0.000</span>
                 <span class="tile-unit">В</span>
@@ -377,15 +377,15 @@
               <span class="tile-label">Коррекция смеси</span>
               <div class="tile-val-wrap">
                 <span class="tile-num" id="valLambdaCorr">1.000</span>
-                <span class="tile-unit">коэфф</span>
+                <span class="tile-unit">коэфф.</span>
               </div>
             </div>
           </div>
 
-          <!-- Виджет 23: Целевая лямбда -->
-          <div class="dashboard-widget widget-compact" data-widget-id="target-lambda" data-title="Целевая лямбда">
+          <!-- Виджет 23: Целевой состав смеси -->
+          <div class="dashboard-widget widget-compact" data-widget-id="target-lambda" data-title="Целевой состав смеси">
             <div class="glass-card metric-tile">
-              <span class="tile-label">Целевая лямбда</span>
+              <span class="tile-label">Целевой состав смеси</span>
               <div class="tile-val-wrap">
                 <span class="tile-num" id="valTargetLambda">1.000</span>
                 <span class="tile-unit">состав</span>
@@ -404,23 +404,23 @@
             </div>
           </div>
 
-          <!-- Виджет 25: Барокоррекция -->
-          <div class="dashboard-widget widget-compact" data-widget-id="altitude" data-title="Барокоррекция">
+          <!-- Виджет 25: Поправка по высоте -->
+          <div class="dashboard-widget widget-compact" data-widget-id="altitude" data-title="Поправка по высоте">
             <div class="glass-card metric-tile">
-              <span class="tile-label">Барокоррекция</span>
+              <span class="tile-label">Поправка по высоте</span>
               <div class="tile-val-wrap">
                 <span class="tile-num" id="valAltitude">1.000</span>
-                <span class="tile-unit">фактор</span>
+                <span class="tile-unit">коэфф.</span>
               </div>
             </div>
           </div>
 
-          <!-- Виджет 26: Флаги и режимы ЭБУ -->
-          <div class="dashboard-widget widget-wide" data-widget-id="ecu-flags" data-title="Флаги и режимы ЭБУ">
+          <!-- Виджет 26: Режимы работы двигателя -->
+          <div class="dashboard-widget widget-wide" data-widget-id="ecu-flags" data-title="Режимы работы двигателя">
             <div class="glass-card flags-container">
               <div class="flags-header-row">
-                <span class="micro-header">Режимы и флаги состояния</span>
-                <button id="btnEditFlags" class="flags-edit-btn" type="button" title="Порядок и состав флагов">Настроить</button>
+                <span class="micro-header">Режимы работы двигателя</span>
+                <button id="btnEditFlags" class="flags-edit-btn" type="button" title="Порядок и состав индикаторов">Настроить</button>
               </div>
               <div class="glass-chips-grid">
                 <div class="glass-chip" id="flagIdle">
@@ -429,11 +429,11 @@
                 </div>
                 <div class="glass-chip" id="flagLambda">
                   <span class="chip-beacon"></span>
-                  <span>Лямбда-петля</span>
+                  <span>Контроль смеси</span>
                 </div>
                 <div class="glass-chip" id="flagKnock">
                   <span class="chip-beacon"></span>
-                  <span>Контроль детонации</span>
+                  <span>Датчик детонации</span>
                 </div>
                 <div class="glass-chip" id="flagFuelCut">
                   <span class="chip-beacon"></span>
@@ -457,7 +457,7 @@
                 </div>
                 <div class="glass-chip" id="flagO2Ready">
                   <span class="chip-beacon"></span>
-                  <span>Готовность ДК1</span>
+                  <span>Лямбда 1 готова</span>
                 </div>
                 <div class="glass-chip" id="flagAc">
                   <span class="chip-beacon"></span>
@@ -469,26 +469,26 @@
                 </div>
                 <div class="glass-chip" id="flagPurgeActive">
                   <span class="chip-beacon"></span>
-                  <span>Продувка КПА</span>
+                  <span>Продувка бака</span>
                 </div>
                 <div class="glass-chip" id="flagRoughRoad">
                   <span class="chip-beacon"></span>
-                  <span>Блокировка ДНД</span>
+                  <span>Неровная дорога</span>
                 </div>
                 <div class="glass-chip" id="flagO2Loop2">
                   <span class="chip-beacon"></span>
-                  <span>Петля ДК2</span>
+                  <span>Контроль ката</span>
                 </div>
               </div>
             </div>
           </div>
 
-          <!-- Виджет 27: Запись поездки в Excel -->
-          <div class="dashboard-widget widget-wide" data-widget-id="logger-card" data-title="Запись в Excel">
+          <!-- Виджет 27: Запись поездки (CSV) -->
+          <div class="dashboard-widget widget-wide" data-widget-id="logger-card" data-title="Запись поездки (CSV)">
             <div class="glass-card control-card">
               <div class="control-top" style="margin-bottom: 0;">
                 <div class="control-info">
-                  <div class="card-title">Запись поездки (Логгер)</div>
+                  <div class="card-title">Запись поездки</div>
                   <div class="card-subtitle" id="loggerStatsText">Запись не ведётся • 0 точек</div>
                 </div>
                 <div class="control-buttons">
@@ -496,7 +496,7 @@
                     <span class="rec-beacon" id="loggerStatusDot"></span>
                     <span id="recBtnLabel">Запись</span>
                   </button>
-                  <button id="btnExportCsv" class="glass-btn btn-primary-glass" type="button" disabled title="Экспорт лога в CSV (OpenDiag / ReadLogs / Excel)">
+                  <button id="btnExportCsv" class="glass-btn btn-primary-glass" type="button" disabled title="Сохранить поездку в файл CSV">
                     CSV
                   </button>
                 </div>
@@ -533,7 +533,7 @@
                 </div>
                 <div class="trip-saved-actions">
                   <button id="btnRetrySaveTrip" class="glass-btn btn-glass-secondary btn-compact" type="button" style="display: none;" title="Повторить сохранение в память устройства">Повторить</button>
-                  <button id="btnQuickExport" class="glass-btn btn-primary-glass btn-compact" type="button" title="Скачать CSV (OpenDiag / ReadLogs / Excel)">CSV</button>
+                  <button id="btnQuickExport" class="glass-btn btn-primary-glass btn-compact" type="button" title="Сохранить поездку в файл CSV">CSV</button>
                 </div>
               </div>
             </div>
@@ -541,31 +541,31 @@
 
         </div> <!-- /dashboardGrid -->
 
-        <!-- Расширенные датчики OBD-II / UDS / OBDb (отображаются автоматически в режиме иномарок) -->
+        <!-- Дополнительные датчики (отображаются автоматически в режиме иномарок / расширенных профилей) -->
         <div id="obdExtendedPanel" class="glass-card obd-ext-panel" style="display: none;">
           <div class="panel-header">
             <div>
-              <h2 class="panel-heading" id="obdExtendedHeading">Расширенные датчики OBD-II / Профиль</h2>
-              <p class="panel-sub" id="obdExtendedSub">Поддерживаемые PID шины CAN / UDS и импортированные сигналы</p>
+              <h2 class="panel-heading" id="obdExtendedHeading">Дополнительные датчики</h2>
+              <p class="panel-sub" id="obdExtendedSub">Подключитесь к автомобилю — доступные датчики определятся автоматически</p>
             </div>
-            <button id="btnOpenProfileFromDash" class="glass-btn btn-glass-secondary btn-compact" type="button" data-app-action="openVehicleProfile">Профиль</button>
+            <button id="btnOpenProfileFromDash" class="glass-btn btn-glass-secondary btn-compact" type="button" data-app-action="openVehicleProfile">Авто</button>
           </div>
           <div id="obdExtendedGrid" class="obd-ext-grid"></div>
         </div>
 
       </section>
 
-      <!-- ВКЛАДКА 2: ОШИБКИ DTC -->
+      <!-- ВКЛАДКА 2: ОШИБКИ -->
       <section id="tab-dtc" class="tab-pane">
         <div class="glass-card">
           <div class="panel-header dtc-panel-header">
             <div class="panel-header-text">
-              <h2 class="panel-heading">Память ошибок (DTC)</h2>
-              <p class="panel-sub" id="dtcPanelSubtitle">Диагностические коды контроллера Итэлма М73</p>
+              <h2 class="panel-heading">Ошибки двигателя</h2>
+              <p class="panel-sub" id="dtcPanelSubtitle">Ошибки двигателя (ВАЗ / LADA М73)</p>
             </div>
             <div class="panel-btns">
-              <button id="btnEcuPassport" class="glass-btn btn-glass-secondary" type="button" data-app-action="openEcuPassport" title="Паспорт ЭБУ, регистратор 21 05 / VIN и сканер блоков">Паспорт ЭБУ</button>
-              <button id="btnReadDtc" class="glass-btn btn-primary-glass" type="button">Считать ошибки</button>
+              <button id="btnEcuPassport" class="glass-btn btn-glass-secondary" type="button" data-app-action="openEcuPassport" title="Паспорт автомобиля, VIN, проверка систем и блоков">Паспорт авто</button>
+              <button id="btnReadDtc" class="glass-btn btn-primary-glass" type="button">Считать</button>
               <button id="btnClearDtc" class="glass-btn btn-glass-danger btn-danger-muted" type="button">Сбросить</button>
             </div>
           </div>
@@ -578,24 +578,25 @@
         </div>
       </section>
 
-      <!-- ВКЛАДКА 3: КАНАЛЫ АЦП ДАТЧИКОВ -->
+      <!-- ВКЛАДКА 3: ПРОВЕРКА ДАТЧИКОВ (АЦП) -->
       <section id="tab-adc" class="tab-pane">
         <div id="obdAdcNotice" class="glass-card obd-mode-notice" style="display: none;">
-          <h2 class="panel-heading">Режим OBD-II / Иномарки</h2>
-          <p class="panel-sub">Каналы сырого АЦП (кадр 21 03) относятся только к ЭБУ ВАЗ М73. Для иномарок доступны паспорт VIN, стоп-кадр (Freeze Frame) и сканер блоков CAN.</p>
+          <h2 class="panel-heading">Проверка напряжений недоступна для этого авто</h2>
+          <p class="panel-sub">Прямая проверка напряжений датчиков (АЦП) работает только для ВАЗ / LADA М73. Для вашего автомобиля доступны паспорт (VIN), стоп-кадр ошибки и сканер блоков.</p>
           <div class="obd-notice-actions">
-            <button class="glass-btn btn-primary-glass btn-compact" type="button" data-app-action="openEcuPassport">Паспорт ЭБУ / VIN</button>
-            <button class="glass-btn btn-glass-secondary btn-compact" type="button" data-app-action="openVehicleProfile">Сменить профиль</button>
+            <button class="glass-btn btn-primary-glass btn-compact" type="button" data-app-action="openEcuPassport">Паспорт авто / VIN</button>
+            <button class="glass-btn btn-glass-secondary btn-compact" type="button" data-app-action="openVehicleProfile">Сменить авто</button>
           </div>
         </div>
+        <div id="m73AdcContent">
         <!-- Диагностическая сводка здоровья цепей датчиков -->
         <div class="glass-card adc-overview-card">
           <div class="adc-summary-header">
             <div class="adc-summary-lead">
               <div class="adc-status-orb status-orb-neutral" id="adcSummaryOrb"></div>
               <div>
-                <h2 class="panel-heading" style="margin-bottom: 2px;">Каналы АЦП датчиков</h2>
-                <div class="adc-summary-subtitle" id="adcSummaryText">Ожидание данных опроса (Кадр&nbsp;21&nbsp;03)</div>
+                <h2 class="panel-heading" style="margin-bottom: 2px;">Напряжения датчиков (АЦП)</h2>
+                <div class="adc-summary-subtitle" id="adcSummaryText">Ожидание подключения к автомобилю</div>
               </div>
             </div>
             <button class="glass-btn btn-glass-secondary btn-compact" id="btnOpenAdcRefModal" type="button" title="Таблица заводских допусков">
@@ -791,30 +792,32 @@
 
           </div>
         </div>
+        </div> <!-- /m73AdcContent -->
 
       </section>
       <!-- ВКЛАДКА 4: ИСПОЛНИТЕЛЬНЫЕ МЕХАНИЗМЫ И УПРАВЛЕНИЕ М73 (17 ТЕСТОВ) -->
       <section id="tab-actuators" class="tab-pane">
         <div id="obdActuatorsNotice" class="glass-card obd-mode-notice" style="display: none;">
-          <h2 class="panel-heading">Безопасность шины OBD-II / CAN</h2>
-          <p class="panel-sub">Управление исполнительными механизмами и уставками KWP2000 (30 &lt;ID&gt;) предназначено только для ЭБУ ВАЗ М73 и заблокировано в профилях иномарок для защиты CAN-шины.</p>
+          <h2 class="panel-heading">Тесты механизмов доступны только для ВАЗ М73</h2>
+          <p class="panel-sub">Ручное управление вентиляторами, форсунками и холостым ходом работает только на ВАЗ / LADA М73 и отключено для других авто в целях безопасности.</p>
           <div class="obd-notice-actions">
-            <button class="glass-btn btn-primary-glass btn-compact" type="button" data-app-action="openEcuPassport">Паспорт / Сканер CAN</button>
-            <button class="glass-btn btn-glass-secondary btn-compact" type="button" data-app-action="openVehicleProfile">Сменить профиль</button>
+            <button class="glass-btn btn-primary-glass btn-compact" type="button" data-app-action="openEcuPassport">Паспорт авто / Блоки</button>
+            <button class="glass-btn btn-glass-secondary btn-compact" type="button" data-app-action="openVehicleProfile">Сменить авто</button>
           </div>
         </div>
+        <div id="m73ActuatorsContent">
         
         <!-- БЛОК 1: ПЛАВНОЕ УПРАВЛЕНИЕ УСТАВКАМИ (ХХ, РХХ, КПА) -->
         <div class="glass-card mb-3">
           <div class="panel-header">
             <div>
-              <h2 class="panel-heading">Управление уставками</h2>
-              <p class="panel-sub">Плавные регуляторы с удержанием в K-Line (типы 41, 42, 43)</p>
+              <h2 class="panel-heading">Ручная регулировка</h2>
+              <p class="panel-sub">Временное управление оборотами, холостым ходом и продувкой</p>
             </div>
           </div>
 
           <div class="regulators-container">
-            <!-- 1. Обороты холостого хода (ID 42) -->
+            <!-- 1. Обороты холостого хода -->
             <div class="regulator-card" id="regCardIdleRpm">
               <div class="regulator-header">
                 <div class="regulator-title-group">
@@ -826,8 +829,8 @@
                     </svg>
                   </div>
                   <div>
-                    <div class="regulator-title">Обороты холостого хода (ХХ)</div>
-                    <div class="regulator-sub">Работает на заведённом двигателе (ID&nbsp;42)</div>
+                    <div class="regulator-title">Обороты холостого хода</div>
+                    <div class="regulator-sub">Работает на заведённом двигателе</div>
                   </div>
                 </div>
                 <span class="badge-health badge-health-neutral" id="regStatusIdleRpm"><span class="badge-dot"></span>Штатно (ЭБУ)</span>
@@ -858,8 +861,8 @@
                     </svg>
                   </div>
                   <div>
-                    <div class="regulator-title">Регулятор холостого хода (РХХ)</div>
-                    <div class="regulator-sub">Прямое перемещение штока шагового мотора (ID&nbsp;41)</div>
+                    <div class="regulator-title">Регулятор холостого хода</div>
+                    <div class="regulator-sub">Прямое перемещение штока клапана</div>
                   </div>
                 </div>
                 <span class="badge-health badge-health-neutral" id="regStatusRxx"><span class="badge-dot"></span>Штатно (ЭБУ)</span>
@@ -890,8 +893,8 @@
                     </svg>
                   </div>
                   <div>
-                    <div class="regulator-title">Клапан продувки адсорбера (КПА)</div>
-                    <div class="regulator-sub">Скважность импульсов открытия клапана (ID&nbsp;43)</div>
+                    <div class="regulator-title">Клапан продувки адсорбера</div>
+                    <div class="regulator-sub">Процент открытия клапана продувки бака</div>
                   </div>
                 </div>
                 <span class="badge-health badge-health-neutral" id="regStatusPurge"><span class="badge-dot"></span>Штатно (ЭБУ)</span>
@@ -933,7 +936,7 @@
                 </div>
                 <div class="act-details">
                   <strong>Вентилятор охлаждения (1&nbsp;скорость)</strong>
-                  <span>Реле низкой скорости (ID&nbsp;0A, 4&nbsp;сек • можно на заведённом)</span>
+                  <span>Низкая скорость (4&nbsp;сек • можно на заведённом)</span>
                 </div>
               </div>
               <button class="glass-btn btn-glass-secondary" type="button" data-actuator-test="fan1_on">Тест</button>
@@ -954,7 +957,7 @@
                 </div>
                 <div class="act-details">
                   <strong>Вентилятор охлаждения (2&nbsp;скорость)</strong>
-                  <span>Реле высокой скорости (ID&nbsp;0D, 4&nbsp;сек • можно на заведённом)</span>
+                  <span>Высокая скорость (4&nbsp;сек • можно на заведённом)</span>
                 </div>
               </div>
               <button class="glass-btn btn-glass-secondary" type="button" data-actuator-test="fan2_on">Тест</button>
@@ -972,8 +975,8 @@
                   </svg>
                 </div>
                 <div class="act-details">
-                  <strong>Реле бензонасоса (ЭБН)</strong>
-                  <span>Принудительная прокачка топлива (ID&nbsp;09, 3&nbsp;сек)</span>
+                  <strong>Бензонасос</strong>
+                  <span>Принудительная прокачка топлива (3&nbsp;сек)</span>
                 </div>
               </div>
               <button class="glass-btn btn-glass-secondary" type="button" data-actuator-test="pump_on">Тест</button>
@@ -993,8 +996,8 @@
                   </svg>
                 </div>
                 <div class="act-details">
-                  <strong>Реле муфты кондиционера</strong>
-                  <span>Управление включением компрессора (ID&nbsp;0B, 3.5&nbsp;сек)</span>
+                  <strong>Муфта кондиционера</strong>
+                  <span>Проверка включения компрессора (3.5&nbsp;сек)</span>
                 </div>
               </div>
               <button class="glass-btn btn-glass-secondary" type="button" data-actuator-test="ac_on">Тест</button>
@@ -1010,8 +1013,8 @@
                   </svg>
                 </div>
                 <div class="act-details">
-                  <strong>Лампа «Check Engine» (MIL)</strong>
-                  <span>Проверка контрольной лампы (ID&nbsp;0C, 3.5&nbsp;сек • можно на заведённом)</span>
+                  <strong>Лампа «Check Engine»</strong>
+                  <span>Проверка лампы на панели (3.5&nbsp;сек • можно на заведённом)</span>
                 </div>
               </div>
               <button class="glass-btn btn-glass-secondary" type="button" data-actuator-test="mil_test">Тест</button>
@@ -1027,7 +1030,7 @@
                 </div>
                 <div class="act-details">
                   <strong>Реле блокировки стартера</strong>
-                  <span>Цепь защиты стартера (ID&nbsp;0E, 2.5&nbsp;сек)</span>
+                  <span>Проверка цепи защиты стартера (2.5&nbsp;сек)</span>
                 </div>
               </div>
               <button class="glass-btn btn-glass-secondary" type="button" data-actuator-test="starter_on">Тест</button>
@@ -1057,7 +1060,7 @@
             <div class="actuator-card-compact">
               <div class="act-compact-info">
                 <strong>Форсунка 1</strong>
-                <span>ID&nbsp;01 (2.5&nbsp;сек)</span>
+                <span>Проверка (2.5&nbsp;сек)</span>
               </div>
               <button class="glass-btn btn-glass-secondary btn-sm" type="button" data-actuator-test="inj1_test">Тест</button>
             </div>
@@ -1065,7 +1068,7 @@
             <div class="actuator-card-compact">
               <div class="act-compact-info">
                 <strong>Форсунка 2</strong>
-                <span>ID&nbsp;02 (2.5&nbsp;сек)</span>
+                <span>Проверка (2.5&nbsp;сек)</span>
               </div>
               <button class="glass-btn btn-glass-secondary btn-sm" type="button" data-actuator-test="inj2_test">Тест</button>
             </div>
@@ -1073,7 +1076,7 @@
             <div class="actuator-card-compact">
               <div class="act-compact-info">
                 <strong>Форсунка 3</strong>
-                <span>ID&nbsp;03 (2.5&nbsp;сек)</span>
+                <span>Проверка (2.5&nbsp;сек)</span>
               </div>
               <button class="glass-btn btn-glass-secondary btn-sm" type="button" data-actuator-test="inj3_test">Тест</button>
             </div>
@@ -1081,7 +1084,7 @@
             <div class="actuator-card-compact">
               <div class="act-compact-info">
                 <strong>Форсунка 4</strong>
-                <span>ID&nbsp;04 (2.5&nbsp;сек)</span>
+                <span>Проверка (2.5&nbsp;сек)</span>
               </div>
               <button class="glass-btn btn-glass-secondary btn-sm" type="button" data-actuator-test="inj4_test">Тест</button>
             </div>
@@ -1098,7 +1101,7 @@
             <div class="actuator-card-compact">
               <div class="act-compact-info">
                 <strong>Катушка 1</strong>
-                <span>ID&nbsp;05 (2.5&nbsp;сек)</span>
+                <span>Проверка (2.5&nbsp;сек)</span>
               </div>
               <button class="glass-btn btn-glass-secondary btn-sm" type="button" data-actuator-test="coil1_test">Тест</button>
             </div>
@@ -1106,7 +1109,7 @@
             <div class="actuator-card-compact">
               <div class="act-compact-info">
                 <strong>Катушка 2</strong>
-                <span>ID&nbsp;06 (2.5&nbsp;сек)</span>
+                <span>Проверка (2.5&nbsp;сек)</span>
               </div>
               <button class="glass-btn btn-glass-secondary btn-sm" type="button" data-actuator-test="coil2_test">Тест</button>
             </div>
@@ -1114,7 +1117,7 @@
             <div class="actuator-card-compact">
               <div class="act-compact-info">
                 <strong>Катушка 3</strong>
-                <span>ID&nbsp;07 (2.5&nbsp;сек)</span>
+                <span>Проверка (2.5&nbsp;сек)</span>
               </div>
               <button class="glass-btn btn-glass-secondary btn-sm" type="button" data-actuator-test="coil3_test">Тест</button>
             </div>
@@ -1122,7 +1125,7 @@
             <div class="actuator-card-compact">
               <div class="act-compact-info">
                 <strong>Катушка 4</strong>
-                <span>ID&nbsp;08 (2.5&nbsp;сек)</span>
+                <span>Проверка (2.5&nbsp;сек)</span>
               </div>
               <button class="glass-btn btn-glass-secondary btn-sm" type="button" data-actuator-test="coil4_test">Тест</button>
             </div>
@@ -1142,6 +1145,7 @@
             Выполнить сброс с инициализацией
           </button>
         </div>
+        </div> <!-- /m73ActuatorsContent -->
 
       </section>
       <!-- ВКЛАДКА 5: ТЕРМИНАЛ -->
@@ -1418,8 +1422,8 @@
     <div class="glass-modal oscilloscope-modal-sheet">
       <div class="modal-header osc-modal-header">
         <div class="osc-header-left">
-          <div class="modal-title" id="oscModalTitle">Осциллограф ЭБУ</div>
-          <div class="osc-active-channel-name" id="oscModalActiveTitle">ДК1 (до ката)</div>
+          <div class="modal-title" id="oscModalTitle">График датчика</div>
+          <div class="osc-active-channel-name" id="oscModalActiveTitle">Датчик кислорода 1 (до ката)</div>
         </div>
         <div class="osc-header-actions">
           <button id="btnCloseOscModal" class="modal-close-btn" type="button" aria-label="Закрыть">&times;</button>
@@ -1428,19 +1432,19 @@
 
       <!-- Селектор канала датчика -->
       <div class="osc-channel-bar">
-        <label class="osc-channel-label" for="oscChannelSelect">Канал:</label>
+        <label class="osc-channel-label" for="oscChannelSelect">Датчик:</label>
         <select id="oscChannelSelect" class="osc-select-input">
-          <option value="o2Volt">ДК1 (до ката) — Напряжение (В)</option>
-          <option value="o2Volt2">ДК2 (после ката) — Напряжение (В)</option>
-          <option value="maf">ДМРВ — Массовый расход (кг/ч)</option>
+          <option value="o2Volt">Датчик кислорода 1 — (В)</option>
+          <option value="o2Volt2">Датчик кислорода 2 — (В)</option>
+          <option value="maf">Расход воздуха — (кг/ч)</option>
           <option value="rpm">Обороты двигателя — (об/мин)</option>
-          <option value="spark">УОЗ — Угол зажигания (°)</option>
-          <option value="sparkRetard">Отскок УОЗ — (°)</option>
+          <option value="spark">Угол зажигания — (°)</option>
+          <option value="sparkRetard">Отскок при детонации — (°)</option>
           <option value="injTime">Время впрыска — (мс)</option>
-          <option value="tps">Дроссель ДПДЗ — (%)</option>
+          <option value="tps">Положение дросселя — (%)</option>
           <option value="volt">Бортовая сеть — (В)</option>
           <option value="speed">Скорость авто — (км/ч)</option>
-          <option value="cycleAir">Цикловой расход — (мг/такт)</option>
+          <option value="cycleAir">Цикловой воздух — (мг/такт)</option>
           <option value="duty">Загрузка форсунок — (%)</option>
         </select>
       </div>
@@ -1460,7 +1464,7 @@
           <span class="hud-value" id="oscHudMax">0.000</span>
         </div>
         <div class="osc-hud-tile">
-          <span class="hud-label">Размах Δ</span>
+          <span class="hud-label">Размах</span>
           <span class="hud-value" id="oscHudDelta">0.000</span>
         </div>
       </div>
@@ -1555,9 +1559,9 @@
         <button id="btnCloseBleModal" class="modal-close-btn" type="button" aria-label="Закрыть">&times;</button>
       </div>
       <div class="transport-tabs-row" id="nativeTransportTabs">
-        <button id="transportTabBle" class="glass-btn btn-primary-glass btn-compact transport-tab-btn active" type="button">BLE</button>
-        <button id="transportTabSpp" class="glass-btn btn-glass-secondary btn-compact transport-tab-btn" type="button">BT Classic SPP</button>
-        <button id="transportTabWifi" class="glass-btn btn-glass-secondary btn-compact transport-tab-btn" type="button">Wi-Fi TCP</button>
+        <button id="transportTabBle" class="glass-btn btn-primary-glass btn-compact transport-tab-btn active" type="button">Bluetooth LE</button>
+        <button id="transportTabSpp" class="glass-btn btn-glass-secondary btn-compact transport-tab-btn" type="button">Bluetooth Classic</button>
+        <button id="transportTabWifi" class="glass-btn btn-glass-secondary btn-compact transport-tab-btn" type="button">Wi-Fi</button>
       </div>
       <div id="wifiConnectPane" class="wifi-connect-pane" style="display: none;">
         <div class="units-grid units-grid-2">
@@ -1566,11 +1570,11 @@
             <input type="text" id="wifiHostInput" class="glass-input unit-select" value="192.168.0.10" placeholder="192.168.0.10" autocomplete="off">
           </label>
           <label class="unit-field">
-            <span>TCP Порт</span>
+            <span>Порт</span>
             <input type="number" id="wifiPortInput" class="glass-input unit-select" value="35000" min="1" max="65535">
           </label>
         </div>
-        <button id="btnConnectWifi" class="glass-btn btn-primary-glass btn-compact wifi-connect-btn" type="button">Подключить Wi-Fi ELM327</button>
+        <button id="btnConnectWifi" class="glass-btn btn-primary-glass btn-compact wifi-connect-btn" type="button">Подключить по Wi-Fi</button>
       </div>
       <div class="ble-scan-bar" id="bleScanBar">
         <div class="ble-scan-status-wrap">
@@ -1597,27 +1601,29 @@
   <div id="vehicleProfileModal" class="modal-backdrop" role="dialog" aria-modal="true" aria-labelledby="vehicleProfileModalTitle">
     <div class="glass-modal gallery-modal-sheet">
       <div class="modal-header">
-        <div class="modal-title" id="vehicleProfileModalTitle">Профиль автомобиля</div>
+        <div class="modal-title" id="vehicleProfileModalTitle">Выбор автомобиля</div>
         <button id="btnCloseVehicleProfile" class="modal-close-btn" type="button" aria-label="Закрыть">&times;</button>
       </div>
       <div class="modal-body gallery-modal-body">
-        <div id="profileAdapterSummary" class="profile-adapter-box">Адаптер не подключён. Смена профиля применится при следующем подключении.</div>
+        <div id="profileAdapterSummary" class="profile-adapter-box">Выберите марку автомобиля ниже. Если не знаете тип блока — выбирайте верхний пункт «Автоопределение».</div>
         <div id="vehicleProfileList" class="profile-list"></div>
 
-        <div class="profile-import-card">
-          <div class="profile-import-title">Импорт расширенных PID (OBDb JSON / Torque CSV)</div>
-          <p class="profile-import-hint">Поддерживаются открытые профили <strong>OBDb</strong> (JSON) и пользовательские таблицы <strong>Torque Pro</strong> (CSV). Формулы исполняются безопасно без eval.</p>
-          <input type="text" id="profileImportName" class="glass-input profile-import-name" placeholder="Название профиля (например, Toyota Camry CAN)" autocomplete="off">
-          <textarea id="profileImportInput" class="glass-input profile-import-textarea" rows="3" placeholder="Вставьте OBDb JSON или Torque CSV, либо выберите файл ниже..."></textarea>
-          <input type="file" id="profileImportFile" accept=".json,.csv,.txt" style="display: none;">
-          <div class="profile-import-actions">
-            <button id="btnImportProfileFile" class="glass-btn btn-glass-secondary btn-compact" type="button">Загрузить файл</button>
-            <button id="btnImportProfileText" class="glass-btn btn-primary-glass btn-compact" type="button">Импортировать</button>
+        <details class="profile-advanced-details">
+          <summary class="profile-advanced-summary">Загрузить свой файл датчиков (для опытных)</summary>
+          <div class="profile-import-card">
+            <p class="profile-import-hint">Поддерживаются файлы датчиков <strong>OBDb</strong> (JSON) и таблицы <strong>Torque Pro</strong> (CSV).</p>
+            <input type="text" id="profileImportName" class="glass-input profile-import-name" placeholder="Название (например, Toyota Camry)" autocomplete="off">
+            <textarea id="profileImportInput" class="glass-input profile-import-textarea" rows="3" placeholder="Вставьте текст JSON / CSV или загрузите файл ниже…"></textarea>
+            <input type="file" id="profileImportFile" accept=".json,.csv,.txt" style="display: none;">
+            <div class="profile-import-actions">
+              <button id="btnImportProfileFile" class="glass-btn btn-glass-secondary btn-compact" type="button">Загрузить файл</button>
+              <button id="btnImportProfileText" class="glass-btn btn-primary-glass btn-compact" type="button">Импортировать</button>
+            </div>
           </div>
-        </div>
+        </details>
 
         <div class="profile-units-card">
-          <div class="profile-import-title">Единицы измерения и параметры ДВС</div>
+          <div class="profile-import-title">Единицы измерения и объём двигателя</div>
           <div class="units-grid">
             <label class="unit-field">
               <span>Давление</span>
@@ -1628,7 +1634,7 @@
               </select>
             </label>
             <label class="unit-field">
-              <span>Воздух (MAF)</span>
+              <span>Расход воздуха</span>
               <select id="unitMafSelect" class="glass-input unit-select">
                 <option value="kg/h">кг/ч</option>
                 <option value="g/s">г/с</option>
@@ -1644,11 +1650,11 @@
           </div>
           <div class="units-grid units-grid-2">
             <label class="unit-field">
-              <span>Объём ДВС (л, для MAP)</span>
+              <span>Объём двигателя (л)</span>
               <input type="number" id="engineDisplacementInput" class="glass-input unit-select" step="0.1" min="0.5" max="10.0" value="1.6">
             </label>
             <label class="unit-field">
-              <span>КПД наполнения VE (%)</span>
+              <span>Наполнение (%)</span>
               <input type="number" id="engineVeInput" class="glass-input unit-select" step="1" min="40" max="130" value="85">
             </label>
           </div>
@@ -1671,7 +1677,7 @@
         </div>
         <div class="speedtest-hero">
           <div class="speedtest-speed-val"><span id="speedTestLiveSpeed">0</span> <span class="speedtest-speed-unit">км/ч</span></div>
-          <div class="speedtest-status" id="speedTestStatus">Нажмите «Старт» — автозапуск сработает при трогании (speed &gt; 0)</div>
+          <div class="speedtest-status" id="speedTestStatus">Нажмите «Старт» — замер начнётся сам при трогании с места</div>
         </div>
         <div class="speedtest-grid">
           <div class="speedtest-tile"><span class="speedtest-lbl">0–60 км/ч</span><span class="speedtest-num" id="st0_60">—</span></div>
@@ -1698,18 +1704,18 @@
   <div id="ecuPassportModal" class="modal-backdrop" role="dialog" aria-modal="true" aria-labelledby="ecuPassportModalTitle">
     <div class="glass-modal gallery-modal-sheet">
       <div class="modal-header">
-        <div class="modal-title" id="ecuPassportModalTitle">Паспорт ЭБУ и диагностика</div>
+        <div class="modal-title" id="ecuPassportModalTitle">Паспорт автомобиля</div>
         <button id="btnCloseEcuPassport" class="modal-close-btn" type="button" aria-label="Закрыть">&times;</button>
       </div>
       <div class="modal-body gallery-modal-body" id="ecuPassportBody">
-        <div class="empty-state-card">Нажмите «Обновить» для чтения данных ЭБУ</div>
+        <div class="empty-state-card">Нажмите «Обновить» для чтения данных автомобиля</div>
       </div>
       <div class="modal-footer flags-modal-footer passport-footer-wrap">
-        <button id="btnRunVazBodyScan" class="glass-btn btn-glass-secondary btn-compact" type="button" style="display: none;">Кузов ВАЗ (K-Line)</button>
-        <button id="btnRunReadiness" class="glass-btn btn-glass-secondary btn-compact" type="button" style="display: none;">Готовность 01</button>
-        <button id="btnRunMode06" class="glass-btn btn-glass-secondary btn-compact" type="button" style="display: none;">Mode 06</button>
-        <button id="btnRunFreezeFrame" class="glass-btn btn-glass-secondary btn-compact" type="button" style="display: none;">Стоп-кадр (02)</button>
-        <button id="btnRunEcuScan" class="glass-btn btn-glass-secondary btn-compact" type="button" style="display: none;">Сканер CAN</button>
+        <button id="btnRunVazBodyScan" class="glass-btn btn-glass-secondary btn-compact" type="button" style="display: none;">Кузовные блоки ВАЗ</button>
+        <button id="btnRunReadiness" class="glass-btn btn-glass-secondary btn-compact" type="button" style="display: none;">Готовность систем</button>
+        <button id="btnRunMode06" class="glass-btn btn-glass-secondary btn-compact" type="button" style="display: none;">Бортовые тесты</button>
+        <button id="btnRunFreezeFrame" class="glass-btn btn-glass-secondary btn-compact" type="button" style="display: none;">Стоп-кадр ошибки</button>
+        <button id="btnRunEcuScan" class="glass-btn btn-glass-secondary btn-compact" type="button" style="display: none;">Сканер блоков</button>
         <button id="btnRefreshEcuPassport" class="glass-btn btn-primary-glass btn-compact" type="button">Обновить</button>
       </div>
     </div>
@@ -1717,18 +1723,18 @@
 
   <div id="appToast" class="app-toast" role="status" aria-live="polite"></div>
 
-  <script src="src/elm-state.js?v=60.0"></script>
-  <script src="src/elm327.js?v=60.0"></script>
-  <script src="src/native-ble.js?v=60.0"></script>
-  <script src="src/formula-engine.js?v=60.0"></script>
-  <script src="src/m73.js?v=60.0"></script>
-  <script src="src/obd2-protocol.js?v=60.0"></script>
-  <script src="src/vaz-protocols.js?v=60.0"></script>
-  <script src="src/vag-tp20.js?v=60.0"></script>
-  <script src="src/vehicle-profiles.js?v=60.0"></script>
-  <script src="src/speed-test.js?v=60.0"></script>
-  <script src="src/logger.js?v=60.0"></script>
-  <script src="src/dashboard-widgets.js?v=60.0"></script>
-  <script src="src/app.js?v=60.0"></script>
+  <script src="src/elm-state.js?v=60.1"></script>
+  <script src="src/elm327.js?v=60.1"></script>
+  <script src="src/native-ble.js?v=60.1"></script>
+  <script src="src/formula-engine.js?v=60.1"></script>
+  <script src="src/m73.js?v=60.1"></script>
+  <script src="src/obd2-protocol.js?v=60.1"></script>
+  <script src="src/vaz-protocols.js?v=60.1"></script>
+  <script src="src/vag-tp20.js?v=60.1"></script>
+  <script src="src/vehicle-profiles.js?v=60.1"></script>
+  <script src="src/speed-test.js?v=60.1"></script>
+  <script src="src/logger.js?v=60.1"></script>
+  <script src="src/dashboard-widgets.js?v=60.1"></script>
+  <script src="src/app.js?v=60.1"></script>
 </body>
 </html>

@@ -1,5 +1,5 @@
-// Сервис-воркер CarLab для 100% оффлайн работы приложения в машине без интернета (v60.0)
-const APP_VERSION = '60.0';
+// Сервис-воркер CarLab для 100% оффлайн работы приложения в машине без интернета (v60.1)
+const APP_VERSION = '60.1';
 const CACHE_PREFIX = 'carlab-cache-';
 const CACHE_NAME = `${CACHE_PREFIX}v${APP_VERSION}`;
 const LEGACY_M73_CACHE_PREFIX = 'm73-diag-cache-';

@@ -3,7 +3,7 @@
  * Полная русификация, строгая визуальная иерархия и эргономика интерфейса.
  */
 
-const APP_VERSION = 'v60.0';
+const APP_VERSION = 'v60.1';
 window.M73_APP_VERSION = APP_VERSION;
 
 /**
@@ -537,6 +537,9 @@ class M73Application {
     this.btnEcuPassport = document.getElementById('btnEcuPassport');
     this.obdAdcNotice = document.getElementById('obdAdcNotice');
     this.obdActuatorsNotice = document.getElementById('obdActuatorsNotice');
+    this.m73AdcContent = document.getElementById('m73AdcContent');
+    this.m73ActuatorsContent = document.getElementById('m73ActuatorsContent');
+    this._selectedProfileCategory = null;
     this.vehicleProfileModal = document.getElementById('vehicleProfileModal');
     this.btnCloseVehicleProfile = document.getElementById('btnCloseVehicleProfile');
     this.profileAdapterSummary = document.getElementById('profileAdapterSummary');
@@ -3392,7 +3395,7 @@ class M73Application {
     this._updateText(this.valSpeed, speedVal);
     this._updateText(this.valThrottleSub, `${throttleVal.toFixed(1)}%`);
     const gear = this.estimateGear(rpmVal, speedVal);
-    this._updateText(this.valGearAux, `КПП: ${gear}`);
+    this._updateText(this.valGearAux, gear === 'нейтраль' ? 'КПП: N' : `КПП: ${gear}`);
 
     // Общий расчёт мгновенного и среднего расхода топлива (л/100 км) для не-OBD-II протоколов
     if (!this.isObd2Mode()) {
@@ -6745,8 +6748,8 @@ class M73Application {
     }
     if (this.dtcPanelSubtitle) {
       this.dtcPanelSubtitle.textContent = isObd2
-        ? `Диагностические коды ${prof.name} (Mode 03 / 07 / 0A${prof.enableUdsScan ? ' + UDS 19 02' : ''})`
-        : 'Диагностические коды контроллера Итэлма М73';
+        ? `Ошибки двигателя и блоков — ${prof.name}`
+        : 'Ошибки двигателя (ВАЗ / LADA М73)';
     }
     if (this.obdExtendedPanel) {
       this.obdExtendedPanel.style.display = isObd2 ? 'block' : 'none';
@@ -6754,8 +6757,14 @@ class M73Application {
     if (this.obdAdcNotice) {
       this.obdAdcNotice.style.display = isObd2 ? 'block' : 'none';
     }
+    if (this.m73AdcContent) {
+      this.m73AdcContent.style.display = isObd2 ? 'none' : '';
+    }
     if (this.obdActuatorsNotice) {
       this.obdActuatorsNotice.style.display = isObd2 ? 'block' : 'none';
+    }
+    if (this.m73ActuatorsContent) {
+      this.m73ActuatorsContent.style.display = isObd2 ? 'none' : '';
     }
     const isVazProfile = Boolean(prof && (prof.protocolType === 'm73' || prof.protocolType === 'vaz_ext'));
     const activeProto = this.getActiveProtocol();
@@ -6789,16 +6798,16 @@ class M73Application {
     const base = [
       { id: 'fuelInst100', title: 'Мгновенный расход', unit: 'л/100км', decimals: 1, field: 'fuelInst100' },
       { id: 'fuelAvg100', title: 'Средний расход', unit: 'л/100км', decimals: 1, field: 'fuelAvg100' },
-      { id: 'mapKpa', title: 'Давление впуска (MAP)', unit: 'кПа', decimals: 0, field: 'mapKpa' },
-      { id: 'boostKpa', title: 'Наддув (MAP − BARO)', unit: 'кПа', decimals: 1, field: 'boostKpa' },
-      { id: 'stft', title: 'Краткосрочная корр. STFT', unit: '%', decimals: 2, field: 'stft' },
-      { id: 'ltft', title: 'Долгосрочная корр. LTFT', unit: '%', decimals: 2, field: 'ltft' },
+      { id: 'mapKpa', title: 'Давление впуска', unit: 'кПа', decimals: 0, field: 'mapKpa' },
+      { id: 'boostKpa', title: 'Наддув', unit: 'кПа', decimals: 1, field: 'boostKpa' },
+      { id: 'stft', title: 'Коррекция (кр.)', unit: '%', decimals: 2, field: 'stft' },
+      { id: 'ltft', title: 'Коррекция (долг.)', unit: '%', decimals: 2, field: 'ltft' },
       { id: 'fuelLevel', title: 'Уровень топлива', unit: '%', decimals: 1, field: 'fuelLevel' },
       { id: 'oilTemp', title: 'Температура масла', unit: '°C', decimals: 0, field: 'oilTemp' },
-      { id: 'catTemp1', title: 'Температура ката B1S1', unit: '°C', decimals: 1, field: 'catTemp1' },
+      { id: 'catTemp1', title: 'Катализатор', unit: '°C', decimals: 1, field: 'catTemp1' },
       { id: 'ambientTemp', title: 'Наружный воздух', unit: '°C', decimals: 0, field: 'ambientTemp' },
       { id: 'fuelPressureKpa', title: 'Давление топлива', unit: 'кПа', decimals: 0, field: 'fuelPressureKpa' },
-      { id: 'baroKpa', title: 'Атмосферное давление', unit: 'кПа', decimals: 0, field: 'baroKpa' }
+      { id: 'baroKpa', title: 'Атмосф. давление', unit: 'кПа', decimals: 0, field: 'baroKpa' }
     ];
     const custom = (this.protocol && Array.isArray(this.protocol.customPids))
       ? this.protocol.customPids.filter(p => p.supported !== false).map(p => ({
@@ -6825,8 +6834,8 @@ class M73Application {
       const pidCnt = proto.supportedMode01Pids ? proto.supportedMode01Pids.size : 0;
       const customCnt = proto.customPids ? proto.customPids.filter(p => p.supported !== false).length : 0;
       this.obdExtendedSub.textContent = pidCnt > 0
-        ? `${proto.detectedProtocolName || 'OBD-II'} • PID: ${pidCnt}${customCnt ? ` + ${customCnt} проф.` : ''}`
-        : 'Подключитесь к автомобилю для автоопределения шины и поддерживаемых PID';
+        ? `Доступно датчиков: ${pidCnt}${customCnt ? ` (+${customCnt} доп.)` : ''}`
+        : 'Подключитесь к автомобилю — доступные датчики определятся автоматически';
     }
 
     const list = this._getObdExtendedSensorsList();
@@ -6884,8 +6893,19 @@ class M73Application {
     }
   }
 
+  _getProfileCategory(prof) {
+    if (!prof) return 'vaz';
+    if (prof.category === 'vaz' || prof.category === 'foreign' || prof.category === 'vag') {
+      return prof.category;
+    }
+    if (prof.protocolType === 'm73' || prof.protocolType === 'vaz_ext') return 'vaz';
+    if (prof.protocolType === 'vag_tp20') return 'vag';
+    return 'foreign';
+  }
+
   openVehicleProfileModal() {
     if (!this.vehicleProfileModal) return;
+    this._selectedProfileCategory = this._getProfileCategory(this.activeProfile);
     this.renderVehicleProfileModal();
     this.vehicleProfileModal.classList.add('open');
   }
@@ -6901,19 +6921,54 @@ class M73Application {
       const st = this.elm && this.elm.state ? this.elm.state.getSummary() : null;
       if (this.elm && this.elm.isConnected && st) {
         const chip = st.vlinkerVersion || st.stnVersion || st.elmVersion || 'ELM327';
-        const extra = `ST: ${st.supportsST ? 'да' : 'нет'} • VT: ${st.supportsVT ? 'да' : 'нет'}`;
-        this.profileAdapterSummary.textContent = `Подключён адаптер: ${chip} (${extra}). Для смены профиля соединение будет аккуратно перезапущено.`;
+        this.profileAdapterSummary.textContent = `Подключён адаптер: ${chip}. При смене автомобиля связь аккуратно переподключится.`;
       } else {
-        this.profileAdapterSummary.textContent = 'Выберите профиль ЭБУ для следующего подключения. Для иномарок используйте «Универсальный OBD-II» или импортируйте OBDb JSON / Torque CSV.';
+        this.profileAdapterSummary.textContent = 'Выберите марку автомобиля ниже. Если не знаете тип блока — выбирайте верхний пункт «Автоопределение».';
       }
     }
 
     if (!this.vehicleProfileList || !this.profileManager) return;
     this.vehicleProfileList.innerHTML = '';
-    const profiles = this.profileManager.getAllProfiles();
+    const allProfiles = this.profileManager.getAllProfiles();
+    const builtinProfiles = allProfiles.filter(p => p.builtin);
+    const customProfiles = allProfiles.filter(p => !p.builtin);
+
+    if (!this._selectedProfileCategory) {
+      this._selectedProfileCategory = this._getProfileCategory(this.activeProfile);
+    }
+    const activeCat = this._selectedProfileCategory;
     const frag = document.createDocumentFragment();
 
-    for (const prof of profiles) {
+    // 1. Три крупные понятные категории: ВАЗ / Иномарки / VAG
+    const categories = [
+      { id: 'vaz', title: 'ВАЗ / LADA', sub: 'Priora, Granta, Vesta…' },
+      { id: 'foreign', title: 'Иномарки', sub: 'Toyota, Kia, Ford…' },
+      { id: 'vag', title: 'VAG', sub: 'VW, Audi, Skoda…' }
+    ];
+    const tabsRow = document.createElement('div');
+    tabsRow.className = 'profile-cat-tabs';
+    for (const cat of categories) {
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = 'profile-cat-tab' + (activeCat === cat.id ? ' active' : '');
+      const tEl = document.createElement('span');
+      tEl.className = 'profile-cat-title';
+      tEl.textContent = cat.title;
+      const sEl = document.createElement('span');
+      sEl.className = 'profile-cat-sub';
+      sEl.textContent = cat.sub;
+      btn.appendChild(tEl);
+      btn.appendChild(sEl);
+      btn.addEventListener('click', () => {
+        this._selectedProfileCategory = cat.id;
+        this.renderVehicleProfileModal();
+      });
+      tabsRow.appendChild(btn);
+    }
+    frag.appendChild(tabsRow);
+
+    // 2. Список профилей внутри выбранной категории (сверху — автовыбор, далее поддерживаемые блоки)
+    const buildProfileCard = (prof, overrideTitle = null, overrideDesc = null, overrideBadge = null) => {
       const isActive = this.activeProfile && this.activeProfile.id === prof.id;
       const card = document.createElement('div');
       card.className = isActive ? 'profile-item-card profile-item-active' : 'profile-item-card';
@@ -6926,18 +6981,18 @@ class M73Application {
 
       const title = document.createElement('span');
       title.className = 'profile-item-title';
-      title.textContent = prof.name;
+      title.textContent = overrideTitle || prof.name;
 
       const badge = document.createElement('span');
-      badge.className = 'badge-health ' + (prof.protocolType === 'm73' ? 'badge-health-info' : 'badge-health-ok');
-      badge.textContent = prof.shortBadge || 'OBD-II';
+      badge.className = 'badge-health ' + (prof.recommended ? 'badge-health-ok' : 'badge-health-info');
+      badge.textContent = overrideBadge || (prof.recommended ? 'Авто' : (prof.shortBadge || 'Блок'));
 
       titleRow.appendChild(title);
       titleRow.appendChild(badge);
 
       const desc = document.createElement('div');
       desc.className = 'profile-item-desc';
-      desc.textContent = prof.description || '';
+      desc.textContent = overrideDesc || prof.description || '';
 
       info.appendChild(titleRow);
       info.appendChild(desc);
@@ -6950,7 +7005,7 @@ class M73Application {
         delBtn.type = 'button';
         delBtn.className = 'glass-btn btn-glass-danger btn-compact';
         delBtn.textContent = '×';
-        delBtn.title = 'Удалить импортированный профиль';
+        delBtn.title = 'Удалить загруженный профиль';
         delBtn.addEventListener('click', (ev) => {
           ev.stopPropagation();
           this.profileManager.deleteCustomProfile(prof.id);
@@ -6967,8 +7022,44 @@ class M73Application {
       card.addEventListener('click', () => this.selectVehicleProfile(prof.id));
       card.appendChild(info);
       card.appendChild(actions);
-      frag.appendChild(card);
+      return card;
+    };
+
+    const catProfiles = builtinProfiles.filter(p => this._getProfileCategory(p) === activeCat);
+    const listWrap = document.createElement('div');
+    listWrap.className = 'profile-cat-list';
+    for (const prof of catProfiles) {
+      listWrap.appendChild(buildProfileCard(prof));
     }
+
+    // В категории VAG добавляем понятный вариант для более новых моделей 2013+ (указывает на obd2_uds_can11)
+    if (activeCat === 'vag') {
+      const udsProf = builtinProfiles.find(p => p.id === 'obd2_uds_can11');
+      if (udsProf) {
+        listWrap.appendChild(buildProfileCard(
+          udsProf,
+          'VAG 2013+ (новые VW / Audi / Skoda / SEAT)',
+          'Современные модели с 2013 года: диагностика двигателя, АКПП и расширенное чтение ошибок.',
+          '2013+'
+        ));
+      }
+    }
+    frag.appendChild(listWrap);
+
+    // 3. Пользовательские (загруженные) профили — показываем отдельным блоком, только если они есть
+    if (customProfiles.length > 0) {
+      const lbl = document.createElement('div');
+      lbl.className = 'profile-section-label';
+      lbl.textContent = 'Мои загруженные профили';
+      frag.appendChild(lbl);
+      const customWrap = document.createElement('div');
+      customWrap.className = 'profile-cat-list';
+      for (const prof of customProfiles) {
+        customWrap.appendChild(buildProfileCard(prof));
+      }
+      frag.appendChild(customWrap);
+    }
+
     this.vehicleProfileList.appendChild(frag);
   }
 
@@ -7156,7 +7247,7 @@ class M73Application {
     if (!window.VazBodyScanner || !this._isEcuChannelReady() || this.isActuatorBusy) return;
     this.isActuatorBusy = true;
     if (this.ecuPassportBody) {
-      this.ecuPassportBody.innerHTML = '<div class="empty-state-card">Сканирование кузовных блоков ВАЗ по K-Line (ЭУР, АБС Bosch 8.0/8.1/9.0, SRS, ЦБКЭ)...</div>';
+      this.ecuPassportBody.innerHTML = '<div class="empty-state-card">Поиск кузовных блоков ВАЗ (ЭУР, АБС, подушки, блок комфорта)...</div>';
     }
     const prevPolling = this.isPolling || this.shouldBeConnected;
     await this.stopPolling();
@@ -7255,7 +7346,7 @@ class M73Application {
     }
     this.isActuatorBusy = true;
     if (this.ecuPassportBody) {
-      this.ecuPassportBody.innerHTML = '<div class="empty-state-card">Чтение мониторов готовности (Mode 01 PID 01)...</div>';
+      this.ecuPassportBody.innerHTML = '<div class="empty-state-card">Проверка готовности систем автомобиля...</div>';
     }
     const prevPolling = this.isPolling || this.shouldBeConnected;
     await this.stopPolling();
@@ -7283,12 +7374,12 @@ class M73Application {
   async runMode06InModal() {
     if (!this.isObd2Mode() || !this._isEcuChannelReady() || this.isActuatorBusy) return;
     if (!this.protocol || typeof this.protocol.readMode06Tests !== 'function') {
-      this.showToast('Бортовые тесты Mode 06 не поддерживаются активным профилем');
+      this.showToast('Бортовые тесты не поддерживаются этим профилем');
       return;
     }
     this.isActuatorBusy = true;
     if (this.ecuPassportBody) {
-      this.ecuPassportBody.innerHTML = '<div class="empty-state-card">Чтение бортовых тестов (Mode 06: пропуски, катализатор, ДК)...</div>';
+      this.ecuPassportBody.innerHTML = '<div class="empty-state-card">Чтение бортовых тестов (пропуски, катализатор, датчики кислорода)...</div>';
     }
     const prevPolling = this.isPolling || this.shouldBeConnected;
     await this.stopPolling();
@@ -7410,12 +7501,12 @@ class M73Application {
   async runFreezeFrameInModal() {
     if (!this.isObd2Mode() || !this._isEcuChannelReady() || this.isActuatorBusy) return;
     if (!this.protocol || typeof this.protocol.readFreezeFrame !== 'function') {
-      this.showToast('Стоп-кадр (Mode 02) не поддерживается активным профилем');
+      this.showToast('Стоп-кадр ошибки не поддерживается этим профилем');
       return;
     }
     this.isActuatorBusy = true;
     if (this.ecuPassportBody) {
-      this.ecuPassportBody.innerHTML = '<div class="empty-state-card">Чтение стоп-кадра (Mode 02)...</div>';
+      this.ecuPassportBody.innerHTML = '<div class="empty-state-card">Чтение стоп-кадра ошибки...</div>';
     }
     const prevPolling = this.isPolling || this.shouldBeConnected;
     await this.stopPolling();

@@ -7,7 +7,7 @@ on:
   workflow_dispatch:
     inputs:
       version:
-        description: 'Версия сборки (например 60.0; пусто = из sw.js / package.json)'
+        description: 'Версия сборки (например 60.1; пусто = из sw.js / package.json)'
         required: false
         default: ''
       publish_release:
@@ -134,8 +134,11 @@ jobs:
         run: |
           set -euo pipefail
           rm -rf www ios
-          node scripts/prepare-ios.mjs
+          # ВАЖНО: в @capacitor/cli v7 config.ios.packageManager кэшируется лениво при первом обращении.
+          # Если www/ уже существует до cap add ios, cap add запускает sync в том же процессе с кэшем 'Cocoapods' и падает без Podfile.
+          # Поэтому сначала создаём SPM-проект (без www/), затем раскладываем ассеты и делаем sync в отдельном процессе.
           npx cap add ios --packagemanager SPM
+          node scripts/prepare-ios.mjs
           npx cap sync ios
           node scripts/prepare-ios.mjs --post-sync --version "$APP_VERSION" --build "$BUILD_NUMBER"
           grep -q "M73BlePlugin" ios/App/CapApp-SPM/Package.swift
