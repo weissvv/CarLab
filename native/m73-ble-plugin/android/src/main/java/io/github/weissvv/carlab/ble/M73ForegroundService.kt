@@ -25,9 +25,11 @@ class M73ForegroundService : Service() {
         private const val ACTION_START = "io.github.weissvv.carlab.ble.ACTION_START_BG"
         private const val ACTION_STOP = "io.github.weissvv.carlab.ble.ACTION_STOP_BG"
         private const val EXTRA_IS_RECORDING = "isRecording"
+        private const val EXTRA_TRANSPORT_KIND = "transportKind"
         private const val WAKE_LOCK_TIMEOUT_MS = 6L * 60L * 60L * 1000L
 
         private val stateLock = Any()
+        private val wakeLockLock = Any()
 
         @Volatile
         private var activeInstance: M73ForegroundService? = null
@@ -47,6 +49,9 @@ class M73ForegroundService : Service() {
         private var currentRecordingState: Boolean? = null
 
         @Volatile
+        private var currentTransportKind: String = "ble"
+
+        @Volatile
         private var startRequested: Boolean = false
 
         fun statusSummary(): String {
@@ -54,34 +59,46 @@ class M73ForegroundService : Service() {
             return "run=${if (isServiceRunning) 1 else 0} wl=${if (isWakeLockHeld) 1 else 0}$errPart"
         }
 
-        private fun hasConnectedDevicePermission(context: Context): Boolean {
+        private fun hasConnectedDevicePermission(context: Context, transportKind: String = "ble"): Boolean {
             if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S) return true
+            if (transportKind == "wifi") {
+                val hasNet = ContextCompat.checkSelfPermission(
+                    context,
+                    Manifest.permission.CHANGE_NETWORK_STATE
+                ) == PackageManager.PERMISSION_GRANTED
+                if (hasNet) return true
+            }
             return ContextCompat.checkSelfPermission(
                 context,
                 Manifest.permission.BLUETOOTH_CONNECT
             ) == PackageManager.PERMISSION_GRANTED
         }
 
-        fun start(context: Context, isRecording: Boolean) {
-            if (!hasConnectedDevicePermission(context)) {
-                lastStartError = "MissingBluetoothConnect"
+        fun start(context: Context, isRecording: Boolean, transportKind: String = "ble") {
+            val cleanTransport = when (transportKind) {
+                "spp", "wifi" -> transportKind
+                else -> "ble"
+            }
+            if (!hasConnectedDevicePermission(context, cleanTransport)) {
+                lastStartError = if (cleanTransport == "wifi") "MissingConnectedDevicePerm" else "MissingBluetoothConnect"
                 return
             }
             val existing: M73ForegroundService?
             synchronized(stateLock) {
                 startRequested = true
                 existing = if (isServiceRunning) activeInstance else null
-                if (existing != null && existing.wakeLock?.isHeld == true && currentRecordingState == isRecording) {
+                if (existing != null && existing.wakeLock?.isHeld == true && currentRecordingState == isRecording && currentTransportKind == cleanTransport) {
                     return
                 }
             }
             if (existing != null) {
-                existing.updateRunningState(isRecording)
+                existing.updateRunningState(isRecording, cleanTransport)
                 return
             }
             val intent = Intent(context, M73ForegroundService::class.java).apply {
                 action = ACTION_START
                 putExtra(EXTRA_IS_RECORDING, isRecording)
+                putExtra(EXTRA_TRANSPORT_KIND, cleanTransport)
             }
             try {
                 ContextCompat.startForegroundService(context, intent)
@@ -124,15 +141,16 @@ class M73ForegroundService : Service() {
 
     override fun onBind(intent: Intent?): IBinder? = null
 
-    private fun updateRunningState(isRecording: Boolean) {
+    private fun updateRunningState(isRecording: Boolean, transportKind: String = "ble") {
         synchronized(stateLock) {
             if (!startRequested || !isServiceRunning) return
             currentRecordingState = isRecording
+            currentTransportKind = transportKind
         }
         try {
             ensureChannel()
             val nm = getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager
-            nm?.notify(NOTIFICATION_ID, buildNotification(isRecording))
+            nm?.notify(NOTIFICATION_ID, buildNotification(isRecording, transportKind))
         } catch (_: Exception) {
         }
         acquireWakeLock()
@@ -140,9 +158,10 @@ class M73ForegroundService : Service() {
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         val isRecording = intent?.getBooleanExtra(EXTRA_IS_RECORDING, false) ?: false
+        val transportKind = intent?.getStringExtra(EXTRA_TRANSPORT_KIND) ?: currentTransportKind
         val isStopAction = (intent?.action == ACTION_STOP)
         ensureChannel()
-        val notification = buildNotification(isRecording)
+        val notification = buildNotification(isRecording, transportKind)
         try {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
                 ServiceCompat.startForeground(
@@ -164,6 +183,7 @@ class M73ForegroundService : Service() {
                     activeInstance = this
                     isServiceRunning = true
                     currentRecordingState = isRecording
+                    currentTransportKind = transportKind
                     lastStartError = null
                     false
                 }
@@ -193,8 +213,6 @@ class M73ForegroundService : Service() {
     }
 
     override fun onDestroy() {
-        releaseWakeLock()
-        stopForegroundCompat()
         synchronized(stateLock) {
             if (activeInstance === this) {
                 activeInstance = null
@@ -202,6 +220,8 @@ class M73ForegroundService : Service() {
                 currentRecordingState = null
             }
         }
+        releaseWakeLock()
+        stopForegroundCompat()
         super.onDestroy()
     }
 
@@ -227,7 +247,7 @@ class M73ForegroundService : Service() {
         nm.createNotificationChannel(channel)
     }
 
-    private fun buildNotification(isRecording: Boolean): Notification {
+    private fun buildNotification(isRecording: Boolean, transportKind: String = "ble"): Notification {
         val launchIntent = packageManager.getLaunchIntentForPackage(packageName)?.apply {
             addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP)
         }
@@ -240,10 +260,15 @@ class M73ForegroundService : Service() {
             PendingIntent.getActivity(this, 0, it, piFlags)
         }
 
+        val transportLabel = when (transportKind) {
+            "spp" -> "BT Classic"
+            "wifi" -> "Wi-Fi"
+            else -> "BLE"
+        }
         val text = if (isRecording) {
-            "Идёт фоновая запись поездки (BLE)"
+            "Идёт фоновая запись поездки ($transportLabel)"
         } else {
-            "Поддерживается связь с адаптером ELM327 BLE"
+            "Поддерживается связь с адаптером ELM327 ($transportLabel)"
         }
 
         return NotificationCompat.Builder(this, CHANNEL_ID)
@@ -260,27 +285,33 @@ class M73ForegroundService : Service() {
     }
 
     private fun acquireWakeLock() {
-        if (wakeLock?.isHeld == true) {
-            return
-        }
-        try {
-            val pm = getSystemService(Context.POWER_SERVICE) as? PowerManager ?: return
-            wakeLock = pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "CarLab:BleBackgroundPoll").apply {
-                setReferenceCounted(false)
-                acquire(WAKE_LOCK_TIMEOUT_MS)
+        synchronized(wakeLockLock) {
+            val stillActive = synchronized(stateLock) { isServiceRunning && startRequested && activeInstance === this }
+            if (!stillActive) return
+            if (wakeLock?.isHeld == true) {
+                return
             }
-        } catch (e: Exception) {
-            lastStartError = "WakeLock:${e.javaClass.simpleName}:${e.message ?: "err"}"
+            try {
+                val pm = getSystemService(Context.POWER_SERVICE) as? PowerManager ?: return
+                wakeLock = pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "CarLab:BleBackgroundPoll").apply {
+                    setReferenceCounted(false)
+                    acquire(WAKE_LOCK_TIMEOUT_MS)
+                }
+            } catch (e: Exception) {
+                lastStartError = "WakeLock:${e.javaClass.simpleName}:${e.message ?: "err"}"
+            }
         }
     }
 
     private fun releaseWakeLock() {
-        try {
-            wakeLock?.let {
-                if (it.isHeld) it.release()
+        synchronized(wakeLockLock) {
+            try {
+                wakeLock?.let {
+                    if (it.isHeld) it.release()
+                }
+            } catch (_: Exception) {
             }
-        } catch (_: Exception) {
+            wakeLock = null
         }
-        wakeLock = null
     }
 }

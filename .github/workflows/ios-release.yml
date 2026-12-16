@@ -7,7 +7,7 @@ on:
   workflow_dispatch:
     inputs:
       version:
-        description: 'Версия сборки (например 58.0; пусто = из sw.js / package.json)'
+        description: 'Версия сборки (например 60.0; пусто = из sw.js / package.json)'
         required: false
         default: ''
       publish_release:
@@ -34,6 +34,8 @@ jobs:
       build: ${{ steps.meta.outputs.build }}
       ipa: ${{ steps.meta.outputs.ipa }}
       publish: ${{ steps.meta.outputs.publish }}
+      event: ${{ github.event_name }}
+      sha: ${{ github.sha }}
 
     steps:
       - name: Checkout repository
@@ -77,6 +79,31 @@ jobs:
             exit 1
           fi
 
+          if [[ "$EVENT_NAME" == "push" ]]; then
+            APP_VERSION="$APP_VERSION" node -e '
+              const fs = require("fs");
+              const ver = process.env.APP_VERSION;
+              const sw = fs.readFileSync("sw.js", "utf8");
+              const swMatch = sw.match(/APP_VERSION\s*=\s*\x27([^\x27]+)\x27/);
+              const swVer = swMatch ? swMatch[1] : "";
+              const pkgVer = String(JSON.parse(fs.readFileSync("package.json", "utf8")).version || "");
+              const pkgShort = pkgVer.replace(/\.0$/, "");
+              const html = fs.readFileSync("index.html", "utf8");
+              if (swVer !== ver) {
+                console.error(`ERROR: Tag version (${ver}) != sw.js APP_VERSION (${swVer})`);
+                process.exit(1);
+              }
+              if (pkgVer !== ver && pkgShort !== ver) {
+                console.error(`ERROR: Tag version (${ver}) != package.json version (${pkgVer})`);
+                process.exit(1);
+              }
+              if (!html.includes(`>v${ver}<`) || !html.includes(`src/app.js?v=${ver}`)) {
+                console.error(`ERROR: index.html does not match tag version v${ver}`);
+                process.exit(1);
+              }
+            '
+          fi
+
           BUILD_NUMBER="${GITHUB_RUN_NUMBER}"
           IPA_NAME="CarLab-${TAG_NAME}-unsigned.ipa"
           echo "tag=$TAG_NAME" >> "$GITHUB_OUTPUT"
@@ -107,8 +134,8 @@ jobs:
         run: |
           set -euo pipefail
           rm -rf www ios
-          npx cap add ios --packagemanager SPM
           node scripts/prepare-ios.mjs
+          npx cap add ios --packagemanager SPM
           npx cap sync ios
           node scripts/prepare-ios.mjs --post-sync --version "$APP_VERSION" --build "$BUILD_NUMBER"
           grep -q "M73BlePlugin" ios/App/CapApp-SPM/Package.swift
@@ -152,12 +179,19 @@ jobs:
             echo "ERROR: Unexpected sw.js inside native .ipa"
             exit 1
           fi
+          for js_mod in elm-state.js formula-engine.js obd2-protocol.js vaz-protocols.js vag-tp20.js vehicle-profiles.js speed-test.js; do
+            if ! unzip -l "${IPA_NAME}" | grep -q "Payload/App.app/public/src/${js_mod}"; then
+              echo "ERROR: Missing Payload/App.app/public/src/${js_mod} inside .ipa"
+              exit 1
+            fi
+          done
           unzip -p "${IPA_NAME}" Payload/App.app/Info.plist > build/packaged-Info.plist
           plutil -convert xml1 build/packaged-Info.plist
           grep -q "bluetooth-central" build/packaged-Info.plist
           grep -q "<string>audio</string>" build/packaged-Info.plist
           grep -q "<string>CarLab</string>" build/packaged-Info.plist
           grep -q "<key>NSBluetoothAlwaysUsageDescription</key>" build/packaged-Info.plist
+          grep -q "<key>NSLocalNetworkUsageDescription</key>" build/packaged-Info.plist
           grep -q "<string>io.github.weissvv.carlab</string>" build/packaged-Info.plist
           grep -q "<string>${APP_VERSION}</string>" build/packaged-Info.plist
           grep -q "<string>${BUILD_NUMBER}</string>" build/packaged-Info.plist
@@ -201,6 +235,8 @@ jobs:
           IPA_NAME: ${{ needs.build-ios-ipa.outputs.ipa }}
           APP_VERSION: ${{ needs.build-ios-ipa.outputs.version }}
           BUILD_NUMBER: ${{ needs.build-ios-ipa.outputs.build }}
+          EVENT_NAME: ${{ needs.build-ios-ipa.outputs.event }}
+          TARGET_SHA: ${{ needs.build-ios-ipa.outputs.sha }}
         run: |
           set -euo pipefail
           if ! [[ "$APP_VERSION" =~ ^[0-9]+(\.[0-9]+){1,2}$ ]]; then
@@ -212,9 +248,17 @@ jobs:
 
           # Исключаем гонку между параллельными iOS и Android release-воркфлоу на одном теге
           if ! gh release view "$TAG_NAME" >/dev/null 2>&1; then
-            gh release create "$TAG_NAME" \
-              --title "CarLab ${TAG_NAME}" \
-              --notes "$RELEASE_NOTES" || true
+            CREATE_ARGS=(--title "CarLab ${TAG_NAME}" --notes "$RELEASE_NOTES")
+            if [[ "$EVENT_NAME" != "push" && -n "${TARGET_SHA:-}" ]]; then
+              CREATE_ARGS+=(--target "$TARGET_SHA")
+            fi
+            if ! gh release create "$TAG_NAME" "${CREATE_ARGS[@]}"; then
+              echo "gh release create exited non-zero; retrying release view in case of concurrent creation..."
+              for _ in 1 2 3; do
+                gh release view "$TAG_NAME" >/dev/null 2>&1 && break
+                sleep 2
+              done
+            fi
           fi
           gh release view "$TAG_NAME" >/dev/null 2>&1
           gh release upload "$TAG_NAME" "$IPA_NAME" --clobber

@@ -8,8 +8,8 @@
       "name": "CarLab",
       "bundleIdentifier": "io.github.weissvv.carlab",
       "developerName": "weissvv",
-      "subtitle": "Автодиагностика и запись поездок через ELM327 BLE",
-      "localizedDescription": "Бортовая телеметрия, осциллограф, АЦП, диагностика DTC и тесты исполнительных механизмов через адаптер ELM327 BLE с фоновой записью поездок через CoreBluetooth. Поддержка ЭБУ Итэлма / Автэл М73 (ВАЗ / LADA) с прицелом на расширение под другие блоки ВАЗ и OBD-II.",
+      "subtitle": "Мультипротокольная автодиагностика через ELM327 BLE и Wi-Fi",
+      "localizedDescription": "Бортовая телеметрия, осциллограф, АЦП, диагностика DTC, тесты исполнительных механизмов, замер динамики (0–100 / 402 м) и запись поездок в CSV через адаптер ELM327 (Bluetooth LE и Wi-Fi TCP) с фоновой записью через CoreBluetooth. Поддержка ЭБУ ВАЗ/LADA (Итэлма/Автэл М73, Bosch 7.9.7+, Январь 7.2, M74, M86), стандартного OBD-II/UDS, VAG TP 2.0 и пользовательских профилей OBDb / Torque.",
       "iconURL": "https://weissvv.github.io/CarLab/icon-512.png",
       "tintColor": "0A84FF",
       "category": "utilities",
@@ -39,7 +39,8 @@
         "entitlements": [],
         "privacy": {
           "NSBluetoothAlwaysUsageDescription": "Приложению требуется доступ к Bluetooth для связи с диагностическим адаптером ELM327 BLE в реальном времени и записи логов в фоне.",
-          "NSBluetoothPeripheralUsageDescription": "Приложению требуется доступ к Bluetooth для связи с диагностическим адаптером ELM327 BLE в реальном времени и записи логов в фоне."
+          "NSBluetoothPeripheralUsageDescription": "Приложению требуется доступ к Bluetooth для связи с диагностическим адаптером ELM327 BLE в реальном времени и записи логов в фоне.",
+          "NSLocalNetworkUsageDescription": "Приложению требуется доступ к локальной Wi-Fi сети для подключения к диагностическому адаптеру Wi-Fi ELM327 (TCP)."
         }
       }
     }

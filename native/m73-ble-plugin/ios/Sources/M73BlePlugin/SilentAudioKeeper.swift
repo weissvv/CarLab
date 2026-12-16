@@ -61,11 +61,14 @@ public final class SilentAudioKeeper: NSObject, AVAudioPlayerDelegate {
     }
 
     private func stopOnMain() {
+        let wasActive = shouldBeActive || player != nil
         shouldBeActive = false
         player?.stop()
         player = nil
-        let session = AVAudioSession.sharedInstance()
-        try? session.setActive(false, options: [.notifyOthersOnDeactivation])
+        if wasActive {
+            let session = AVAudioSession.sharedInstance()
+            try? session.setActive(false, options: [.notifyOthersOnDeactivation])
+        }
     }
 
     private func registerObserversIfNeeded() {

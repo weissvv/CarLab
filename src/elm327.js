@@ -40,6 +40,7 @@ class Elm327BLE {
     this._decoder = new TextDecoder('utf-8');
     this._encoder = new TextEncoder();
     this._encodedCmdCache = new Map();
+    this.state = (typeof window !== 'undefined' && window.ElmState) ? new window.ElmState() : null;
   }
 
   _resetActiveState(rejectMsg, resetQueue = false) {
@@ -68,6 +69,7 @@ class Elm327BLE {
     this._writeNoRespFailures = 0;
     this._activeWritePromise = null;
     this._lastWireCmd = null;
+    if (this.state) this.state.reset(true);
     if (this._decoder) this._decoder.decode();
     if (pendingReject) {
       try { pendingReject(new Error(rejectMsg || "Состояние BLE сброшено")); } catch (e) {}
@@ -523,8 +525,8 @@ class Elm327BLE {
           let rx = null;
           let tx = null;
           for (const c of chars) {
-            if (c.properties.notify || c.properties.indicate) rx = c;
-            if (c.properties.write || c.properties.writeWithoutResponse) tx = c;
+            if (!rx && (c.properties.notify || c.properties.indicate)) rx = c;
+            if (!tx && (c.properties.write || c.properties.writeWithoutResponse)) tx = c;
           }
           if (rx && tx) {
             await rx.startNotifications();
@@ -578,11 +580,11 @@ class Elm327BLE {
       const rawBuf = this.rxBuffer;
       this.rxBuffer = "";
       if (this._decoder) this._decoder.decode();
-      // Быстрая очистка '>' без regex, когда '>' единственный в конце кадра (99.9% ответов ELM327)
+      // Всегда отсекаем ответ строго по первому промпту '>', чтобы два кадра в одном BLE-чанке не склеились
       const firstGt = rawBuf.indexOf('>');
-      const fullResponse = (firstGt === rawBuf.length - 1)
+      const fullResponse = firstGt !== -1
         ? rawBuf.slice(0, firstGt).trim()
-        : rawBuf.replace(/>/g, '').trim();
+        : rawBuf.trim();
 
       if (this.activeResolver) {
         const resolve = this.activeResolver;
@@ -621,6 +623,9 @@ class Elm327BLE {
         if (settled) return;
         settled = true;
         const rttMs = Math.round(performance.now() - txMono);
+        if (this.state && trimmed) {
+          this.state.updateFromCommand(trimmed, resp);
+        }
         // Сначала пробуждаем конвейер опроса (Request Pipelining), затем логируем в терминал
         resolve(resp);
         this.log('rx', resp, { cmd: trimmed || '<CR>', rttMs, gen: sendGen });

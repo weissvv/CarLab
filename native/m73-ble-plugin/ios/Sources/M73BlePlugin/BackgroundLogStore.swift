@@ -40,13 +40,16 @@ public struct BackgroundSessionPayload {
 public final class BackgroundLogStore {
 
     private static let maxFramesPerSession = 45_000
+    private static let maxEventsPerSession = 500
     private static let maxSessionFileBytes: UInt64 = 20 * 1024 * 1024
 
     private let ioQueue = DispatchQueue(label: "io.github.weissvv.carlab.bgstore", qos: .utility)
     private var activeHandle: FileHandle?
     private var activeFileName: String?
     private var framesSinceSync = 0
+    private var eventsSinceSync = 0
     private var activeFrameCount = 0
+    private var activeEventCount = 0
     private var activeFileBytes: UInt64 = 0
     private var limitReachedLogged = false
 
@@ -121,6 +124,12 @@ public final class BackgroundLogStore {
                 }
             }
 
+            var existingFrames = 0
+            var existingEvents = 0
+            if !isNew, let existing = readSessionLocked(url: url) {
+                existingFrames = existing.frames.count
+                existingEvents = existing.events.count
+            }
             guard let handle = try? FileHandle(forUpdating: url) else {
                 return nil
             }
@@ -128,9 +137,11 @@ public final class BackgroundLogStore {
             activeHandle = handle
             activeFileName = fileName
             framesSinceSync = 0
-            activeFrameCount = 0
+            eventsSinceSync = 0
+            activeFrameCount = existingFrames
+            activeEventCount = existingEvents
             activeFileBytes = endPos
-            limitReachedLogged = false
+            limitReachedLogged = existingFrames >= Self.maxFramesPerSession || endPos >= Self.maxSessionFileBytes
             return fileName
         }
     }
@@ -176,6 +187,9 @@ public final class BackgroundLogStore {
     public func appendEvent(timestampMs: Int64, level: String, msg: String) {
         ioQueue.async {
             guard let handle = self.activeHandle else { return }
+            if self.activeEventCount >= Self.maxEventsPerSession || self.activeFileBytes >= Self.maxSessionFileBytes {
+                return
+            }
             let obj: [String: Any] = [
                 "type": "event",
                 "t": timestampMs,
@@ -184,8 +198,13 @@ public final class BackgroundLogStore {
             ]
             if let data = self.encodeLine(obj) {
                 try? handle.write(contentsOf: data)
+                self.activeEventCount += 1
                 self.activeFileBytes += UInt64(data.count)
-                try? handle.synchronize()
+                self.eventsSinceSync += 1
+                if self.eventsSinceSync >= 5 || level == "error" {
+                    self.eventsSinceSync = 0
+                    try? handle.synchronize()
+                }
             }
         }
     }
@@ -215,8 +234,12 @@ public final class BackgroundLogStore {
                   FileManager.default.fileExists(atPath: url.path) {
             targetURL = url
         }
-        guard let url = targetURL,
-              let fileData = try? Data(contentsOf: url, options: [.mappedIfSafe]) else {
+        guard let url = targetURL else { return nil }
+        return readSessionLocked(url: url)
+    }
+
+    private func readSessionLocked(url: URL) -> BackgroundSessionPayload? {
+        guard let fileData = try? Data(contentsOf: url, options: [.mappedIfSafe]) else {
             return nil
         }
 
@@ -255,7 +278,7 @@ public final class BackgroundLogStore {
                         let t = (json["t"] as? NSNumber)?.int64Value ?? 0
                         let lvl = (json["lvl"] as? String) ?? "info"
                         let msg = (json["msg"] as? String) ?? ""
-                        if !msg.isEmpty {
+                        if !msg.isEmpty && events.count < Self.maxEventsPerSession {
                             events.append(BackgroundEventRecord(timestampMs: t, level: lvl, message: msg))
                         }
                     }
@@ -294,7 +317,7 @@ public final class BackgroundLogStore {
             for fileURL in sorted {
                 let name = fileURL.lastPathComponent
                 if name == activeFileName { continue }
-                guard let payload = readSessionLocked(fileName: name) else { continue }
+                guard let payload = readSessionLocked(url: fileURL) else { continue }
                 if !payload.frames.isEmpty {
                     return payload
                 }

@@ -1,7 +1,7 @@
 'use strict';
 
 /**
- * Автономный smoke-набор регрессионных тестов для CarLab (v58.1).
+ * Автономный smoke-набор регрессионных тестов для CarLab (v60.0).
  * Запуск: node tests/smoke.test.js
  * Не подключается в index.html и sw.js.
  */
@@ -189,7 +189,21 @@ function loadAppContext(extraGlobals = {}) {
   win.globalThis = win;
 
   const ctx = vm.createContext(win);
-  for (const file of ['src/elm327.js', 'src/native-ble.js', 'src/m73.js', 'src/logger.js', 'src/dashboard-widgets.js', 'src/app.js']) {
+  for (const file of [
+    'src/elm-state.js',
+    'src/elm327.js',
+    'src/native-ble.js',
+    'src/formula-engine.js',
+    'src/m73.js',
+    'src/obd2-protocol.js',
+    'src/vaz-protocols.js',
+    'src/vag-tp20.js',
+    'src/vehicle-profiles.js',
+    'src/speed-test.js',
+    'src/logger.js',
+    'src/dashboard-widgets.js',
+    'src/app.js'
+  ]) {
     const src = fs.readFileSync(path.join(ROOT, file), 'utf8');
     vm.runInContext(src, ctx, { filename: file });
   }
@@ -639,8 +653,8 @@ test('M73Application evaluateAdcHealth reflects missing channels and neutral orb
   assert.strictEqual(getOrCreateEl('adcSummaryOrb').className, 'adc-status-orb status-orb-neutral');
 });
 
-// 16. Синхронность версии v58.1 и бренда CarLab во всех файлах + 45k RawLogger, src/, без XLSX и UI без msValue
-test('Version 58.1, CarLab branding, src/ layout, CSV-only logger, and UI fixes are consistent across files', () => {
+// 16. Синхронность версии v60.0 и бренда CarLab во всех файлах + 45k RawLogger, src/, без XLSX и UI без msValue
+test('Version 60.0, CarLab branding, src/ layout, CSV-only logger, and UI fixes are consistent across files', () => {
   const swSrc = fs.readFileSync(path.join(ROOT, 'sw.js'), 'utf8');
   const htmlSrc = fs.readFileSync(path.join(ROOT, 'index.html'), 'utf8');
   const cssSrc = fs.readFileSync(path.join(ROOT, 'src', 'styles.css'), 'utf8');
@@ -651,25 +665,42 @@ test('Version 58.1, CarLab branding, src/ layout, CSV-only logger, and UI fixes 
   const srcJson = JSON.parse(fs.readFileSync(path.join(ROOT, 'source.json'), 'utf8'));
   const manifestJson = JSON.parse(fs.readFileSync(path.join(ROOT, 'manifest.json'), 'utf8'));
 
-  assert.ok(swSrc.includes("const APP_VERSION = '58.1'"), 'sw.js APP_VERSION must be 58.1');
+  assert.ok(swSrc.includes("const APP_VERSION = '60.0'"), 'sw.js APP_VERSION must be 60.0');
   assert.ok(swSrc.includes("const CACHE_PREFIX = 'carlab-cache-'"), 'sw.js CACHE_PREFIX must be carlab-cache-');
   assert.ok(swSrc.includes("const LEGACY_M73_CACHE_PREFIX = 'm73-diag-cache-'"), 'sw.js must clean up legacy m73-diag-cache-*');
   assert.ok(swSrc.includes('./src/native-ble.js?v=${APP_VERSION}'), 'sw.js CORE_ASSETS must include src/native-ble.js');
+  assert.ok(
+    swSrc.includes('./src/elm-state.js?v=${APP_VERSION}') &&
+    swSrc.includes('./src/obd2-protocol.js?v=${APP_VERSION}') &&
+    swSrc.includes('./src/vaz-protocols.js?v=${APP_VERSION}') &&
+    swSrc.includes('./src/vag-tp20.js?v=${APP_VERSION}') &&
+    swSrc.includes('./src/speed-test.js?v=${APP_VERSION}') &&
+    swSrc.includes('./src/vehicle-profiles.js?v=${APP_VERSION}') &&
+    swSrc.includes('./src/formula-engine.js?v=${APP_VERSION}'),
+    'sw.js CORE_ASSETS must include all v60.0 multi-protocol & SpeedTest modules'
+  );
   assert.ok(swSrc.includes("const LEGACY_VENDOR_CACHE_PREFIX = 'm73-vendor-cache-'"), 'sw.js must clean up legacy vendor cache');
   assert.ok(!fs.existsSync(path.join(ROOT, 'xlsx.full.min.js')), 'xlsx.full.min.js must be removed');
   assert.ok(swSrc.includes('async function cleanRedirectedResponse('), 'sw.js must unwrap redirected navigate responses');
   assert.ok(
-    htmlSrc.includes('src/styles.css?v=58.1') && htmlSrc.includes('src/native-ble.js?v=58.1') && htmlSrc.includes('>v58.1<') && htmlSrc.includes('>CarLab<'),
-    'index.html must reference CarLab v58.1 and load src/ assets'
+    htmlSrc.includes('src/styles.css?v=60.0') &&
+    htmlSrc.includes('src/native-ble.js?v=60.0') &&
+    htmlSrc.includes('src/obd2-protocol.js?v=60.0') &&
+    htmlSrc.includes('src/vaz-protocols.js?v=60.0') &&
+    htmlSrc.includes('src/vag-tp20.js?v=60.0') &&
+    htmlSrc.includes('src/speed-test.js?v=60.0') &&
+    htmlSrc.includes('>v60.0<') &&
+    htmlSrc.includes('>CarLab<'),
+    'index.html must reference CarLab v60.0 and load src/ assets'
   );
-  assert.ok(!htmlSrc.includes('58.0') && !htmlSrc.includes('btnExportXlsx') && !/приор/i.test(htmlSrc), 'index.html must not contain stale 58.0, Priora, or XLSX references');
+  assert.ok(!htmlSrc.includes('58.0') && !htmlSrc.includes('58.1') && !htmlSrc.includes('59.0') && !htmlSrc.includes('btnExportXlsx') && !/приор/i.test(htmlSrc), 'index.html must not contain stale versions, Priora, or XLSX references');
   assert.ok(!htmlSrc.includes('msValue'), 'index.html must omit msValue from cadence pill');
   assert.ok(/\.adc-row-muted\s*\{\s*display:\s*none\s*!important;/m.test(cssSrc), 'styles.css must hide .adc-row-muted rows');
-  assert.ok(appSrc.includes("const APP_VERSION = 'v58.1'"), 'app.js APP_VERSION must be v58.1');
-  assert.ok(logSrc.includes("'v58.1'") && !logSrc.includes("'v58.0'"), 'logger.js fallback version must be v58.1');
+  assert.ok(appSrc.includes("const APP_VERSION = 'v60.0'"), 'app.js APP_VERSION must be v60.0');
+  assert.ok(logSrc.includes("'v60.0'") && !logSrc.includes("'v59.0'"), 'logger.js fallback version must be v60.0');
   assert.ok(logSrc.includes('CarLab_Trip_') && logSrc.includes('CarLab_RawLog_'), 'logger.js must export CarLab_*.csv and CarLab_*.txt');
   assert.strictEqual(pkgJson.name, 'carlab', 'package.json name must be carlab');
-  assert.strictEqual(pkgJson.version, '58.1.0', 'package.json version must be 58.1.0');
+  assert.strictEqual(pkgJson.version, '60.0.0', 'package.json version must be 60.0.0');
   assert.strictEqual(manifestJson.name, 'CarLab', 'manifest.json name must be CarLab');
   assert.strictEqual(manifestJson.short_name, 'CarLab', 'manifest.json short_name must be CarLab');
   assert.strictEqual(
@@ -2360,7 +2391,7 @@ test('Android Capacitor support: prepare-android.mjs, Android platform UI, and K
   assert.ok(pluginKt.includes('@CapacitorPlugin(') && pluginKt.includes('name = "M73Ble"'), 'M73BlePlugin.kt must declare @CapacitorPlugin(name = "M73Ble")');
   assert.ok(!pluginKt.includes('call.getDouble("tripId")') && pluginKt.includes('getLongCompat(call, "tripId"'), 'M73BlePlugin.kt must read 64-bit tripId via Long-safe helper instead of PluginCall.getDouble');
   assert.ok(pluginKt.includes('OnBackPressedCallback') && pluginKt.includes('moveTaskToBack(true)'), 'M73BlePlugin.kt must minimize task on Back press when BLE is active');
-  assert.ok(pluginKt.includes('M73ForegroundService.start(appCtx, tripId > 0L)'), 'M73BlePlugin.kt must proactively start M73ForegroundService in foreground when armed');
+  assert.ok(pluginKt.includes('M73ForegroundService.start(appCtx, tripId > 0L, kind)'), 'M73BlePlugin.kt must proactively start M73ForegroundService in foreground with transport kind when armed');
   assert.ok(transportKt.includes('BluetoothDevice.TRANSPORT_LE') && transportKt.includes('CONNECTION_PRIORITY_HIGH'), 'BleTransportManager.kt must use TRANSPORT_LE and CONNECTION_PRIORITY_HIGH');
   assert.ok(transportKt.includes('0x3E.toByte()') && transportKt.includes('fun startPollingStream('), 'BleTransportManager.kt must implement binary 0x3E RX and 0-hop polling stream');
   assert.ok(pollerKt.includes('NATIVE_BG_REINIT_VERIFY_FAIL') && pollerKt.includes('M73ForegroundService.start(') && pollerKt.includes('tripId=${cfg.tripId}'), 'BackgroundPoller.kt must verify K-Line reinit, run M73ForegroundService, and log tripId/FGS diagnostics');
@@ -2667,7 +2698,1189 @@ test('Audit hardening integrity: native Swift/Kotlin concurrency, path safety, F
 
   const iosCi = fs.readFileSync(path.join(ROOT, '.github', 'workflows', 'ios-release.yml'), 'utf8');
   const androidCi = fs.readFileSync(path.join(ROOT, '.github', 'workflows', 'android-release.yml'), 'utf8');
-  assert.ok(iosCi.includes('|| true') && androidCi.includes('|| true'), 'Release workflows must tolerate concurrent gh release create');
+  assert.ok(
+    iosCi.includes('retrying release view in case of concurrent creation') &&
+    androidCi.includes('retrying release view in case of concurrent creation') &&
+    iosCi.includes('--target "$TARGET_SHA"') &&
+    androidCi.includes('--target "$TARGET_SHA"'),
+    'Release workflows must handle concurrent gh release create with retry and pass --target for workflow_dispatch'
+  );
+  assert.ok(
+    androidCi.includes('refusing to publish -debug.apk') && androidCi.includes('Refusing to publish debug APK'),
+    'android-release.yml must forbid publishing -debug.apk to GitHub Release'
+  );
+  assert.ok(
+    iosCi.includes('NSLocalNetworkUsageDescription') &&
+    iosCi.indexOf('node scripts/prepare-ios.mjs') < iosCi.indexOf('npx cap add ios'),
+    'ios-release.yml must run prepare-ios.mjs before cap add ios and verify NSLocalNetworkUsageDescription in packaged Info.plist'
+  );
+  for (const mod of ['elm-state.js', 'formula-engine.js', 'obd2-protocol.js', 'vaz-protocols.js', 'vag-tp20.js', 'vehicle-profiles.js', 'speed-test.js']) {
+    assert.ok(iosCi.includes(mod) && androidCi.includes(mod), `CI workflows must verify ${mod} inside packaged IPA/APK`);
+  }
+  const sourceJson = JSON.parse(fs.readFileSync(path.join(ROOT, 'source.json'), 'utf8'));
+  assert.ok(sourceJson.apps[0].appPermissions.privacy.NSLocalNetworkUsageDescription, 'source.json must declare NSLocalNetworkUsageDescription');
+  const privacyHtml = fs.readFileSync(path.join(ROOT, 'privacy.html'), 'utf8');
+  assert.ok(
+    privacyHtml.includes('INTERNET') && privacyHtml.includes('ACCESS_NETWORK_STATE') &&
+    privacyHtml.includes('CHANGE_NETWORK_STATE') && privacyHtml.includes('NSLocalNetworkUsageDescription'),
+    'privacy.html must disclose Wi-Fi TCP and local network permissions'
+  );
+  const lockPath = path.join(ROOT, 'package-lock.json');
+  assert.ok(fs.existsSync(lockPath), 'package-lock.json must exist for reproducible npm ci');
+  const lockText = fs.readFileSync(lockPath, 'utf8');
+  assert.ok(lockText.includes('"resolved":') && lockText.includes('"integrity":'), 'package-lock.json must contain resolved URLs and integrity hashes');
+});
+
+// 64. ElmState: кэширование AT-состояния, пропуск дубликатов, детекция STN/vLinker и неожиданный сброс
+test('ElmState caches AT state, skips redundant sends, detects STN/vLinker, and resets on unexpected ELM reset', async () => {
+  const { ctx } = loadAppContext();
+  const state = new ctx.ElmState();
+  const elm = makeFakeElm((cmd) => {
+    const up = cmd.replace(/\s+/g, '').toUpperCase();
+    if (up === 'ATI') return 'ELM327 v1.5';
+    if (up === 'STI') return 'STN2120 v5.6.5';
+    if (up === 'VTI') return 'vLinker MC+ v2.2';
+    return 'OK';
+  });
+
+  const info = await state.detectAdapterCapabilities(elm);
+  assert.strictEqual(info.supportsST, true);
+  assert.strictEqual(info.supportsVT, true);
+  assert.strictEqual(info.chipType, 'vlinker');
+
+  const countBefore = elm.sent.length;
+  await state.sendIfChanged(elm, 'AT SH 7E0');
+  await state.sendIfChanged(elm, 'AT SH 7E0'); // должен быть пропущен
+  await state.sendIfChanged(elm, 'AT CRA 7E8');
+  await state.sendIfChanged(elm, 'AT CRA 7E8'); // должен быть пропущен
+  assert.strictEqual(elm.sent.length - countBefore, 2, 'Redundant AT SH / AT CRA must be skipped');
+
+  await state.configureFlowControl(elm, '7E0', '7E8');
+  assert.ok(elm.sent.some(s => s.cmd.includes('STCFCPA 7E0,7E8')), 'STN adapter must use STCFCPA flow control pair');
+
+  const res = state.updateFromCommand('010C', 'ELM327 v1.5\r\n>');
+  assert.strictEqual(res.unexpectedReset, true, 'Unexpected ELM327 banner must trigger reset');
+  assert.strictEqual(state.header, null, 'Bus header cache must be cleared after unexpected reset');
+});
+
+// 65. ItelmaM73Protocol parseFrame2105 и readRecorder2105: разбор «чёрного ящика» М73
+test('ItelmaM73Protocol parseFrame2105 and readRecorder2105 decode M73 black-box service records', async () => {
+  const { ctx } = loadAppContext();
+  const buf = new Uint8Array(82);
+  buf[0] = 0x61; buf[1] = 0x05;
+  const writeAscii = (off, str) => { for (let i = 0; i < str.length; i++) buf[off + i] = str.charCodeAt(i); };
+  writeAscii(2, 'XTA21703090123456');
+  writeAscii(19, '21126     ');
+  writeAscii(29, 'A373DB0');
+  writeAscii(36, '2009-05');
+  // Mileage = 123456.7 km -> raw 1234567 = 0x0012D687
+  buf[43] = 0x00; buf[44] = 0x12; buf[45] = 0xD6; buf[46] = 0x87;
+  // Fuel = 9876.54 L -> raw 987654 = 0x000F1206
+  buf[47] = 0x00; buf[48] = 0x0F; buf[49] = 0x12; buf[50] = 0x06;
+  // Engine time = 4200 min -> 0x00001068
+  buf[51] = 0x00; buf[52] = 0x00; buf[53] = 0x10; buf[54] = 0x68;
+  // Overheat = 12 min, Knock = 35 min, OverRev = 4, Starts = 5120
+  buf[55] = 0x00; buf[56] = 0x0C;
+  buf[57] = 0x00; buf[58] = 0x23;
+  buf[59] = 0x00; buf[60] = 0x04;
+  buf[61] = 0x14; buf[62] = 0x00;
+  // Unfilled 0xFFFF for MIL time
+  buf[63] = 0xFF; buf[64] = 0xFF;
+  // Recorder active flag
+  buf[81] = 0x01;
+
+  const hex = Array.from(buf).map(b => b.toString(16).padStart(2, '0').toUpperCase()).join('');
+  const elm = makeFakeElm((cmd) => cmd === '2105' ? hex : 'OK');
+  const m73 = new ctx.ItelmaM73Protocol(elm);
+  const rec = await m73.readRecorder2105();
+
+  assert.strictEqual(rec.vin, 'XTA21703090123456');
+  assert.strictEqual(rec.engineCode, '21126');
+  assert.strictEqual(rec.firmwareId, 'A373DB0');
+  assert.strictEqual(rec.totalMileageKm, 123456.7);
+  assert.strictEqual(rec.totalFuelLiters, 9876.54);
+  assert.strictEqual(rec.totalEngineTimeMin, 4200);
+  assert.strictEqual(rec.overheatTimeMin, 12);
+  assert.strictEqual(rec.knockTimeMin, 35);
+  assert.strictEqual(rec.overRevCount, 4);
+  assert.strictEqual(rec.engineStartsCount, 5120);
+  assert.strictEqual(rec.milTimeMin, null, '0xFFFF counter must decode to null');
+  assert.strictEqual(rec.recorderActive, true);
+  assert.strictEqual(m73._busConfigDirty, false, 'readRecorder2105 must restore bus config in finally');
+});
+
+// 66. FormulaEngine & UnitConverter: безопасные формулы без eval и битовые сигналы OBDb
+test('FormulaEngine evaluates Torque expressions and OBDb bit-level signals safely without eval', () => {
+  const { ctx } = loadAppContext();
+  const fe = new ctx.FormulaEngine();
+
+  // RPM: ((A*256)+B)/4 -> 0x0D 0x20 = 3360 / 4 = 840
+  assert.strictEqual(fe.evaluate('((A * 256) + B) / 4', [0x0D, 0x20]), 840);
+  // Signed 8-bit: -10 * 0.75 = -7.5
+  assert.strictEqual(fe.evaluate('signed(A, 8) * 0.75', [246]), -7.5);
+  // Conditional + bit extraction
+  assert.strictEqual(fe.evaluate('if(bit(A, 3), u16(B, C) / 10, -1)', [0x08, 0x01, 0x2C]), 30);
+  assert.strictEqual(fe.evaluate('if(bit(A, 3), u16(B, C) / 10, -1)', [0x00, 0x01, 0x2C]), -1);
+  // OBDb bit signal (12-bit signed starting at bit 4)
+  // bytes = [0x0F, 0xF6] -> bits 4..15 = 0xFF6 = -10 signed -> * 0.5 + 10 = 5.0
+  assert.strictEqual(fe.evaluateBitSignal([0x0F, 0xF6], { bix: 4, len: 12, sign: true, mul: 1, div: 2, add: 10 }), 5);
+
+  // UnitConverter
+  assert.strictEqual(Math.round(ctx.UnitConverter.convert(10, 'g/s', 'кг/ч')), 36);
+  assert.strictEqual(Math.round(ctx.UnitConverter.convert(100, '°C', '°F')), 212);
+  assert.strictEqual(Math.round(ctx.UnitConverter.convert(100, 'kPa', 'bar') * 10) / 10, 1);
+});
+
+// 67. IsoTpParser: сборка многокадрового ISO-TP VIN, разделение ЭБУ (7E8/7E9) и очистка 7F..78
+test('IsoTpParser reassembles CAN 11-bit multi-frame VIN, separates ECUs, and strips 7F..78', () => {
+  const { ctx } = loadAppContext();
+  // Многокадровый ответ 09 02 (VIN = "JTDBR32E120012345") с ведущим 7F 09 78
+  const vinRaw = [
+    '7E8 03 7F 09 78',
+    '7E8 10 14 49 02 01 4A 54 44',
+    '7E8 21 42 52 33 32 45 31 32',
+    '7E8 22 30 30 31 32 33 34 35',
+    '7E9 04 41 0C 0F A0'
+  ].join('\r\n');
+
+  const map = ctx.IsoTpParser.parse(vinRaw, 'CAN_11BIT', '09');
+  assert.strictEqual(map.size, 2, 'Must separate 7E8 and 7E9 responses');
+  const vinBytes = map.get('7E8');
+  assert.strictEqual(vinBytes[0], 0x49);
+  assert.strictEqual(vinBytes[1], 0x02);
+  const vinStr = String.fromCharCode(...vinBytes.slice(3, 20));
+  assert.strictEqual(vinStr, 'JTDBR32E120012345');
+
+  const tcmBytes = map.get('7E9');
+  assert.strictEqual(tcmBytes[0], 0x41);
+  assert.strictEqual(tcmBytes[1], 0x0C);
+});
+
+// 68. Obd2Protocol: initEcu bitmask discovery, Multi-PID CAN + автооткат, DTC 03/07/UDS, VIN 0902, Freeze Frame
+test('Obd2Protocol runs end-to-end CAN init, Multi-PID batching with fallback, DTC/UDS, FreezeFrame, and ECU scan', async () => {
+  const { ctx } = loadAppContext();
+  let rejectMultiOnce = true;
+
+  const elm = makeFakeElm((cmd) => {
+    const up = cmd.replace(/\s+/g, '').toUpperCase();
+    if (up === 'ATI') return 'ELM327 v1.5';
+    if (up === 'STI') return '?';
+    if (up === 'VTI') return '?';
+    if (up === 'ATDPN') return 'A6';
+    if (up === '0100') return '7E8 06 41 00 BE 3F A8 10'; // 04,05,06,07,0B,0C,0D,0E,0F,10,11,14,15
+    if (up === '0120') return '7E8 06 41 20 80 00 00 00'; // no 0140
+    if (up.startsWith('01') && up.length > 4) {
+      if (rejectMultiOnce) {
+        rejectMultiOnce = false;
+        return 'NO DATA';
+      }
+    }
+    if (up === '010C') return '7E8 04 41 0C 0E 10'; // 900 rpm
+    if (up === '010D') return '7E8 03 41 0D 50';    // 80 km/h
+    if (up === '0105') return '7E8 03 41 05 82';    // 90 C
+    if (up === '010B') return '7E8 03 41 0B 96';    // 150 kPa MAP -> boost ≈ +48.7 kPa
+    if (up === '0111') return '7E8 03 41 11 33';    // 20%
+    if (up === '0110') return '7E8 04 41 10 03 E8'; // 10.0 g/s = 36.0 kg/h
+    if (up === '010E') return '7E8 03 41 0E A0';    // 16°
+    if (up === '0104') return '7E8 03 41 04 80';    // 50.2%
+    if (up === '0106') return '7E8 03 41 06 84';    // +3.13% STFT
+    if (up === '0107') return '7E8 03 41 07 7C';    // -3.13% LTFT
+    if (up === 'ATRV') return '14.2V';
+    if (up === '03') return '7E8 04 43 01 01 71';   // P0171
+    if (up === '07') return '7E8 04 47 01 03 00';   // P0300 pending
+    if (up === '0A') return 'NO DATA';
+    if (up === '190209') return '7E8 07 59 02 FF 04 20 00 09'; // P0420 UDS
+    if (up === '04') return '7E8 01 44';
+    if (up === '020200') return '7E8 05 42 02 00 01 71';
+    if (up === '020C00') return '7E8 05 42 0C 00 17 70'; // 1500 rpm
+    if (up === '0902') return '7E8 10 14 49 02 01 57 56 57\r\n7E8 21 5A 5A 5A 31 4B 5A 39\r\n7E8 22 57 31 32 33 34 35 36';
+    if (up === '22F187') return '7E8 07 62 F1 87 30 34 45 39';
+    return 'OK';
+  });
+
+  const obd = new ctx.Obd2Protocol(elm, {
+    id: 'obd2_uds_can11',
+    name: 'OBD-II + UDS',
+    protocolCode: '6',
+    defaultHeader: '7DF',
+    enableUdsScan: true
+  });
+
+  await obd.initEcu();
+  assert.strictEqual(obd.busFormat, 'CAN_11BIT');
+  assert.ok(obd.supportedMode01Pids.has('0C') && obd.supportedMode01Pids.has('0B'));
+
+  const data = await obd.pollCycle();
+  assert.ok(data, 'pollCycle must succeed after multi-PID fallback');
+  assert.strictEqual(data.rpm, 900);
+  assert.strictEqual(data.speed, 80);
+  assert.strictEqual(data.temp, 90);
+  assert.strictEqual(data.mapKpa, 150);
+  assert.ok(data.boostKpa > 45 && data.boostKpa < 52, `Expected boost ~48.7 kPa, got ${data.boostKpa}`);
+  assert.strictEqual(data.voltage, 14.2);
+
+  const dtcs = await obd.readDtcCodes();
+  assert.ok(dtcs.some(d => d.code === 'P0171'), 'Must decode Mode 03 P0171');
+  assert.ok(dtcs.some(d => d.code === 'P0300'), 'Must decode Mode 07 P0300');
+  assert.ok(dtcs.some(d => d.code === 'P0420'), 'Must decode UDS 19 02 P0420');
+
+  const cleared = await obd.clearDtcCodes();
+  assert.strictEqual(cleared, true);
+
+  const ff = await obd.readFreezeFrame();
+  assert.strictEqual(ff.dtc, 'P0171');
+  assert.ok(ff.params['Обороты двигателя'].includes('1500'));
+
+  const info = await obd.readEcuInfo();
+  assert.strictEqual(info.vin, 'WVWZZZ1KZ9W123456');
+
+  const ecus = await obd.scanSupportedEcus();
+  assert.ok(ecus.length >= 1 && ecus[0].partNumber === '04E9');
+});
+
+// 69. VehicleProfileManager: импорт OBDb JSON и Torque CSV + выполнение кастомных UDS PID + защита M73 в OBD-II
+test('VehicleProfileManager imports OBDb JSON and Torque CSV and M73Application enforces OBD-II safety guards', async () => {
+  const { ctx, app } = makeTestApp();
+  const pm = app.profileManager;
+  assert.ok(pm, 'VehicleProfileManager must be initialized on M73Application');
+
+  const obdbJson = JSON.stringify({
+    model: 'Toyota Test CAN',
+    commands: [
+      {
+        hdr: '7E1',
+        rax: '7E9',
+        cmd: { '22': '1001' },
+        freq: 2,
+        signals: [
+          { id: 'atf_temp', name: 'Температура ATF', fmt: { bix: 0, len: 16, mul: 1, div: 10, add: -40, sign: false, unit: '°C' } }
+        ]
+      }
+    ]
+  });
+  const profObdb = pm.importObdbJson(obdbJson);
+  assert.strictEqual(profObdb.customPids.length, 1);
+  assert.strictEqual(profObdb.customPids[0].cmd, '221001');
+
+  const torqueCsv = [
+    'Name,ShortName,ModeAndPID,Equation,Min Value,Max Value,Units,Header',
+    'Давление в рампе,RailP,22F423,((A*256)+B)*10,0,200000,кПа,7E0'
+  ].join('\n');
+  const profCsv = pm.importTorqueCsv(torqueCsv, 'VAG Custom');
+  assert.strictEqual(profCsv.customPids.length, 1);
+  assert.strictEqual(profCsv.customPids[0].header, '7E0');
+
+  // Проверяем живой опрос импортированного OBDb PID
+  const elm = makeFakeElm((cmd) => {
+    const up = cmd.replace(/\s+/g, '').toUpperCase();
+    if (up === 'ATDPN') return 'A6';
+    if (up === '0100') return '7E8 06 41 00 00 00 00 00';
+    if (up === '221001') return '7E9 05 62 10 01 04 B0'; // 1200 / 10 - 40 = 80.0 °C
+    return 'OK';
+  });
+  const proto = pm.createProtocolInstance(elm, profObdb);
+  await proto.initEcu();
+  const d = await proto.pollCycle();
+  assert.strictEqual(d.customSensors[profObdb.customPids[0].id], 80);
+
+  // Переключаем приложение в OBD-II профиль и проверяем блокировку M73 K-Line команд
+  await app.selectVehicleProfile(profObdb.id);
+  assert.strictEqual(app.isObd2Mode(), true);
+  assert.strictEqual(app._canUseNativeStream(), false, 'Native M73 K-Line stream must be disabled in OBD-II mode');
+
+  let sentInObd = 0;
+  app.elm = makeFakeElm(() => { sentInObd++; return 'OK'; });
+  app.protocol.elm = app.elm;
+  app.protocol.isInitialized = true;
+  await app.testActuator('fan1_on');
+  await app.applyRegulator('rxx');
+  await app.resetWithInit();
+  assert.strictEqual(sentInObd, 0, 'M73 actuators/regulators/reset must never send commands on OBD-II profiles');
+});
+
+// 70. Блок A: умный опрос видимых датчиков + автозонд суффикса CAN + Speed-Density + расход л/100 км + UnitConverter
+test('Block A: OBD-II smart visible-sensor polling, CAN suffix auto-probe, Speed-Density MAF, fuel l/100km, and UnitConverter UI prefs', async () => {
+  const { ctx } = loadAppContext();
+  const queried = [];
+  const elm = makeFakeElm((cmd) => {
+    const up = cmd.replace(/\s+/g, '').toUpperCase();
+    queried.push(up);
+    if (up === 'ATDPN') return 'A6';
+    // Поддерживаются 0B(MAP), 0C(RPM), 0D(Speed), 0F(IAT), 05(Temp), 2F(FuelLevel) — БЕЗ ДМРВ (10)!
+    if (up === '0100' || up === '01001') return '7E8 06 41 00 08 3A 00 01';
+    if (up === '0120') return '7E8 06 41 20 00 02 00 00'; // 2F = fuelLevel
+    if (up === '010C' || up === '010C1') return '7E8 04 41 0C 27 10'; // 2500 rpm
+    if (up === '010D' || up === '010D1') return '7E8 03 41 0D 64';    // 100 km/h
+    if (up === '010B' || up === '010B1') return '7E8 03 41 0B 50';    // 80 kPa MAP
+    if (up === '010F' || up === '010F1') return '7E8 03 41 0F 41';    // 25 C IAT
+    if (up.startsWith('01') && up.length > 4) {
+      // Отвечаем на Multi-PID для 0C/0D/0B/0F
+      return '7E8 10 0B 41 0C 27 10 0D 64\r\n7E8 21 0B 50 0F 41 00 00 00';
+    }
+    return 'OK';
+  });
+
+  const obd = new ctx.Obd2Protocol(elm, { id: 'obd2_auto', name: 'OBD', protocolCode: '6', defaultHeader: '7DF' });
+  obd.setEngineParams({ displacementL: 2.0, volumetricEfficiency: 0.85 });
+  await obd.initEcu();
+
+  // Запрашиваем только fuelInst100 -> планировщик обязан раскрыть зависимости (speed, mapKpa, intakeTemp, rpm), но НЕ запрашивать 2F (fuelLevel) и 05 (temp)
+  const plan = obd.buildPollPlan(['fuelInst100']);
+  const plannedPids = plan.flatMap(b => b.items.map(i => i.pidHex));
+  assert.ok(plannedPids.includes('0C') && plannedPids.includes('0D') && plannedPids.includes('0B') && plannedPids.includes('0F'), 'buildPollPlan must expand derived dependencies for fuelInst100');
+  assert.ok(!plannedPids.includes('2F') && !plannedPids.includes('05'), 'buildPollPlan must skip invisible sensors');
+
+  const d1 = await obd.pollCycle(['fuelInst100']);
+  assert.ok(d1 && d1.mafEstimated === true && d1.maf > 100 && d1.maf < 160, `Expected Speed-Density MAF ~120 kg/h for 2.0L @ 2500rpm 80kPa, got ${d1 && d1.maf}`);
+  assert.ok(d1.fuelRate > 8 && d1.fuelRate < 16, `Expected estimated fuelRate ~11 l/h, got ${d1.fuelRate}`);
+  assert.ok(d1.fuelInst100 > 8 && d1.fuelInst100 < 16, `Expected fuelInst100 ~11 l/100km at 100 km/h, got ${d1.fuelInst100}`);
+
+  // 2-й цикл: после обучения числа строк ответа оптимизатор автоматически зондирует и подтверждает CAN-суффикс (0-мс закрытие кадра)
+  await obd.pollCycle(['rpm']);
+  await obd.pollCycle(['rpm']);
+  assert.strictEqual(obd.optimizer.suffixSupported, true, 'CAN suffix auto-probe must confirm suffixSupported=true after learning line count');
+  assert.ok(queried.includes('010C1'), 'Optimizer must send suffixed CAN command 010C1');
+
+  // Проверяем UnitConverter preferences и конвертацию
+  const prefs = ctx.UnitConverter.savePreferences({ pressure: 'psi', maf: 'g/s', temp: 'F' });
+  assert.strictEqual(ctx.UnitConverter.getDisplayUnit('кПа', prefs), 'psi');
+  assert.strictEqual(ctx.UnitConverter.getDisplayUnit('кг/ч', prefs), 'г/с');
+  assert.strictEqual(ctx.UnitConverter.getDisplayUnit('°C', prefs), '°F');
+  assert.ok(Math.abs(ctx.UnitConverter.convertForDisplay(100, 'кПа', prefs) - 14.5038) < 0.05);
+  assert.strictEqual(Math.round(ctx.UnitConverter.convertForDisplay(36, 'кг/ч', prefs)), 10);
+  assert.strictEqual(Math.round(ctx.UnitConverter.convertForDisplay(100, '°C', prefs)), 212);
+});
+
+// 71. Блок A: Мониторы готовности (01 01) и бортовые тесты (Mode 06 — пропуски и катализатор)
+test('Block A: Obd2Protocol decodes Readiness Monitors (01 01) and On-Board Tests (Mode 06 misfires & catalyst)', async () => {
+  const { ctx } = loadAppContext();
+  const elm = makeFakeElm((cmd) => {
+    const up = cmd.replace(/\s+/g, '').toUpperCase();
+    if (up === 'ATDPN') return 'A6';
+    if (up === '0100') return '7E8 06 41 00 80 00 00 00';
+    // 01 01: A=0x82 (MIL ON, 2 DTC), B=0x07 (SI petrol, misfire/fuel/comp supported, all ready), C=0x65 (cat, evap, o2, o2Heater supported), D=0x04 (evap incomplete)
+    if (up === '0101') return '7E8 06 41 01 82 07 65 04';
+    // Mode 06: 0600 -> bitmask supports MID 21 & A2 via 06A0
+    if (up === '0600') return '7E8 06 46 00 00 00 00 01';
+    if (up === '0620') return '7E8 06 46 20 80 00 00 01'; // MID 21
+    if (up === '06A0') return '7E8 06 46 A0 40 00 00 00'; // MID A2 (Cyl 1)
+    // MID 21 TID 81 UASID 03 (x0.01): val=0.45 (0x002D), min=0.00, max=0.80 (0x0050) -> PASS
+    if (up === '0621') return '7E8 10 0A 46 21 81 03 00 2D\r\n7E8 21 00 00 00 50 00 00 00';
+    // MID A2 TID 0C (current cycle misfires) UASID 24 (count x1): val=12 (0x000C), min=0, max=10 (0x000A) -> FAIL
+    if (up === '06A2') return '7E8 10 0A 46 A2 0C 24 00 0C\r\n7E8 21 00 00 00 0A 00 00 00';
+    return 'NO DATA';
+  });
+
+  const obd = new ctx.Obd2Protocol(elm);
+  await obd.initEcu();
+  const r = await obd.readReadinessMonitors();
+  assert.strictEqual(r.milOn, true);
+  assert.strictEqual(r.dtcCount, 2);
+  assert.strictEqual(r.isDiesel, false);
+  const catMon = r.monitors.find(m => m.id === 'catalyst');
+  const evapMon = r.monitors.find(m => m.id === 'evap');
+  assert.strictEqual(catMon.supported, true);
+  assert.strictEqual(catMon.ready, true);
+  assert.strictEqual(evapMon.supported, true);
+  assert.strictEqual(evapMon.ready, false);
+
+  const m6 = await obd.readMode06Tests();
+  const catTest = m6.find(t => t.mid === '21');
+  const misTest = m6.find(t => t.mid === 'A2' && t.tid === '0C');
+  assert.ok(catTest && catTest.passed === true && Math.abs(catTest.value - 0.45) < 0.001, 'Mode 06 catalyst test must decode and pass');
+  assert.ok(misTest && misTest.passed === false && misTest.value === 12, 'Mode 06 Cyl 1 misfire counter must decode and flag out-of-range');
+});
+
+// 72. Блок A: Осциллограф и CSV-логгер динамически включают расширенные OBD-II и OBDb/Torque PID + SpeedTest интерполяция
+test('Block A: Oscilloscope & TripLogger dynamically include OBD-II + custom PIDs, and SpeedTest interpolates 0-60/0-100/60-100/80-120/402m/100-0', async () => {
+  const { ctx, app } = makeTestApp();
+
+  // Импортируем профиль с кастомным PID и переключаемся на него
+  const prof = app.profileManager.importTorqueCsv(
+    'Name,ShortName,ModeAndPID,Equation,Min,Max,Units,Header\nТемп. АКПП,ATF,221001,A-40,-40,160,°C,7E1',
+    'AT Test'
+  );
+  await app.selectVehicleProfile(prof.id);
+  const customPidId = prof.customPids[0].id;
+
+  // Осциллограф должен содержать расширенные OBD-II каналы и импортированный custom PID
+  assert.ok(app.widgetManager.oscChannels.mapKpa && app.widgetManager.oscChannels.boostKpa && app.widgetManager.oscChannels.oilTemp, 'Oscilloscope must include extended OBD-II channels');
+  assert.ok(app.widgetManager.oscChannels[`custom:${customPidId}`], 'Oscilloscope must include imported Torque/OBDb PID');
+  assert.strictEqual(app.widgetManager.oscChannels[`custom:${customPidId}`].extract({ customSensors: { [customPidId]: 88 } }), 88);
+
+  // CSV-логгер должен включать расширенные OBD-II колонки и импортированный PID
+  app.logger.start();
+  app.logger.addPoint({
+    rpm: 2000, speed: 60, mapKpa: 120, boostKpa: 18.7, stft: 2.5, ltft: -1.2,
+    oilTemp: 94, fuelLevel: 65, catTemp1: 520, fuelPressureKpa: 380, fuelInst100: 7.4, fuelAvg100: 8.1,
+    customSensors: { [customPidId]: 88 }
+  });
+  const cols = app.logger.getActiveColumns();
+  assert.ok(cols.length > 75, `Expected >75 CSV columns in OBD-II mode with custom PID, got ${cols.length}`);
+  assert.ok(cols.some(c => c.includes('MAP')) && cols.some(c => c.includes('Темп. АКПП')), 'CSV headers must include MAP and imported custom PID');
+  assert.strictEqual(app.logger.records[0][cols.length - 1], 88, 'Last tuple column must store custom PID value');
+
+  // SpeedTest: разгон 0->130 км/ч за 13 с (ровно 10 км/ч в секунду) -> 0-60 = 6.00с, 0-100 = 10.00с, 60-100 = 4.00с, 80-120 = 4.00с
+  const st = new ctx.SpeedTestEngine();
+  st.arm('accel');
+  st.feedSample(0, 1000);
+  for (let sec = 1; sec <= 22; sec++) {
+    const spd = Math.min(130, sec * 10);
+    st.feedSample(spd, 1000 + sec * 1000);
+  }
+  const accelSnap = st.getSnapshot();
+  assert.strictEqual(accelSnap.results.s0_60, 6.0);
+  assert.strictEqual(accelSnap.results.s0_100, 10.0);
+  assert.strictEqual(accelSnap.results.s60_100, 4.0);
+  assert.strictEqual(accelSnap.results.s80_120, 4.0);
+  assert.ok(accelSnap.results.d402Time !== null && accelSnap.results.d402Time > 14 && accelSnap.results.d402Time < 18, `Expected 402m time ~16.1s, got ${accelSnap.results.d402Time}`);
+
+  // SpeedTest: торможение 100->0 км/ч за 4.00с (линейное замедление 25 км/ч в секунду, путь = 55.6 м)
+  st.arm('brake');
+  st.feedSample(110, 50000);
+  st.feedSample(100, 51000);
+  st.feedSample(50, 53000);
+  st.feedSample(0, 55000);
+  const brakeSnap = st.getSnapshot();
+  assert.strictEqual(brakeSnap.state, 'finished');
+  assert.strictEqual(brakeSnap.results.brake100_0Time, 4.0);
+  assert.ok(Math.abs(brakeSnap.results.brake100_0DistM - 55.6) < 0.3, `Expected brake distance ~55.6m, got ${brakeSnap.results.brake100_0DistM}`);
+});
+
+// 73. Блок B: Автоопределение ЭБУ ВАЗ/LADA (Я7.2, B797, М74/CAN, М75, М86, ME17.9.7), парсеры 21 01 и кузовные блоки K-Line
+test('Block B: VAZ ECU autodetection, J7.2/B797/M86 protocols, and K-Line body modules (EPS/ABS/SRS/BCM) DTC read & clear', async () => {
+  const { ctx } = loadAppContext();
+  const det = ctx.VazExtendedProtocol.detectVazFamilyByFirmware;
+  assert.strictEqual(det('I204DO57', 'KLINE').id, 'vaz_j72');
+  assert.strictEqual(det('B174DR03', 'KLINE').id, 'vaz_b797');
+  assert.strictEqual(det('I444CE06', 'KLINE').id, 'vaz_m74');
+  assert.strictEqual(det('I444GG02', 'CAN').id, 'vaz_m74_can');
+  assert.strictEqual(det('I674DC02', 'CAN').id, 'vaz_m75');
+  assert.strictEqual(det('I765BH03', 'CAN').id, 'vaz_m86');
+  assert.strictEqual(det('B574DB03', 'KLINE').id, 'vaz_me1797');
+
+  // Проверка автоопределения и живого опроса Январь 7.2 по K-Line
+  const j72Frame = new Uint8Array(40);
+  j72Frame[0] = 0x61; j72Frame[1] = 0x01;
+  j72Frame[4] = 0x09; // idle + lambda
+  j72Frame[10] = 130; // 90 C
+  j72Frame[12] = 0;   // throttle 0%
+  j72Frame[13] = 21;  // 840 rpm
+  j72Frame[15] = 48;  // IAC 48 steps
+  j72Frame[17] = 60;  // 60 km/h
+  j72Frame[18] = 176; // 5.2 + 176*0.05 = 14.0V
+  j72Frame[23] = 24;  // 12.0 deg
+  j72Frame[26] = 0xF4; j72Frame[27] = 0x01; // 500/125 = 4.00 ms
+  j72Frame[28] = 0x64; j72Frame[29] = 0x00; // 100/10 = 10.0 kg/h
+  const j72Hex = Array.from(j72Frame).map(b => b.toString(16).padStart(2, '0').toUpperCase()).join('');
+
+  const elmJ72 = makeFakeElm((cmd) => {
+    const up = cmd.replace(/\s+/g, '').toUpperCase();
+    if (up === 'ATFI') return 'BUS INIT: OK';
+    if (up === '1A91') return '5A91' + Buffer.from('I204DO57').toString('hex').toUpperCase();
+    if (up === '2101') return j72Hex;
+    if (up === '1800FF00') return '5801017160'; // P0171 active
+    if (up === '14FF00') return '54FF00';
+    return 'OK';
+  });
+  const vazProto = new ctx.VazExtendedProtocol(elmJ72, { id: 'vaz_auto', name: 'ВАЗ Авто', ecuFamily: 'auto' });
+  vazProto.delay = async () => {};
+  await vazProto.initEcu();
+  assert.strictEqual(vazProto.detectedFamily.id, 'vaz_j72');
+  const d = await vazProto.pollCycle();
+  assert.strictEqual(d.rpm, 840);
+  assert.strictEqual(d.temp, 90);
+  assert.strictEqual(d.voltage, 14.0);
+  assert.strictEqual(d.injTime, 4.0);
+  const dtcs = await vazProto.readDtcCodes();
+  assert.ok(dtcs.length === 1 && dtcs[0].code === 'P0171');
+  assert.strictEqual(await vazProto.clearDtcCodes(), true);
+
+  // Кузовные блоки ВАЗ по K-Line: ЭУР (0x30) и АБС Bosch 8.1/9.0 (0x22 + SDS 10 83)
+  let currentTargetAddr = '';
+  let sawAbsSds = false;
+  const elmBody = makeFakeElm((cmd) => {
+    const up = cmd.replace(/\s+/g, '').toUpperCase();
+    if (up.startsWith('ATIIA')) { currentTargetAddr = up.slice(5); return 'OK'; }
+    if (up === 'ATFI') return (currentTargetAddr === '30' || currentTargetAddr === '22') ? 'BUS INIT: OK' : 'BUS INIT: ERROR';
+    if (up === '1083' && currentTargetAddr === '22') { sawAbsSds = true; return '5083'; }
+    if (up === '2180' && currentTargetAddr === '30') return '6180' + Buffer.from('EPS-KEMZ').toString('hex').toUpperCase();
+    if (up === '1A80' && currentTargetAddr === '22') return '5A80' + Buffer.from('BOSCH8.1').toString('hex').toUpperCase();
+    if (up === '1800FF00' && currentTargetAddr === '30') return '5801500260'; // C1002
+    if (up === '1800FF00' && currentTargetAddr === '22') return '5801403560'; // C0035
+    if (up === '14FF00') return '54FF00';
+    return 'OK';
+  });
+
+  const bodyFound = await ctx.VazBodyScanner.scanAllBodyModules(elmBody);
+  assert.strictEqual(bodyFound.length, 2, 'Must detect responding EPS 0x30 and ABS 0x22 body modules');
+  assert.strictEqual(sawAbsSds, true, 'ABS Bosch 8.1/9.0 must send SDS 10 83 after AT FI');
+  const epsRes = bodyFound.find(x => x.module.id === 'eps_30');
+  const absRes = bodyFound.find(x => x.module.id === 'abs_b81_90');
+  assert.ok(epsRes.dtcs.some(e => e.code === 'C1002'), 'EPS must decode C1002');
+  assert.ok(absRes.dtcs.some(e => e.code === 'C0035'), 'ABS must decode C0035');
+  assert.strictEqual(await ctx.VazBodyScanner.clearBodyModuleDtc(elmBody, 'abs_b81_90'), true);
+});
+
+// 74. Блок B: VAG TP 2.0 поверх CAN 11-bit (открытие канала, keep-alive A3, чтение групп измерений и DTC)
+test('Block B: VagTp20Protocol opens dynamic CAN channel, maintains keep-alive, decodes measuring blocks, and reads/clears DTCs', async () => {
+  const { ctx } = loadAppContext();
+  let curSh = '';
+  const elm = makeFakeElm((cmd) => {
+    const up = cmd.replace(/\s+/g, '').toUpperCase();
+    if (up.startsWith('ATSH')) { curSh = up.slice(4); return 'OK'; }
+    // Channel Setup Request на ID 200 для модуля 0x01 (Engine): ответ 201 00 D0 00 03 40 07 01 -> RX=300, TX=740
+    if (curSh === '200' && up === '01C00010000301') return '201 00 D0 00 03 40 07 01';
+    // Channel Parameters A0 -> A1
+    if (curSh === '740' && up.startsWith('A0')) return '300 A1 0F 8A FF 32 FF';
+    // Keep-Alive A3 -> A1
+    if (curSh === '740' && up === 'A3') return '300 A1 0F 8A FF 32 FF';
+    // Close channel A8
+    if (curSh === '740' && up === 'A8') return '300 A8';
+    // ACK (B0..BF) на финальный пакет
+    if (curSh === '740' && /^B[0-9A-F]$/.test(up)) return 'NO DATA';
+    // Start session 10 89 -> 50 89
+    if (curSh === '740' && up.endsWith('00021089')) return '300 10 00 02 50 89';
+    // Ident 1A 9B -> 5A 9B + "06A906033DM 1.6L"
+    if (curSh === '740' && up.endsWith('00021A9B')) {
+      const txt = Buffer.from('06A906033DM 1.6L').toString('hex').toUpperCase(); // 16 bytes -> total 18 = 0x12
+      return [
+        `300 20 00 12 5A 9B ${txt.slice(0, 6)}`,
+        `300 21 ${txt.slice(6, 20)}`,
+        `300 12 ${txt.slice(20)}`
+      ].join('\r\n');
+    }
+    // Group 001 (21 01): Cell1 k=01 (RPM: 0.2*20*210=840), Cell2 k=05 (Temp: 10*(190-100)*0.1=90C), Cell3 k=14 (STFT: 10*(132-128)/128=+0.31%)
+    if (curSh === '740' && up.endsWith('00022101')) {
+      return [
+        '300 23 00 0B 61 01 01 14 D2',
+        '300 14 05 0A BE 14 0A 84'
+      ].join('\r\n');
+    }
+    // Group 002 (21 02): Cell1 RPM, Cell2 Load k=02 (0.002*100*125=25%), Cell3 Inj k=16 (0.001*20*190=3.80ms), Cell4 MAF k=19
+    if (curSh === '740' && up.endsWith('00022102')) {
+      return [
+        '300 25 00 0E 61 02 01 14 D2',
+        '300 26 02 64 7D 16 14 BE 19',
+        '300 17 00 02'
+      ].join('\r\n');
+    }
+    // DTC Read 18 02 FF 00 -> 58 01 01 71 60 (P0171 active)
+    if (curSh === '740' && up.endsWith('00041802FF00')) return '300 18 00 05 58 01 01 71 60';
+    // DTC Clear 14 FF 00 -> 54 FF 00
+    if (curSh === '740' && up.endsWith('000314FF00')) return '300 19 00 03 54 FF 00';
+    return 'NO DATA';
+  });
+
+  const vag = new ctx.VagTp20Protocol(elm, { id: 'vag_tp20', name: 'VAG TP 2.0', moduleAddr: 0x01 });
+  vag.delay = async () => {};
+  await vag.initEcu();
+  assert.strictEqual(vag.channelOpen, true);
+  assert.strictEqual(vag.txCanId, '740');
+  assert.strictEqual(vag.rxCanId, '300');
+  assert.ok(vag.ecuPartNumber.includes('06A906033DM'), `Expected VAG part number, got ${vag.ecuPartNumber}`);
+
+  assert.strictEqual(await vag.sendKeepAlive(), true, 'Keep-alive A3 must receive A1');
+
+  const d = await vag.pollCycle();
+  assert.strictEqual(d.rpm, 840);
+  assert.strictEqual(d.temp, 90);
+  assert.strictEqual(d.injTime, 3.8);
+
+  const dtcs = await vag.readDtcCodes();
+  assert.ok(dtcs.length === 1 && dtcs[0].code === 'P0171' && dtcs[0].isActive === true, 'VAG TP 2.0 must decode P0171');
+  assert.strictEqual(await vag.clearDtcCodes(), true);
+  await vag.stopSession();
+  assert.strictEqual(vag.channelOpen, false);
+});
+
+// 75. Блок C: Нативный единый контракт транспортов (BLE / BT Classic SPP / Wi-Fi TCP) в JS, Android Kotlin и iOS Swift
+test('Block C: Unified native transport contract supports BLE, Android BT Classic SPP (1101), and iOS/Android Wi-Fi TCP', async () => {
+  const calls = [];
+  const mockPlugin = {
+    addListener() { return Promise.resolve({ remove() {} }); },
+    async listBondedSppDevices() {
+      calls.push(['listBondedSppDevices']);
+      return { supported: true, devices: [{ id: 'AA:BB:CC:11:22:33', name: 'OBDII Classic', transport: 'spp' }] };
+    },
+    async connectSpp(opts) {
+      calls.push(['connectSpp', opts]);
+      return { id: opts.address, name: 'OBDII Classic', transport: 'spp' };
+    },
+    async connectWifi(opts) {
+      calls.push(['connectWifi', opts]);
+      return { id: `wifi:${opts.host}:${opts.port}`, name: `Wi-Fi ELM327 (${opts.host}:${opts.port})`, host: opts.host, port: opts.port, transport: 'wifi' };
+    },
+    async send(opts) {
+      calls.push(['send', opts.cmd]);
+      return { response: 'ELM327 v1.5', rttMs: 12, zeroRxTimeouts: 0 };
+    },
+    async disconnect() { calls.push(['disconnect']); },
+    async startPollingStream() {},
+    async stopPollingStream() {}
+  };
+
+  const env = loadAppContext({
+    Capacitor: {
+      isNativePlatform: () => true,
+      getPlatform: () => 'android',
+      Plugins: { M73Ble: mockPlugin }
+    }
+  });
+
+  const supported = env.ctx.M73Native.getSupportedTransports();
+  assert.strictEqual(supported.ble, true);
+  assert.strictEqual(supported.spp, true);
+  assert.strictEqual(supported.wifi, true);
+
+  const bonded = await env.ctx.M73Native.listBondedSppDevices();
+  assert.strictEqual(bonded.devices.length, 1);
+
+  const transport = new env.ctx.NativeElm327BLE();
+  // 1) Подключение по Bluetooth Classic SPP
+  await transport._connectTarget({ transport: 'spp', id: 'AA:BB:CC:11:22:33', name: 'OBDII Classic' }, 8000);
+  assert.strictEqual(transport.isConnected, true);
+  assert.strictEqual(transport.transportType, 'spp');
+  assert.strictEqual(transport.supportsPollingStream(), false, 'BLE 0-hop stream must be disabled on SPP transport');
+  const r1 = await transport.send('AT I', 800);
+  assert.strictEqual(r1, 'ELM327 v1.5');
+  assert.strictEqual(env.ctx.M73Native.getLastSavedDevice().transport, 'spp');
+
+  // 2) Подключение и silentReconnect по Wi-Fi TCP
+  await transport._connectTarget({ transport: 'wifi', host: '192.168.0.10', port: 35000 }, 6000);
+  assert.strictEqual(transport.isConnected, true);
+  assert.strictEqual(transport.transportType, 'wifi');
+  assert.strictEqual(transport.supportsPollingStream(), false, 'BLE 0-hop stream must be disabled on Wi-Fi transport');
+  await transport.silentReconnect();
+  assert.ok(calls.filter(c => c[0] === 'connectWifi').length === 2, 'silentReconnect must reconnect via connectWifi for saved Wi-Fi target');
+
+  // 3) Статическая целостность нативных Android Kotlin и iOS Swift модулей SPP + Wi-Fi TCP
+  const androidBleDir = path.join(ROOT, 'native', 'm73-ble-plugin', 'android', 'src', 'main', 'java', 'io', 'github', 'weissvv', 'carlab', 'ble');
+  const sppKt = fs.readFileSync(path.join(androidBleDir, 'BluetoothSppTransportManager.kt'), 'utf8');
+  const wifiKt = fs.readFileSync(path.join(androidBleDir, 'WifiTcpTransportManager.kt'), 'utf8');
+  const pluginKt = fs.readFileSync(path.join(androidBleDir, 'M73BlePlugin.kt'), 'utf8');
+  const manifestXml = fs.readFileSync(path.join(ROOT, 'native', 'm73-ble-plugin', 'android', 'src', 'main', 'AndroidManifest.xml'), 'utf8');
+
+  assert.ok(sppKt.includes('00001101-0000-1000-8000-00805F9B34FB') && sppKt.includes('createRfcommSocketToServiceRecord') && sppKt.includes('createInsecureRfcommSocketToServiceRecord'), 'BluetoothSppTransportManager.kt must use SPP UUID 1101 with secure+insecure RFCOMM fallback');
+  assert.ok(wifiKt.includes('InetSocketAddress') && wifiKt.includes('tcpNoDelay = true'), 'WifiTcpTransportManager.kt must open TCP socket with tcpNoDelay');
+  assert.ok(pluginKt.includes('fun listBondedSppDevices(') && pluginKt.includes('fun connectSpp(') && pluginKt.includes('fun connectWifi('), 'M73BlePlugin.kt must expose SPP and Wi-Fi @PluginMethods');
+  assert.ok(manifestXml.includes('android.permission.INTERNET'), 'Android plugin manifest must declare INTERNET permission for Wi-Fi ELM327');
+
+  const iosDir = path.join(ROOT, 'native', 'm73-ble-plugin', 'ios', 'Sources', 'M73BlePlugin');
+  const wifiSwift = fs.readFileSync(path.join(iosDir, 'WifiTcpTransportManager.swift'), 'utf8');
+  const pluginSwift = fs.readFileSync(path.join(iosDir, 'M73BlePlugin.swift'), 'utf8');
+  const podspec = fs.readFileSync(path.join(ROOT, 'native', 'm73-ble-plugin', 'M73BlePlugin.podspec'), 'utf8');
+  const prepIos = fs.readFileSync(path.join(ROOT, 'scripts', 'prepare-ios.mjs'), 'utf8');
+
+  assert.ok(wifiSwift.includes('import Network') && wifiSwift.includes('NWConnection') && wifiSwift.includes('noDelay = true'), 'WifiTcpTransportManager.swift must use Apple Network.framework NWConnection with TCP noDelay');
+  assert.ok(pluginSwift.includes('connectWifi') && pluginSwift.includes('listBondedSppDevices') && pluginSwift.includes('connectSpp'), 'M73BlePlugin.swift must bridge Wi-Fi TCP and SPP contract methods');
+  assert.ok(podspec.includes("'Network'"), 'M73BlePlugin.podspec must link Network framework');
+  assert.ok(prepIos.includes('NSLocalNetworkUsageDescription'), 'prepare-ios.mjs must inject NSLocalNetworkUsageDescription for Wi-Fi ELM327');
+});
+
+// 76. P0 регрессии оркестратора (C1/C2/C3/C8): изоляция M73 от OBD-II/VAG, _finishBusy, _shouldArmNativeBg, Wi-Fi/SPP resume, терминал и Паспорт ЭБУ
+test('P0 orchestration: non-M73 protocols isolate m73.isInitialized, _finishBusy restarts polling, Wi-Fi/SPP survive resume, VAG hides OBD-only buttons', async () => {
+  const stopBgPayloads = [];
+  const mockPlugin = {
+    addListener() { return Promise.resolve({ remove() {} }); },
+    async configureBackgroundPolling() { return {}; },
+    async stopBackgroundPolling() {
+      return stopBgPayloads.shift() || { bleConnected: false, transportConnected: true, frames: [], tripId: 0 };
+    },
+    async getPendingBackgroundLog() { return { pending: false }; },
+    async clearPendingBackgroundLog() { return {}; },
+    async disconnect() { return {}; },
+    async send() { return { response: 'OK', rttMs: 10, zeroRxTimeouts: 0 }; },
+    async startPollingStream() {},
+    async stopPollingStream() {}
+  };
+
+  const { ctx, app } = makeTestApp({
+    Capacitor: {
+      isNativePlatform: () => true,
+      getPlatform: () => 'android',
+      Plugins: { M73Ble: mockPlugin }
+    }
+  });
+  app.isNativeApp = true;
+
+  // 1) Выбираем OBD-II профиль: _pollLoop и _finishBusy не должны взводить m73.isInitialized и слать M73 K-Line команды
+  await app.selectVehicleProfile('obd2_auto');
+  const sentCmds = [];
+  const fakeElm = makeFakeElm((cmd) => {
+    sentCmds.push(cmd.replace(/\s+/g, '').toUpperCase());
+    return 'OK';
+  });
+  fakeElm.isConnected = true;
+  fakeElm.transportType = 'ble';
+  app.elm = fakeElm;
+  app.protocol.elm = fakeElm;
+  app.m73.elm = fakeElm;
+  app.m73.isInitialized = false;
+  app.protocol.isInitialized = true;
+  app.shouldBeConnected = true;
+  app.currentTab = 'tab-dashboard';
+
+  // _shouldArmNativeBg обязан быть false на OBD-II даже при BLE
+  assert.strictEqual(app._shouldArmNativeBg(), false, '_shouldArmNativeBg must be false for OBD-II profile');
+
+  // _finishBusy на OBD-II перезапускает опрос через getActiveProtocol().isInitialized (даже при m73.isInitialized === false)
+  let pollingStarted = 0;
+  app.startContinuousPolling = () => { pollingStarted++; };
+  app.isActuatorBusy = true;
+  await app._finishBusy(true);
+  assert.strictEqual(app.m73.isInitialized, false, '_finishBusy on OBD-II must not mark m73.isInitialized');
+  assert.strictEqual(pollingStarted, 1, '_finishBusy must restart polling via active protocol isInitialized');
+  assert.ok(!sentCmds.some(c => c.includes('ATSH8110F1')), '_finishBusy on OBD-II must never send M73 K-Line header AT SH 81 10 F1');
+
+  // _reinitAfterTerminal и _restoreTerminalBusConfig делегируют активному протоколу (не m73.initEcu)
+  let m73InitCalled = 0;
+  let obdInitCalled = 0;
+  let obdRestoreCalled = 0;
+  app.m73.initEcu = async () => { m73InitCalled++; return true; };
+  app.protocol.initEcu = async () => { obdInitCalled++; app.protocol.isInitialized = true; return true; };
+  app.protocol.restoreBusConfig = async () => { obdRestoreCalled++; return true; };
+  app._terminalNeedsFullReinit = true;
+  await app._reinitAfterTerminal();
+  assert.strictEqual(m73InitCalled, 0, '_reinitAfterTerminal on OBD-II must not call m73.initEcu');
+  assert.strictEqual(obdInitCalled, 1, '_reinitAfterTerminal on OBD-II must call active protocol initEcu');
+  sentCmds.length = 0;
+  await app._restoreTerminalBusConfig();
+  assert.strictEqual(obdRestoreCalled, 1, '_restoreTerminalBusConfig on OBD-II must call active protocol restoreBusConfig');
+  assert.ok(!sentCmds.some(c => c.includes('ATSH8110F1')), '_restoreTerminalBusConfig on OBD-II must not leak M73 AT SH 81 10 F1');
+
+  // 2) _shouldArmNativeBg для M73 на Wi-Fi и SPP обязан быть false, на BLE — true
+  await app.selectVehicleProfile('vaz_m73');
+  app.elm.isConnected = true;
+  app.userExplicitDisconnect = false;
+  app._disconnecting = false;
+  app.shouldBeConnected = true;
+  app.m73.isInitialized = true;
+  app.elm.transportType = 'wifi';
+  assert.strictEqual(app._shouldArmNativeBg(), false, '_shouldArmNativeBg must be false for Wi-Fi transport');
+  app.elm.transportType = 'spp';
+  assert.strictEqual(app._shouldArmNativeBg(), false, '_shouldArmNativeBg must be false for SPP transport');
+  app.elm.transportType = 'ble';
+  assert.strictEqual(app._shouldArmNativeBg(), true, '_shouldArmNativeBg must be true for M73 + BLE');
+
+  // 3) _resumeFromNativeBackground на Wi-Fi/SPP при bleConnected: false, transportConnected: true НЕ рвёт соединение
+  app.elm.transportType = 'wifi';
+  app.elm.isConnected = true;
+  app.shouldBeConnected = true;
+  stopBgPayloads.push({ bleConnected: false, transportConnected: true, frames: [], tripId: 0 });
+  await app._resumeFromNativeBackground();
+  assert.strictEqual(app.elm.isConnected, true, 'Wi-Fi transport must stay connected when stopBackgroundPolling returns transportConnected=true and bleConnected=false');
+
+  // А при transportConnected: false соединение корректно помечается разорванным
+  stopBgPayloads.push({ bleConnected: false, transportConnected: false, frames: [], tripId: 0 });
+  await app._resumeFromNativeBackground();
+  assert.strictEqual(app.elm.isConnected, false, 'Transport must be marked disconnected when transportConnected=false');
+
+  // 4) Кнопки Паспорта ЭБУ для VAG TP 2.0 скрывают неподдерживаемые OBD-II кнопки (C8)
+  await app.selectVehicleProfile('obd2_auto');
+  assert.strictEqual(app.btnRunReadiness.style.display, 'inline-flex', 'OBD-II profile must show Readiness button');
+  assert.strictEqual(app.btnRunMode06.style.display, 'inline-flex', 'OBD-II profile must show Mode 06 button');
+  assert.strictEqual(app.btnRunFreezeFrame.style.display, 'inline-flex', 'OBD-II profile must show FreezeFrame button');
+  assert.strictEqual(app.btnRunEcuScan.style.display, 'inline-flex', 'OBD-II profile must show CAN ECU scan button');
+
+  await app.selectVehicleProfile('vag_tp20');
+  assert.strictEqual(app.btnRunReadiness.style.display, 'none', 'VAG TP 2.0 must hide unsupported Readiness button');
+  assert.strictEqual(app.btnRunMode06.style.display, 'none', 'VAG TP 2.0 must hide unsupported Mode 06 button');
+  assert.strictEqual(app.btnRunFreezeFrame.style.display, 'none', 'VAG TP 2.0 must hide unsupported FreezeFrame button');
+  assert.strictEqual(app.btnRunEcuScan.style.display, 'none', 'VAG TP 2.0 must hide unsupported CAN ECU scan button');
+});
+
+// 77. P1 регрессии ElmState и NativeElm327BLE: AT CRA после resetBusState, смена STN->ELM, очередь send/_connGen и валидация Wi-Fi
+test('P1 ElmState & NativeElm327BLE: AT CRA resets after resetBusState, STN->ELM clears caps, send serializes and validates Wi-Fi', async () => {
+  const { ctx } = loadAppContext();
+  const st = new ctx.ElmState();
+  let mode = 'stn';
+  const elm = makeFakeElm((cmd) => {
+    const up = cmd.replace(/\s+/g, '').toUpperCase();
+    if (up === 'ATI') return 'ELM327 v1.5';
+    if (up === 'STI') return mode === 'stn' ? 'STN2120 v5.6' : '?';
+    if (up === 'VTI') return mode === 'stn' ? 'vLinker MC+ v2.2' : '?';
+    return 'OK';
+  });
+
+  await st.detectAdapterCapabilities(elm);
+  assert.strictEqual(st.supportsST, true);
+  assert.strictEqual(st.supportsVT, true);
+
+  // После resetBusState() rxFilter неизвестен -> sendIfChanged('AT CRA') ОБЯЗАН реально отправить AT CRA
+  st.resetBusState();
+  const beforeCra = elm.sent.length;
+  await st.sendIfChanged(elm, 'AT CRA');
+  assert.strictEqual(elm.sent.length, beforeCra + 1, 'AT CRA must not be skipped right after resetBusState()');
+  // Повторный AT CRA после уже известного сброса может быть пропущен
+  await st.sendIfChanged(elm, 'AT CRA');
+  assert.strictEqual(elm.sent.length, beforeCra + 1, 'Second consecutive AT CRA should be skipped');
+
+  // Смена адаптера STN/vLinker -> обычный ELM327 обязана сбросить supportsST и supportsVT
+  mode = 'elm';
+  st.reset(true);
+  const info2 = await st.detectAdapterCapabilities(elm);
+  assert.strictEqual(info2.supportsST, false, 'supportsST must reset to false on plain ELM327');
+  assert.strictEqual(info2.supportsVT, false, 'supportsVT must reset to false on plain ELM327');
+
+  // NativeElm327BLE: сериализация send(), отбрасывание устаревшего _connGen и валидация Wi-Fi
+  const sendOrder = [];
+  let releaseFirst = null;
+  let disconnectCount = 0;
+  const nativeEnv = loadAppContext({
+    Capacitor: {
+      isNativePlatform: () => true,
+      getPlatform: () => 'ios',
+      Plugins: {
+        M73Ble: {
+          addListener() { return Promise.resolve({ remove() {} }); },
+          async connectWifi(opts) {
+            return { id: `wifi:${opts.host}:${opts.port}`, name: 'WiFi', host: opts.host, port: opts.port, transport: 'wifi' };
+          },
+          async disconnect() { disconnectCount++; },
+          async send(opts) {
+            sendOrder.push(`start:${opts.cmd}`);
+            if (opts.cmd === 'CMD1') {
+              await new Promise(r => { releaseFirst = r; });
+            }
+            sendOrder.push(`end:${opts.cmd}`);
+            return { response: `RESP:${opts.cmd}`, rttMs: 5, zeroRxTimeouts: 0 };
+          }
+        }
+      }
+    }
+  });
+
+  const tr = new nativeEnv.ctx.NativeElm327BLE();
+  await assert.rejects(
+    () => tr._connectTarget({ transport: 'wifi', host: 'bad host!!', port: 35000 }),
+    /хост|IP|адрес|host/i,
+    'Invalid Wi-Fi host must be rejected'
+  );
+  await assert.rejects(
+    () => tr._connectTarget({ transport: 'wifi', host: '192.168.0.10', port: 99999 }),
+    /порт|port/i,
+    'Out-of-range Wi-Fi port must be rejected'
+  );
+
+  await tr._connectTarget({ transport: 'wifi', host: '192.168.0.10', port: 35000 });
+  const p1 = tr.send('CMD1', 1000);
+  const p2 = tr.send('CMD2', 1000);
+  await new Promise(r => setTimeout(r, 10));
+  assert.deepStrictEqual(sendOrder, ['start:CMD1'], 'Concurrent native send() calls must be serialized');
+  releaseFirst();
+  const [r1, r2] = await Promise.all([p1, p2]);
+  assert.strictEqual(r1, 'RESP:CMD1');
+  assert.strictEqual(r2, 'RESP:CMD2');
+  assert.deepStrictEqual(sendOrder, ['start:CMD1', 'end:CMD1', 'start:CMD2', 'end:CMD2']);
+  assert.strictEqual(disconnectCount, 0);
+});
+
+// 78. P1 регрессии FormulaEngine и UnitConverter: BITS 32-bit unsigned, -2^2, 2^-3, валидация RPN и prototype-safe UnitConverter
+test('P1 FormulaEngine & UnitConverter: unsigned 32-bit BITS, ^ vs unary minus precedence, RPN validation, prototype safety', () => {
+  const { ctx } = loadAppContext();
+  const fe = new ctx.FormulaEngine();
+
+  // 32-bit unsigned BITS (бит 31 установлен -> не должен быть отрицательным)
+  const bitsVal = fe.evaluate('BITS((A*16777216)+(B*65536)+(C*256)+D, 0, 32)', new Uint8Array([0x80, 0x00, 0x00, 0x01]));
+  assert.strictEqual(bitsVal, 2147483649, `BITS(..., 0, 32) must return unsigned 2147483649, got ${bitsVal}`);
+
+  // Приоритет унарного минуса и возведения в степень
+  assert.strictEqual(fe.evaluate('-2^2', new Uint8Array([0])), -4, '-2^2 must evaluate to -4');
+  assert.strictEqual(fe.evaluate('2^-3', new Uint8Array([0])), 0.125, '2^-3 must evaluate to 0.125');
+
+  // Валидация битых выражений и арности
+  for (const bad of ['A +', 'A B', 'ABS(1,)', 'IF()', '0x', 'MAX(10, ABS(1,))', 'A + '.repeat(200)]) {
+    assert.throws(() => fe.compile(bad), `FormulaEngine.compile must reject invalid expression: "${bad.slice(0, 30)}"`);
+  }
+
+  // UnitConverter.convert без уязвимости Object.prototype
+  const protoRes = ctx.UnitConverter.convert(100, 'constructor', 'bar');
+  assert.strictEqual(protoRes, 100, 'UnitConverter.convert must safely ignore Object.prototype keys like "constructor"');
+});
+
+// 79. P1 регрессии Obd2Protocol: Multi-PID partial fallback, Multi-ECU 7E8 приоритет, finally KWP vs CAN, Mode 06 CAN guard
+test('P1 Obd2Protocol: Multi-PID partial fallback, Multi-ECU 7E8 priority, KWP vs CAN finally restore, Mode 06 guard', async () => {
+  const { ctx } = loadAppContext();
+
+  // 1) CAN: Multi-PID возвращает только 1 PID из 2 (partial reply) + Multi-ECU 7E8 и 7E9 в одном ответе
+  const singleQueried = [];
+  const elmCan = makeFakeElm((cmd) => {
+    const up = cmd.replace(/\s+/g, '').toUpperCase();
+    if (up === 'ATDPN') return 'A6';
+    // Поддерживаются 05 (Temp) и 0C (RPM) и 0D (Speed)
+    if (up === '0100') return '7E8 06 41 00 08 18 00 00';
+    // Multi-PID запрос (>4 символов): ЭБУ отвечает только на 0C, теряя остальные PID
+    if (up.startsWith('01') && up.length > 4) {
+      return '7E9 04 41 0C 07 D0\r\n7E8 04 41 0C 1F 40'; // 7E9 = 500 rpm (TCM), 7E8 = 2000 rpm (ECM)
+    }
+    if (up === '010C' || up === '010C1') {
+      singleQueried.push('0C');
+      return '7E9 04 41 0C 07 D0\r\n7E8 04 41 0C 1F 40'; // 7E8 должен победить 7E9 независимо от порядка
+    }
+    if (up === '0105' || up === '01051') {
+      singleQueried.push('05');
+      return '7E8 03 41 05 82'; // 130 - 40 = 90 C
+    }
+    if (up === '010D' || up === '010D1') {
+      singleQueried.push('0D');
+      return '7E8 03 41 0D 3C'; // 60 km/h
+    }
+    return 'OK';
+  });
+
+  const obdCan = new ctx.Obd2Protocol(elmCan, { id: 'obd2_auto', name: 'OBD', protocolCode: '6', defaultHeader: '7DF' });
+  await obdCan.initEcu();
+  const data = await obdCan.pollCycle(['rpm', 'temp', 'speed']);
+  assert.strictEqual(data.rpm, 2000, '7E8 (ECM) RPM=2000 must take priority over 7E9 (TCM) RPM=500');
+  assert.strictEqual(data.temp, 90, 'Partial Multi-PID reply must fall back so missing PID 05 (temp=90) is still decoded');
+  assert.strictEqual(data.speed, 60, 'Partial Multi-PID reply must fall back so missing PID 0D (speed=60) is still decoded');
+
+  // 2) KWP2000 (protocolCode 5): _restorePollingBusConfig не шлёт CAN-тайминги AT AT 2 / AT ST 19, а readMode06Tests блокируется CAN guard
+  const kwpCmds = [];
+  const elmKwp = makeFakeElm((cmd) => {
+    const up = cmd.replace(/\s+/g, '').toUpperCase();
+    kwpCmds.push(up);
+    if (up === 'ATDPN') return '5';
+    if (up === '0100') return '48 6B 10 41 00 08 18 00 00';
+    return 'OK';
+  });
+  const obdKwp = new ctx.Obd2Protocol(elmKwp, { id: 'obd2_kwp', name: 'OBD KWP', protocolCode: '5' });
+  await obdKwp.initEcu();
+  kwpCmds.length = 0;
+  await obdKwp._restorePollingBusConfig(true);
+  assert.ok(!kwpCmds.includes('ATAT2') && !kwpCmds.includes('ATST19'), 'KWP2000 bus restore must not send CAN-only AT AT 2 / AT ST 19');
+
+  await assert.rejects(
+    () => obdKwp.readMode06Tests(),
+    /CAN/i,
+    'readMode06Tests must reject with CAN-only guard error on non-CAN KWP bus'
+  );
+});
+
+// 80. P0/P1 регрессии VagTp20Protocol, ItelmaM73Protocol и VazExtendedProtocol
+test('P0/P1 protocols: VAG TP 2.0 final ACK 0/500ms + split ACK B1 + VAG DTC, M73 2105 short frame, VAZ CAN FC + Bosch 7.9.7+', async () => {
+  const { ctx } = loadAppContext();
+
+  // 1) VagTp20Protocol: финальный ACK с суффиксом '0' и таймаутом >= 500 мс, раздельный ACK B1 -> дочитывание A3, stopSession сбрасывает AT CRA / AT CAF 1, count===0 и VAG-коды
+  const sentWithTimeout = [];
+  let curSh = '';
+  let splitStage = 0;
+  const elmVag = {
+    sent: [],
+    isConnected: true,
+    state: new ctx.ElmState(),
+    log() {},
+    async send(cmd, timeout = 1500) {
+      const up = cmd.replace(/\s+/g, '').toUpperCase();
+      this.sent.push({ cmd, timeout });
+      sentWithTimeout.push({ up, timeout });
+      if (up.startsWith('ATSH')) { curSh = up.slice(4); return 'OK'; }
+      if (curSh === '200' && up === '01C00010000301') return '201 00 D0 00 03 40 07 01';
+      if (curSh === '740' && up.startsWith('A0')) return '300 A1 0F 8A FF 32 FF';
+      if (curSh === '740' && up.endsWith('00021089')) return '300 10 00 02 50 89';
+      if (curSh === '740' && up.endsWith('00021A9B')) return '300 11 00 06 5A 9B 31 32 33 34';
+      // Раздельный ACK (сначала только B1, реальный ответ приходит на дочитывание A3)
+      if (curSh === '740' && up.endsWith('00041802FF00')) {
+        if (splitStage === 10) {
+          // Сценарий count === 0 с хвостовым мусором: не должен декодировать фейковые DTC
+          return '300 13 00 05 58 00 AA BB CC';
+        }
+        splitStage = 1;
+        return '300 B1';
+      }
+      if (curSh === '740' && up === 'A3' && splitStage === 1) {
+        splitStage = 0;
+        // 1 VAG код: 0x0522 = 01314 (Engine Control Module), статус 0x60 (active)
+        return '300 12 00 05 58 01 05 22 60';
+      }
+      if (curSh === '740' && up.endsWith('00022101')) return '300 14 00 02 61 01';
+      if (curSh === '740' && /^B[0-9A-F]0$/.test(up)) return 'NO DATA';
+      if (curSh === '740' && up === 'A8') return '300 A8';
+      return 'OK';
+    }
+  };
+
+  const vag = new ctx.VagTp20Protocol(elmVag, { id: 'vag_tp20', name: 'VAG', moduleAddr: 0x01 });
+  vag.delay = async () => {};
+  await vag.initEcu();
+
+  const finalAckCalls = sentWithTimeout.filter(x => /^B[0-9A-F]0$/.test(x.up));
+  assert.ok(finalAckCalls.length > 0 && finalAckCalls.every(x => x.timeout >= 500), 'VAG TP 2.0 final ACK must use suffix "0" and timeout >= 500ms');
+
+  const dtcs = await vag.readDtcCodes();
+  assert.strictEqual(dtcs.length, 1, 'Split ACK B1 followed by A3 response must decode DTC');
+  assert.ok(dtcs[0].code.includes('01314'), `VAG 16-bit code 0x0522 must decode as 01314, got ${dtcs[0].code}`);
+
+  // Проверка count === 0 (не парсить мусор даже при лишних хвостовых байтах)
+  splitStage = 10;
+  const zeroDtcs = await vag.readDtcCodes();
+  assert.strictEqual(zeroDtcs.length, 0, 'VAG readDtcCodes must return [] when count === 0');
+
+  await vag.stopSession();
+  assert.ok(sentWithTimeout.some(x => x.up === 'ATCRA'), 'VAG stopSession() must reset AT CRA');
+  assert.ok(sentWithTimeout.some(x => x.up === 'ATCAF1'), 'VAG stopSession() must restore AT CAF 1');
+
+  // 2) ItelmaM73Protocol.parseFrame2105() на коротком кадре ровно 47 байт
+  const m73 = new ctx.ItelmaM73Protocol(makeFakeElm(() => 'OK'));
+  const short2105 = new Uint8Array(47);
+  short2105[0] = 0x61; short2105[1] = 0x05;
+  // Пробег в байтах 43..46 = 12345 (1234.5 км), а байтов 47..54 нет!
+  short2105[43] = 0x00; short2105[44] = 0x00; short2105[45] = 0x30; short2105[46] = 0x39;
+  const shortHex = Array.from(short2105).map(b => b.toString(16).padStart(2, '0').toUpperCase()).join('');
+  const rec = m73.parseFrame2105(shortHex);
+  assert.ok(rec !== null, '47-byte 2105 frame must parse');
+  assert.strictEqual(rec.totalMileageKm, 1234.5);
+  assert.strictEqual(rec.totalFuelLiters, null, 'Short 47-byte 2105 frame must return null totalFuelLiters (not 0)');
+  assert.strictEqual(rec.totalEngineTimeMin, null, 'Short 47-byte 2105 frame must return null totalEngineTimeMin (not 0)');
+
+  // 3) VazExtendedProtocol: формулы Bosch 7.9.7+ (t = N*0.75-48, U = N*0.073765, speed = N*1.25) и порядок Flow Control после _canDelegate.initEcu()
+  const b797 = new Uint8Array(40);
+  b797[0] = 0x61; b797[1] = 0x01;
+  b797[11] = 184; // 184*0.75 - 48 = 90.0 C
+  b797[15] = 21;  // 840 rpm
+  b797[20] = 80;  // 80*1.25 = 100 km/h
+  b797[21] = 190; // 190*0.073765 = 14.02 V
+  const b797Hex = Array.from(b797).map(b => b.toString(16).padStart(2, '0').toUpperCase()).join('');
+  const elmB797 = makeFakeElm((cmd) => {
+    const up = cmd.replace(/\s+/g, '').toUpperCase();
+    if (up === 'ATFI') return 'BUS INIT: OK';
+    if (up === '1A91') return '5A91' + Buffer.from('B174DR03').toString('hex').toUpperCase();
+    if (up === '2101') return b797Hex;
+    return 'OK';
+  });
+  const vazB797 = new ctx.VazExtendedProtocol(elmB797, { id: 'vaz_b797', name: 'Bosch 7.9.7+', ecuFamily: 'vaz_b797' });
+  vazB797.delay = async () => {};
+  await vazB797.initEcu();
+  const parsedB797 = await vazB797.pollCycle();
+  assert.strictEqual(parsedB797.temp, 90);
+  assert.strictEqual(parsedB797.speed, 100);
+  assert.ok(Math.abs(parsedB797.voltage - 14.02) < 0.02, `Expected Bosch 7.9.7+ voltage ~14.02V, got ${parsedB797.voltage}`);
+
+  const canCmds = [];
+  const elmVazCan = makeFakeElm((cmd) => {
+    const up = cmd.replace(/\s+/g, '').toUpperCase();
+    canCmds.push(up);
+    if (up === 'ATDPN') return 'A6';
+    if (up === '22F189') return '7E8 10 0B 62 F1 89 49 37 36\r\n7E8 21 35 42 48 30 33 00 00'; // I765BH03 (M86)
+    if (up === '0100') return '7E8 06 41 00 08 18 00 00';
+    return 'OK';
+  });
+  const vazCan = new ctx.VazExtendedProtocol(elmVazCan, { id: 'vaz_m86', name: 'M86', ecuFamily: 'vaz_m86' });
+  vazCan.delay = async () => {};
+  await vazCan.initEcu();
+  const lastAtz = canCmds.lastIndexOf('ATZ');
+  const lastFc = Math.max(canCmds.lastIndexOf('ATFCSM1'), canCmds.lastIndexOf('ATFCSH7E0'));
+  assert.ok(lastFc > lastAtz, 'VAZ CAN Flow Control must be configured AFTER _canDelegate.initEcu() AT Z');
+});
+
+// 81. P1 регрессии VehicleProfileManager, SpeedTestEngine, TripLogger и DashboardWidgetManager
+test('P1 managers: Cyrillic IDs + QuotaExceededError + CSV BOM/bad formula, SpeedTest spike/pause/roll, TripLogger schema lock + injection, Widgets units/resetLayout/Infinity', async () => {
+  const { ctx, app } = makeTestApp();
+
+  // 1) VehicleProfileManager: кириллические ID уникальны, битая строка CSV не роняет валидные, QuotaExceededError пробрасывается
+  const p1 = app.profileManager.importTorqueCsv(
+    '\uFEFFName,ShortName,ModeAndPID,Equation,Min,Max,Units,Header\nТемп АКПП 1,АКПП1,221001,A-40,-40,160,°C,7E1\nБитая,BAD,221002,A +,0,100,x,7E1\nДавл масла 1,Масло1,221003,A*2,0,500,кПа,7E1',
+    'Тойота 1'
+  );
+  const p2 = app.profileManager.importTorqueCsv(
+    'Name,ShortName,ModeAndPID,Equation,Min,Max,Units,Header\nТемп АКПП 1,АКПП1,221001,A-40,-40,160,°C,7E1',
+    'Хонда 1'
+  );
+  assert.notStrictEqual(p1.id, p2.id, 'Cyrillic profiles "Тойота 1" and "Хонда 1" must get distinct IDs');
+  assert.strictEqual(p1.customPids.length, 2, 'CSV import must skip single broken formula and keep 2 valid PIDs');
+  assert.notStrictEqual(p1.customPids[0].id, p1.customPids[1].id, 'Cyrillic PIDs must get distinct IDs');
+
+  const origSetItem = ctx.localStorage.setItem;
+  ctx.localStorage.setItem = () => {
+    const err = new Error('QuotaExceededError');
+    err.name = 'QuotaExceededError';
+    throw err;
+  };
+  assert.throws(
+    () => app.profileManager.saveCustomProfile({ id: 'quota_test', name: 'Quota', protocolType: 'obd2', customPids: [] }),
+    /QuotaExceeded|памяти|переполнено/i,
+    'QuotaExceededError must propagate from saveCustomProfile'
+  );
+  ctx.localStorage.setItem = origSetItem;
+
+  // 2) SpeedTestEngine: пауза > 2500 мс, выброс 255 км/ч, ролл-старт 60-100, maxSpeed в idle
+  const st = new ctx.SpeedTestEngine();
+  st.feedSample(180, 500);
+  assert.strictEqual(st.maxSpeed, 0, 'maxSpeed must not update while state is idle');
+  st.arm('accel');
+  st.feedSample(0, 1000);
+  st.feedSample(10, 2000);
+  const distBeforePause = st.distanceM;
+  st.feedSample(10, 8000); // пауза 6000 мс (> 2500 мс) — не должна добавить фантомную дистанцию
+  assert.strictEqual(st.distanceM, distBeforePause, 'Pause > 2500ms must not add phantom distance');
+  st.feedSample(255, 8500); // невозможный выброс +245 км/ч за 0.5с — игнорируется
+  assert.ok(st.maxSpeed < 50, `Spike 255 km/h must be rejected, got maxSpeed=${st.maxSpeed}`);
+
+  // Ролл-старт 60-100 должен считать elapsedSec и distanceM
+  st.arm('accel');
+  st.feedSample(55, 10000);
+  st.feedSample(65, 11000); // пересекли 60 в 10500
+  st.feedSample(85, 12000);
+  st.feedSample(105, 13000); // пересекли 100 в 12750 -> 2.25с
+  const rollSnap = st.getSnapshot();
+  assert.strictEqual(rollSnap.results.s60_100, 2.25);
+  assert.ok(rollSnap.elapsedSec > 2 && rollSnap.distanceM > 40, `Roll-start must track elapsedSec and distanceM, got ${rollSnap.elapsedSec}s / ${rollSnap.distanceM}m`);
+
+  // 3) TripLogger: сохранение activeColumns после stop() при смене профиля + CSV formula injection с пробелами/\n
+  await app.selectVehicleProfile(p1.id);
+  app.logger.start();
+  app.logger.addPoint({
+    rpm: 1500, speed: 50, mapKpa: 110,
+    customSensors: { [p1.customPids[0].id]: 77, [p1.customPids[1].id]: 320 }
+  });
+  await app.logger.stop(1500);
+  // Меняем профиль обратно на М73 (вызовет configureExtraColumns([]))
+  await app.selectVehicleProfile('vaz_m73');
+  const colsAfterSwitch = app.logger.getActiveColumns();
+  assert.ok(colsAfterSwitch.length > 70, `Stopped OBD-II trip must keep its extended activeColumns after profile switch, got ${colsAfterSwitch.length}`);
+
+  let exportedCsvText = '';
+  const origShare = ctx.navigator.share;
+  ctx.navigator.canShare = () => true;
+  ctx.navigator.share = async (payload) => {
+    if (payload && payload.files && payload.files[0]) {
+      exportedCsvText = payload.files[0].textContent || '';
+    }
+  };
+  await app.logger.exportToCsv(
+    [[0, 1000]],
+    'inj_test.csv',
+    [' =HYPERLINK("http://evil")', '\n=CMD("x")']
+  );
+  ctx.navigator.share = origShare;
+  assert.ok(exportedCsvText.includes("' =HYPERLINK") || exportedCsvText.includes('"\' =HYPERLINK'), `CSV must neutralize leading-space formula injection, got: ${exportedCsvText.slice(0, 120)}`);
+  assert.ok(exportedCsvText.includes("'\n=CMD") || exportedCsvText.includes('"\'\n=CMD') || exportedCsvText.includes("'=CMD"), `CSV must neutralize leading-newline formula injection, got: ${exportedCsvText.slice(0, 120)}`);
+
+  // 4) DashboardWidgetManager: UnitConverter в осциллографе + clearOscHistoryOnUnitChange + resetLayout + Infinity
+  app.widgetManager.oscHistory.push(1.2, 1.5);
+  app.setUnitPreferences({ pressure: 'bar' });
+  assert.strictEqual(app.widgetManager.oscHistory.length, 0, 'setUnitPreferences must clear oscHistory via clearOscHistoryOnUnitChange()');
+
+  const mapCh = app.widgetManager.oscChannels.mapKpa || { key: 'mapKpa', unit: 'кПа', min: 0, max: 250, decimals: 0 };
+  const barMax = app.widgetManager._convertOscValue(mapCh, mapCh.max);
+  assert.ok(Math.abs(barMax - 2.5) < 0.05, `Oscilloscope scale max 250 kPa in bar must be 2.5, got ${barMax}`);
+  assert.strictEqual(app.widgetManager._getOscDisplayUnit(mapCh), 'бар');
+  assert.ok(app.widgetManager._getOscDisplayDecimals(mapCh) >= 2, 'Bar display decimals must be >= 2');
+
+  // resetLayout сохраняет динамические OBD-II / custom каналы в oscChannels
+  await app.selectVehicleProfile(p1.id);
+  const customKey = `custom:${p1.customPids[0].id}`;
+  assert.ok(app.widgetManager.oscChannels[customKey], 'Custom osc channel must exist before resetLayout');
+  app.widgetManager.resetLayout();
+  assert.ok(app.widgetManager.oscChannels[customKey], 'Custom osc channel must survive resetLayout()');
+
+  // updateDynamicWidgets с Infinity не должен выводить "Infinity" (выводит '—')
+  const firstExtra = app.widgetManager.extraSensorsCatalog[0];
+  app.widgetManager._activeSensorsDirty = true;
+  app.widgetManager.updateDynamicWidgets({ [firstExtra.field]: Infinity }, { skipOscFeed: true });
+  const extraEl = ctx.document.getElementById(`val_${firstExtra.id}`);
+  assert.strictEqual(extraEl.textContent, '—', `updateDynamicWidgets must guard Infinity with "—", got "${extraEl.textContent}"`);
 });
 
 (async () => {

@@ -18,10 +18,23 @@ function _round3(v) {
 class ItelmaM73Protocol {
   constructor(elm) {
     this.elm = elm;
+    this.protocolId = 'vaz_m73';
+    this.protocolName = 'Итэлма / Автэл М73 (KWP2000)';
+    this.capabilities = {
+      adc: true,
+      actuators: true,
+      regulators: true,
+      resetWithInit: true,
+      recorder2105: true,
+      freezeFrame: false,
+      obd2: false,
+      udsScan: false
+    };
     this.isInitialized = false;
     this._abortActuatorTest = false;
     this._regulatorBusActive = false;
     this._busConfigDirty = false;
+    this.latestRecorder = null;
 
     // Режим Турбо: суффикс 1, конвейерный предзапрос (Request Pipelining), чистый таймаут шины AT ST 10 (~64 мс)
     this.singleFrameSuffixSupported = null; // null = не проверено, true = '21011', false = '2101'
@@ -912,6 +925,133 @@ class ItelmaM73Protocol {
     return this.latestData;
   }
 
+  _decodeAsciiField(bytes, start, length) {
+    let out = '';
+    const end = Math.min(bytes.length, start + length);
+    for (let i = start; i < end; i++) {
+      const b = bytes[i];
+      if (b === 0x00 || b === 0xFF) continue;
+      if (b >= 0x20 && b <= 0x7E) {
+        out += String.fromCharCode(b);
+      }
+    }
+    return out.trim();
+  }
+
+  _readU32BE(bytes, offset, maxLen = bytes.length) {
+    const limit = Math.min(bytes.length, maxLen);
+    if (offset + 3 >= limit) return null;
+    const val = (
+      (bytes[offset] * 16777216) +
+      ((bytes[offset + 1] << 16) | (bytes[offset + 2] << 8) | bytes[offset + 3])
+    ) >>> 0;
+    return val === 0xFFFFFFFF ? null : val;
+  }
+
+  _readU16BE(bytes, offset, maxLen = bytes.length) {
+    const limit = Math.min(bytes.length, maxLen);
+    if (offset + 1 >= limit) return null;
+    const val = ((bytes[offset] << 8) | bytes[offset + 1]) & 0xFFFF;
+    return val === 0xFFFF ? null : val;
+  }
+
+  /**
+   * Разбор кадра сервисных записей / регистратора М73 (21 05, ответ 61 05).
+   * Содержит паспортные поля (VIN, ДВС, прошивка, дата) и накопленные счётчики «чёрного ящика».
+   */
+  parseFrame2105(rawStr, preCleanedHex = null) {
+    const hex = preCleanedHex || this.cleanRawHex(rawStr);
+    const idx = this._findFrameHeaderIndex(hex, "6105");
+    if (idx === -1) return null;
+
+    const bytes = new Uint8Array(96);
+    const byteLen = this._hexToBytes(hex, idx, bytes);
+    if (byteLen < 47) return null;
+
+    const rawMileage = this._readU32BE(bytes, 43, byteLen);
+    const rawFuel = this._readU32BE(bytes, 47, byteLen);
+    const rawEngineTime = this._readU32BE(bytes, 51, byteLen);
+
+    const recorder = {
+      vin: this._decodeAsciiField(bytes, 2, 17),
+      engineCode: this._decodeAsciiField(bytes, 19, 10),
+      firmwareId: this._decodeAsciiField(bytes, 29, 7),
+      programDate: this._decodeAsciiField(bytes, 36, 7),
+      totalMileageKm: rawMileage !== null ? _round1(rawMileage / 10.0) : null,
+      totalFuelLiters: rawFuel !== null ? _round2(rawFuel / 100.0) : null,
+      totalEngineTimeMin: rawEngineTime !== null ? rawEngineTime : null,
+      overheatTimeMin: byteLen >= 57 ? this._readU16BE(bytes, 55) : null,
+      knockTimeMin: byteLen >= 59 ? this._readU16BE(bytes, 57) : null,
+      overRevCount: byteLen >= 61 ? this._readU16BE(bytes, 59) : null,
+      engineStartsCount: byteLen >= 63 ? this._readU16BE(bytes, 61) : null,
+      milTimeMin: byteLen >= 65 ? this._readU16BE(bytes, 63) : null,
+      misfireTimeMin: byteLen >= 67 ? this._readU16BE(bytes, 65) : null,
+      o2FaultTimeMin: byteLen >= 69 ? this._readU16BE(bytes, 67) : null,
+      auxFaultTimeMin: byteLen >= 71 ? this._readU16BE(bytes, 69) : null,
+      batteryDisconnects: byteLen >= 73 ? this._readU16BE(bytes, 71) : null,
+      highRpmTimeMin: byteLen >= 75 ? this._readU16BE(bytes, 73) : null,
+      fullLoadTimeMin: byteLen >= 77 ? this._readU16BE(bytes, 75) : null,
+      criticalOverheatMin: byteLen >= 79 ? this._readU16BE(bytes, 77) : null,
+      criticalMisfireMin: byteLen >= 81 ? this._readU16BE(bytes, 79) : null,
+      recorderActive: byteLen >= 82 ? (bytes[81] !== 0) : null,
+      rawLength: byteLen,
+      timestamp: Date.now()
+    };
+
+    this.latestRecorder = recorder;
+    return recorder;
+  }
+
+  /**
+   * Чтение регистратора / паспорта ЭБУ М73 (KWP2000 21 05) с безопасным восстановлением шины.
+   */
+  async readRecorder2105() {
+    this.elm.log('info', 'Чтение паспорта и регистратора ЭБУ М73 (21 05)...');
+    this._regulatorBusActive = false;
+    this._busConfigDirty = true;
+    try {
+      await this.elm.send("AT AT 0", 500).catch(() => {});
+      await this.elm.send("AT ST 60", 500).catch(() => {});
+      await this.elm.send("AT SH 81 10 F1", 500);
+      const raw = await this.elm.send("2105", 2500);
+      const { hadPending78, hex } = this._cleanServiceResp(raw, '21');
+      if (!hex && hadPending78) {
+        throw new Error("ЭБУ не успел отдать регистратор 21 05 (7F 21 78). Повторите запрос.");
+      }
+      if (/NODATA|ERROR|UNABLE|\?/.test(hex)) {
+        throw new Error("ЭБУ не ответил на запрос 21 05 (возможно, регистратор не поддерживается прошивкой)");
+      }
+      if (!hex.startsWith("6105") && (hex.startsWith("7F") || hex.includes("7F21"))) {
+        throw new Error(`Прошивка ЭБУ отклонила запрос регистратора 21 05 (${hex.substring(0, 6)})`);
+      }
+      const parsed = this.parseFrame2105(raw, hex);
+      if (!parsed) {
+        throw new Error("Некорректный формат кадра 61 05: " + (hex.substring(0, 24) || "пусто"));
+      }
+      return parsed;
+    } finally {
+      await this.restoreBusConfig();
+    }
+  }
+
+  /**
+   * Унифицированный паспорт ЭБУ (совместим с контрактом BaseProtocol).
+   */
+  async readEcuInfo() {
+    const rec = await this.readRecorder2105();
+    return {
+      protocol: this.protocolName,
+      bus: 'KWP2000 Fast Init (ISO 14230-4, 10400 бод)',
+      vin: rec.vin || '—',
+      calibrationId: rec.firmwareId || '—',
+      ecuName: 'Итэлма / Автэл М73',
+      engineCode: rec.engineCode || '—',
+      programDate: rec.programDate || '—',
+      recorder: rec,
+      adapter: (this.elm && this.elm.state) ? this.elm.state.getSummary() : null
+    };
+  }
+
 
   /**
    * Удаляет промежуточные кадры ожидания KWP2000 NRC 0x78 (ResponsePending: 7F <SID> 78)
@@ -1206,7 +1346,10 @@ class ItelmaM73Protocol {
       this.elm.log('info', `[Тест ИМ] ${target.name} АКТИВИРОВАН! Удержание ${target.duration / 1000} сек...`);
 
       // Шаг 3: Точное удержание активного состояния без перелёта длительности и с поддержкой быстрого прерывания (<=50 мс)
-      await this.elm.send("AT SH 83 10 F1", 1000);
+      const shHoldResp = await this.elm.send("AT SH 83 10 F1", 1000);
+      if (!this._isAtOk(shHoldResp)) {
+        this.elm.log('warn', `[Тест ИМ] AT SH 83 10 F1 перед удержанием не подтверждён: ${shHoldResp || 'пусто'}`);
+      }
       const startTime = Date.now();
       while (true) {
         if (this._abortActuatorTest) break;
@@ -1317,9 +1460,9 @@ class ItelmaM73Protocol {
       const atCmd = this._useStableSuffixTiming ? "AT AT 0" : "AT AT 2";
       const stCmd = this._useStableSuffixTiming ? "AT ST 19" : "AT ST 10";
       const shResp = await this.elm.send("AT SH 81 10 F1", 1000);
-      await this.elm.send(atCmd, 500);
+      const atResp = await this.elm.send(atCmd, 500);
       const stResp = await this.elm.send(stCmd, 500);
-      if (this._isAtOk(shResp) && this._isAtOk(stResp)) {
+      if (this._isAtOk(shResp) && this._isAtOk(atResp) && this._isAtOk(stResp)) {
         this._busConfigDirty = false;
         return true;
       }
@@ -1344,6 +1487,9 @@ class ItelmaM73Protocol {
    * и не дёргаются на каждом 650-мс такте удержания (возврат через releaseActuatorControl/restoreBusConfig).
    */
   async setActuatorSetpoint(idHex, rawByte, options = null) {
+    if (typeof idHex !== 'string' || !/^[0-9A-Fa-f]{2}$/.test(idHex)) {
+      throw new Error('Некорректный идентификатор регулятора ИМ');
+    }
     if (!Number.isFinite(rawByte)) {
       throw new Error('Некорректное значение уставки регулятора');
     }

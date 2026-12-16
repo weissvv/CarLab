@@ -49,6 +49,7 @@ class BackgroundLogStore(private val context: Context) {
 
     companion object {
         private const val MAX_FRAMES_PER_SESSION = 45_000
+        private const val MAX_EVENTS_PER_SESSION = 500
         private const val MAX_SESSION_FILE_BYTES = 20L * 1024L * 1024L
         private val SAFE_SESSION_NAME_REGEX = Regex("^bg_[A-Za-z0-9_-]+\\.jsonl$")
     }
@@ -60,7 +61,9 @@ class BackgroundLogStore(private val context: Context) {
     private var activeStream: FileOutputStream? = null
     private var activeFileName: String? = null
     private var framesSinceSync = 0
+    private var eventsSinceSync = 0
     private var activeFrameCount = 0
+    private var activeEventCount = 0
     private var activeFileBytes = 0L
     private var limitReachedLogged = false
 
@@ -140,12 +143,27 @@ class BackgroundLogStore(private val context: Context) {
                     }
                     throw writeErr
                 }
+                var existingFrames = 0
+                var existingEvents = 0
+                if (!isNew) {
+                    try {
+                        file.bufferedReader(StandardCharsets.UTF_8).useLines { lines ->
+                            lines.forEach { line ->
+                                if (line.contains("\"type\":\"frame\"")) existingFrames += 1
+                                else if (line.contains("\"type\":\"event\"")) existingEvents += 1
+                            }
+                        }
+                    } catch (_: Exception) {
+                    }
+                }
                 activeStream = fos
                 activeFileName = fileName
                 framesSinceSync = 0
-                activeFrameCount = 0
+                eventsSinceSync = 0
+                activeFrameCount = existingFrames
+                activeEventCount = existingEvents
                 activeFileBytes = file.length()
-                limitReachedLogged = false
+                limitReachedLogged = existingFrames >= MAX_FRAMES_PER_SESSION || activeFileBytes >= MAX_SESSION_FILE_BYTES
                 fileName
             }.get()
         } catch (_: InterruptedException) {
@@ -209,6 +227,9 @@ class BackgroundLogStore(private val context: Context) {
             ioExecutor.execute {
                 val fos = activeStream ?: return@execute
                 try {
+                    if (activeEventCount >= MAX_EVENTS_PER_SESSION || activeFileBytes >= MAX_SESSION_FILE_BYTES) {
+                        return@execute
+                    }
                     val obj = JSONObject().apply {
                         put("type", "event")
                         put("t", timestampMs)
@@ -217,11 +238,16 @@ class BackgroundLogStore(private val context: Context) {
                     }
                     val bytes = (obj.toString() + "\n").toByteArray(StandardCharsets.UTF_8)
                     fos.write(bytes)
+                    activeEventCount += 1
                     activeFileBytes += bytes.size.toLong()
-                    fos.flush()
-                    try {
-                        fos.fd.sync()
-                    } catch (_: Exception) {
+                    eventsSinceSync += 1
+                    if (eventsSinceSync >= 5 || level == "error") {
+                        eventsSinceSync = 0
+                        fos.flush()
+                        try {
+                            fos.fd.sync()
+                        } catch (_: Exception) {
+                        }
                     }
                 } catch (_: Exception) {
                 }
@@ -299,7 +325,7 @@ class BackgroundLogStore(private val context: Context) {
                         val t = json.optLong("t", 0L)
                         val lvl = json.optString("lvl", "info")
                         val msg = json.optString("msg", "")
-                        if (msg.isNotEmpty()) {
+                        if (msg.isNotEmpty() && events.size < MAX_EVENTS_PER_SESSION) {
                             events.add(BackgroundEventRecord(t, lvl, msg))
                         }
                     }

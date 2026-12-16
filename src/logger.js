@@ -147,7 +147,7 @@ class TripStorage {
    * Инкрементальное сохранение поездки чанками по 1000 строк (O(1) на чекпоинт независимо от длины поездки).
    * Полностью устраняет фризы structured clone на длинных поездках (1.5–2.5 ч) на iOS.
    */
-  async saveTrip(records, maxRpm = 0, existingId = null, skipPrune = false, fromIndex = 0) {
+  async saveTrip(records, maxRpm = 0, existingId = null, skipPrune = false, fromIndex = 0, customColumns = null) {
     if (!records || records.length === 0) return null;
     const chunkSize = TripStorage.CHUNK_SIZE;
     const totalCount = records.length;
@@ -156,8 +156,9 @@ class TripStorage {
     const endChunk = Math.floor((totalCount - 1) / chunkSize);
     const startChunk = safeFrom < totalCount ? Math.floor(safeFrom / chunkSize) : (endChunk + 1);
 
-    // Снимаем только незафиксированные чанки прямо сейчас (O(1) памяти и времени) —
+    // Снимаем только незафиксированные чанки и ширину строки прямо сейчас (O(1) памяти и времени) —
     // без удержания ссылки на весь массив records в замыкании _writeQueue
+    const firstRowWidth = isCompact ? records[0].length : 0;
     const chunksToWrite = [];
     for (let c = startChunk; c <= endChunk; c++) {
       const start = c * chunkSize;
@@ -178,8 +179,12 @@ class TripStorage {
       const dateFormatted = `${String(now.getDate()).padStart(2, '0')}.${String(now.getMonth() + 1).padStart(2, '0')}.${now.getFullYear()} ${String(now.getHours()).padStart(2, '0')}:${String(now.getMinutes()).padStart(2, '0')}`;
       const fileDateStr = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(now.getDate()).padStart(2, '0')}_${String(now.getHours()).padStart(2, '0')}-${String(now.getMinutes()).padStart(2, '0')}`;
 
-      const columns = (isCompact && typeof TripLogger !== 'undefined' && Array.isArray(TripLogger.COLUMNS))
-        ? TripLogger.COLUMNS
+      const columns = isCompact
+        ? ((Array.isArray(customColumns) && customColumns.length === firstRowWidth)
+          ? customColumns.slice()
+          : ((typeof TripLogger !== 'undefined' && Array.isArray(TripLogger.COLUMNS))
+            ? TripLogger.COLUMNS
+            : undefined))
         : undefined;
       const flagRange = (isCompact && typeof TripLogger !== 'undefined')
         ? [TripLogger.FLAG_START, TripLogger.FLAG_END]
@@ -402,6 +407,8 @@ class TripLogger {
     this._storageEpoch = 0;
     this._checkpointToken = 0;
     this._checkpointFailStreak = 0;
+    this._extraSchema = []; // [{ key, title, isCustom }]
+    this.activeColumns = TripLogger.COLUMNS.slice();
     this.onStatsUpdate = null; // (stats: { count: number, hz: number, ms: number }) => void
     this.onMaxRecordsReached = null; // (maxCount: number) => void
     this.onSaveError = null; // (errMsg: string, count: number) => void
@@ -409,6 +416,39 @@ class TripLogger {
 
   bumpStorageEpoch() {
     this._storageEpoch = (this._storageEpoch || 0) + 1;
+  }
+
+  /**
+   * Настраивает динамические расширенные колонки (OBD-II MAP/Boost/STFT/LTFT/Масло/Бак/Кат + импортированные OBDb/Torque PID).
+   * На профиле М73 схема пустая -> кортеж остаётся ровно 66 колонок OpenDiag/ReadLogs.
+   */
+  configureExtraColumns(extraSchema = []) {
+    const clean = [];
+    if (Array.isArray(extraSchema)) {
+      const seen = new Set();
+      for (const item of extraSchema) {
+        if (!item || !item.key || !item.title || seen.has(item.key)) continue;
+        seen.add(item.key);
+        clean.push({
+          key: String(item.key),
+          title: String(item.title),
+          isCustom: Boolean(item.isCustom)
+        });
+      }
+    }
+    this._configuredExtraSchema = clean;
+    // Не перезаписываем activeColumns, если в памяти уже есть записанная поездка —
+    // чтобы смена профиля после stop() не обрезала расширенные колонки при экспорте или повторном сохранении
+    if (!this.isRecording && (!this.records || this.records.length === 0)) {
+      this._extraSchema = clean.slice();
+      this.activeColumns = TripLogger.COLUMNS.concat(this._extraSchema.map(s => s.title));
+    }
+  }
+
+  getActiveColumns() {
+    return Array.isArray(this.activeColumns) && this.activeColumns.length > 0
+      ? this.activeColumns
+      : TripLogger.COLUMNS;
   }
 
   _enableBackgroundMode() {
@@ -448,7 +488,16 @@ class TripLogger {
 
     if ('wakeLock' in navigator) {
       navigator.wakeLock.request('screen').then(wl => {
+        if (!this.isRecording) {
+          wl.release().catch(() => {});
+          return;
+        }
         this.wakeLock = wl;
+        try {
+          wl.addEventListener('release', () => {
+            if (this.wakeLock === wl) this.wakeLock = null;
+          });
+        } catch (e) {}
       }).catch(() => {});
     }
   }
@@ -489,6 +538,8 @@ class TripLogger {
     this.hasUnsavedTrip = false;
     this.lastSaveError = null;
     this.isRecording = true;
+    this._extraSchema = Array.isArray(this._configuredExtraSchema) ? this._configuredExtraSchema.slice() : [];
+    this.activeColumns = TripLogger.COLUMNS.concat(this._extraSchema.map(s => s.title));
     this.lastFrameTime = performance.now();
     this.hzHistory = [];
     this._deltaPos = 0;
@@ -513,7 +564,8 @@ class TripLogger {
           effectiveMaxRpm,
           tripIdAtStart,
           false,
-          this._lastSavedRecordCount || 0
+          this._lastSavedRecordCount || 0,
+          this.getActiveColumns()
         );
         if (this.currentTripId === tripIdAtStart && this.records === recordsAtStart && (this._storageEpoch || 0) === epochAtStart) {
           this.lastSavedTrip = saved;
@@ -554,7 +606,8 @@ class TripLogger {
           effectiveMaxRpm,
           tripIdAtStart,
           false,
-          this._lastSavedRecordCount || 0
+          this._lastSavedRecordCount || 0,
+          this.getActiveColumns()
         );
         if (this.currentTripId === tripIdAtStart && this.records === recordsAtStart && (this._storageEpoch || 0) === epochAtStart) {
           this.lastSavedTrip = saved;
@@ -596,7 +649,8 @@ class TripLogger {
       effectiveMaxRpm,
       tripId,
       false,
-      0
+      0,
+      this.getActiveColumns()
     );
     if (
       this.records === recordsAtStart &&
@@ -681,7 +735,7 @@ class TripLogger {
     const c4 = mis.cyl4 || 0;
 
     // Полный эталонный набор параметров OpenDiag Mobile и ReadLogs (66 каналов, порядок соответствует TripLogger.COLUMNS)
-    return [
+    const base = [
       elapsedSec,
       params.rpm || 0,
       params.speed || 0,
@@ -750,6 +804,15 @@ class TripLogger {
       f.roughRoadFlag ? 1 : 0,
       intervalMs
     ];
+    if (Array.isArray(this._extraSchema) && this._extraSchema.length > 0) {
+      const customMap = (params && params.customSensors) || {};
+      for (let i = 0; i < this._extraSchema.length; i++) {
+        const col = this._extraSchema[i];
+        const rawV = col.isCustom ? customMap[col.key] : (params ? params[col.key] : null);
+        base.push((rawV !== undefined && rawV !== null && Number.isFinite(Number(rawV))) ? Number(rawV) : '');
+      }
+    }
+    return base;
   }
 
   /**
@@ -845,10 +908,11 @@ class TripLogger {
     }
 
     const isCompact = Array.isArray(data[0]);
+    const activeCols = this.getActiveColumns();
     const headers = isCompact
       ? ((Array.isArray(customColumns) && customColumns.length === data[0].length)
         ? customColumns
-        : TripLogger.COLUMNS.slice(0, data[0].length))
+        : (activeCols.length === data[0].length ? activeCols : TripLogger.COLUMNS.slice(0, data[0].length)))
       : Object.keys(data[0]);
     const flagStart = (Array.isArray(customFlagRange) && customFlagRange.length === 2) ? customFlagRange[0] : TripLogger.FLAG_START;
     const flagEnd = (Array.isArray(customFlagRange) && customFlagRange.length === 2) ? customFlagRange[1] : TripLogger.FLAG_END;
@@ -864,8 +928,8 @@ class TripLogger {
         return Number.isFinite(val) ? String(val).replace('.', ',') : '';
       }
       let str = String(val);
-      // Защита от CSV formula injection для строковых полей (числа уже обработаны выше)
-      if (/^[=+\-@\t\r]/.test(str)) {
+      // Защита от CSV formula injection (включая формулы с ведущими пробелами/управляющими символами)
+      if ((/^[\s\u0000-\u001F]*[=+\-@]|^[\t\r\n]/.test(str)) && !/^\s*-\d+(?:[.,]\d+)?\s*$/.test(str)) {
         str = `'${str}`;
       }
       if (str.includes(';') || str.includes('"') || str.includes('\n') || str.includes('\r')) {
@@ -917,13 +981,14 @@ class TripLogger {
       return;
     }
 
-    const file = new File([blob], fileName, { type: 'text/csv' });
+    let file = null;
     let canShareFile = false;
     try {
+      file = new File([blob], fileName, { type: 'text/csv' });
       canShareFile = Boolean(navigator.canShare && navigator.canShare({ files: [file] }));
     } catch (e) {}
 
-    if (canShareFile) {
+    if (canShareFile && file) {
       try {
         await navigator.share({
           files: [file]
@@ -1272,7 +1337,7 @@ class RawCommandLogger {
   constructor(capacity = 45000) {
     this.capacity = capacity;
     this.storage = new RawLogStorage();
-    this.appVersion = (typeof window !== 'undefined' && window.M73_APP_VERSION) ? window.M73_APP_VERSION : 'v58.1';
+    this.appVersion = (typeof window !== 'undefined' && window.M73_APP_VERSION) ? window.M73_APP_VERSION : 'v60.0';
     this._resetRing();
   }
 
@@ -1498,7 +1563,7 @@ class RawCommandLogger {
     lines.push('================================================================================');
     lines.push('CARLAB — RAW DIAGNOSTIC FLIGHT LOG');
     lines.push('================================================================================');
-    lines.push(`App Version:    ${snapshot.appVersion || ((typeof window !== 'undefined' && window.M73_APP_VERSION) || 'v58.1')}`);
+    lines.push(`App Version:    ${snapshot.appVersion || ((typeof window !== 'undefined' && window.M73_APP_VERSION) || 'v60.0')}`);
     lines.push(`Session ID:     ${snapshot.id}`);
     lines.push(`Started At:     ${RawCommandLogger.formatDateTimeMs(snapshot.startedAt || snapshot.id)} (${new Date(snapshot.startedAt || snapshot.id).toISOString()})`);
     if (snapshot.connectedAt) {
@@ -1594,13 +1659,14 @@ class RawCommandLogger {
       return true;
     }
 
-    const file = new File([blob], fileName, { type: 'text/plain' });
+    let file = null;
     let canShareText = false;
     try {
+      file = new File([blob], fileName, { type: 'text/plain' });
       canShareText = Boolean(navigator.canShare && navigator.canShare({ files: [file] }));
     } catch (e) {}
 
-    if (canShareText) {
+    if (canShareText && file) {
       try {
         await navigator.share({ files: [file] });
         return true;

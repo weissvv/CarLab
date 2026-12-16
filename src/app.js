@@ -3,7 +3,7 @@
  * Полная русификация, строгая визуальная иерархия и эргономика интерфейса.
  */
 
-const APP_VERSION = 'v58.1';
+const APP_VERSION = 'v60.0';
 window.M73_APP_VERSION = APP_VERSION;
 
 /**
@@ -216,7 +216,24 @@ class M73Application {
       }
     }
     this.elm = (this.isNativeApp && window.NativeElm327BLE) ? new window.NativeElm327BLE() : new Elm327BLE();
+    this.profileManager = window.VehicleProfileManager ? new window.VehicleProfileManager() : null;
+    this.activeProfile = this.profileManager
+      ? this.profileManager.getActiveProfile()
+      : { id: 'vaz_m73', name: 'ВАЗ / LADA — Итэлма / Автэл М73', shortBadge: 'М73', protocolType: 'm73' };
     this.m73 = new ItelmaM73Protocol(this.elm);
+    this.protocol = this._createProtocolForProfile(this.activeProfile);
+    this._obdTileValueEls = new Map();
+    this.unitPrefs = (window.UnitConverter && typeof window.UnitConverter.getPreferences === 'function')
+      ? window.UnitConverter.getPreferences()
+      : { pressure: 'kPa', maf: 'kg/h', temp: 'C' };
+    this.engineParams = this._loadEngineParams();
+    if (this.protocol && typeof this.protocol.setEngineParams === 'function') {
+      this.protocol.setEngineParams(this.engineParams);
+    }
+    this.speedTest = window.SpeedTestEngine ? new window.SpeedTestEngine() : null;
+    this._tripFuelLastTs = 0;
+    this._tripFuelDistKm = 0;
+    this._tripFuelLiters = 0;
     this.logger = new TripLogger();
     this.rawLogger = new RawCommandLogger(45000);
     this.rawLogger.appVersion = APP_VERSION;
@@ -300,6 +317,7 @@ class M73Application {
     if (window.DashboardWidgetManager) {
       this.widgetManager = new DashboardWidgetManager(this);
       this.widgetManager.init();
+      this._syncLoggerAndOscForProfile();
     }
   }
 
@@ -342,9 +360,11 @@ class M73Application {
 
     // Сетка метрик
     this.valTemp = document.getElementById('valTemp');
+    this.unitTemp = document.getElementById('unitTemp');
     this.barTemp = document.getElementById('barTemp');
     this.valThrottle = document.getElementById('valThrottle');
     this.valMaf = document.getElementById('valMaf');
+    this.unitMaf = document.getElementById('unitMaf');
     this.valCycleAir = document.getElementById('valCycleAir');
     this.valSpark = document.getElementById('valSpark');
     this.valRetard = document.getElementById('valRetard');
@@ -357,6 +377,7 @@ class M73Application {
     this.valMultAdapt = document.getElementById('valMultAdapt');
     this.valAddAdapt = document.getElementById('valAddAdapt');
     this.valIntakeTemp = document.getElementById('valIntakeTemp');
+    this.unitIntakeTemp = document.getElementById('unitIntakeTemp');
     this.valRoughRoad = document.getElementById('valRoughRoad');
 
     // Флаги
@@ -487,6 +508,7 @@ class M73Application {
     this.nativeBgAudioRow = document.getElementById('nativeBgAudioRow');
     this.chkNativeBgAudio = document.getElementById('chkNativeBgAudio');
     this.bleDeviceModal = document.getElementById('bleDeviceModal');
+    this.bleScanBar = document.getElementById('bleScanBar');
     this.bleScanStatus = document.getElementById('bleScanStatus');
     this.bleScanSpinner = document.getElementById('bleScanSpinner');
     this.bleDeviceList = document.getElementById('bleDeviceList');
@@ -494,6 +516,71 @@ class M73Application {
     this.btnCloseBleModal = document.getElementById('btnCloseBleModal');
     this.btnCancelBleScan = document.getElementById('btnCancelBleScan');
     this.btnRescanBle = document.getElementById('btnRescanBle');
+    this.nativeTransportTabs = document.getElementById('nativeTransportTabs');
+    this.transportTabBle = document.getElementById('transportTabBle');
+    this.transportTabSpp = document.getElementById('transportTabSpp');
+    this.transportTabWifi = document.getElementById('transportTabWifi');
+    this.wifiConnectPane = document.getElementById('wifiConnectPane');
+    this.wifiHostInput = document.getElementById('wifiHostInput');
+    this.wifiPortInput = document.getElementById('wifiPortInput');
+    this.btnConnectWifi = document.getElementById('btnConnectWifi');
+    this._nativePickerTransport = 'ble';
+
+    // Мультипротокольность (v59.0): выбор профиля, расширенные датчики OBD-II, паспорт ЭБУ
+    this.btnVehicleProfile = document.getElementById('btnVehicleProfile');
+    this.vehicleProfileBadge = document.getElementById('vehicleProfileBadge');
+    this.obdExtendedPanel = document.getElementById('obdExtendedPanel');
+    this.obdExtendedHeading = document.getElementById('obdExtendedHeading');
+    this.obdExtendedSub = document.getElementById('obdExtendedSub');
+    this.obdExtendedGrid = document.getElementById('obdExtendedGrid');
+    this.dtcPanelSubtitle = document.getElementById('dtcPanelSubtitle');
+    this.btnEcuPassport = document.getElementById('btnEcuPassport');
+    this.obdAdcNotice = document.getElementById('obdAdcNotice');
+    this.obdActuatorsNotice = document.getElementById('obdActuatorsNotice');
+    this.vehicleProfileModal = document.getElementById('vehicleProfileModal');
+    this.btnCloseVehicleProfile = document.getElementById('btnCloseVehicleProfile');
+    this.profileAdapterSummary = document.getElementById('profileAdapterSummary');
+    this.vehicleProfileList = document.getElementById('vehicleProfileList');
+    this.profileImportName = document.getElementById('profileImportName');
+    this.profileImportInput = document.getElementById('profileImportInput');
+    this.profileImportFile = document.getElementById('profileImportFile');
+    this.btnImportProfileFile = document.getElementById('btnImportProfileFile');
+    this.btnImportProfileText = document.getElementById('btnImportProfileText');
+    this.ecuPassportModal = document.getElementById('ecuPassportModal');
+    this.btnCloseEcuPassport = document.getElementById('btnCloseEcuPassport');
+    this.ecuPassportBody = document.getElementById('ecuPassportBody');
+    this.btnRunVazBodyScan = document.getElementById('btnRunVazBodyScan');
+    this.btnRunReadiness = document.getElementById('btnRunReadiness');
+    this.btnRunMode06 = document.getElementById('btnRunMode06');
+    this.btnRunFreezeFrame = document.getElementById('btnRunFreezeFrame');
+    this.btnRunEcuScan = document.getElementById('btnRunEcuScan');
+    this.btnRefreshEcuPassport = document.getElementById('btnRefreshEcuPassport');
+
+    // Единицы измерения и параметры ДВС (Speed-Density)
+    this.unitPressureSelect = document.getElementById('unitPressureSelect');
+    this.unitMafSelect = document.getElementById('unitMafSelect');
+    this.unitTempSelect = document.getElementById('unitTempSelect');
+    this.engineDisplacementInput = document.getElementById('engineDisplacementInput');
+    this.engineVeInput = document.getElementById('engineVeInput');
+
+    // Замер динамики и торможения (SpeedTest)
+    this.btnSpeedTest = document.getElementById('btnSpeedTest');
+    this.speedTestModal = document.getElementById('speedTestModal');
+    this.btnCloseSpeedTest = document.getElementById('btnCloseSpeedTest');
+    this.speedTestModeAccel = document.getElementById('speedTestModeAccel');
+    this.speedTestModeBrake = document.getElementById('speedTestModeBrake');
+    this.speedTestLiveSpeed = document.getElementById('speedTestLiveSpeed');
+    this.speedTestStatus = document.getElementById('speedTestStatus');
+    this.st0_60 = document.getElementById('st0_60');
+    this.st0_100 = document.getElementById('st0_100');
+    this.st60_100 = document.getElementById('st60_100');
+    this.st80_120 = document.getElementById('st80_120');
+    this.st402 = document.getElementById('st402');
+    this.stBrake100_0 = document.getElementById('stBrake100_0');
+    this.btnSpeedTestStart = document.getElementById('btnSpeedTestStart');
+    this.btnSpeedTestReset = document.getElementById('btnSpeedTestReset');
+    this.btnClearSpeedTestHistory = document.getElementById('btnClearSpeedTestHistory');
+    this.speedTestHistoryList = document.getElementById('speedTestHistoryList');
 
     if (this.nativeBgAudioRow) {
       this.nativeBgAudioRow.style.display = (this.isNativeApp && this.nativePlatform !== 'android') ? 'flex' : 'none';
@@ -660,6 +747,23 @@ class M73Application {
       cadencePill.title = `Частота опроса K-Line: Турбо + Конвейер ${APP_VERSION}`;
 
       cadencePill.addEventListener('click', () => {
+        if (this.isObd2Mode()) {
+          const prof = this.activeProfile || { name: 'OBD-II' };
+          const proto = this.getActiveProtocol();
+          const bus = (proto && (proto.detectedProtocolName || proto.detectedBus)) || 'CAN / K-Line';
+          const pidCount = proto && proto.supportedMode01Pids ? proto.supportedMode01Pids.size : 0;
+          const transportLabel = (this.elm && this.elm.transportType) ? this.elm.transportType.toUpperCase() : 'BLE';
+          this.showAlert(
+            `Режим опроса: ${prof.name} (Релиз ${APP_VERSION})\n\n` +
+            `• Транспорт: ${transportLabel}\n` +
+            `• Шина / протокол: ${bus}\n` +
+            `• Поддерживаемые PID (Mode 01): ${pidCount || 'по профилю'}\n` +
+            `• Умный опрос: активны только видимые виджеты + выбранный канал осциллографа\n` +
+            `• Multi-PID + адаптивный суффикс CAN: автоматическая подстройка под ЭБУ`,
+            { title: `Режим опроса (${prof.shortBadge || 'OBD-II'})` }
+          );
+          return;
+        }
         const suffixInfo = this.m73 && this.m73.singleFrameSuffixSupported === true
           ? "Включен (21011 / 21031, закрытие кадра 0 мс)"
           : (this.m73 && this.m73.singleFrameSuffixSupported === false ? "Отключен адаптером (стандартный 2101)" : "Определяется...");
@@ -736,8 +840,46 @@ class M73Application {
           const row = e.target.closest('button[data-ble-id]');
           if (!row) return;
           const id = row.getAttribute('data-ble-id');
-          const name = row.getAttribute('data-ble-name') || 'ELM327 BLE';
-          this._closeNativeBlePicker({ id, name });
+          const name = row.getAttribute('data-ble-name') || 'ELM327';
+          const transport = row.getAttribute('data-transport') || 'ble';
+          this._closeNativeBlePicker({ id, name, transport });
+        });
+      }
+      if (this.transportTabBle) {
+        this.transportTabBle.addEventListener('click', () => this._switchNativePickerTransport('ble'));
+      }
+      if (this.transportTabSpp) {
+        if (this.nativePlatform !== 'android') {
+          this.transportTabSpp.style.display = 'none';
+        }
+        this.transportTabSpp.addEventListener('click', () => this._switchNativePickerTransport('spp'));
+      }
+      if (this.transportTabWifi) {
+        this.transportTabWifi.addEventListener('click', () => this._switchNativePickerTransport('wifi'));
+      }
+      if (this.btnConnectWifi) {
+        this.btnConnectWifi.addEventListener('click', () => {
+          const host = (this.wifiHostInput && this.wifiHostInput.value.trim()) || '192.168.0.10';
+          const rawPort = this.wifiPortInput ? this.wifiPortInput.value.trim() : '35000';
+          const port = rawPort ? Number(rawPort) : 35000;
+          if (!host || /\s/.test(host) || host.length > 253) {
+            this.showToast('Некорректный IP-адрес или хост Wi-Fi адаптера');
+            return;
+          }
+          if (!Number.isInteger(port) || port < 1 || port > 65535) {
+            this.showToast('Порт Wi-Fi ELM327 должен быть от 1 до 65535 (обычно 35000)');
+            return;
+          }
+          try {
+            localStorage.setItem('carlab_wifi_elm_addr', JSON.stringify({ host, port }));
+          } catch (err) {}
+          this._closeNativeBlePicker({
+            transport: 'wifi',
+            id: `wifi:${host}:${port}`,
+            name: `Wi-Fi ELM327 (${host}:${port})`,
+            host,
+            port
+          });
         });
       }
       setTimeout(() => {
@@ -924,9 +1066,14 @@ class M73Application {
           else if (action === 'openRawLogHistory') this.openRawLogHistoryModal();
           else if (action === 'clearTerminal') this.clearTerminal();
           else if (action === 'sendManualCommand') this.sendManualCommand();
+          else if (action === 'openVehicleProfile') this.openVehicleProfileModal();
+          else if (action === 'openEcuPassport') this.openEcuPassportModal();
         }
       }
     });
+
+    this._bindProfileAndPassportEvents();
+    this._applyActiveProfileUI();
 
     // Режим Евро-2 (исключение ДК2 и нагревателя ДК2 из оценки АЦП)
     try {
@@ -1117,6 +1264,18 @@ class M73Application {
       }
       if (this.rawLogHistoryModal && this.rawLogHistoryModal.classList.contains('open')) {
         this.closeRawLogHistoryModal();
+        return;
+      }
+      if (this.speedTestModal && this.speedTestModal.classList.contains('open')) {
+        this.closeSpeedTestModal();
+        return;
+      }
+      if (this.ecuPassportModal && this.ecuPassportModal.classList.contains('open')) {
+        this.closeEcuPassportModal();
+        return;
+      }
+      if (this.vehicleProfileModal && this.vehicleProfileModal.classList.contains('open')) {
+        this.closeVehicleProfileModal();
         return;
       }
       if (this.bleDeviceModal && this.bleDeviceModal.classList.contains('open')) {
@@ -1325,12 +1484,38 @@ class M73Application {
     }
   }
 
+  _createProtocolForProfile(profile) {
+    if (!profile || profile.protocolType === 'm73') {
+      return this.m73;
+    }
+    if (this.profileManager) {
+      return this.profileManager.createProtocolInstance(this.elm, profile);
+    }
+    if (window.Obd2Protocol) {
+      return new window.Obd2Protocol(this.elm, profile);
+    }
+    return this.m73;
+  }
+
+  getActiveProtocol() {
+    if (!this.activeProfile || this.activeProfile.protocolType === 'm73') {
+      return this.m73;
+    }
+    return this.protocol || this.m73;
+  }
+
+  isObd2Mode() {
+    const p = this.getActiveProtocol();
+    return Boolean(p && p !== this.m73 && p.capabilities && p.capabilities.obd2);
+  }
+
   _isEcuChannelReady() {
+    const proto = this.getActiveProtocol();
     return Boolean(
       this.elm &&
       this.elm.isConnected &&
-      this.m73 &&
-      this.m73.isInitialized &&
+      proto &&
+      proto.isInitialized &&
       !this.connecting &&
       !this.isReconnecting &&
       !this._disconnecting
@@ -1371,6 +1556,7 @@ class M73Application {
       this._connectSeq++;
       this.connecting = false;
       if (this.m73) this.m73.isInitialized = false;
+      if (this.protocol) this.protocol.isInitialized = false;
       this.userExplicitDisconnect = true;
       this.shouldBeConnected = false;
       this.btnConnect.disabled = true;
@@ -1415,10 +1601,13 @@ class M73Application {
         }
         if (this._pendingReleases) this._pendingReleases.clear();
         for (const id of releaseIds) {
-          try { await this.m73.releaseActuatorControl(id); } catch (e) {}
+          if (!this.isObd2Mode()) {
+            try { await this.m73.releaseActuatorControl(id); } catch (e) {}
+          }
         }
-        if (this.m73.isInitialized) {
-          try { await this.m73.stopSession(); } catch (e) {}
+        const activeProto = this.getActiveProtocol();
+        if (activeProto && activeProto.isInitialized) {
+          try { await activeProto.stopSession(); } catch (e) {}
         }
         await this.elm.disconnect();
         await this.handleDisconnectedState();
@@ -1464,10 +1653,14 @@ class M73Application {
       }
 
       this.btnConnectText.textContent = "Связь...";
-      await this.m73.initEcu();
+      const activeProto = this.getActiveProtocol();
+      if (activeProto && activeProto.elm !== this.elm) {
+        activeProto.elm = this.elm;
+      }
+      await activeProto.initEcu();
 
       if (seq !== this._connectSeq || !this.connecting || this.userExplicitDisconnect || !this.elm.isConnected) {
-        if (this.m73 && !this.shouldBeConnected) this.m73.isInitialized = false;
+        if (activeProto && !this.shouldBeConnected) activeProto.isInitialized = false;
         if (seq === this._connectSeq) {
           if (!this.logger.isRecording) this.bgKeeper.stop();
           try { await this.elm.disconnect(); } catch (e) {}
@@ -1479,11 +1672,15 @@ class M73Application {
       this.shouldBeConnected = true;
       this._hadConnectedSession = true;
       if (!this._connectedAt) this._connectedAt = Date.now();
-      this._logSys('sys', `CONNECT_OK device=${(this.elm.device && this.elm.device.name) || 'unknown'} suffix=${String(this.m73.singleFrameSuffixSupported)} tab=${this.currentTab}`);
+      this._logSys('sys', `CONNECT_OK profile=${(this.activeProfile && this.activeProfile.id) || 'vaz_m73'} device=${(this.elm.device && this.elm.device.name) || 'unknown'} suffix=${String(this.m73.singleFrameSuffixSupported)} tab=${this.currentTab}`);
       this.btnConnect.classList.add('connected');
       this.btnConnectText.textContent = "Отключить";
       this.connIndicator.className = 'status-pulse connected';
-      this._setConnectionStatus("Подключено к ЭБУ", 'normal');
+      this._setConnectionStatus(this.isObd2Mode() ? `Подключено (${(this.activeProfile && this.activeProfile.shortBadge) || 'OBD-II'})` : "Подключено к ЭБУ", 'normal');
+      this._applyProtocolCapabilitiesUI();
+      if (this.protocol && typeof this.protocol.setEngineParams === 'function') {
+        this.protocol.setEngineParams(this.engineParams);
+      }
       if (this.btnToggleLog) this.btnToggleLog.disabled = false;
       if (!(this.logger && this.logger.hasUnsavedTrip && this.logger.records.length > 0)) {
         this.peakRpm = 0;
@@ -1608,6 +1805,9 @@ class M73Application {
       this.m73._regulatorBusActive = false;
       this.m73._busConfigDirty = false;
     }
+    if (this.protocol && this.protocol !== this.m73) {
+      this.protocol.isInitialized = false;
+    }
     this._saveRawLogSnapshot('ble_disconnect', { minIntervalMs: 15000 });
 
     if (this.isNativeApp && window.M73Native) {
@@ -1638,7 +1838,11 @@ class M73Application {
     if (document.visibilityState === 'visible') {
       const hiddenMs = this._hiddenAt ? Math.max(0, Date.now() - this._hiddenAt) : 0;
       this._hiddenAt = 0;
-      const wasNativeBg = Boolean(this.isNativeApp && (this._nativeBgActive || this._nativeBgPendingResume || this.shouldBeConnected));
+      const isBleTransport = !this.elm || !this.elm.transportType || this.elm.transportType === 'ble';
+      const wasNativeBg = Boolean(
+        this.isNativeApp &&
+        (this._nativeBgActive || this._nativeBgPendingResume || (this.shouldBeConnected && isBleTransport && !this.isObd2Mode()))
+      );
       if (wasNativeBg) {
         await this._triggerNativeForegroundResume();
       }
@@ -1773,6 +1977,9 @@ class M73Application {
       this.m73._regulatorBusActive = false;
       this.m73._busConfigDirty = false;
     }
+    if (this.protocol && this.protocol !== this.m73) {
+      this.protocol.isInitialized = false;
+    }
     this.btnConnect.classList.remove('connected');
     this.btnConnect.disabled = false;
     this.btnConnectText.textContent = "Отмена";
@@ -1825,9 +2032,11 @@ class M73Application {
           break;
         }
 
-        // 2. Инициализация протокола ЭБУ М73 (Fast Init K-Line)
+        // 2. Инициализация активного протокола ЭБУ
         this._setConnectionStatus("Инициализация ЭБУ...", 'warn');
-        await this.m73.initEcu();
+        const activeProto = this.getActiveProtocol();
+        if (activeProto && activeProto.elm !== this.elm) activeProto.elm = this.elm;
+        await activeProto.initEcu();
         if (reconnSeq !== this._connectSeq || this.userExplicitDisconnect || !this.isReconnecting) {
           if (reconnSeq === this._connectSeq) {
             try { await this.elm.disconnect(); } catch (e) {}
@@ -1892,9 +2101,17 @@ class M73Application {
       this.btnConnect.classList.add('connected');
       this.btnConnectText.textContent = "Отключить";
       this.connIndicator.className = 'status-pulse connected';
-      this._setConnectionStatus("Подключено к ЭБУ", 'normal');
+      this._setConnectionStatus(
+        this.isObd2Mode() ? `Подключено (${(this.activeProfile && this.activeProfile.shortBadge) || 'OBD-II'})` : "Подключено к ЭБУ",
+        'normal'
+      );
+      this._applyProtocolCapabilitiesUI();
+      if (this.protocol && typeof this.protocol.setEngineParams === 'function') {
+        this.protocol.setEngineParams(this.engineParams);
+      }
       if (this.btnToggleLog) this.btnToggleLog.disabled = false;
-      this.elm.log('info', 'Связь с ЭБУ М73 успешно восстановлена! Логирование продолжается.');
+      const protoLabel = (this.activeProfile && this.activeProfile.name) || 'ЭБУ М73';
+      this.elm.log('info', `Связь с ${protoLabel} успешно восстановлена! Логирование продолжается.`);
 
       await this.wakeLockMgr.request();
       if (reconnSeq !== this._connectSeq || !this.elm.isConnected || this.userExplicitDisconnect || this._disconnecting) {
@@ -1944,6 +2161,9 @@ class M73Application {
       this.m73._abortActuatorTest = false;
       this.m73._regulatorBusActive = false;
       this.m73._busConfigDirty = false;
+    }
+    if (this.protocol && this.protocol !== this.m73) {
+      this.protocol.isInitialized = false;
     }
     this._clearActiveRegulatorLocal();
     this._cancelRegulatorRequested = false;
@@ -2107,6 +2327,7 @@ class M73Application {
   }
 
   _canUseNativeStream() {
+    if (this.isObd2Mode()) return false;
     return Boolean(
       this.isNativeApp &&
       this.elm &&
@@ -2542,15 +2763,15 @@ class M73Application {
               !(this.currentTab === 'tab-terminal' && (this._terminalDirtySession || this._terminalNeedsFullReinit)) &&
               Date.now() - (this.currentTab === 'tab-terminal' ? Math.max(lastTesterPresent, this._lastManualTerminalAt || 0) : lastTesterPresent) > 1800
             ) {
-              // Раз в 1.8 секунды отправляем лёгкий Tester Present (3E), чтобы сессия ЭБУ не закрылась по таймауту
+              // Раз в 1.8 секунды отправляем лёгкий Tester Present (3E / 0100), чтобы сессия ЭБУ не закрылась по таймауту
               let alive = false;
               try {
-                alive = await this.m73.checkEcuAlive();
+                alive = await this.getActiveProtocol().checkEcuAlive();
               } catch (e) {}
               if (!alive) {
-                // Выдерживаем паузу ~700 мс перед следующей проверкой 3E вместо каскада ошибок каждые 80 мс
+                // Выдерживаем паузу ~700 мс перед следующей проверкой вместо каскада ошибок каждые 80 мс
                 lastTesterPresent = Date.now() - 1100;
-                throw new Error("Нет ответа ЭБУ на TesterPresent (3E)");
+                throw new Error(this.isObd2Mode() ? "Нет ответа ЭБУ на OBD-II keep-alive (01 00)" : "Нет ответа ЭБУ на TesterPresent (3E)");
               }
               lastTesterPresent = Date.now();
               if (failures >= 3) {
@@ -2558,8 +2779,9 @@ class M73Application {
                 this._setConnectionStatus("Подключено к ЭБУ", 'normal');
                 this.connIndicator.className = 'status-pulse connected';
               }
-              if (this.m73 && !this.connecting && !this.isReconnecting) this.m73.isInitialized = true;
-          if (this.isNativeApp && this.m73 && this.m73.singleFrameSuffixSupported !== null && this._lastSyncedNativeSuffix !== this.m73.singleFrameSuffixSupported) {
+              const curProtoKeepAlive = this.getActiveProtocol();
+              if (curProtoKeepAlive && !this.connecting && !this.isReconnecting) curProtoKeepAlive.isInitialized = true;
+          if (this.isNativeApp && !this.isObd2Mode() && this.m73 && this.m73.singleFrameSuffixSupported !== null && this._lastSyncedNativeSuffix !== this.m73.singleFrameSuffixSupported) {
             this._lastSyncedNativeSuffix = this.m73.singleFrameSuffixSupported;
             this._nativeSuffixSynced = true;
             this._syncNativeBgConfig();
@@ -2609,8 +2831,39 @@ class M73Application {
             continue;
           }
 
-          // 3. Логика строго раздельного опроса (1 вкладка = 1 кадр) с конвейерным предзапросом (Request Pipelining):
-          if (this.currentTab === 'tab-dashboard') {
+          // 2.5. Универсальный цикл опроса OBD-II / CAN / UDS (иномарки)
+          if (this.isObd2Mode()) {
+            await drainPrefetched();
+            if (this.currentTab === 'tab-dashboard') {
+              const activeSensorIds = this.getActiveObdSensorIds();
+              const data = await this.protocol.pollCycle(activeSensorIds);
+              if (data) {
+                try {
+                  this._scheduleDashboardRender(data);
+                } catch (uiErr) {
+                  this._logSys('err', `UI_DASHBOARD_ERROR: ${(uiErr && uiErr.message) || uiErr}`);
+                }
+                try {
+                  this.logger.addPoint(data);
+                } catch (logErr) {
+                  this._logSys('err', `LOGGER_ADD_POINT_ERROR: ${(logErr && logErr.message) || logErr}`);
+                }
+              } else {
+                const emptyErr = new Error("Пустой цикл опроса OBD-II");
+                emptyErr.isNoDataFail = true;
+                throw emptyErr;
+              }
+            } else {
+              // На вкладке АЦП в режиме OBD-II поддерживаем связь без отправки K-Line 21 03
+              if (Date.now() - lastTesterPresent > 1800) {
+                const alive = await this.protocol.checkEcuAlive().catch(() => false);
+                if (!alive) throw new Error("Нет ответа ЭБУ OBD-II");
+                lastTesterPresent = Date.now();
+              }
+              await this.delay(150);
+              continue;
+            }
+          } else if (this.currentTab === 'tab-dashboard') {
             // Главная панель: опрашиваем ИСКЛЮЧИТЕЛЬНО Кадр 1 (21 01) на максимальной скорости K-Line.
             let raw1;
             if (prefetched && prefetched.target === '2101') {
@@ -2723,8 +2976,9 @@ class M73Application {
             this._setConnectionStatus("Подключено к ЭБУ", 'normal');
             this.connIndicator.className = 'status-pulse connected';
           }
-          if (this.m73 && !this.connecting && !this.isReconnecting) this.m73.isInitialized = true;
-          if (this.isNativeApp && this.m73 && this.m73.singleFrameSuffixSupported !== null && this._lastSyncedNativeSuffix !== this.m73.singleFrameSuffixSupported) {
+          const activeProtoAfterPoll = this.getActiveProtocol();
+          if (activeProtoAfterPoll && !this.connecting && !this.isReconnecting) activeProtoAfterPoll.isInitialized = true;
+          if (this.isNativeApp && !this.isObd2Mode() && this.m73 && this.m73.singleFrameSuffixSupported !== null && this._lastSyncedNativeSuffix !== this.m73.singleFrameSuffixSupported) {
             this._lastSyncedNativeSuffix = this.m73.singleFrameSuffixSupported;
             this._nativeSuffixSynced = true;
             this._syncNativeBgConfig();
@@ -2769,21 +3023,38 @@ class M73Application {
           if (this._resumeBgRecoveryPending && failures === 0) {
             this._resumeBgRecoveryPending = false;
             healthyBeforeBg = false;
-            this._logSys('sys', `BG_KLINE_REINIT tab=${this.currentTab} err=${(err && err.message) || err}`);
-            const bgRes = await this._tryFastKlineReinit('bg-resume');
-            if (bgRes.bleDead && this.shouldBeConnected && this.elm.device && !this.userExplicitDisconnect && !this._disconnecting) {
-              this._logSys('err', `ZOMBIE_BLE_DETECTED timeouts=${this.elm.consecutiveZeroRxTimeouts || 0} tab=${this.currentTab} via=bg-reinit`);
-              this.elm.log('err', 'BLE-канал адаптера перестал отвечать (зависший GATT) — запуск авто-переподключения...');
-              this._saveRawLogSnapshot('zombie_ble', { minIntervalMs: 15000 });
-              zombieReconnectNeeded = true;
-              this.isPolling = false;
-              break;
-            }
-            if (bgRes.fastOk) {
-              lastTesterPresent = Date.now();
-              recoveryAttempts = 0;
-              nextRecoveryAt = 0;
-              continue;
+            if (this.isObd2Mode()) {
+              this._logSys('sys', `BG_PROTO_RECOVER tab=${this.currentTab} err=${(err && err.message) || err}`);
+              const activeProto = this.getActiveProtocol();
+              if (activeProto && typeof activeProto.restoreBusConfig === 'function') {
+                await activeProto.restoreBusConfig().catch(() => {});
+              }
+              const alive = activeProto && typeof activeProto.checkEcuAlive === 'function'
+                ? await activeProto.checkEcuAlive().catch(() => false)
+                : false;
+              if (alive) {
+                lastTesterPresent = Date.now();
+                recoveryAttempts = 0;
+                nextRecoveryAt = 0;
+                continue;
+              }
+            } else {
+              this._logSys('sys', `BG_KLINE_REINIT tab=${this.currentTab} err=${(err && err.message) || err}`);
+              const bgRes = await this._tryFastKlineReinit('bg-resume');
+              if (bgRes.bleDead && this.shouldBeConnected && this.elm.device && !this.userExplicitDisconnect && !this._disconnecting) {
+                this._logSys('err', `ZOMBIE_BLE_DETECTED timeouts=${this.elm.consecutiveZeroRxTimeouts || 0} tab=${this.currentTab} via=bg-reinit`);
+                this.elm.log('err', 'BLE-канал адаптера перестал отвечать (зависший GATT) — запуск авто-переподключения...');
+                this._saveRawLogSnapshot('zombie_ble', { minIntervalMs: 15000 });
+                zombieReconnectNeeded = true;
+                this.isPolling = false;
+                break;
+              }
+              if (bgRes.fastOk) {
+                lastTesterPresent = Date.now();
+                recoveryAttempts = 0;
+                nextRecoveryAt = 0;
+                continue;
+              }
             }
             if (document.visibilityState === 'hidden' || !this.isPolling || !this.elm.isConnected) {
               continue;
@@ -2842,9 +3113,9 @@ class M73Application {
           let fastRecoveryOk = false;
           let fastRecoveryFiResp = '';
 
-          // На сервисных вкладках (3E ~1 раз/с) 3 сбоя = ~2.5-3 с тишины — пробуем быстрый AT FI сразу,
+          // На сервисных вкладках (3E ~1 раз/с) 3 сбоя = ~2.5-3 с тишины — пробуем быстрый AT FI сразу (только для M73 K-Line!),
           // чтобы не ждать 11 с и не мигать ложным «проверьте зажигание» при одиночном обрыве сессии K-Line
-          if (isServiceTab && failures === 3 && Date.now() >= nextRecoveryAt && this.isPolling && this.elm.isConnected) {
+          if (!this.isObd2Mode() && isServiceTab && failures === 3 && Date.now() >= nextRecoveryAt && this.isPolling && this.elm.isConnected) {
             fastRecoveryRan = true;
             const res = await this._tryFastKlineReinit(`#${recoveryAttempts + 1}`);
             if (res.bleDead && this.shouldBeConnected && this.elm.device && !this.userExplicitDisconnect && !this._disconnecting) {
@@ -2898,7 +3169,30 @@ class M73Application {
 
           // Автовосстановление K-Line сессии с экспоненциальным backoff (защита от вечного AT Z при выключенном зажигании):
           if (!this.isPolling || !this.elm.isConnected) break;
-          if (!isServiceTab && failures === 6) {
+          if (this.isObd2Mode()) {
+            if (failures >= recoveryThreshold && Date.now() >= nextRecoveryAt) {
+              const backoffSchedule = [2000, 5000, 10000, 15000];
+              const backoffMs = backoffSchedule[Math.min(recoveryAttempts, backoffSchedule.length - 1)];
+              let obdOk = false;
+              try {
+                this.elm.log('info', `Попытка автовосстановления OBD-II (#${recoveryAttempts + 1})...`);
+                await this.protocol.initEcu();
+                obdOk = true;
+              } catch (eObd) {}
+              if (obdOk) {
+                this._setConnectionStatus(`Подключено (${(this.activeProfile && this.activeProfile.shortBadge) || 'OBD-II'})`, 'normal');
+                this.connIndicator.className = 'status-pulse connected';
+                failures = 0;
+                recoveryAttempts = 0;
+                nextRecoveryAt = 0;
+                lastTesterPresent = Date.now();
+                continue;
+              } else {
+                recoveryAttempts++;
+                nextRecoveryAt = Date.now() + backoffMs;
+              }
+            }
+          } else if (!isServiceTab && failures === 6) {
             try { await this.elm.send("3E", 500); } catch (e) {}
           } else if (failures >= recoveryThreshold && Date.now() >= nextRecoveryAt) {
             const backoffSchedule = [2000, 5000, 10000, 15000];
@@ -3081,49 +3375,77 @@ class M73Application {
       this._setClass(this.heroCardRpm, 'rpm-zone-redline', data.rpm >= 5200);
     }
 
+    const safeNum = (v, def = 0) => (typeof v === 'number' && Number.isFinite(v)) ? v : def;
+    const throttleVal = safeNum(data.throttle);
+    const speedVal = safeNum(data.speed);
+    const rpmVal = safeNum(data.rpm);
+    const cycleAirVal = safeNum(data.cycleAir);
+    const sparkVal = safeNum(data.spark);
+    const sparkRetardVal = safeNum(data.sparkRetard);
+    const injTimeVal = safeNum(data.injTime);
+    const dutyCycleVal = safeNum(data.dutyCycle);
+    const fuelRateVal = safeNum(data.fuelRate);
+    const tempVal = safeNum(data.temp);
+    const voltageVal = safeNum(data.voltage);
+
     // Скорость и передача
-    this._updateText(this.valSpeed, data.speed);
-    this._updateText(this.valThrottleSub, `${data.throttle.toFixed(1)}%`);
-    const gear = this.estimateGear(data.rpm, data.speed);
+    this._updateText(this.valSpeed, speedVal);
+    this._updateText(this.valThrottleSub, `${throttleVal.toFixed(1)}%`);
+    const gear = this.estimateGear(rpmVal, speedVal);
     this._updateText(this.valGearAux, `КПП: ${gear}`);
 
-    // ДМРВ и цикловой расход
-    this._updateText(this.valMaf, data.maf.toFixed(1));
-    this._updateText(this.valCycleAir, data.cycleAir.toFixed(1));
+    // Общий расчёт мгновенного и среднего расхода топлива (л/100 км) для не-OBD-II протоколов
+    if (!this.isObd2Mode()) {
+      this._updateGenericTripFuel(data);
+    }
+
+    // Подаём скорость в модуль замера динамики (SpeedTest)
+    if (this.speedTest) {
+      const stSnap = this.speedTest.feedSample(speedVal, performance.now());
+      if (this.speedTestModal && this.speedTestModal.classList.contains('open')) {
+        this._renderSpeedTestUI(stSnap);
+      }
+    }
+
+    // ДМРВ и цикловой расход (с учётом выбранных единиц измерения кг/ч ↔ г/с)
+    const mafDisp = this._formatMetricUnit(data.maf, 'кг/ч', 1);
+    this._updateText(this.valMaf, mafDisp.text);
+    if (this.unitMaf) this._updateText(this.unitMaf, mafDisp.unit);
+    this._updateText(this.valCycleAir, cycleAirVal.toFixed(1));
 
     // УОЗ и отскок детонации (симметричный сплит-виджет v49)
-    this._updateText(this.valSpark, `${data.spark.toFixed(1)}°`);
+    this._updateText(this.valSpark, `${sparkVal.toFixed(1)}°`);
     if (this.valRetard) {
-      const isKnock = Math.abs(data.sparkRetard) > 0.05;
-      this._updateText(this.valRetard, isKnock ? `-${Math.abs(data.sparkRetard).toFixed(1)}°` : `0.0°`);
+      const isKnock = Math.abs(sparkRetardVal) > 0.05;
+      this._updateText(this.valRetard, isKnock ? `-${Math.abs(sparkRetardVal).toFixed(1)}°` : `0.0°`);
       this._setClass(this.valRetard, 'active-knock', isKnock);
     }
     if (this.cardSpark) {
-      const isKnock = Math.abs(data.sparkRetard) > 0.05;
+      const isKnock = Math.abs(sparkRetardVal) > 0.05;
       this._setClass(this.cardSpark, 'alert-knock', isKnock);
     }
 
     // Впрыск и форсунки (с цветовой индикацией высокой нагрузки)
-    this._updateText(this.valInjTime, data.injTime.toFixed(2));
-    this._updateText(this.valDuty, `${data.dutyCycle.toFixed(1)}%`);
+    this._updateText(this.valInjTime, injTimeVal.toFixed(2));
+    this._updateText(this.valDuty, `${dutyCycleVal.toFixed(1)}%`);
     if (this.valDuty) {
-      const dutyColor = data.dutyCycle >= 85
+      const dutyColor = dutyCycleVal >= 85
         ? 'var(--apple-rose)'
-        : (data.dutyCycle >= 70 ? 'var(--apple-amber)' : 'var(--text-primary)');
+        : (dutyCycleVal >= 70 ? 'var(--apple-amber)' : 'var(--text-primary)');
       this._setStyle(this.valDuty, 'color', dutyColor);
     }
-    this._updateText(this.valFuelRate, data.fuelRate.toFixed(2));
-    this._updateText(this.valIac, data.iacSteps);
+    this._updateText(this.valFuelRate, fuelRateVal.toFixed(2));
+    this._updateText(this.valIac, safeNum(data.iacSteps));
 
     // Топливные адаптации смеси (Мультипликатив и Аддитив, Кадр 21 01)
-    if (this.valMultAdapt && data.multAdapt !== undefined && data.multAdapt !== null) {
+    if (this.valMultAdapt && typeof data.multAdapt === 'number' && Number.isFinite(data.multAdapt)) {
       this._updateText(this.valMultAdapt, data.multAdapt.toFixed(3));
       const color = (data.multAdapt >= 0.95 && data.multAdapt <= 1.05)
         ? 'var(--apple-green)'
         : ((data.multAdapt >= 0.88 && data.multAdapt <= 1.12) ? 'var(--apple-amber)' : 'var(--apple-rose)');
       this._setStyle(this.valMultAdapt, 'color', color);
     }
-    if (this.valAddAdapt && data.addAdapt !== undefined && data.addAdapt !== null) {
+    if (this.valAddAdapt && typeof data.addAdapt === 'number' && Number.isFinite(data.addAdapt)) {
       const sign = data.addAdapt > 0 ? '+' : '';
       this._updateText(this.valAddAdapt, `${sign}${data.addAdapt.toFixed(2)}%`);
       const absAdd = Math.abs(data.addAdapt);
@@ -3131,40 +3453,44 @@ class M73Application {
       this._setStyle(this.valAddAdapt, 'color', color);
     }
 
-    // Дроссель и температура ОЖ (Аппаратное ускорение + градация нормы/перегрева)
-    this._updateText(this.valThrottle, data.throttle.toFixed(1));
-    this._updateText(this.valTemp, data.temp);
+    // Дроссель и температура ОЖ (Аппаратное ускорение + градация нормы/перегрева + единицы °C/°F)
+    this._updateText(this.valThrottle, throttleVal.toFixed(1));
+    const tempDisp = this._formatMetricUnit(tempVal, '°C', 0);
+    this._updateText(this.valTemp, tempDisp.text);
+    if (this.unitTemp) this._updateText(this.unitTemp, tempDisp.unit);
     if (this.valTemp) {
-      const tempCol = data.temp >= 103
+      const tempCol = tempVal >= 103
         ? 'var(--apple-rose)'
-        : (data.temp >= 97 ? 'var(--apple-amber)' : (data.temp < 60 && data.rpm > 300 ? '#64D2FF' : 'var(--text-primary)'));
+        : (tempVal >= 97 ? 'var(--apple-amber)' : (tempVal < 60 && rpmVal > 300 ? '#64D2FF' : 'var(--text-primary)'));
       this._setStyle(this.valTemp, 'color', tempCol);
     }
     if (this.barTemp) {
-      const tempRatio = Math.max(0, Math.min(1, data.temp / 115));
+      const tempRatio = Math.max(0, Math.min(1, tempVal / 115));
       this._setStyle(this.barTemp, 'transform', `scaleX(${tempRatio})`);
-      const bg = data.temp >= 103
+      const bg = tempVal >= 103
         ? 'var(--apple-rose)'
-        : (data.temp >= 96
+        : (tempVal >= 96
           ? 'var(--apple-amber)'
-          : (data.temp < 60
+          : (tempVal < 60
             ? 'linear-gradient(90deg, #64D2FF, var(--apple-blue))'
             : 'linear-gradient(90deg, var(--apple-blue), var(--apple-green))'));
       this._setStyle(this.barTemp, 'background', bg);
     }
-    this._updateText(this.valVoltage, data.voltage.toFixed(1));
+    this._updateText(this.valVoltage, voltageVal.toFixed(1));
     if (this.valVoltage) {
-      const voltCol = data.rpm > 300
-        ? (data.voltage >= 13.8 && data.voltage <= 14.7
+      const voltCol = rpmVal > 300
+        ? (voltageVal >= 13.8 && voltageVal <= 14.7
           ? 'var(--apple-green)'
-          : (data.voltage < 13.2 || data.voltage > 14.8 ? 'var(--apple-rose)' : 'var(--apple-amber)'))
-        : (data.voltage >= 12.2 ? 'var(--text-primary)' : 'var(--apple-amber)');
+          : (voltageVal < 13.2 || voltageVal > 14.8 ? 'var(--apple-rose)' : 'var(--apple-amber)'))
+        : (voltageVal >= 12.2 ? 'var(--text-primary)' : 'var(--apple-amber)');
       this._setStyle(this.valVoltage, 'color', voltCol);
     }
 
     // ДТВ (Температура впускного воздуха)
     if (data.intakeTemp !== undefined && data.intakeTemp !== null) {
-      this._updateText(this.valIntakeTemp, data.intakeTemp.toFixed(1));
+      const iatDisp = this._formatMetricUnit(data.intakeTemp, '°C', 1);
+      this._updateText(this.valIntakeTemp, iatDisp.text);
+      if (this.unitIntakeTemp) this._updateText(this.unitIntakeTemp, iatDisp.unit);
       if (this.valIntakeTemp) {
         const intakeCol = data.intakeTemp >= 75
           ? 'var(--apple-rose)'
@@ -3240,6 +3566,9 @@ class M73Application {
     // Обновление модульной системы виджетов и осциллографа ДК1
     if (this.widgetManager) {
       this.widgetManager.updateDynamicWidgets(data, options);
+    }
+    if (this.isObd2Mode()) {
+      this._updateObdExtendedValues(data);
     }
   }
 
@@ -4054,11 +4383,12 @@ class M73Application {
     await this.stopPolling();
 
     try {
-      const errors = await this.m73.readDtcCodes();
+      const activeProto = this.getActiveProtocol();
+      const errors = await activeProto.readDtcCodes();
       this.updateDockDtcBadge(errors.length);
       this._setDtcClearButtonMuted(errors.length === 0);
       if (errors.length === 0) {
-        const hrs = this.m73.latestData && this.m73.latestData.timeSinceResetHours !== undefined
+        const hrs = (!this.isObd2Mode() && this.m73.latestData && this.m73.latestData.timeSinceResetHours !== undefined)
           ? `Время наработки после сброса: ${Number(this.m73.latestData.timeSinceResetHours).toFixed(1)} ч`
           : 'Память неисправностей чиста, все цепи исправны';
         this.dtcList.innerHTML = `
@@ -4096,6 +4426,13 @@ class M73Application {
 
           const badgesWrap = document.createElement('div');
           badgesWrap.style.cssText = 'display: flex; align-items: center; gap: 6px;';
+
+          if (e.ecu) {
+            const ecuEl = document.createElement('span');
+            ecuEl.className = 'badge-health badge-health-info';
+            ecuEl.textContent = String(e.ecu);
+            badgesWrap.appendChild(ecuEl);
+          }
 
           if (typeof e.statusByte === 'number' && (e.statusByte & 0x80) !== 0) {
             const milEl = document.createElement('span');
@@ -4165,7 +4502,7 @@ class M73Application {
     let clearedOk = false;
     let pendingAlert = null;
     try {
-      const ok = await this.m73.clearDtcCodes();
+      const ok = await this.getActiveProtocol().clearDtcCodes();
       if (ok) {
         clearedOk = true;
         this.updateDockDtcBadge(0);
@@ -4216,6 +4553,10 @@ class M73Application {
   }
 
   async applyRegulator(key) {
+    if (this.isObd2Mode()) {
+      this.showToast("Управление уставками доступно только в профиле ВАЗ М73");
+      return;
+    }
     if (!this.elm.isConnected) {
       this.showToast("Адаптер не подключен к ЭБУ");
       return;
@@ -4383,9 +4724,16 @@ class M73Application {
       }
       if (runDeferredRestore && canTouchBus()) {
         try {
-          for (const cmd of [...this._getCoreBusRestoreCmds(), "AT H0", "AT SH 81 10 F1"]) {
-            if (!canTouchBus()) break;
-            await this.elm.send(cmd, 500);
+          if (this.isObd2Mode()) {
+            const activeProto = this.getActiveProtocol();
+            if (activeProto && typeof activeProto.restoreBusConfig === 'function') {
+              await activeProto.restoreBusConfig();
+            }
+          } else {
+            for (const cmd of [...this._getCoreBusRestoreCmds(), "AT H0", "AT SH 81 10 F1"]) {
+              if (!canTouchBus()) break;
+              await this.elm.send(cmd, 500);
+            }
           }
         } catch (e) {
           if (this.m73) this.m73._busConfigDirty = true;
@@ -4397,7 +4745,8 @@ class M73Application {
       if (runDeferredReinit && canTouchBus()) {
         this._reinitAfterTerminal();
       } else {
-        if (prevPolling && canTouchBus() && (forceRestartPolling || (this.m73 && this.m73.isInitialized))) {
+        const activeProto = this.getActiveProtocol();
+        if (prevPolling && canTouchBus() && (forceRestartPolling || (activeProto && activeProto.isInitialized))) {
           this.startContinuousPolling();
         }
         // Если приложение ушло в фон, пока канал был занят сервисной операцией, запускаем нативный фоновый опрос сразу после освобождения
@@ -4501,6 +4850,10 @@ class M73Application {
   }
 
   async testActuator(testType, btnEl = null) {
+    if (this.isObd2Mode()) {
+      this.showToast("Тесты ИМ KWP2000 доступны только в профиле ВАЗ М73");
+      return;
+    }
     if (!this.elm.isConnected) {
       this.showToast("Адаптер не подключен к ЭБУ");
       return;
@@ -4635,6 +4988,10 @@ class M73Application {
 
 
   async resetWithInit() {
+    if (this.isObd2Mode()) {
+      this.showToast("Сброс с инициализацией (11 01) доступен только в профиле ВАЗ М73");
+      return;
+    }
     if (!this.elm.isConnected) {
       this.showToast("Адаптер не подключен");
       return;
@@ -4772,9 +5129,11 @@ class M73Application {
     await this.stopPolling();
     let reinitOk = false;
     try {
+      const activeProto = this.getActiveProtocol();
       if (this.m73) this.m73.isInitialized = false;
-      const ok = await this.m73.initEcu();
-      reinitOk = ok !== false && Boolean(this.m73 && this.m73.isInitialized);
+      if (this.protocol) this.protocol.isInitialized = false;
+      const ok = await activeProto.initEcu();
+      reinitOk = ok !== false && Boolean(activeProto && activeProto.isInitialized);
       if (!reinitOk && this.elm.isConnected && !this._disconnecting && !this.isReconnecting) {
         this._setConnectionStatus("ЭБУ не отвечает — проверьте зажигание", 'warn');
         this.connIndicator.className = 'status-pulse reconnecting';
@@ -4798,11 +5157,18 @@ class M73Application {
     const prevPolling = this.isPolling || this.shouldBeConnected;
     await this.stopPolling();
     try {
-      for (const cmd of [...this._getCoreBusRestoreCmds(), "AT H0", "AT SH 81 10 F1"]) {
-        if (!this.elm.isConnected || this._disconnecting || this.isReconnecting) break;
-        await this.elm.send(cmd, 500);
+      if (this.isObd2Mode()) {
+        const activeProto = this.getActiveProtocol();
+        if (activeProto && typeof activeProto.restoreBusConfig === 'function') {
+          await activeProto.restoreBusConfig();
+        }
+      } else {
+        for (const cmd of [...this._getCoreBusRestoreCmds(), "AT H0", "AT SH 81 10 F1"]) {
+          if (!this.elm.isConnected || this._disconnecting || this.isReconnecting) break;
+          await this.elm.send(cmd, 500);
+        }
+        if (this.m73) this.m73._busConfigDirty = false;
       }
-      if (this.m73) this.m73._busConfigDirty = false;
     } catch (e) {
       if (this.m73) this.m73._busConfigDirty = true;
     } finally {
@@ -4879,8 +5245,9 @@ class M73Application {
     if (targetNav) targetNav.classList.add('active');
 
     if (tabId === 'tab-dashboard') {
-      if (this.m73 && this.m73.latestData && this.m73._lastFrame2101At > 0) {
-        this.updateDashboardUI(this.m73.latestData, { skipOscFeed: true });
+      const activeProto = this.getActiveProtocol();
+      if (activeProto && activeProto.latestData && (activeProto._lastFrame2101At > 0 || (this.isObd2Mode() && activeProto.latestData.timestamp > 0))) {
+        this.updateDashboardUI(activeProto.latestData, { skipOscFeed: true });
       }
       if (this.widgetManager) {
         this.widgetManager.drawOscilloscope();
@@ -5328,23 +5695,34 @@ class M73Application {
       let pendingAlert = null;
       try {
         if (isManualAborted()) return;
-        if (!this.m73 || !this.m73.isInitialized) {
+        const activeProto = this.getActiveProtocol();
+        if (!activeProto || !activeProto.isInitialized) {
           this.appendTerminal('warn', `Команда "${cmd}" заблокирована: ЭБУ не инициализирован, невозможно проверить скорость и обороты`);
           pendingAlert = `ЭБУ не инициализирован — невозможно проверить текущую скорость и обороты двигателя. В целях безопасности отправка команды «${cmd}» заблокирована.`;
           return;
         }
-        // Если в терминале ранее меняли AT E1/H1/L1/S1/SH/ST — временно возвращаем штатный формат для надёжного чтения 21 01
-        if (this._terminalDirtySession) {
-          const stRestore = (this.m73 && this.m73._useStableSuffixTiming) ? "AT ST 19" : "AT ST 10";
-          for (const restoreCmd of ["AT E0", "AT L0", "AT S0", "AT AL", stRestore, "AT H0", "AT SH 81 10 F1"]) {
-            await this.elm.send(restoreCmd, 500).catch(() => {});
+        let freshData = null;
+        if (this.isObd2Mode()) {
+          if (this._terminalDirtySession && typeof activeProto.restoreBusConfig === 'function') {
+            await activeProto.restoreBusConfig().catch(() => {});
           }
+          freshData = typeof activeProto.pollCycle === 'function'
+            ? await activeProto.pollCycle(['speed', 'rpm']).catch(() => null)
+            : null;
+        } else {
+          // Если в терминале ранее меняли AT E1/H1/L1/S1/SH/ST — временно возвращаем штатный формат для надёжного чтения 21 01
+          if (this._terminalDirtySession) {
+            const stRestore = (this.m73 && this.m73._useStableSuffixTiming) ? "AT ST 19" : "AT ST 10";
+            for (const restoreCmd of ["AT E0", "AT L0", "AT S0", "AT AL", stRestore, "AT H0", "AT SH 81 10 F1"]) {
+              await this.elm.send(restoreCmd, 500).catch(() => {});
+            }
+          }
+          freshData = await this._readFresh2101ForSafety({ checkRegCancel: true });
         }
-        const freshData = await this._readFresh2101ForSafety({ checkRegCancel: true });
         if (isManualAborted()) return;
         if (!freshData) {
-          this.appendTerminal('warn', `Команда "${cmd}" заблокирована: не удалось подтвердить остановку по кадру 21 01`);
-          pendingAlert = `Не удалось считать актуальную скорость автомобиля (ЭБУ не ответил на 21 01). В целях безопасности отправка команды «${cmd}» заблокирована.`;
+          this.appendTerminal('warn', `Команда "${cmd}" заблокирована: не удалось подтвердить остановку автомобиля`);
+          pendingAlert = `Не удалось считать актуальную скорость автомобиля. В целях безопасности отправка команды «${cmd}» заблокирована.`;
           return;
         }
         if (freshData.speed > 0) {
@@ -5409,11 +5787,15 @@ class M73Application {
   // ================== НАТИВНАЯ ИНТЕГРАЦИЯ (CAPACITOR iOS / ANDROID) ==================
 
   _shouldArmNativeBg() {
+    const isBleTransport = !this.elm || !this.elm.transportType || this.elm.transportType === 'ble';
     return Boolean(
       this.isNativeApp &&
       window.M73Native &&
       this.elm &&
       this.elm.isConnected &&
+      isBleTransport &&
+      !this.isObd2Mode() &&
+      this.protocol === this.m73 &&
       this.m73 &&
       this.m73.isInitialized &&
       !this.userExplicitDisconnect &&
@@ -5443,31 +5825,83 @@ class M73Application {
 
   pickNativeBleDevice() {
     if (!this.bleDeviceModal || !window.M73Native) {
-      return Promise.reject(new Error('Диалог выбора BLE недоступен'));
+      return Promise.reject(new Error('Диалог выбора адаптера недоступен'));
     }
     if (this._nativePickerResolve) {
       this._closeNativeBlePicker(null);
     }
     this._nativeScannedDevices.clear();
     this._nativeScanShowAll = Boolean(this.chkBleShowAll && this.chkBleShowAll.checked);
-    this._renderNativeBleList();
-    if (this.bleScanStatus) {
-      this.bleScanStatus.textContent = 'Поиск OBD BLE адаптеров...';
-    }
-    if (this.bleScanSpinner) {
-      this.bleScanSpinner.classList.remove('is-hidden');
-    }
+    try {
+      const savedWifi = JSON.parse(localStorage.getItem('carlab_wifi_elm_addr') || 'null');
+      if (savedWifi) {
+        if (this.wifiHostInput && savedWifi.host) this.wifiHostInput.value = savedWifi.host;
+        if (this.wifiPortInput && savedWifi.port) this.wifiPortInput.value = String(savedWifi.port);
+      }
+    } catch (e) {}
+
     this.bleDeviceModal.classList.add('open');
 
     return new Promise((resolve, reject) => {
       this._nativePickerResolve = { resolve, reject };
+      this._switchNativePickerTransport(this._nativePickerTransport || 'ble');
+    });
+  }
+
+  async _switchNativePickerTransport(kind) {
+    const allowed = (kind === 'spp' && this.nativePlatform !== 'android') ? 'ble' : (kind || 'ble');
+    this._nativePickerTransport = allowed;
+
+    const setTab = (btn, active) => {
+      if (!btn) return;
+      btn.classList.toggle('btn-primary-glass', active);
+      btn.classList.toggle('btn-glass-secondary', !active);
+      btn.classList.toggle('active', active);
+    };
+    setTab(this.transportTabBle, allowed === 'ble');
+    setTab(this.transportTabSpp, allowed === 'spp');
+    setTab(this.transportTabWifi, allowed === 'wifi');
+
+    if (this.wifiConnectPane) this.wifiConnectPane.style.display = allowed === 'wifi' ? 'flex' : 'none';
+    if (this.bleScanBar) this.bleScanBar.style.display = allowed === 'wifi' ? 'none' : 'flex';
+    if (this.bleDeviceList) this.bleDeviceList.style.display = allowed === 'wifi' ? 'none' : '';
+    if (this.btnRescanBle) this.btnRescanBle.style.display = allowed === 'wifi' ? 'none' : '';
+
+    if (window.M73Native) {
+      await window.M73Native.stopScan();
+    }
+
+    if (allowed === 'wifi') {
+      return;
+    }
+
+    if (allowed === 'spp') {
+      if (this.bleScanSpinner) this.bleScanSpinner.classList.add('is-hidden');
+      if (this.bleScanStatus) this.bleScanStatus.textContent = 'Сопряжённые Bluetooth Classic (SPP) устройства:';
+      try {
+        const res = await window.M73Native.listBondedSppDevices();
+        const list = (res && Array.isArray(res.devices)) ? res.devices : [];
+        this._renderNativeSppList(list);
+      } catch (err) {
+        if (this.bleScanStatus) this.bleScanStatus.textContent = (err && err.message) || 'Ошибка чтения BT Classic SPP';
+        this._renderNativeSppList([]);
+      }
+      return;
+    }
+
+    // BLE режим
+    this._nativeScannedDevices.clear();
+    this._renderNativeBleList();
+    if (this.bleScanStatus) {
+      this.bleScanStatus.textContent = this._nativeScanShowAll ? 'Поиск всех устройств BLE...' : 'Поиск OBD BLE адаптеров...';
+    }
+    if (this.bleScanSpinner) {
+      this.bleScanSpinner.classList.remove('is-hidden');
+    }
+    if (window.M73Native) {
       window.M73Native.startScan(this._nativeScanShowAll).catch((err) => {
-        if (this.bleScanSpinner) {
-          this.bleScanSpinner.classList.add('is-hidden');
-        }
-        if (this.bleScanStatus) {
-          this.bleScanStatus.textContent = (err && err.message) ? err.message : 'Ошибка сканирования BLE';
-        }
+        if (this.bleScanSpinner) this.bleScanSpinner.classList.add('is-hidden');
+        if (this.bleScanStatus) this.bleScanStatus.textContent = (err && err.message) ? err.message : 'Ошибка сканирования BLE';
         if (this.bleDeviceList) {
           this.bleDeviceList.innerHTML = '';
           const empty = document.createElement('div');
@@ -5476,11 +5910,68 @@ class M73Application {
           this.bleDeviceList.appendChild(empty);
         }
       });
-    });
+    }
+  }
+
+  _renderNativeSppList(devices) {
+    if (!this.bleDeviceList) return;
+    this.bleDeviceList.innerHTML = '';
+    if (!devices || devices.length === 0) {
+      const empty = document.createElement('div');
+      empty.className = 'empty-state-card';
+      empty.textContent = 'Нет сопряжённых BT Classic устройств. Сначала выполните сопряжение ELM327 в настройках Bluetooth Android (PIN 1234 / 0000).';
+      this.bleDeviceList.appendChild(empty);
+      return;
+    }
+    const lastDev = window.M73Native && window.M73Native.getLastSavedDevice();
+    const lastId = lastDev && lastDev.transport === 'spp' ? lastDev.id : null;
+    const frag = document.createDocumentFragment();
+    for (const item of devices) {
+      const row = document.createElement('button');
+      row.type = 'button';
+      row.className = 'ble-device-row';
+      row.setAttribute('data-ble-id', item.id);
+      row.setAttribute('data-ble-name', item.name || item.id);
+      row.setAttribute('data-transport', 'spp');
+
+      const main = document.createElement('div');
+      main.className = 'ble-device-main';
+      const title = document.createElement('div');
+      title.className = 'ble-device-name';
+      title.textContent = item.name || item.id;
+      const sub = document.createElement('div');
+      sub.className = 'ble-device-sub';
+      sub.textContent = `SPP • ${item.id}`;
+      main.appendChild(title);
+      main.appendChild(sub);
+
+      const badges = document.createElement('div');
+      badges.className = 'ble-device-badges';
+      if (lastId && item.id === lastId) {
+        const lastBadge = document.createElement('span');
+        lastBadge.className = 'ble-last-badge';
+        lastBadge.textContent = 'Последний';
+        badges.appendChild(lastBadge);
+      }
+      const typeBadge = document.createElement('span');
+      typeBadge.className = 'ble-rssi-badge';
+      typeBadge.textContent = 'BT SPP';
+      badges.appendChild(typeBadge);
+
+      row.appendChild(main);
+      row.appendChild(badges);
+      frag.appendChild(row);
+    }
+    this.bleDeviceList.appendChild(frag);
   }
 
   async _restartNativeScan() {
     if (!this.isNativeApp || !window.M73Native || !this._nativePickerResolve) return;
+    if (this._nativePickerTransport === 'spp') {
+      await this._switchNativePickerTransport('spp');
+      return;
+    }
+    if (this._nativePickerTransport === 'wifi') return;
     this._nativeScanShowAll = Boolean(this.chkBleShowAll && this.chkBleShowAll.checked);
     this._nativeScannedDevices.clear();
     this._renderNativeBleList();
@@ -5758,7 +6249,8 @@ class M73Application {
         this._logSys('sys', `NATIVE_BG_IMPORTED frames=${importedCount} peakRpm=${this.peakRpm}`);
       }
 
-      if (res.bleConnected === false && this.shouldBeConnected) {
+      const transportAlive = res.transportConnected !== undefined ? res.transportConnected : res.bleConnected;
+      if (transportAlive === false && this.shouldBeConnected) {
         this.elm.isConnected = false;
         if (this.elm.device && this.elm.device.gatt) {
           this.elm.device.gatt.connected = false;
@@ -5768,7 +6260,7 @@ class M73Application {
         } else {
           this.needsReconnectOnVisible = true;
         }
-      } else if (this.m73 && this.m73._busConfigDirty && this.elm.isConnected && !this.activeRegulator) {
+      } else if (!this.isObd2Mode() && this.m73 && this.m73._busConfigDirty && this.elm.isConnected && !this.activeRegulator) {
         await this.m73.restoreBusConfig().catch(() => {});
       }
       this._syncNativeBgConfig();
@@ -5887,6 +6379,1086 @@ class M73Application {
     } catch (err) {
       this._logSys('err', `BG_RECOVERY_SAVE_ERR: ${(err && err.message) || err}`);
       this.showAlert('Ошибка сохранения восстановленной поездки: ' + ((err && err.message) || err) + '. Файл резервной копии сохранён.', { title: 'Восстановление поездки' });
+    }
+  }
+
+  // ============================================================================
+  // МУЛЬТИПРОТОКОЛЬНОСТЬ (v59.0): ПРОФИЛИ АВТО, OBDb / CSV ИМПОРТ, ПАСПОРТ ЭБУ
+  // ============================================================================
+
+  _bindProfileAndPassportEvents() {
+    if (this.btnVehicleProfile) {
+      this.btnVehicleProfile.addEventListener('click', () => this.openVehicleProfileModal());
+    }
+    if (this.btnCloseVehicleProfile) {
+      this.btnCloseVehicleProfile.addEventListener('click', () => this.closeVehicleProfileModal());
+    }
+    if (this.vehicleProfileModal) {
+      this.vehicleProfileModal.addEventListener('click', (e) => {
+        if (e.target === this.vehicleProfileModal) this.closeVehicleProfileModal();
+      });
+    }
+    if (this.btnImportProfileFile && this.profileImportFile) {
+      this.btnImportProfileFile.addEventListener('click', () => this.profileImportFile.click());
+      this.profileImportFile.addEventListener('change', (e) => {
+        const file = e.target && e.target.files && e.target.files[0];
+        if (!file) return;
+        if (file.size > 2 * 1024 * 1024) {
+          this.showToast('Файл профиля слишком большой (максимум 2 МБ)');
+          this.profileImportFile.value = '';
+          return;
+        }
+        const reader = new FileReader();
+        reader.onload = () => {
+          const text = String(reader.result || '');
+          const suggested = (this.profileImportName && this.profileImportName.value.trim()) || file.name.replace(/\.(json|csv|txt)$/i, '');
+          this.importVehicleProfile(text, suggested);
+        };
+        reader.readAsText(file, 'utf-8');
+        this.profileImportFile.value = '';
+      });
+    }
+    if (this.btnImportProfileText) {
+      this.btnImportProfileText.addEventListener('click', () => {
+        const text = this.profileImportInput ? this.profileImportInput.value : '';
+        const name = this.profileImportName ? this.profileImportName.value.trim() : '';
+        this.importVehicleProfile(text, name);
+      });
+    }
+    if (this.btnCloseEcuPassport) {
+      this.btnCloseEcuPassport.addEventListener('click', () => this.closeEcuPassportModal());
+    }
+    if (this.ecuPassportModal) {
+      this.ecuPassportModal.addEventListener('click', (e) => {
+        if (e.target === this.ecuPassportModal) this.closeEcuPassportModal();
+      });
+    }
+    if (this.btnRefreshEcuPassport) {
+      this.btnRefreshEcuPassport.addEventListener('click', () => this.refreshEcuPassport());
+    }
+    if (this.btnRunVazBodyScan) {
+      this.btnRunVazBodyScan.addEventListener('click', () => this.runVazBodyScanInModal());
+    }
+    if (this.btnRunReadiness) {
+      this.btnRunReadiness.addEventListener('click', () => this.runReadinessInModal());
+    }
+    if (this.btnRunMode06) {
+      this.btnRunMode06.addEventListener('click', () => this.runMode06InModal());
+    }
+    if (this.btnRunFreezeFrame) {
+      this.btnRunFreezeFrame.addEventListener('click', () => this.runFreezeFrameInModal());
+    }
+    if (this.btnRunEcuScan) {
+      this.btnRunEcuScan.addEventListener('click', () => this.runCanEcuScanInModal());
+    }
+
+    // Единицы измерения и параметры ДВС (Speed-Density)
+    this._syncUnitControlsUI();
+    const onUnitChange = () => {
+      const nextPrefs = {
+        pressure: this.unitPressureSelect ? this.unitPressureSelect.value : 'kPa',
+        maf: this.unitMafSelect ? this.unitMafSelect.value : 'kg/h',
+        temp: this.unitTempSelect ? this.unitTempSelect.value : 'C'
+      };
+      this.setUnitPreferences(nextPrefs);
+    };
+    if (this.unitPressureSelect) this.unitPressureSelect.addEventListener('change', onUnitChange);
+    if (this.unitMafSelect) this.unitMafSelect.addEventListener('change', onUnitChange);
+    if (this.unitTempSelect) this.unitTempSelect.addEventListener('change', onUnitChange);
+
+    const onEngineParamsChange = () => {
+      const disp = this.engineDisplacementInput ? parseFloat(this.engineDisplacementInput.value) : 1.6;
+      const vePct = this.engineVeInput ? parseFloat(this.engineVeInput.value) : 85;
+      this.setEngineParams({
+        displacementL: Number.isFinite(disp) ? disp : 1.6,
+        volumetricEfficiency: Number.isFinite(vePct) ? (vePct / 100) : 0.85
+      });
+    };
+    if (this.engineDisplacementInput) this.engineDisplacementInput.addEventListener('change', onEngineParamsChange);
+    if (this.engineVeInput) this.engineVeInput.addEventListener('change', onEngineParamsChange);
+
+    // Модуль замера динамики и торможения (SpeedTest)
+    if (this.btnSpeedTest) {
+      this.btnSpeedTest.addEventListener('click', () => this.openSpeedTestModal());
+    }
+    if (this.btnCloseSpeedTest) {
+      this.btnCloseSpeedTest.addEventListener('click', () => this.closeSpeedTestModal());
+    }
+    if (this.speedTestModal) {
+      this.speedTestModal.addEventListener('click', (e) => {
+        if (e.target === this.speedTestModal) this.closeSpeedTestModal();
+      });
+    }
+    if (this.speedTestModeAccel) {
+      this.speedTestModeAccel.addEventListener('click', () => {
+        if (!this.speedTest) return;
+        this.speedTest.setMode('accel');
+        this._renderSpeedTestUI(this.speedTest.getSnapshot());
+      });
+    }
+    if (this.speedTestModeBrake) {
+      this.speedTestModeBrake.addEventListener('click', () => {
+        if (!this.speedTest) return;
+        this.speedTest.setMode('brake');
+        this._renderSpeedTestUI(this.speedTest.getSnapshot());
+      });
+    }
+    if (this.btnSpeedTestStart) {
+      this.btnSpeedTestStart.addEventListener('click', () => {
+        if (!this.speedTest) return;
+        if (this.speedTest.isActive()) {
+          this.speedTest.stop();
+        } else {
+          this.speedTest.arm();
+        }
+        this._renderSpeedTestUI(this.speedTest.getSnapshot());
+      });
+    }
+    if (this.btnSpeedTestReset) {
+      this.btnSpeedTestReset.addEventListener('click', () => {
+        if (!this.speedTest) return;
+        this.speedTest.resetRun(true);
+        this._renderSpeedTestUI(this.speedTest.getSnapshot());
+      });
+    }
+    if (this.btnClearSpeedTestHistory) {
+      this.btnClearSpeedTestHistory.addEventListener('click', () => {
+        if (!this.speedTest) return;
+        this.speedTest.clearHistory();
+        this._renderSpeedTestUI(this.speedTest.getSnapshot());
+      });
+    }
+  }
+
+  _loadEngineParams() {
+    try {
+      const raw = localStorage.getItem('carlab_engine_params_v1');
+      if (raw) {
+        const p = JSON.parse(raw);
+        return {
+          displacementL: Number(p.displacementL) > 0 ? Number(p.displacementL) : 1.6,
+          volumetricEfficiency: Number(p.volumetricEfficiency) > 0 ? Number(p.volumetricEfficiency) : 0.85
+        };
+      }
+    } catch (e) {}
+    return { displacementL: 1.6, volumetricEfficiency: 0.85 };
+  }
+
+  setEngineParams({ displacementL, volumetricEfficiency } = {}) {
+    const d = Math.max(0.4, Math.min(12.0, Number(displacementL) || 1.6));
+    const v = Math.max(0.3, Math.min(1.5, Number(volumetricEfficiency) || 0.85));
+    this.engineParams = { displacementL: d, volumetricEfficiency: v };
+    try {
+      localStorage.setItem('carlab_engine_params_v1', JSON.stringify(this.engineParams));
+    } catch (e) {}
+    if (this.protocol && typeof this.protocol.setEngineParams === 'function') {
+      this.protocol.setEngineParams(this.engineParams);
+    }
+    this._syncUnitControlsUI();
+  }
+
+  setUnitPreferences(prefs) {
+    if (window.UnitConverter && typeof window.UnitConverter.savePreferences === 'function') {
+      this.unitPrefs = window.UnitConverter.savePreferences(prefs);
+    } else {
+      this.unitPrefs = { ...this.unitPrefs, ...(prefs || {}) };
+    }
+    this._syncUnitControlsUI();
+    if (this.isObd2Mode()) {
+      this._rebuildObdExtendedGrid();
+    }
+    if (this.widgetManager) {
+      if (typeof this.widgetManager.clearOscHistoryOnUnitChange === 'function') {
+        this.widgetManager.clearOscHistoryOnUnitChange();
+      }
+      if (typeof this.widgetManager.syncOscChannelsForProfile === 'function') {
+        this.widgetManager.syncOscChannelsForProfile(this.activeProfile, this.protocol);
+      }
+    }
+    const activeProto = this.getActiveProtocol();
+    if (activeProto && activeProto.latestData) {
+      this.updateDashboardUI(activeProto.latestData, { skipOscFeed: true });
+    }
+  }
+
+  _syncUnitControlsUI() {
+    if (this.unitPressureSelect) this.unitPressureSelect.value = this.unitPrefs.pressure || 'kPa';
+    if (this.unitMafSelect) this.unitMafSelect.value = this.unitPrefs.maf || 'kg/h';
+    if (this.unitTempSelect) this.unitTempSelect.value = this.unitPrefs.temp || 'C';
+    if (this.engineDisplacementInput) this.engineDisplacementInput.value = String(this.engineParams.displacementL || 1.6);
+    if (this.engineVeInput) this.engineVeInput.value = String(Math.round((this.engineParams.volumetricEfficiency || 0.85) * 100));
+  }
+
+  _formatMetricUnit(value, canonicalUnit, defaultDecimals = 1) {
+    const num = Number(value);
+    if (!Number.isFinite(num)) return { text: '—', unit: canonicalUnit };
+    if (window.UnitConverter && typeof window.UnitConverter.convertForDisplay === 'function') {
+      const converted = window.UnitConverter.convertForDisplay(num, canonicalUnit, this.unitPrefs);
+      const unit = window.UnitConverter.getDisplayUnit(canonicalUnit, this.unitPrefs);
+      const dec = window.UnitConverter.getDisplayDecimals(canonicalUnit, defaultDecimals, this.unitPrefs);
+      return { text: Number(converted).toFixed(dec), unit };
+    }
+    return { text: num.toFixed(defaultDecimals), unit: canonicalUnit };
+  }
+
+  _updateGenericTripFuel(data) {
+    if (!data) return;
+    const nowMs = Date.now();
+    const fuelLph = Number.isFinite(Number(data.fuelRate)) && Number(data.fuelRate) >= 0 ? Number(data.fuelRate) : 0;
+    const spd = Number.isFinite(Number(data.speed)) && Number(data.speed) >= 0 ? Number(data.speed) : 0;
+    data.fuelInst100 = (spd >= 3 && fuelLph > 0) ? Math.round(Math.min(99.9, (fuelLph / spd) * 100) * 10) / 10 : 0;
+    if (this._tripFuelLastTs > 0) {
+      const dtSec = (nowMs - this._tripFuelLastTs) / 1000;
+      if (dtSec > 0 && dtSec <= 5.0) {
+        this._tripFuelDistKm += (spd / 3600) * dtSec;
+        this._tripFuelLiters += (fuelLph / 3600) * dtSec;
+      }
+    }
+    this._tripFuelLastTs = nowMs;
+    data.tripDistanceKm = this._tripFuelDistKm;
+    data.tripFuelLiters = this._tripFuelLiters;
+    data.fuelAvg100 = this._tripFuelDistKm >= 0.05
+      ? Math.round(Math.min(99.9, (this._tripFuelLiters / this._tripFuelDistKm) * 100) * 10) / 10
+      : 0;
+  }
+
+  /**
+   * Собирает список видимых/активных sensorIds для умного опроса Obd2Protocol.pollCycle(activeSensorIds).
+   * При активной записи CSV-лога возвращает null (опрашиваются все поддерживаемые PID).
+   */
+  getActiveObdSensorIds() {
+    if (this.logger && this.logger.isRecording) {
+      return null;
+    }
+    const ids = new Set();
+    const widgetToSensors = {
+      'hero-gauges': ['rpm', 'speed', 'throttle'],
+      'maf': ['maf'],
+      'cycle-air': ['cycleAir'],
+      'inj-time': ['rpm', 'maf'],
+      'duty': ['duty'],
+      'mult-adapt': ['ltft'],
+      'add-adapt': ['stft'],
+      'spark': ['spark'],
+      'throttle': ['throttle'],
+      'temp': ['temp'],
+      'intake-temp': ['intakeTemp'],
+      'voltage': ['voltage'],
+      'fuel-rate': ['fuelRate'],
+      'frl-load': ['frlLoad'],
+      'calc-load': ['calcLoad'],
+      'o2-volt2': ['o2Volt2'],
+      'lambda-corr': ['stft'],
+      'target-lambda': ['targetLambda'],
+      'purge-rate': ['purgeRate'],
+      'altitude': ['baroKpa'],
+      'extra-fuel-inst': ['fuelInst100'],
+      'extra-fuel-avg': ['fuelAvg100'],
+      'extra-map': ['mapKpa'],
+      'extra-boost': ['boostKpa'],
+      'extra-oil-temp': ['oilTemp'],
+      'extra-fuel-level': ['fuelLevel'],
+      'extra-power': ['enginePower'],
+      'extra-torque': ['engineTorque']
+    };
+
+    const grid = document.getElementById('dashboardGrid');
+    if (grid && typeof grid.querySelectorAll === 'function') {
+      const widgets = grid.querySelectorAll('.dashboard-widget');
+      for (const w of widgets) {
+        const wid = w.getAttribute && w.getAttribute('data-widget-id');
+        if (!wid) continue;
+        if (wid === 'o2-volt' && this.widgetManager && this.widgetManager.oscChannel) {
+          ids.add(this.widgetManager.oscChannel);
+        }
+        const mapped = widgetToSensors[wid];
+        if (mapped) {
+          for (const s of mapped) ids.add(s);
+        }
+      }
+    }
+
+    // Если открыт модал осциллографа — гарантируем опрос его канала
+    if (this.widgetManager && this.widgetManager.modalOsc && this.widgetManager.modalOsc.classList.contains('open')) {
+      if (this.widgetManager.oscChannel) ids.add(this.widgetManager.oscChannel);
+    }
+
+    // Если открыт/активен SpeedTest — гарантируем опрос скорости и оборотов
+    if (this.speedTest && (this.speedTest.isActive() || (this.speedTestModal && this.speedTestModal.classList.contains('open')))) {
+      ids.add('speed');
+      ids.add('rpm');
+    }
+
+    // Если отображается расширенная панель OBD-II — добавляем её плитки
+    if (this.obdExtendedPanel && this.obdExtendedPanel.style.display !== 'none') {
+      for (const item of this._getObdExtendedSensorsList()) {
+        if (item.customId) ids.add(item.customId);
+        else if (item.field) ids.add(item.field);
+      }
+    }
+
+    return ids.size > 0 ? Array.from(ids) : null;
+  }
+
+  _syncLoggerAndOscForProfile() {
+    if (this.widgetManager && typeof this.widgetManager.syncOscChannelsForProfile === 'function') {
+      this.widgetManager.syncOscChannelsForProfile(this.activeProfile, this.protocol);
+    }
+    if (this.logger && typeof this.logger.configureExtraColumns === 'function') {
+      if (this.isObd2Mode()) {
+        const schema = [
+          { key: 'mapKpa', title: 'Давление во впуске MAP (кПа)', isCustom: false },
+          { key: 'boostKpa', title: 'Наддув Boost (кПа)', isCustom: false },
+          { key: 'stft', title: 'Краткосрочная коррекция STFT (%)', isCustom: false },
+          { key: 'ltft', title: 'Долгосрочная коррекция LTFT (%)', isCustom: false },
+          { key: 'oilTemp', title: 'Температура масла (°C)', isCustom: false },
+          { key: 'fuelLevel', title: 'Уровень топлива (%)', isCustom: false },
+          { key: 'catTemp1', title: 'Температура катализатора B1S1 (°C)', isCustom: false },
+          { key: 'fuelPressureKpa', title: 'Давление топлива (кПа)', isCustom: false },
+          { key: 'fuelInst100', title: 'Мгновенный расход (л/100км)', isCustom: false },
+          { key: 'fuelAvg100', title: 'Средний расход (л/100км)', isCustom: false }
+        ];
+        const customPids = (this.protocol && Array.isArray(this.protocol.customPids))
+          ? this.protocol.customPids
+          : ((this.activeProfile && Array.isArray(this.activeProfile.customPids)) ? this.activeProfile.customPids : []);
+        for (const cp of customPids) {
+          if (!cp || !cp.id || cp.supported === false) continue;
+          const unitPart = cp.unit ? ` (${cp.unit})` : '';
+          schema.push({ key: cp.id, title: `${cp.title || cp.shortTitle || cp.id}${unitPart}`, isCustom: true });
+        }
+        this.logger.configureExtraColumns(schema);
+      } else {
+        this.logger.configureExtraColumns([]);
+      }
+    }
+  }
+
+  _applyActiveProfileUI() {
+    const prof = this.activeProfile || { id: 'vaz_m73', name: 'Итэлма / Автэл М73', shortBadge: 'М73', protocolType: 'm73' };
+    const isObd2 = this.isObd2Mode();
+
+    if (this.vehicleProfileBadge) {
+      this.vehicleProfileBadge.textContent = prof.shortBadge || (isObd2 ? 'OBD-II' : 'М73');
+    }
+    if (this.btnVehicleProfile) {
+      this.btnVehicleProfile.classList.toggle('profile-obd2', isObd2);
+    }
+    if (this.dtcPanelSubtitle) {
+      this.dtcPanelSubtitle.textContent = isObd2
+        ? `Диагностические коды ${prof.name} (Mode 03 / 07 / 0A${prof.enableUdsScan ? ' + UDS 19 02' : ''})`
+        : 'Диагностические коды контроллера Итэлма М73';
+    }
+    if (this.obdExtendedPanel) {
+      this.obdExtendedPanel.style.display = isObd2 ? 'block' : 'none';
+    }
+    if (this.obdAdcNotice) {
+      this.obdAdcNotice.style.display = isObd2 ? 'block' : 'none';
+    }
+    if (this.obdActuatorsNotice) {
+      this.obdActuatorsNotice.style.display = isObd2 ? 'block' : 'none';
+    }
+    const isVazProfile = Boolean(prof && (prof.protocolType === 'm73' || prof.protocolType === 'vaz_ext'));
+    const activeProto = this.getActiveProtocol();
+    const caps = (activeProto && activeProto.capabilities) || {};
+    if (this.btnRunVazBodyScan) {
+      this.btnRunVazBodyScan.style.display = isVazProfile ? 'inline-flex' : 'none';
+    }
+    if (this.btnRunReadiness) {
+      const canReadiness = Boolean(isObd2 && caps.readiness !== false && activeProto && typeof activeProto.readReadinessMonitors === 'function');
+      this.btnRunReadiness.style.display = canReadiness ? 'inline-flex' : 'none';
+    }
+    if (this.btnRunMode06) {
+      const canMode06 = Boolean(isObd2 && caps.mode06 !== false && activeProto && typeof activeProto.readMode06Tests === 'function');
+      this.btnRunMode06.style.display = canMode06 ? 'inline-flex' : 'none';
+    }
+    if (this.btnRunFreezeFrame) {
+      const canFf = Boolean(isObd2 && caps.freezeFrame !== false && activeProto && typeof activeProto.readFreezeFrame === 'function');
+      this.btnRunFreezeFrame.style.display = canFf ? 'inline-flex' : 'none';
+    }
+    if (this.btnRunEcuScan) {
+      const canScan = Boolean(isObd2 && caps.canScan !== false && activeProto && typeof activeProto.scanSupportedEcus === 'function');
+      this.btnRunEcuScan.style.display = canScan ? 'inline-flex' : 'none';
+    }
+    if (isObd2) {
+      this._rebuildObdExtendedGrid();
+    }
+    this._syncLoggerAndOscForProfile();
+  }
+
+  _getObdExtendedSensorsList() {
+    const base = [
+      { id: 'fuelInst100', title: 'Мгновенный расход', unit: 'л/100км', decimals: 1, field: 'fuelInst100' },
+      { id: 'fuelAvg100', title: 'Средний расход', unit: 'л/100км', decimals: 1, field: 'fuelAvg100' },
+      { id: 'mapKpa', title: 'Давление впуска (MAP)', unit: 'кПа', decimals: 0, field: 'mapKpa' },
+      { id: 'boostKpa', title: 'Наддув (MAP − BARO)', unit: 'кПа', decimals: 1, field: 'boostKpa' },
+      { id: 'stft', title: 'Краткосрочная корр. STFT', unit: '%', decimals: 2, field: 'stft' },
+      { id: 'ltft', title: 'Долгосрочная корр. LTFT', unit: '%', decimals: 2, field: 'ltft' },
+      { id: 'fuelLevel', title: 'Уровень топлива', unit: '%', decimals: 1, field: 'fuelLevel' },
+      { id: 'oilTemp', title: 'Температура масла', unit: '°C', decimals: 0, field: 'oilTemp' },
+      { id: 'catTemp1', title: 'Температура ката B1S1', unit: '°C', decimals: 1, field: 'catTemp1' },
+      { id: 'ambientTemp', title: 'Наружный воздух', unit: '°C', decimals: 0, field: 'ambientTemp' },
+      { id: 'fuelPressureKpa', title: 'Давление топлива', unit: 'кПа', decimals: 0, field: 'fuelPressureKpa' },
+      { id: 'baroKpa', title: 'Атмосферное давление', unit: 'кПа', decimals: 0, field: 'baroKpa' }
+    ];
+    const custom = (this.protocol && Array.isArray(this.protocol.customPids))
+      ? this.protocol.customPids.filter(p => p.supported !== false).map(p => ({
+        id: `custom:${p.id}`,
+        customId: p.id,
+        title: p.shortTitle || p.title,
+        unit: p.unit || '',
+        decimals: Number.isFinite(p.decimals) ? p.decimals : 2
+      }))
+      : [];
+    return base.concat(custom);
+  }
+
+  _rebuildObdExtendedGrid() {
+    if (!this.obdExtendedGrid) return;
+    this._obdTileValueEls.clear();
+    this.obdExtendedGrid.innerHTML = '';
+
+    const proto = this.getActiveProtocol();
+    if (this.obdExtendedHeading && this.activeProfile) {
+      this.obdExtendedHeading.textContent = this.activeProfile.name;
+    }
+    if (this.obdExtendedSub && proto && proto.capabilities && proto.capabilities.obd2) {
+      const pidCnt = proto.supportedMode01Pids ? proto.supportedMode01Pids.size : 0;
+      const customCnt = proto.customPids ? proto.customPids.filter(p => p.supported !== false).length : 0;
+      this.obdExtendedSub.textContent = pidCnt > 0
+        ? `${proto.detectedProtocolName || 'OBD-II'} • PID: ${pidCnt}${customCnt ? ` + ${customCnt} проф.` : ''}`
+        : 'Подключитесь к автомобилю для автоопределения шины и поддерживаемых PID';
+    }
+
+    const list = this._getObdExtendedSensorsList();
+    const frag = document.createDocumentFragment();
+    for (const s of list) {
+      const tile = document.createElement('div');
+      tile.className = 'obd-ext-tile';
+
+      const lbl = document.createElement('span');
+      lbl.className = 'obd-ext-label';
+      lbl.textContent = s.title;
+
+      const row = document.createElement('div');
+      row.className = 'obd-ext-value-row';
+
+      const valEl = document.createElement('span');
+      valEl.className = 'obd-ext-val';
+      valEl.textContent = '—';
+
+      const unitEl = document.createElement('span');
+      unitEl.className = 'obd-ext-unit';
+      const dispUnit = (window.UnitConverter && s.unit)
+        ? window.UnitConverter.getDisplayUnit(s.unit, this.unitPrefs)
+        : (s.unit || '');
+      unitEl.textContent = dispUnit;
+
+      row.appendChild(valEl);
+      row.appendChild(unitEl);
+      tile.appendChild(lbl);
+      tile.appendChild(row);
+      frag.appendChild(tile);
+      this._obdTileValueEls.set(s.id, { el: valEl, unitEl, meta: s });
+    }
+    this.obdExtendedGrid.appendChild(frag);
+  }
+
+  _updateObdExtendedValues(data) {
+    if (!data || this._obdTileValueEls.size === 0) return;
+    for (const { el, unitEl, meta } of this._obdTileValueEls.values()) {
+      let val = null;
+      if (meta.customId) {
+        val = data.customSensors && data.customSensors[meta.customId] !== undefined
+          ? data.customSensors[meta.customId]
+          : null;
+      } else if (meta.field && data[meta.field] !== undefined) {
+        val = data[meta.field];
+      }
+      if (val === null || val === undefined || !Number.isFinite(Number(val))) {
+        this._updateText(el, '—');
+      } else {
+        const fmt = this._formatMetricUnit(val, meta.unit || '', meta.decimals);
+        this._updateText(el, fmt.text);
+        if (unitEl && fmt.unit !== undefined) this._updateText(unitEl, fmt.unit);
+      }
+    }
+  }
+
+  openVehicleProfileModal() {
+    if (!this.vehicleProfileModal) return;
+    this.renderVehicleProfileModal();
+    this.vehicleProfileModal.classList.add('open');
+  }
+
+  closeVehicleProfileModal() {
+    if (this.vehicleProfileModal) {
+      this.vehicleProfileModal.classList.remove('open');
+    }
+  }
+
+  renderVehicleProfileModal() {
+    if (this.profileAdapterSummary) {
+      const st = this.elm && this.elm.state ? this.elm.state.getSummary() : null;
+      if (this.elm && this.elm.isConnected && st) {
+        const chip = st.vlinkerVersion || st.stnVersion || st.elmVersion || 'ELM327';
+        const extra = `ST: ${st.supportsST ? 'да' : 'нет'} • VT: ${st.supportsVT ? 'да' : 'нет'}`;
+        this.profileAdapterSummary.textContent = `Подключён адаптер: ${chip} (${extra}). Для смены профиля соединение будет аккуратно перезапущено.`;
+      } else {
+        this.profileAdapterSummary.textContent = 'Выберите профиль ЭБУ для следующего подключения. Для иномарок используйте «Универсальный OBD-II» или импортируйте OBDb JSON / Torque CSV.';
+      }
+    }
+
+    if (!this.vehicleProfileList || !this.profileManager) return;
+    this.vehicleProfileList.innerHTML = '';
+    const profiles = this.profileManager.getAllProfiles();
+    const frag = document.createDocumentFragment();
+
+    for (const prof of profiles) {
+      const isActive = this.activeProfile && this.activeProfile.id === prof.id;
+      const card = document.createElement('div');
+      card.className = isActive ? 'profile-item-card profile-item-active' : 'profile-item-card';
+
+      const info = document.createElement('div');
+      info.className = 'profile-item-info';
+
+      const titleRow = document.createElement('div');
+      titleRow.className = 'profile-item-title-row';
+
+      const title = document.createElement('span');
+      title.className = 'profile-item-title';
+      title.textContent = prof.name;
+
+      const badge = document.createElement('span');
+      badge.className = 'badge-health ' + (prof.protocolType === 'm73' ? 'badge-health-info' : 'badge-health-ok');
+      badge.textContent = prof.shortBadge || 'OBD-II';
+
+      titleRow.appendChild(title);
+      titleRow.appendChild(badge);
+
+      const desc = document.createElement('div');
+      desc.className = 'profile-item-desc';
+      desc.textContent = prof.description || '';
+
+      info.appendChild(titleRow);
+      info.appendChild(desc);
+
+      const actions = document.createElement('div');
+      actions.className = 'profile-item-actions';
+
+      if (!prof.builtin) {
+        const delBtn = document.createElement('button');
+        delBtn.type = 'button';
+        delBtn.className = 'glass-btn btn-glass-danger btn-compact';
+        delBtn.textContent = '×';
+        delBtn.title = 'Удалить импортированный профиль';
+        delBtn.addEventListener('click', (ev) => {
+          ev.stopPropagation();
+          this.profileManager.deleteCustomProfile(prof.id);
+          if (this.activeProfile && this.activeProfile.id === prof.id) {
+            this.selectVehicleProfile('vaz_m73');
+          } else {
+            this.renderVehicleProfileModal();
+          }
+          this.showToast('Профиль удалён');
+        });
+        actions.appendChild(delBtn);
+      }
+
+      card.addEventListener('click', () => this.selectVehicleProfile(prof.id));
+      card.appendChild(info);
+      card.appendChild(actions);
+      frag.appendChild(card);
+    }
+    this.vehicleProfileList.appendChild(frag);
+  }
+
+  async selectVehicleProfile(profileId) {
+    if (!this.profileManager) return;
+    const prevId = this.activeProfile && this.activeProfile.id;
+    const nextProf = this.profileManager.setActiveProfileId(profileId);
+    if (!nextProf) return;
+
+    if (prevId === nextProf.id) {
+      this.closeVehicleProfileModal();
+      return;
+    }
+
+    if (this.elm && this.elm.isConnected) {
+      await this.toggleConnection();
+    }
+
+    this.activeProfile = nextProf;
+    this.protocol = this._createProtocolForProfile(nextProf);
+    if (this.protocol && typeof this.protocol.setEngineParams === 'function') {
+      this.protocol.setEngineParams(this.engineParams);
+    }
+    this._applyActiveProfileUI();
+    this.closeVehicleProfileModal();
+    this.showToast(`Активный профиль: ${nextProf.name}`);
+  }
+
+  importVehicleProfile(rawText, customName = '') {
+    if (!this.profileManager) return;
+    const trimmed = String(rawText || '').trim();
+    if (!trimmed) {
+      this.showToast('Вставьте OBDb JSON или Torque CSV для импорта');
+      return;
+    }
+    try {
+      const imported = trimmed.startsWith('{') || trimmed.startsWith('[')
+        ? this.profileManager.importObdbJson(trimmed, customName)
+        : this.profileManager.importTorqueCsv(trimmed, customName);
+      if (this.profileImportInput) this.profileImportInput.value = '';
+      if (this.profileImportName) this.profileImportName.value = '';
+      this.renderVehicleProfileModal();
+      this.showToast(`Импортирован профиль: ${imported.name}`);
+    } catch (err) {
+      this.showAlert((err && err.message) || String(err), { title: 'Ошибка импорта профиля' });
+    }
+  }
+
+  openEcuPassportModal() {
+    if (!this.ecuPassportModal) return;
+    this.ecuPassportModal.classList.add('open');
+    if (this._isEcuChannelReady()) {
+      this.refreshEcuPassport();
+    } else if (this.ecuPassportBody) {
+      this.ecuPassportBody.innerHTML = '<div class="empty-state-card">Подключитесь к адаптеру для чтения паспорта ЭБУ</div>';
+    }
+  }
+
+  closeEcuPassportModal() {
+    if (this.ecuPassportModal) {
+      this.ecuPassportModal.classList.remove('open');
+    }
+  }
+
+  _renderPassportSections(sections) {
+    if (!this.ecuPassportBody) return;
+    this.ecuPassportBody.innerHTML = '';
+    const wrap = document.createElement('div');
+    wrap.className = 'passport-grid';
+
+    for (const sec of sections) {
+      if (!sec || !Array.isArray(sec.rows) || sec.rows.length === 0) continue;
+      const h = document.createElement('div');
+      h.className = 'passport-section-title';
+      h.textContent = sec.title;
+      wrap.appendChild(h);
+
+      for (const [k, v] of sec.rows) {
+        const row = document.createElement('div');
+        row.className = 'passport-row';
+        const kEl = document.createElement('span');
+        kEl.className = 'passport-key';
+        kEl.textContent = String(k);
+        const vEl = document.createElement('span');
+        vEl.className = 'passport-val';
+        vEl.textContent = (v === null || v === undefined || v === '') ? '—' : String(v);
+        row.appendChild(kEl);
+        row.appendChild(vEl);
+        wrap.appendChild(row);
+      }
+    }
+    this.ecuPassportBody.appendChild(wrap);
+  }
+
+  async refreshEcuPassport() {
+    if (!this._isEcuChannelReady()) {
+      this.showToast('Сначала подключитесь к ЭБУ');
+      return;
+    }
+    if (this.isActuatorBusy) {
+      this.showToast('Шина занята другой операцией, подождите');
+      return;
+    }
+
+    this.isActuatorBusy = true;
+    if (this.ecuPassportBody) {
+      this.ecuPassportBody.innerHTML = '<div class="empty-state-card">Чтение данных паспорта ЭБУ...</div>';
+    }
+    const prevPolling = this.isPolling || this.shouldBeConnected;
+    await this.stopPolling();
+
+    try {
+      const info = await this.getActiveProtocol().readEcuInfo();
+      const sections = [
+        {
+          title: 'Общие сведения ЭБУ',
+          rows: [
+            ['Профиль', info.protocol || '—'],
+            ['Шина', info.bus || '—'],
+            ['VIN', info.vin || '—'],
+            ['Калибровка / Прошивка', info.calibrationId || '—'],
+            ['Блок управления', info.ecuName || '—']
+          ]
+        }
+      ];
+
+      if (info.recorder) {
+        const r = info.recorder;
+        sections.push({
+          title: 'Регистратор М73 (Кадр 21 05)',
+          rows: [
+            ['Код двигателя', r.engineCode || '—'],
+            ['Дата программирования', r.programDate || '—'],
+            ['Общий пробег', r.totalMileageKm !== null ? `${r.totalMileageKm} км` : '—'],
+            ['Общий расход топлива', r.totalFuelLiters !== null ? `${r.totalFuelLiters} л` : '—'],
+            ['Наработка ДВС', r.totalEngineTimeMin !== null ? `${r.totalEngineTimeMin} мин` : '—'],
+            ['Число пусков', r.engineStartsCount !== null ? r.engineStartsCount : '—'],
+            ['Время с перегревом', r.overheatTimeMin !== null ? `${r.overheatTimeMin} мин` : '—'],
+            ['Время с детонацией', r.knockTimeMin !== null ? `${r.knockTimeMin} мин` : '—'],
+            ['Превышения оборотов', r.overRevCount !== null ? r.overRevCount : '—'],
+            ['Время с лампой MIL', r.milTimeMin !== null ? `${r.milTimeMin} мин` : '—'],
+            ['Время с пропусками', r.misfireTimeMin !== null ? `${r.misfireTimeMin} мин` : '—'],
+            ['Отключения АКБ', r.batteryDisconnects !== null ? r.batteryDisconnects : '—'],
+            ['Регистратор активен', r.recorderActive === null ? '—' : (r.recorderActive ? 'Да' : 'Нет')]
+          ]
+        });
+      }
+
+      if (typeof info.supportedPidCount === 'number') {
+        sections.push({
+          title: 'Параметры OBD-II',
+          rows: [
+            ['Поддерживаемых PID Mode 01', info.supportedPidCount],
+            ['Пакетный Multi-PID (CAN)', info.multiPidActive ? 'Активен' : 'Одиночные запросы'],
+            ['Найденные блоки', (info.discoveredEcus && info.discoveredEcus.length) ? info.discoveredEcus.map(e => e.rx || e.tx).join(', ') : '—']
+          ]
+        });
+      }
+
+      if (info.adapter) {
+        sections.push({
+          title: 'Адаптер ELM327 / STN',
+          rows: [
+            ['Чип / Версия', info.adapter.vlinkerVersion || info.adapter.stnVersion || info.adapter.elmVersion || 'ELM327'],
+            ['Команды STN / vLinker', `ST: ${info.adapter.supportsST ? 'да' : 'нет'} • VT: ${info.adapter.supportsVT ? 'да' : 'нет'}`]
+          ]
+        });
+      }
+
+      this._renderPassportSections(sections);
+    } catch (err) {
+      if (this.ecuPassportBody) {
+        const div = document.createElement('div');
+        div.className = 'empty-state-card';
+        div.textContent = 'Ошибка чтения паспорта: ' + ((err && err.message) || err);
+        this.ecuPassportBody.innerHTML = '';
+        this.ecuPassportBody.appendChild(div);
+      }
+    } finally {
+      await this._finishBusy(prevPolling);
+    }
+  }
+
+  async runVazBodyScanInModal() {
+    if (!window.VazBodyScanner || !this._isEcuChannelReady() || this.isActuatorBusy) return;
+    this.isActuatorBusy = true;
+    if (this.ecuPassportBody) {
+      this.ecuPassportBody.innerHTML = '<div class="empty-state-card">Сканирование кузовных блоков ВАЗ по K-Line (ЭУР, АБС Bosch 8.0/8.1/9.0, SRS, ЦБКЭ)...</div>';
+    }
+    const prevPolling = this.isPolling || this.shouldBeConnected;
+    await this.stopPolling();
+    try {
+      const results = await window.VazBodyScanner.scanAllBodyModules(this.elm);
+      if (!this.ecuPassportBody) return;
+      if (results.length === 0) {
+        this._renderPassportSections([
+          { title: 'Кузовные блоки ВАЗ (K-Line)', rows: [['Результат', 'Кузовные блоки на K-Line (01/04/22/2C/30/41/60) не ответили']] }
+        ]);
+      } else {
+        this.ecuPassportBody.innerHTML = '';
+        const wrap = document.createElement('div');
+        wrap.className = 'passport-grid';
+        for (const item of results) {
+          const h = document.createElement('div');
+          h.className = 'passport-section-title';
+          h.textContent = `${item.module.name} (0x${item.module.radr})`;
+          wrap.appendChild(h);
+
+          const idRow = document.createElement('div');
+          idRow.className = 'passport-row';
+          idRow.innerHTML = `<span class="passport-key">Идентификатор</span><span class="passport-val"></span>`;
+          idRow.querySelector('.passport-val').textContent = item.ident || 'Ответил OK';
+          wrap.appendChild(idRow);
+
+          if (!item.dtcs || item.dtcs.length === 0) {
+            const okRow = document.createElement('div');
+            okRow.className = 'passport-row';
+            okRow.innerHTML = `<span class="passport-key">Ошибки DTC</span><span class="passport-val">Ошибок нет (0)</span>`;
+            wrap.appendChild(okRow);
+          } else {
+            for (const dtc of item.dtcs) {
+              const dRow = document.createElement('div');
+              dRow.className = 'passport-row';
+              const kEl = document.createElement('span');
+              kEl.className = 'passport-key';
+              kEl.textContent = `${dtc.code} (${dtc.statusText})`;
+              const vEl = document.createElement('span');
+              vEl.className = 'passport-val';
+              vEl.textContent = dtc.desc;
+              dRow.appendChild(kEl);
+              dRow.appendChild(vEl);
+              wrap.appendChild(dRow);
+            }
+            const clearBtn = document.createElement('button');
+            clearBtn.type = 'button';
+            clearBtn.className = 'glass-btn btn-glass-danger btn-compact';
+            clearBtn.textContent = `Сбросить DTC (${item.module.group})`;
+            clearBtn.addEventListener('click', () => this.clearVazBodyModuleInModal(item.module.id, item.module.name));
+            wrap.appendChild(clearBtn);
+          }
+        }
+        this.ecuPassportBody.appendChild(wrap);
+      }
+    } catch (err) {
+      this.showToast('Ошибка сканера кузова ВАЗ: ' + ((err && err.message) || err));
+      this._renderPassportSections([{ title: 'Сканер кузова ВАЗ', rows: [['Ошибка', (err && err.message) || String(err)]] }]);
+    } finally {
+      if (this.elm && this.elm.isConnected && !this._disconnecting && !this.isReconnecting) {
+        await this.getActiveProtocol().initEcu().catch(() => {});
+      }
+      await this._finishBusy(prevPolling);
+    }
+  }
+
+  async clearVazBodyModuleInModal(moduleId, moduleName) {
+    if (!window.VazBodyScanner || !this._isEcuChannelReady() || this.isActuatorBusy) return;
+    const confirmed = await this.showConfirm(`Сбросить ошибки в блоке «${moduleName}»?`, {
+      title: 'Сброс ошибок кузовного блока',
+      confirmText: 'Сбросить',
+      danger: true
+    });
+    if (!confirmed) return;
+    this.isActuatorBusy = true;
+    const prevPolling = this.isPolling || this.shouldBeConnected;
+    await this.stopPolling();
+    try {
+      const ok = await window.VazBodyScanner.clearBodyModuleDtc(this.elm, moduleId);
+      this.showToast(ok ? `Ошибки «${moduleName}» сброшены` : `Блок «${moduleName}» не подтвердил сброс`);
+    } catch (err) {
+      this.showToast('Ошибка сброса DTC блока: ' + ((err && err.message) || err));
+    } finally {
+      if (this.elm && this.elm.isConnected && !this._disconnecting && !this.isReconnecting) {
+        await this.getActiveProtocol().initEcu().catch(() => {});
+      }
+      await this._finishBusy(prevPolling);
+    }
+  }
+
+  async runReadinessInModal() {
+    if (!this.isObd2Mode() || !this._isEcuChannelReady() || this.isActuatorBusy) return;
+    if (!this.protocol || typeof this.protocol.readReadinessMonitors !== 'function') {
+      this.showToast('Мониторы готовности 01 01 не поддерживаются активным профилем');
+      return;
+    }
+    this.isActuatorBusy = true;
+    if (this.ecuPassportBody) {
+      this.ecuPassportBody.innerHTML = '<div class="empty-state-card">Чтение мониторов готовности (Mode 01 PID 01)...</div>';
+    }
+    const prevPolling = this.isPolling || this.shouldBeConnected;
+    await this.stopPolling();
+    try {
+      const r = await this.protocol.readReadinessMonitors();
+      const summaryRows = [
+        ['Лампа Check Engine (MIL)', r.milOn ? 'Горит (ВКЛ)' : 'Выключена'],
+        ['Счётчик сохранённых DTC', r.dtcCount],
+        ['Тип двигателя', r.ignitionType]
+      ];
+      const monRows = (r.monitors || []).map(m => [m.name, m.statusText]);
+      this._renderPassportSections([
+        { title: 'Сводка OBD-II (01 01)', rows: summaryRows },
+        { title: 'Мониторы готовности', rows: monRows }
+      ]);
+    } catch (err) {
+      const msg = (err && err.message) || String(err);
+      this.showToast('Ошибка готовности 01 01: ' + msg);
+      this._renderPassportSections([{ title: 'Мониторы готовности (01 01)', rows: [['Ошибка', msg]] }]);
+    } finally {
+      await this._finishBusy(prevPolling);
+    }
+  }
+
+  async runMode06InModal() {
+    if (!this.isObd2Mode() || !this._isEcuChannelReady() || this.isActuatorBusy) return;
+    if (!this.protocol || typeof this.protocol.readMode06Tests !== 'function') {
+      this.showToast('Бортовые тесты Mode 06 не поддерживаются активным профилем');
+      return;
+    }
+    this.isActuatorBusy = true;
+    if (this.ecuPassportBody) {
+      this.ecuPassportBody.innerHTML = '<div class="empty-state-card">Чтение бортовых тестов (Mode 06: пропуски, катализатор, ДК)...</div>';
+    }
+    const prevPolling = this.isPolling || this.shouldBeConnected;
+    await this.stopPolling();
+    try {
+      const list = await this.protocol.readMode06Tests();
+      if (!list || list.length === 0) {
+        this._renderPassportSections([
+          { title: 'Бортовые тесты (Mode 06)', rows: [['Результат', 'ЭБУ не вернул результатов Mode 06']] }
+        ]);
+      } else {
+        const grouped = new Map();
+        for (const t of list) {
+          if (!grouped.has(t.midName)) grouped.set(t.midName, []);
+          const u = t.unit ? ` ${t.unit}` : '';
+          const status = t.passed ? 'OK' : 'ВНЕ НОРМЫ';
+          grouped.get(t.midName).push([
+            t.tidName,
+            `${t.value}${u} [${t.min}..${t.max}] • ${status}`
+          ]);
+        }
+        const sections = Array.from(grouped.entries()).map(([title, rows]) => ({ title, rows }));
+        this._renderPassportSections(sections);
+      }
+    } catch (err) {
+      const msg = (err && err.message) || String(err);
+      this.showToast('Ошибка Mode 06: ' + msg);
+      this._renderPassportSections([{ title: 'Бортовые тесты (Mode 06)', rows: [['Ошибка', msg]] }]);
+    } finally {
+      await this._finishBusy(prevPolling);
+    }
+  }
+
+  openSpeedTestModal() {
+    if (!this.speedTestModal) return;
+    this.speedTestModal.classList.add('open');
+    if (this.speedTest) {
+      this._renderSpeedTestUI(this.speedTest.getSnapshot());
+    }
+  }
+
+  closeSpeedTestModal() {
+    if (this.speedTestModal) {
+      this.speedTestModal.classList.remove('open');
+    }
+  }
+
+  _renderSpeedTestUI(snap) {
+    if (!snap) return;
+    const fmtSec = (v) => (v !== null && v !== undefined) ? `${Number(v).toFixed(2)} с` : '—';
+    this._updateText(this.speedTestLiveSpeed, Math.round(snap.currentSpeed || 0));
+    this._updateText(this.speedTestStatus, snap.statusText || '');
+
+    const r = snap.results || {};
+    this._updateText(this.st0_60, fmtSec(r.s0_60));
+    this._updateText(this.st0_100, fmtSec(r.s0_100));
+    this._updateText(this.st60_100, fmtSec(r.s60_100));
+    this._updateText(this.st80_120, fmtSec(r.s80_120));
+    this._updateText(
+      this.st402,
+      r.d402Time !== null ? `${r.d402Time.toFixed(2)} с (${r.d402TrapKmh} км/ч)` : '—'
+    );
+    this._updateText(
+      this.stBrake100_0,
+      r.brake100_0Time !== null ? `${r.brake100_0Time.toFixed(2)} с (${r.brake100_0DistM} м)` : '—'
+    );
+
+    if (this.speedTestModeAccel) {
+      this.speedTestModeAccel.classList.toggle('btn-primary-glass', snap.mode === 'accel');
+      this.speedTestModeAccel.classList.toggle('btn-glass-secondary', snap.mode !== 'accel');
+      this.speedTestModeAccel.classList.toggle('active', snap.mode === 'accel');
+    }
+    if (this.speedTestModeBrake) {
+      this.speedTestModeBrake.classList.toggle('btn-primary-glass', snap.mode === 'brake');
+      this.speedTestModeBrake.classList.toggle('btn-glass-secondary', snap.mode !== 'brake');
+      this.speedTestModeBrake.classList.toggle('active', snap.mode === 'brake');
+    }
+    if (this.btnSpeedTestStart) {
+      const active = snap.state === 'armed' || snap.state === 'running' || snap.state === 'braking';
+      this._updateText(this.btnSpeedTestStart, active ? 'Стоп' : 'Старт');
+    }
+
+    if (this.speedTestHistoryList) {
+      const list = Array.isArray(snap.history) ? snap.history : [];
+      const key = JSON.stringify(list.map(x => x.id));
+      if (this.speedTestHistoryList._lastHistKey !== key) {
+        this.speedTestHistoryList._lastHistKey = key;
+        this.speedTestHistoryList.innerHTML = '';
+        if (list.length === 0) {
+          const empty = document.createElement('div');
+          empty.className = 'empty-state-card';
+          empty.textContent = 'Замеров пока нет';
+          this.speedTestHistoryList.appendChild(empty);
+        } else {
+          for (const h of list.slice(0, 8)) {
+            const row = document.createElement('div');
+            row.className = 'speedtest-history-row';
+            const left = document.createElement('span');
+            left.className = 'passport-key';
+            left.textContent = h.mode === 'brake' ? 'Торможение 100–0' : 'Разгон';
+            const right = document.createElement('span');
+            right.className = 'passport-val';
+            const parts = [];
+            if (h.s0_60 !== null) parts.push(`0–60: ${h.s0_60.toFixed(2)}с`);
+            if (h.s0_100 !== null) parts.push(`0–100: ${h.s0_100.toFixed(2)}с`);
+            if (h.s60_100 !== null) parts.push(`60–100: ${h.s60_100.toFixed(2)}с`);
+            if (h.s80_120 !== null) parts.push(`80–120: ${h.s80_120.toFixed(2)}с`);
+            if (h.d402Time !== null) parts.push(`402м: ${h.d402Time.toFixed(2)}с`);
+            if (h.brake100_0Time !== null) parts.push(`100–0: ${h.brake100_0Time.toFixed(2)}с / ${h.brake100_0DistM}м`);
+            right.textContent = parts.join(' • ') || `Макс ${h.maxSpeed} км/ч`;
+            row.appendChild(left);
+            row.appendChild(right);
+            this.speedTestHistoryList.appendChild(row);
+          }
+        }
+      }
+    }
+  }
+
+  async runFreezeFrameInModal() {
+    if (!this.isObd2Mode() || !this._isEcuChannelReady() || this.isActuatorBusy) return;
+    if (!this.protocol || typeof this.protocol.readFreezeFrame !== 'function') {
+      this.showToast('Стоп-кадр (Mode 02) не поддерживается активным профилем');
+      return;
+    }
+    this.isActuatorBusy = true;
+    if (this.ecuPassportBody) {
+      this.ecuPassportBody.innerHTML = '<div class="empty-state-card">Чтение стоп-кадра (Mode 02)...</div>';
+    }
+    const prevPolling = this.isPolling || this.shouldBeConnected;
+    await this.stopPolling();
+    try {
+      const ff = await this.protocol.readFreezeFrame();
+      const rows = [['Код ошибки стоп-кадра', ff.dtc || 'Нет сохранённого стоп-кадра']];
+      for (const [k, v] of Object.entries(ff.params || {})) {
+        rows.push([k, v]);
+      }
+      this._renderPassportSections([{ title: 'Стоп-кадр OBD-II (Mode 02)', rows }]);
+    } catch (err) {
+      const msg = (err && err.message) || String(err);
+      this.showToast('Ошибка стоп-кадра: ' + msg);
+      this._renderPassportSections([{ title: 'Стоп-кадр (Mode 02)', rows: [['Ошибка', msg]] }]);
+    } finally {
+      await this._finishBusy(prevPolling);
+    }
+  }
+
+  async runCanEcuScanInModal() {
+    if (!this.isObd2Mode() || !this._isEcuChannelReady() || this.isActuatorBusy) return;
+    if (!this.protocol || typeof this.protocol.scanSupportedEcus !== 'function') {
+      this.showToast('Сканер CAN-блоков не поддерживается активным профилем');
+      return;
+    }
+    this.isActuatorBusy = true;
+    if (this.ecuPassportBody) {
+      this.ecuPassportBody.innerHTML = '<div class="empty-state-card">Сканирование CAN-блоков (7E0–7E7)...</div>';
+    }
+    const prevPolling = this.isPolling || this.shouldBeConnected;
+    await this.stopPolling();
+    try {
+      const ecus = await this.protocol.scanSupportedEcus();
+      const rows = ecus.length > 0
+        ? ecus.map(e => [`${e.tx}/${e.rx} — ${e.name}`, e.partNumber || 'Ответил OK'])
+        : [['Результат', 'CAN-блоки не обнаружены (или шина не CAN 11-bit)']];
+      this._renderPassportSections([{ title: 'Найденные блоки управления CAN / UDS', rows }]);
+    } catch (err) {
+      const msg = (err && err.message) || String(err);
+      this.showToast('Ошибка сканера CAN: ' + msg);
+      this._renderPassportSections([{ title: 'Сканер CAN / UDS', rows: [['Ошибка', msg]] }]);
+    } finally {
+      await this._finishBusy(prevPolling);
     }
   }
 }

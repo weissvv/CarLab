@@ -1,7 +1,7 @@
 {
   "name": "m73-ble-plugin",
   "version": "1.0.0",
-  "description": "Local Capacitor plugin for ELM327 BLE transport and background K-Line polling",
+  "description": "Local Capacitor plugin for ELM327 BLE, Bluetooth Classic SPP, and Wi-Fi TCP transport with native background polling",
   "files": [
     "ios",
     "android",

@@ -127,11 +127,16 @@ class BackgroundPoller(
                 }
             }
         } catch (_: Exception) {
+            var shouldStopFgs = false
             synchronized(stateLock) {
                 if (myToken == sessionToken) {
                     running = false
                     stopLatch = null
+                    shouldStopFgs = !(config.armed && transport.isConnected)
                 }
+            }
+            if (shouldStopFgs) {
+                M73ForegroundService.stop(context)
             }
             latch.countDown()
         }
@@ -162,6 +167,7 @@ class BackgroundPoller(
         synchronized(stateLock) {
             isStillSameSession = (sessionToken == stoppedToken)
             if (isStillSameSession) {
+                sessionToken += 1L
                 running = false
                 stopLatch = null
                 releasedRegulatorId = null
@@ -222,6 +228,7 @@ class BackgroundPoller(
             monitorFrame = if (isStillSameSession) lastMonitorFrame else null
             memEvents = if (isStillSameSession) ArrayList(inMemoryEvents) else emptyList()
             if (isStillSameSession) {
+                sessionToken += 1L
                 running = false
                 stopLatch = null
                 releasedRegulatorId = null

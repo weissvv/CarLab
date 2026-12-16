@@ -19,9 +19,16 @@ const ROOT_DIR = path.resolve(__dirname, '..');
 const WEB_RUNTIME_FILES = [
   'index.html',
   'src/styles.css',
+  'src/elm-state.js',
   'src/elm327.js',
   'src/native-ble.js',
+  'src/formula-engine.js',
   'src/m73.js',
+  'src/obd2-protocol.js',
+  'src/vaz-protocols.js',
+  'src/vag-tp20.js',
+  'src/vehicle-profiles.js',
+  'src/speed-test.js',
   'src/logger.js',
   'src/dashboard-widgets.js',
   'src/app.js',
@@ -33,6 +40,8 @@ const WEB_RUNTIME_FILES = [
 
 const BT_USAGE_DESCRIPTION =
   'Приложению требуется доступ к Bluetooth для связи с диагностическим адаптером ELM327 BLE в реальном времени и записи логов в фоне.';
+const LOCAL_NET_USAGE_DESCRIPTION =
+  'Приложению требуется доступ к локальной Wi-Fi сети для подключения к диагностическому адаптеру Wi-Fi ELM327 (TCP).';
 
 function parseArgs(argv) {
   const args = {
@@ -167,6 +176,7 @@ function patchInfoPlistXml(xmlText, { version, build }) {
   next = upsertPlistEntry(next, 'UIBackgroundModes', bgModesXml);
   next = upsertPlistEntry(next, 'NSBluetoothAlwaysUsageDescription', `<string>${escapeXml(BT_USAGE_DESCRIPTION)}</string>`);
   next = upsertPlistEntry(next, 'NSBluetoothPeripheralUsageDescription', `<string>${escapeXml(BT_USAGE_DESCRIPTION)}</string>`);
+  next = upsertPlistEntry(next, 'NSLocalNetworkUsageDescription', `<string>${escapeXml(LOCAL_NET_USAGE_DESCRIPTION)}</string>`);
   next = upsertPlistEntry(next, 'UIFileSharingEnabled', '<true/>');
   next = upsertPlistEntry(next, 'LSSupportsOpeningDocumentsInPlace', '<true/>');
   next = upsertPlistEntry(next, 'CFBundleDisplayName', '<string>CarLab</string>');

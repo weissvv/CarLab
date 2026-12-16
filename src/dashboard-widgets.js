@@ -10,9 +10,10 @@
  */
 
 function hexToRgba(hex, alpha = 1) {
-  let c = hex.replace('#', '');
+  let c = (typeof hex === 'string' && hex.trim()) ? hex.trim().replace('#', '') : '00F5A0';
   if (c.length === 3) c = c.split('').map(x => x + x).join('');
   const num = parseInt(c, 16);
+  if (!Number.isFinite(num)) return `rgba(0, 245, 160, ${alpha})`;
   return `rgba(${(num >> 16) & 255}, ${(num >> 8) & 255}, ${num & 255}, ${alpha})`;
 }
 
@@ -172,8 +173,122 @@ const OSC_CHANNELS = {
     refLine: 0,
     refLabel: '0.0°',
     extract: (d) => (d.sparkRetard !== undefined && d.sparkRetard !== null) ? Math.abs(Number(d.sparkRetard)) : null
+  },
+  'mapKpa': {
+    id: 'mapKpa',
+    title: 'Давление во впуске (MAP)',
+    shortTitle: 'MAP',
+    unit: 'кПа',
+    decimals: 0,
+    color: '#64D2FF',
+    min: 20,
+    max: 250,
+    refLine: 101,
+    refLabel: '101 кПа',
+    obdExtended: true,
+    extract: (d) => d.mapKpa
+  },
+  'boostKpa': {
+    id: 'boostKpa',
+    title: 'Наддув (Boost = MAP − BARO)',
+    shortTitle: 'Наддув',
+    unit: 'кПа',
+    decimals: 1,
+    color: '#FF9F0A',
+    min: -80,
+    max: 180,
+    refLine: 0,
+    refLabel: '0 кПа',
+    obdExtended: true,
+    extract: (d) => d.boostKpa
+  },
+  'stft': {
+    id: 'stft',
+    title: 'Краткосрочная коррекция (STFT)',
+    shortTitle: 'STFT',
+    unit: '%',
+    decimals: 2,
+    color: '#30D158',
+    min: -25,
+    max: 25,
+    refLine: 0,
+    refLabel: '0%',
+    obdExtended: true,
+    extract: (d) => d.stft
+  },
+  'ltft': {
+    id: 'ltft',
+    title: 'Долгосрочная коррекция (LTFT)',
+    shortTitle: 'LTFT',
+    unit: '%',
+    decimals: 2,
+    color: '#0A84FF',
+    min: -25,
+    max: 25,
+    refLine: 0,
+    refLabel: '0%',
+    obdExtended: true,
+    extract: (d) => d.ltft
+  },
+  'oilTemp': {
+    id: 'oilTemp',
+    title: 'Температура масла ДВС',
+    shortTitle: 'Масло',
+    unit: '°C',
+    decimals: 0,
+    color: '#FF453A',
+    min: 40,
+    max: 140,
+    refLine: 95,
+    refLabel: '95°C',
+    obdExtended: true,
+    extract: (d) => d.oilTemp
+  },
+  'fuelLevel': {
+    id: 'fuelLevel',
+    title: 'Уровень топлива',
+    shortTitle: 'Бак %',
+    unit: '%',
+    decimals: 1,
+    color: '#FFD60A',
+    min: 0,
+    max: 100,
+    refLine: 20,
+    refLabel: '20%',
+    obdExtended: true,
+    extract: (d) => d.fuelLevel
+  },
+  'catTemp1': {
+    id: 'catTemp1',
+    title: 'Температура катализатора B1S1',
+    shortTitle: 'Катализ.',
+    unit: '°C',
+    decimals: 1,
+    color: '#BF5AF2',
+    min: 100,
+    max: 900,
+    refLine: 450,
+    refLabel: '450°C',
+    obdExtended: true,
+    extract: (d) => d.catTemp1
+  },
+  'fuelInst100': {
+    id: 'fuelInst100',
+    title: 'Мгновенный расход топлива',
+    shortTitle: 'л/100км',
+    unit: 'л/100км',
+    decimals: 1,
+    color: '#00F5A0',
+    min: 0,
+    max: 30,
+    refLine: 8,
+    refLabel: '8 л/100',
+    obdExtended: true,
+    extract: (d) => d.fuelInst100
   }
 };
+
+const CUSTOM_OSC_PALETTE = ['#00F5A0', '#64D2FF', '#FFD60A', '#FF9F0A', '#BF5AF2', '#30D158', '#FF6482', '#0A84FF'];
 
 class DashboardWidgetManager {
   constructor(app) {
@@ -184,8 +299,8 @@ class DashboardWidgetManager {
     this.isEditMode = false;
     this.storageKey = 'carlab_dashboard_layout_v2';
     
-    // Универсальный осциллограф
-    this.oscChannels = OSC_CHANNELS;
+    // Универсальный осциллограф (динамический словарь: базовые + OBD-II + импортированные OBDb/Torque)
+    this.oscChannels = { ...OSC_CHANNELS };
     let savedChannel = 'o2Volt';
     let savedPoints = 90;
     let savedAutoScale = true;
@@ -194,7 +309,7 @@ class DashboardWidgetManager {
       if (savedChannel === 'knockVolt') {
         savedChannel = 'sparkRetard';
         localStorage.setItem('carlab_osc_channel', savedChannel);
-      } else if (!OSC_CHANNELS[savedChannel]) {
+      } else if (!this.oscChannels[savedChannel] && !String(savedChannel).startsWith('custom:')) {
         savedChannel = 'o2Volt';
         localStorage.setItem('carlab_osc_channel', savedChannel);
       }
@@ -202,7 +317,8 @@ class DashboardWidgetManager {
       savedPoints = (parsedPts === 45 || parsedPts === 90 || parsedPts === 180) ? parsedPts : 90;
       savedAutoScale = localStorage.getItem('carlab_osc_autoscale') !== 'false';
     } catch (e) {}
-    this.oscChannel = savedChannel;
+    this._savedOscChannel = savedChannel;
+    this.oscChannel = this.oscChannels[savedChannel] ? savedChannel : 'o2Volt';
     this.maxOscPoints = savedPoints;
     this.isOscPaused = false;
     this.isOscAutoScale = savedAutoScale;
@@ -226,6 +342,12 @@ class DashboardWidgetManager {
 
     // Каталог скрытых датчиков, доступных для добавления
     this.extraSensorsCatalog = [
+      { id: 'extra-fuel-inst', title: 'Мгновенный расход', unit: 'л/100км', field: 'fuelInst100', category: 'fuel', decimals: 1 },
+      { id: 'extra-fuel-avg', title: 'Средний расход за поездку', unit: 'л/100км', field: 'fuelAvg100', category: 'fuel', decimals: 1 },
+      { id: 'extra-map', title: 'Давление во впуске (MAP)', unit: 'кПа', field: 'mapKpa', category: 'air', decimals: 0 },
+      { id: 'extra-boost', title: 'Наддув (Boost)', unit: 'кПа', field: 'boostKpa', category: 'air', decimals: 1 },
+      { id: 'extra-oil-temp', title: 'Температура масла ДВС', unit: '°C', field: 'oilTemp', category: 'ignition', decimals: 0 },
+      { id: 'extra-fuel-level', title: 'Уровень топлива', unit: '%', field: 'fuelLevel', category: 'fuel', decimals: 1 },
       { id: 'extra-power', title: 'Мощность (расчёт по ДМРВ)', unit: 'л.с.', field: 'enginePower', category: 'dynamics', decimals: 1 },
       { id: 'extra-torque', title: 'Момент (расчёт по ДМРВ)', unit: 'Н·м', field: 'engineTorque', category: 'dynamics', decimals: 1 },
       { id: 'extra-idle-target', title: 'Желаемые обороты ХХ', unit: 'об/мин', field: 'idleTarget', category: 'dynamics', decimals: 0 },
@@ -950,21 +1072,35 @@ class DashboardWidgetManager {
       row.setAttribute('data-id', item.id);
       row.setAttribute('data-title', item.title.toLowerCase());
 
-      row.innerHTML = `
-        <div class="gallery-info">
-          <div class="gallery-title">${item.title}</div>
-          <div class="gallery-sub">${item.desc || ('Канал ЭБУ: ' + (item.unit || ''))}</div>
-        </div>
-        <div class="gallery-action">
-          ${item.id === 'logger-card'
-            ? '<span class="badge-system">Системный</span>'
-            : (isAlreadyAdded 
-              ? '<button class="glass-btn btn-compact btn-gallery-remove" type="button">✕ Удалить</button>' 
-              : '<button class="glass-btn btn-compact btn-gallery-add" type="button">＋ Добавить</button>')}
-        </div>
-      `;
+      const infoDiv = document.createElement('div');
+      infoDiv.className = 'gallery-info';
+      const titleDiv = document.createElement('div');
+      titleDiv.className = 'gallery-title';
+      titleDiv.textContent = String(item.title || '');
+      const subDiv = document.createElement('div');
+      subDiv.className = 'gallery-sub';
+      subDiv.textContent = String(item.desc || ('Канал ЭБУ: ' + (item.unit || '')));
+      infoDiv.appendChild(titleDiv);
+      infoDiv.appendChild(subDiv);
 
-      const actionWrap = row.querySelector('.gallery-action');
+      const actionWrap = document.createElement('div');
+      actionWrap.className = 'gallery-action';
+      if (item.id === 'logger-card') {
+        const badge = document.createElement('span');
+        badge.className = 'badge-system';
+        badge.textContent = 'Системный';
+        actionWrap.appendChild(badge);
+      } else {
+        const btn = document.createElement('button');
+        btn.className = isAlreadyAdded
+          ? 'glass-btn btn-compact btn-gallery-remove'
+          : 'glass-btn btn-compact btn-gallery-add';
+        btn.type = 'button';
+        btn.textContent = isAlreadyAdded ? '✕ Удалить' : '＋ Добавить';
+        actionWrap.appendChild(btn);
+      }
+      row.appendChild(infoDiv);
+      row.appendChild(actionWrap);
 
       const toggleAction = (e) => {
         e.preventDefault();
@@ -1018,18 +1154,28 @@ class DashboardWidgetManager {
     widgetEl.setAttribute('data-widget-id', item.id);
     widgetEl.setAttribute('data-title', item.title);
 
-    // Если это дополнительный датчик из каталога М73
+    // Если это дополнительный датчик из каталога М73 (безопасное создание через textContent без innerHTML)
     const isExtra = this.extraSensorsCatalog.find(s => s.id === item.id);
     if (isExtra) {
-      widgetEl.innerHTML = `
-        <div class="glass-card metric-tile">
-          <span class="tile-label">${isExtra.title}</span>
-          <div class="tile-val-wrap">
-            <span class="tile-num" id="val_${isExtra.id}">0</span>
-            <span class="tile-unit">${isExtra.unit}</span>
-          </div>
-        </div>
-      `;
+      const card = document.createElement('div');
+      card.className = 'glass-card metric-tile';
+      const lbl = document.createElement('span');
+      lbl.className = 'tile-label';
+      lbl.textContent = String(isExtra.title || '');
+      const valWrap = document.createElement('div');
+      valWrap.className = 'tile-val-wrap';
+      const valSpan = document.createElement('span');
+      valSpan.className = 'tile-num';
+      valSpan.id = `val_${isExtra.id}`;
+      valSpan.textContent = '0';
+      const unitSpan = document.createElement('span');
+      unitSpan.className = 'tile-unit';
+      unitSpan.textContent = String(isExtra.unit || '');
+      valWrap.appendChild(valSpan);
+      valWrap.appendChild(unitSpan);
+      card.appendChild(lbl);
+      card.appendChild(valWrap);
+      widgetEl.appendChild(card);
     } else {
       // Восстановление стандартного виджета из эталонного шаблона, снятого с index.html при init()
       const tpl = this.standardTemplates && this.standardTemplates.get(item.id);
@@ -1040,12 +1186,20 @@ class DashboardWidgetManager {
           widgetEl.classList.add('widget-wide');
         }
       } else {
-        widgetEl.innerHTML = `
-          <div class="glass-card metric-tile">
-            <span class="tile-label">Датчик ${item.title || item.id}</span>
-            <div class="tile-val-wrap"><span class="tile-num">—</span></div>
-          </div>
-        `;
+        const card = document.createElement('div');
+        card.className = 'glass-card metric-tile';
+        const lbl = document.createElement('span');
+        lbl.className = 'tile-label';
+        lbl.textContent = `Датчик ${item.title || item.id}`;
+        const valWrap = document.createElement('div');
+        valWrap.className = 'tile-val-wrap';
+        const valSpan = document.createElement('span');
+        valSpan.className = 'tile-num';
+        valSpan.textContent = '—';
+        valWrap.appendChild(valSpan);
+        card.appendChild(lbl);
+        card.appendChild(valWrap);
+        widgetEl.appendChild(card);
       }
     }
 
@@ -1055,12 +1209,13 @@ class DashboardWidgetManager {
     this._activeSensorsDirty = true;
     if (!skipSave) this._saveLayout();
 
-    // Обновляем контекст canvas если вернули виджет осциллографа
+    // Обновляем контекст canvas и список OBD-II/custom каналов, если вернули виджет осциллографа
     if (item.id === 'o2-volt') {
       this.o2Canvas = document.getElementById('canvasO2');
       this.o2Ctx = this.o2Canvas ? this.o2Canvas.getContext('2d') : null;
       this._valO2VoltEl = null;
       this._invalidateOscLayoutCache();
+      this._rebuildOscSelectElements();
       this._bindOscWidgetEvents(widgetEl);
       this._updateOscUIElements();
       this._syncOscDisplaysFromHistory();
@@ -1074,11 +1229,12 @@ class DashboardWidgetManager {
       this.applyFlagsLayout(true);
     }
 
-    // Повторно инициализируем кэшированные элементы в приложении и сразу заполняем последними данными
+    // Повторно инициализируем кэшированные элементы в приложении и сразу заполняем последними данными активного протокола
     if (!skipSave && this.app && typeof this.app.initElements === 'function') {
       this.app.initElements();
-      if (this.app.m73 && this.app.m73.latestData && (this.app.elm.isConnected || this.app.m73._lastFrame2101At > 0)) {
-        this.app.updateDashboardUI(this.app.m73.latestData, { skipOscFeed: true });
+      const proto = typeof this.app.getActiveProtocol === 'function' ? this.app.getActiveProtocol() : this.app.m73;
+      if (proto && proto.latestData && (this.app.elm.isConnected || (proto._lastFrame2101At > 0) || (proto.latestData.timestamp > 0))) {
+        this.app.updateDashboardUI(proto.latestData, { skipOscFeed: true });
       }
     }
 
@@ -1228,6 +1384,7 @@ class DashboardWidgetManager {
     this.o2Canvas = document.getElementById('canvasO2');
     this.o2Ctx = this.o2Canvas ? this.o2Canvas.getContext('2d') : null;
     this._invalidateOscLayoutCache();
+    this._rebuildOscSelectElements();
     this._bindOscWidgetEvents(this.container);
     this._updateOscUIElements();
     this._syncOscDisplaysFromHistory();
@@ -1235,8 +1392,9 @@ class DashboardWidgetManager {
 
     if (this.app && typeof this.app.initElements === 'function') {
       this.app.initElements();
-      if (this.app.m73 && this.app.m73.latestData && (this.app.elm.isConnected || this.app.m73._lastFrame2101At > 0)) {
-        this.app.updateDashboardUI(this.app.m73.latestData, { skipOscFeed: true });
+      const proto = typeof this.app.getActiveProtocol === 'function' ? this.app.getActiveProtocol() : this.app.m73;
+      if (proto && proto.latestData && (this.app.elm.isConnected || (proto._lastFrame2101At > 0) || (proto.latestData.timestamp > 0))) {
+        this.app.updateDashboardUI(proto.latestData, { skipOscFeed: true });
       }
     }
 
@@ -1327,6 +1485,107 @@ class DashboardWidgetManager {
     this._syncOscDisplaysFromHistory();
   }
 
+  /**
+   * Синхронизирует каналы осциллографа с активным профилем ЭБУ и импортированными OBDb / Torque PID.
+   */
+  syncOscChannelsForProfile(profile, protocol = null) {
+    const nextChannels = { ...OSC_CHANNELS };
+    const customList = (protocol && Array.isArray(protocol.customPids))
+      ? protocol.customPids
+      : ((profile && Array.isArray(profile.customPids)) ? profile.customPids : []);
+
+    let colorIdx = 0;
+    for (const cp of customList) {
+      if (!cp || !cp.id || cp.supported === false) continue;
+      const key = `custom:${cp.id}`;
+      const col = CUSTOM_OSC_PALETTE[colorIdx % CUSTOM_OSC_PALETTE.length];
+      colorIdx += 1;
+      const cid = cp.id;
+      nextChannels[key] = {
+        id: key,
+        title: cp.title || cp.shortTitle || cid,
+        shortTitle: (cp.shortTitle || cp.title || cid).slice(0, 14),
+        unit: cp.unit || '',
+        decimals: Number.isFinite(cp.decimals) ? cp.decimals : 2,
+        color: col,
+        min: 0,
+        max: 100,
+        isCustom: true,
+        customId: cid,
+        extract: (d) => (d && d.customSensors && d.customSensors[cid] !== undefined) ? d.customSensors[cid] : null
+      };
+    }
+
+    this.oscChannels = nextChannels;
+    // Восстанавливаем ранее выбранный custom:* канал из localStorage после загрузки профиля
+    if (this._savedOscChannel && this.oscChannels[this._savedOscChannel] && this.oscChannel === 'o2Volt' && this._savedOscChannel !== 'o2Volt') {
+      this.oscChannel = this._savedOscChannel;
+    }
+    if (!this.oscChannels[this.oscChannel]) {
+      this.oscChannel = 'o2Volt';
+    }
+
+    this._rebuildOscSelectElements();
+    this._updateOscUIElements();
+  }
+
+  _rebuildOscSelectElements() {
+    const rebuildSelect = (sel, isFull) => {
+      if (!sel || typeof document === 'undefined' || typeof document.createElement !== 'function') return;
+      sel.innerHTML = '';
+      for (const ch of Object.values(this.oscChannels)) {
+        const opt = document.createElement('option');
+        opt.value = ch.id;
+        const dispUnit = this._getOscDisplayUnit(ch);
+        opt.textContent = isFull
+          ? `${ch.title}${dispUnit ? ` (${dispUnit})` : ''}`
+          : ch.shortTitle;
+        sel.appendChild(opt);
+      }
+      sel.value = this.oscChannel;
+    };
+
+    rebuildSelect(document.getElementById('oscWidgetChannelSelect'), false);
+    rebuildSelect(document.getElementById('oscChannelSelect'), true);
+  }
+
+  clearOscHistoryOnUnitChange() {
+    this.oscHistory = [];
+    this.o2History = this.oscHistory;
+    this._lastPointTime = 0;
+    this._rebuildOscSelectElements();
+    this._updateOscUIElements();
+    this._resetOscHudDisplays();
+    this.drawOscilloscope();
+  }
+
+  _getOscDisplayUnit(ch) {
+    if (!ch || !ch.unit) return '';
+    if (typeof window !== 'undefined' && window.UnitConverter && typeof window.UnitConverter.getDisplayUnit === 'function') {
+      const prefs = (this.app && this.app.unitPrefs) || null;
+      return window.UnitConverter.getDisplayUnit(ch.unit, prefs);
+    }
+    return ch.unit;
+  }
+
+  _getOscDisplayDecimals(ch) {
+    if (!ch) return 2;
+    if (typeof window !== 'undefined' && window.UnitConverter && typeof window.UnitConverter.getDisplayDecimals === 'function') {
+      const prefs = (this.app && this.app.unitPrefs) || null;
+      return window.UnitConverter.getDisplayDecimals(ch.unit, ch.decimals, prefs);
+    }
+    return ch.decimals;
+  }
+
+  _convertOscValue(ch, rawVal) {
+    if (!ch || rawVal === null || rawVal === undefined) return rawVal;
+    if (typeof window !== 'undefined' && window.UnitConverter && typeof window.UnitConverter.convertForDisplay === 'function') {
+      const prefs = (this.app && this.app.unitPrefs) || null;
+      return window.UnitConverter.convertForDisplay(rawVal, ch.unit, prefs);
+    }
+    return rawVal;
+  }
+
   _bindOscWidgetEvents(scopeEl = document) {
     const tileSelect = scopeEl.querySelector('#oscWidgetChannelSelect');
     if (tileSelect) {
@@ -1364,7 +1623,8 @@ class DashboardWidgetManager {
 
   _resetOscHudDisplays() {
     const ch = this.oscChannels[this.oscChannel] || this.oscChannels['o2Volt'];
-    const zeroText = (0).toFixed(ch.decimals);
+    const dec = this._getOscDisplayDecimals(ch);
+    const zeroText = (0).toFixed(dec);
 
     const valEl = document.getElementById('valO2Volt');
     if (valEl) {
@@ -1398,7 +1658,8 @@ class DashboardWidgetManager {
     }
     const curVal = this.oscHistory[this.oscHistory.length - 1];
     const delta = maxVal - minVal;
-    const sCur = curVal.toFixed(ch.decimals);
+    const dec = this._getOscDisplayDecimals(ch);
+    const sCur = curVal.toFixed(dec);
 
     const valEl = document.getElementById('valO2Volt');
     if (valEl) {
@@ -1416,9 +1677,9 @@ class DashboardWidgetManager {
     const minEl = document.getElementById('oscHudMin');
     const maxEl = document.getElementById('oscHudMax');
     const deltaEl = document.getElementById('oscHudDelta');
-    const sMin = minVal.toFixed(ch.decimals);
-    const sMax = maxVal.toFixed(ch.decimals);
-    const sDel = delta.toFixed(ch.decimals);
+    const sMin = minVal.toFixed(dec);
+    const sMax = maxVal.toFixed(dec);
+    const sDel = delta.toFixed(dec);
     if (currEl) { currEl.textContent = sCur; currEl._lastText = sCur; }
     if (minEl) { minEl.textContent = sMin; minEl._lastText = sMin; }
     if (maxEl) { maxEl.textContent = sMax; maxEl._lastText = sMax; }
@@ -1428,6 +1689,7 @@ class DashboardWidgetManager {
   setOscChannel(chId) {
     if (!this.oscChannels[chId]) return;
     this.oscChannel = chId;
+    this._savedOscChannel = chId;
     try { localStorage.setItem('carlab_osc_channel', chId); } catch (e) {}
 
     this.oscHistory = [];
@@ -1451,14 +1713,15 @@ class DashboardWidgetManager {
 
   _updateOscUIElements() {
     const ch = this.oscChannels[this.oscChannel] || this.oscChannels['o2Volt'];
+    const dispUnit = this._getOscDisplayUnit(ch);
     const unitEl = document.getElementById('unitOscTile');
-    if (unitEl) unitEl.textContent = ch.unit;
+    if (unitEl) unitEl.textContent = dispUnit;
 
     const modalTitle = document.getElementById('oscModalActiveTitle');
-    if (modalTitle) modalTitle.textContent = `${ch.title} (${ch.unit})`;
+    if (modalTitle) modalTitle.textContent = dispUnit ? `${ch.title} (${dispUnit})` : ch.title;
 
     const hudUnit = document.getElementById('oscHudUnit');
-    if (hudUnit) hudUnit.textContent = ch.unit;
+    if (hudUnit) hudUnit.textContent = dispUnit;
   }
 
   openOscModal(channelId) {
@@ -1551,18 +1814,21 @@ class DashboardWidgetManager {
   feedOscilloscope(data) {
     if (!data || this.isOscPaused) return;
     const ch = this.oscChannels[this.oscChannel] || this.oscChannels['o2Volt'];
-    const val = ch.extract(data);
+    const rawVal = ch.extract(data);
 
-    if (val !== undefined && val !== null && val !== '') {
-      const num = Number(val);
+    if (rawVal !== undefined && rawVal !== null && rawVal !== '') {
+      const numRaw = Number(rawVal);
+      if (!Number.isFinite(numRaw)) return;
+      const num = Number(this._convertOscValue(ch, numRaw));
       if (!Number.isFinite(num)) return;
+      const dec = this._getOscDisplayDecimals(ch);
 
       // Обновляем мини-значение на плитке виджета (кэшированный элемент + JS dirty check)
       if (!this._valO2VoltEl || !this._valO2VoltEl.isConnected) {
         this._valO2VoltEl = document.getElementById('valO2Volt');
       }
       if (this._valO2VoltEl) {
-        const str = num.toFixed(ch.decimals);
+        const str = num.toFixed(dec);
         if (this._valO2VoltEl._lastText !== str) {
           this._valO2VoltEl._lastText = str;
           this._valO2VoltEl.textContent = str;
@@ -1614,10 +1880,11 @@ class DashboardWidgetManager {
         }
 
         const h = this._hudElements;
-        const sCur = curVal.toFixed(ch.decimals);
-        const sMin = minVal.toFixed(ch.decimals);
-        const sMax = maxVal.toFixed(ch.decimals);
-        const sDel = delta.toFixed(ch.decimals);
+        const hudDec = this._getOscDisplayDecimals(ch);
+        const sCur = curVal.toFixed(hudDec);
+        const sMin = minVal.toFixed(hudDec);
+        const sMax = maxVal.toFixed(hudDec);
+        const sDel = delta.toFixed(hudDec);
 
         if (h.curr && h.curr._lastText !== sCur) { h.curr._lastText = sCur; h.curr.textContent = sCur; }
         if (h.min && h.min._lastText !== sMin) { h.min._lastText = sMin; h.min.textContent = sMin; }
@@ -1782,9 +2049,13 @@ class DashboardWidgetManager {
     const drawW = Math.max(10, w - padLeft - padRight);
     const drawH = Math.max(10, h - padTop - padBottom);
 
-    // Расчет пределов шкалы Y
-    let yMin = ch.min;
-    let yMax = ch.max;
+    // Расчет пределов шкалы Y с учётом текущих единиц отображения (UnitConverter)
+    const dispDec = this._getOscDisplayDecimals(ch);
+    const dispUnit = this._getOscDisplayUnit(ch);
+    const baseMin = this._convertOscValue(ch, ch.min);
+    const baseMax = this._convertOscValue(ch, ch.max);
+    let yMin = Number.isFinite(baseMin) ? baseMin : ch.min;
+    let yMax = Number.isFinite(baseMax) ? baseMax : ch.max;
     const histLen = this.oscHistory.length;
 
     if (this.isOscAutoScale && histLen >= 2) {
@@ -1796,7 +2067,7 @@ class DashboardWidgetManager {
         if (v > histMax) histMax = v;
       }
       const delta = histMax - histMin;
-      const minSpan = Math.max((ch.max - ch.min) * 0.05, Math.pow(10, -ch.decimals) * 5);
+      const minSpan = Math.max((yMax - yMin) * 0.05, Math.pow(10, -dispDec) * 5);
       if (delta < minSpan) {
         const mid = (histMin + histMax) / 2;
         yMin = mid - minSpan / 2;
@@ -1806,7 +2077,7 @@ class DashboardWidgetManager {
         yMin = histMin - margin;
         yMax = histMax + margin;
       }
-      if (ch.min >= 0 && yMin < 0) {
+      if (baseMin >= 0 && yMin < 0) {
         const shift = -yMin;
         yMin = 0;
         yMax += shift;
@@ -1834,7 +2105,7 @@ class DashboardWidgetManager {
         ctx.stroke();
 
         ctx.fillStyle = 'rgba(255, 255, 255, 0.45)';
-        ctx.fillText(valAtGrid.toFixed(ch.decimals > 1 ? 2 : ch.decimals), padLeft - 6, gy);
+        ctx.fillText(valAtGrid.toFixed(dispDec > 1 ? 2 : dispDec), padLeft - 6, gy);
       }
 
       // Вертикальные линии развертки времени
@@ -1849,9 +2120,10 @@ class DashboardWidgetManager {
       }
     }
 
-    // Опорная контрольная линия датчика
-    if (ch.refLine !== undefined && ch.refLine >= yMin && ch.refLine <= yMax) {
-      const normRef = (ch.refLine - yMin) / (yMax - yMin);
+    // Опорная контрольная линия датчика (в текущих единицах отображения)
+    const refVal = ch.refLine !== undefined ? this._convertOscValue(ch, ch.refLine) : undefined;
+    if (refVal !== undefined && Number.isFinite(refVal) && refVal >= yMin && refVal <= yMax) {
+      const normRef = (refVal - yMin) / (yMax - yMin);
       const yRef = padTop + drawH * (1.0 - normRef);
       ctx.beginPath();
       ctx.setLineDash([4, 4]);
@@ -1866,7 +2138,10 @@ class DashboardWidgetManager {
         ctx.fillStyle = 'rgba(255, 255, 255, 0.55)';
         ctx.font = '9px -apple-system, sans-serif';
         ctx.textAlign = 'left';
-        ctx.fillText(ch.refLabel || `${ch.refLine}`, padLeft + 6, yRef - 6);
+        const refText = (dispUnit === ch.unit && ch.refLabel)
+          ? ch.refLabel
+          : `${refVal.toFixed(dispDec)}${dispUnit ? ' ' + dispUnit : ''}`;
+        ctx.fillText(refText, padLeft + 6, yRef - 6);
       }
     }
 
@@ -2016,8 +2291,19 @@ class DashboardWidgetManager {
       const s = item.s;
       const el = item.el;
       if (data[s.field] !== undefined && data[s.field] !== null) {
-        const val = Number(data[s.field]);
-        const str = isNaN(val) ? String(data[s.field]) : val.toFixed(s.decimals);
+        let val = Number(data[s.field]);
+        let dec = s.decimals;
+        if (Number.isFinite(val) && typeof window !== 'undefined' && window.UnitConverter && s.unit) {
+          const prefs = (this.app && this.app.unitPrefs) || null;
+          val = Number(window.UnitConverter.convertForDisplay(val, s.unit, prefs));
+          dec = window.UnitConverter.getDisplayDecimals(s.unit, s.decimals, prefs);
+          const unitEl = el.parentNode && el.parentNode.querySelector ? el.parentNode.querySelector('.tile-unit') : null;
+          if (unitEl) {
+            const du = window.UnitConverter.getDisplayUnit(s.unit, prefs);
+            if (unitEl.textContent !== du) unitEl.textContent = du;
+          }
+        }
+        const str = Number.isFinite(val) ? val.toFixed(dec) : '—';
         if (el._lastText !== str) {
           el._lastText = str;
           el.textContent = str;
@@ -2108,8 +2394,9 @@ class DashboardWidgetManager {
 
     if (!skipAppSync && this.app && typeof this.app.initElements === 'function') {
       this.app.initElements();
-      if (this.app.m73 && this.app.m73.latestData && (this.app.elm.isConnected || this.app.m73._lastFrame2101At > 0)) {
-        this.app.updateDashboardUI(this.app.m73.latestData, { skipOscFeed: true });
+      const proto = typeof this.app.getActiveProtocol === 'function' ? this.app.getActiveProtocol() : this.app.m73;
+      if (proto && proto.latestData && (this.app.elm.isConnected || (proto._lastFrame2101At > 0) || (proto.latestData.timestamp > 0))) {
+        this.app.updateDashboardUI(proto.latestData, { skipOscFeed: true });
       }
     }
   }

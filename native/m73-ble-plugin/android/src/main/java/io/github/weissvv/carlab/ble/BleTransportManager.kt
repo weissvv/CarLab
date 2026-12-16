@@ -674,7 +674,7 @@ class BleTransportManager(private val context: Context) {
 
     fun startPollingStream(config: PollingStreamConfig) {
         bleHandler.post {
-            if (backgroundSessionActive || activeGatt == null || !gattConnected || txCharacteristic == null || rxCharacteristic == null) {
+            if (backgroundSessionActive || activeGatt == null || !gattConnected || !portReady || txCharacteristic == null || rxCharacteristic == null) {
                 return@post
             }
             streamGen += 1L
@@ -843,13 +843,14 @@ class BleTransportManager(private val context: Context) {
             return
         }
         val latch = CountDownLatch(1)
-        bleHandler.post {
+        val posted = bleHandler.post {
             try {
                 block()
             } finally {
                 latch.countDown()
             }
         }
+        if (!posted) return
         try {
             latch.await(2500L, TimeUnit.MILLISECONDS)
         } catch (_: InterruptedException) {
@@ -1318,6 +1319,13 @@ class BleTransportManager(private val context: Context) {
                             connectGatt133Retried = true
                             val myGen = connGen
                             connectTargetGatt = null
+                            portBoundForDiscovery = false
+                            portReady = false
+                            if (activeGatt === gatt) {
+                                activeGatt = null
+                                txCharacteristic = null
+                                rxCharacteristic = null
+                            }
                             closeGattQuietly(gatt)
                             emitLog("warn", "Android GATT 133 при подключении, автоповтор через 300 мс...")
                             val retryRun = Runnable {

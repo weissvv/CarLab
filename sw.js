@@ -1,5 +1,5 @@
-// Сервис-воркер CarLab для 100% оффлайн работы приложения в машине без интернета (v58.1)
-const APP_VERSION = '58.1';
+// Сервис-воркер CarLab для 100% оффлайн работы приложения в машине без интернета (v60.0)
+const APP_VERSION = '60.0';
 const CACHE_PREFIX = 'carlab-cache-';
 const CACHE_NAME = `${CACHE_PREFIX}v${APP_VERSION}`;
 const LEGACY_M73_CACHE_PREFIX = 'm73-diag-cache-';
@@ -11,9 +11,16 @@ const CORE_ASSETS = [
   './',
   './index.html',
   `./src/styles.css?v=${APP_VERSION}`,
+  `./src/elm-state.js?v=${APP_VERSION}`,
   `./src/elm327.js?v=${APP_VERSION}`,
   `./src/native-ble.js?v=${APP_VERSION}`,
+  `./src/formula-engine.js?v=${APP_VERSION}`,
   `./src/m73.js?v=${APP_VERSION}`,
+  `./src/obd2-protocol.js?v=${APP_VERSION}`,
+  `./src/vaz-protocols.js?v=${APP_VERSION}`,
+  `./src/vag-tp20.js?v=${APP_VERSION}`,
+  `./src/vehicle-profiles.js?v=${APP_VERSION}`,
+  `./src/speed-test.js?v=${APP_VERSION}`,
   `./src/logger.js?v=${APP_VERSION}`,
   `./src/dashboard-widgets.js?v=${APP_VERSION}`,
   `./src/app.js?v=${APP_VERSION}`,

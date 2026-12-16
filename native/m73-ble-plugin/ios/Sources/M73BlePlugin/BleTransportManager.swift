@@ -303,9 +303,12 @@ public final class BleTransportManager: NSObject, CBCentralManagerDelegate, CBPe
             activePeripheral?.state == .connected &&
             txCharacteristic != nil &&
             rxCharacteristic != nil
-        let info: (id: String, name: String)? = (connected && activePeripheral != nil)
-            ? (activePeripheral!.identifier.uuidString, activePeripheral!.name ?? "ELM327 BLE")
-            : nil
+        let info: (id: String, name: String)?
+        if connected, let p = activePeripheral {
+            info = (p.identifier.uuidString, p.name ?? "ELM327 BLE")
+        } else {
+            info = nil
+        }
         let zeroRx = _consecutiveZeroRxTimeouts
         stateSnapshotLock.lock()
         _isConnectedSnapshot = connected
@@ -443,6 +446,12 @@ public final class BleTransportManager: NSObject, CBCentralManagerDelegate, CBPe
                     guard myGen == self.connGen else {
                         self.callbackQueue.async {
                             completion(.failure(M73BleError.scanError("Подключение отменено")))
+                        }
+                        return
+                    }
+                    if let powerErr = self.isPowerStateError(self.centralManager.state) {
+                        self.callbackQueue.async {
+                            completion(.failure(M73BleError.bluetoothUnavailable(powerErr)))
                         }
                         return
                     }
@@ -974,7 +983,7 @@ public final class BleTransportManager: NSObject, CBCentralManagerDelegate, CBPe
         let chunkSize = max(1, min(payload.count, maxLen))
         clearActiveChunkWriteLocked()
 
-        if payload.count <= chunkSize {
+        if payload.count <= chunkSize && (writeType == .withResponse || peripheral.canSendWriteWithoutResponse) {
             peripheral.writeValue(payload, for: txChar, type: writeType)
             return
         }
@@ -1146,7 +1155,11 @@ public final class BleTransportManager: NSObject, CBCentralManagerDelegate, CBPe
                 pendingPowerOnAction = nil
                 pending.action()
             }
+            if central.state != .poweredOn {
+                isScanning = false
+            }
             if central.state != .poweredOn && (activePeripheral != nil || connectCompletion != nil) {
+                connGen += 1
                 let errText = isPowerStateError(central.state) ?? "Bluetooth отключен"
                 resetInternalState(rejectMessage: errText, clearPeripheral: true, disconnectExisting: false)
                 let cb = onDisconnect
@@ -1425,7 +1438,11 @@ public final class BleTransportManager: NSObject, CBCentralManagerDelegate, CBPe
         portReady = characteristic.isNotifying
         syncSnapshotsLocked()
         if isConnecting {
-            completeConnectSuccess(peripheral: peripheral)
+            if characteristic.isNotifying {
+                completeConnectSuccess(peripheral: peripheral)
+            } else {
+                failConnect(M73BleError.portDiscoveryFailed("Адаптер отклонил включение RX-уведомлений BLE"))
+            }
         }
     }
 
@@ -1530,10 +1547,11 @@ public final class BleTransportManager: NSObject, CBCentralManagerDelegate, CBPe
                 cleanBytes.append(b)
             }
         }
-        guard cleanBytes.count >= minHexLen else { return false }
         let hLen = headerBytes.count
+        let effectiveMinLen = max(minHexLen, hLen)
+        guard cleanBytes.count >= effectiveMinLen else { return false }
         var matchStart = -1
-        let maxStart = cleanBytes.count - minHexLen
+        let maxStart = cleanBytes.count - effectiveMinLen
         var i = 0
         while i <= maxStart {
             var ok = true

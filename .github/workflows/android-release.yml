@@ -7,7 +7,7 @@ on:
   workflow_dispatch:
     inputs:
       version:
-        description: 'Версия сборки (например 58.0; пусто = из sw.js / package.json)'
+        description: 'Версия сборки (например 60.0; пусто = из sw.js / package.json)'
         required: false
         default: ''
       publish_release:
@@ -34,6 +34,8 @@ jobs:
       build: ${{ steps.meta.outputs.build }}
       apk: ${{ steps.meta.outputs.apk }}
       publish: ${{ steps.meta.outputs.publish }}
+      event: ${{ github.event_name }}
+      sha: ${{ github.sha }}
 
     steps:
       - name: Checkout repository
@@ -84,6 +86,36 @@ jobs:
           fi
           if [[ "$PUBLISH" != "true" && "$PUBLISH" != "false" ]]; then
             echo "ERROR: Invalid publish flag: '$PUBLISH'"
+            exit 1
+          fi
+
+          if [[ "$EVENT_NAME" == "push" ]]; then
+            APP_VERSION="$APP_VERSION" node -e '
+              const fs = require("fs");
+              const ver = process.env.APP_VERSION;
+              const sw = fs.readFileSync("sw.js", "utf8");
+              const swMatch = sw.match(/APP_VERSION\s*=\s*\x27([^\x27]+)\x27/);
+              const swVer = swMatch ? swMatch[1] : "";
+              const pkgVer = String(JSON.parse(fs.readFileSync("package.json", "utf8")).version || "");
+              const pkgShort = pkgVer.replace(/\.0$/, "");
+              const html = fs.readFileSync("index.html", "utf8");
+              if (swVer !== ver) {
+                console.error(`ERROR: Tag version (${ver}) != sw.js APP_VERSION (${swVer})`);
+                process.exit(1);
+              }
+              if (pkgVer !== ver && pkgShort !== ver) {
+                console.error(`ERROR: Tag version (${ver}) != package.json version (${pkgVer})`);
+                process.exit(1);
+              }
+              if (!html.includes(`>v${ver}<`) || !html.includes(`src/app.js?v=${ver}`)) {
+                console.error(`ERROR: index.html does not match tag version v${ver}`);
+                process.exit(1);
+              }
+            '
+          fi
+
+          if [[ "$PUBLISH" == "true" && "$HAS_KEYSTORE" != "true" ]]; then
+            echo "ERROR: ANDROID_KEYSTORE_BASE64 is required when publishing a GitHub Release (refusing to publish -debug.apk)"
             exit 1
           fi
 
@@ -178,6 +210,12 @@ jobs:
             echo "ERROR: Unexpected sw.js inside native .apk"
             exit 1
           fi
+          for js_mod in elm-state.js formula-engine.js obd2-protocol.js vaz-protocols.js vag-tp20.js vehicle-profiles.js speed-test.js; do
+            if ! unzip -l "${APK_NAME}" | grep -q "assets/public/src/${js_mod}"; then
+              echo "ERROR: Missing assets/public/src/${js_mod} inside .apk"
+              exit 1
+            fi
+          done
           unzip -p "${APK_NAME}" assets/capacitor.plugins.json | grep -q "M73BlePlugin"
 
       - name: Upload Android .apk workflow artifact
@@ -208,10 +246,16 @@ jobs:
           TAG_NAME: ${{ needs.build-android-apk.outputs.tag }}
           APK_NAME: ${{ needs.build-android-apk.outputs.apk }}
           APP_VERSION: ${{ needs.build-android-apk.outputs.version }}
+          EVENT_NAME: ${{ needs.build-android-apk.outputs.event }}
+          TARGET_SHA: ${{ needs.build-android-apk.outputs.sha }}
         run: |
           set -euo pipefail
           if ! [[ "$APP_VERSION" =~ ^[0-9]+(\.[0-9]+){1,2}$ ]]; then
             echo "ERROR: Invalid version format: '$APP_VERSION'"
+            exit 1
+          fi
+          if [[ "$APK_NAME" == *-debug.apk ]]; then
+            echo "ERROR: Refusing to publish debug APK ($APK_NAME) to GitHub Release"
             exit 1
           fi
           test -f "$APK_NAME"
@@ -220,9 +264,17 @@ jobs:
 
           # Исключаем гонку между параллельными Android и iOS release-воркфлоу на одном теге
           if ! gh release view "$TAG_NAME" -R "$GH_REPO" >/dev/null 2>&1; then
-            gh release create "$TAG_NAME" -R "$GH_REPO" \
-              --title "CarLab ${TAG_NAME}" \
-              --notes "$RELEASE_NOTES" || true
+            CREATE_ARGS=(-R "$GH_REPO" --title "CarLab ${TAG_NAME}" --notes "$RELEASE_NOTES")
+            if [[ "$EVENT_NAME" != "push" && -n "${TARGET_SHA:-}" ]]; then
+              CREATE_ARGS+=(--target "$TARGET_SHA")
+            fi
+            if ! gh release create "$TAG_NAME" "${CREATE_ARGS[@]}"; then
+              echo "gh release create exited non-zero; retrying release view in case of concurrent creation..."
+              for _ in 1 2 3; do
+                gh release view "$TAG_NAME" -R "$GH_REPO" >/dev/null 2>&1 && break
+                sleep 2
+              done
+            fi
           fi
           gh release view "$TAG_NAME" -R "$GH_REPO" >/dev/null 2>&1
           gh release upload "$TAG_NAME" "$APK_NAME" -R "$GH_REPO" --clobber

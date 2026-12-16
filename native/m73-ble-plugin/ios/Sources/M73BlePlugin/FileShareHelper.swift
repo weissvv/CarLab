@@ -48,6 +48,7 @@ public enum FileShareHelper {
                 DispatchQueue.main.async {
                     let rootVC = viewControllerProvider?() ?? viewController
                     guard let hostVC = Self.topViewController(startingFrom: rootVC),
+                          hostVC.viewIfLoaded?.window != nil,
                           hostVC.presentedViewController == nil,
                           !hostVC.isBeingDismissed,
                           !hostVC.isBeingPresented else {

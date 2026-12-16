@@ -11,7 +11,7 @@
 1. **Отсутствие Web Bluetooth в Safari:** Apple не включает Web Bluetooth API в стандартный браузер Safari. Для работы с адаптерами ELM327 BLE требуется специализированный браузер со встроенным мостом между WebKit и фреймворком CoreBluetooth (рекомендуется **[Bluefy — Web BLE Browser](https://apps.apple.com/app/bluefy-web-ble-browser/id1492822055)**).
 2. **Приостановка выполнения JavaScript при сворачивании:** при переключении пользователя в навигатор, плеер или на экран блокировки WebKit снижает приоритет фоновой вкладки, замедляет либо полностью останавливает таймеры `setTimeout` / `setInterval` и блокирует цикл `requestAnimationFrame`.
 3. **Ограничения фонового BLE:** операционная система стремится высвободить радиомодуль и память при длительном нахождении приложения вне фокуса.
-4. **Конфликт сетевых интерфейсов Wi-Fi:** диагностические адаптеры с Wi-Fi монополизируют сетевое подключение смартфона, отключая сотовый интернет и лишая водителя онлайн-навигации.
+4. **Конфликт сетевых интерфейсов Wi-Fi:** диагностические адаптеры с Wi-Fi без выхода в интернет могут терять маршрутизацию при активной сотовой сети; в нативных сборках CarLab v60.0 поддержан Wi-Fi TCP транспорт (`NWConnection` на iOS с `NSLocalNetworkUsageDescription` и привязка сокета к `TRANSPORT_WIFI` через `ConnectivityManager` на Android), при этом основным рекомендуемым транспортом остаётся Bluetooth LE (и Bluetooth Classic SPP на Android).
 
 CarLab решает эти проблемы на архитектурном уровне, сочетая Bluetooth Low Energy, PWA-кэширование и подсистему непрерывности сессии.
 
@@ -73,7 +73,7 @@ this.wakeLock = await navigator.wakeLock.request('screen');
 Приложение спроектировано по архитектурному стандарту **Offline First**:
 
 ```text
-[Пользователь] ──► [Service Worker] ──► [Cache Storage] (v58.0)
+[Пользователь] ──► [Service Worker] ──► [Cache Storage] (v60.0)
                           │
                    (Нет интернета)
                           │
@@ -89,10 +89,10 @@ this.wakeLock = await navigator.wakeLock.request('screen');
 
 ### Кэширование через Service Worker (`sw.js`)
 
-* **Первый запуск и обновления:** браузер регистрирует Service Worker с версией кэша `carlab-cache-v58.0`. Критические файлы ядра (`index.html`, `src/styles.css`, модули `src/*.js` и манифест) кэшируются атомарно в `install` **без принудительного `skipWaiting()`**, чтобы не удалять кэш работающей вкладки до подтверждения пользователя (`SKIP_WAITING` по клику на бейдж версии) или следующего холодного запуска. При активации очищаются устаревшие кэши с префиксом `carlab-cache-`, а также legacy-кэши `m73-diag-cache-` и `m73-vendor-cache-` (чужие PWA на том же origin не затрагиваются).
+* **Первый запуск и обновления:** браузер регистрирует Service Worker с версией кэша `carlab-cache-v60.0`. Критические файлы ядра (`index.html`, `src/styles.css`, все 13 модулей `src/*.js` и манифест) кэшируются атомарно в `install` **без принудительного `skipWaiting()`**, чтобы не удалять кэш работающей вкладки до подтверждения пользователя (`SKIP_WAITING` по клику на бейдж версии) или следующего холодного запуска. При активации очищаются устаревшие кэши с префиксом `carlab-cache-`, а также legacy-кэши `m73-diag-cache-` и `m73-vendor-cache-` (чужие PWA на том же origin не затрагиваются).
 * **Последующая работа:** HTML-навигация и версионированные скрипты/стили обслуживаются строго из `CACHE_NAME` текущей активной версии SW (Cache-First, мгновенный старт в гараже и полная защита от Version Skew HTML/JS/CSS; `ignoreSearch` применяется только для иконок и неверсионированных ресурсов, при HTTP 404/500 кэш не затирается).
 * Приложение полностью работоспособно в подземных паркингах, гаражных кооперативах и на загородных трассах в условиях полного отсутствия сотовой сети.
-* **Нативный режим Capacitor (`iOS` и `Android`):** в нативной сборке `sw.js` не копируется в `www/` и не регистрируется; ресурсы загружаются локально из бандла (`capacitor://localhost` на iOS, `https://localhost` на Android). На iOS фоновый BLE-опрос (`CoreBluetooth`, `bluetooth-central` + опциональный бесшумный `AVAudioSession`) и запись `bg_<tripId>.jsonl` выполняет Swift-плагин [`M73BlePlugin.swift`](../native/m73-ble-plugin/ios/Sources/M73BlePlugin/M73BlePlugin.swift), на Android — Kotlin-плагин [`M73BlePlugin.kt`](../native/m73-ble-plugin/android/src/main/java/io/github/weissvv/carlab/ble/M73BlePlugin.kt) с `M73ForegroundService` (`connectedDevice`) и `WakeLock` через общий мост [`native-ble.js`](../src/native-ble.js). При возврате в приложение кадры бесшовно доклеиваются к поездке в `IndexedDB`. Экспорт `.csv` и `.txt` выполняется через системный Share Sheet (`UIActivityViewController` / `FileProvider`).
+* **Нативный режим Capacitor (`iOS` и `Android`):** в нативной сборке `sw.js` не копируется в `www/` и не регистрируется; ресурсы загружаются локально из бандла (`capacitor://localhost` на iOS, `https://localhost` на Android). На iOS транспорт BLE (`CoreBluetooth`, `bluetooth-central` + опциональный бесшумный `AVAudioSession`), Wi-Fi TCP (`NWConnection`) и фоновую запись `bg_<tripId>.jsonl` для М73 BLE выполняет Swift-плагин [`M73BlePlugin.swift`](../native/m73-ble-plugin/ios/Sources/M73BlePlugin/M73BlePlugin.swift), на Android — Kotlin-плагин [`M73BlePlugin.kt`](../native/m73-ble-plugin/android/src/main/java/io/github/weissvv/carlab/ble/M73BlePlugin.kt) с поддержкой BLE, Bluetooth Classic SPP, Wi-Fi TCP (`ConnectivityManager` Wi-Fi binding), `M73ForegroundService` (`connectedDevice`) и `WakeLock` через общий мост [`native-ble.js`](../src/native-ble.js). При возврате в приложение кадры бесшовно доклеиваются к поездке в `IndexedDB`. Экспорт `.csv` и `.txt` выполняется через системный Share Sheet (`UIActivityViewController` / `FileProvider`).
 
 ### Локальное хранилище поездок (`TripStorage`)
 

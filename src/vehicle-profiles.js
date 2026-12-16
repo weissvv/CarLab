@@ -1,0 +1,599 @@
+/**
+ * VehicleProfileManager — управление профилями автомобилей (ВАЗ М73 + иномарки OBD-II / CAN / UDS)
+ * и импорт открытых форматов расширенных датчиков:
+ *  - OBDb JSON (github.com/OBDb)
+ *  - Torque Pro CSV (Name,ShortName,ModeAndPID,Equation,Min,Max,Units,Header)
+ */
+(function (global) {
+  'use strict';
+
+  const STORAGE_ACTIVE_PROFILE = 'carlab_active_profile_id_v1';
+  const STORAGE_CUSTOM_PROFILES = 'carlab_custom_profiles_v1';
+
+  const BUILTIN_PROFILES = [
+    {
+      id: 'vaz_m73',
+      name: 'ВАЗ / LADA — Итэлма / Автэл М73',
+      shortBadge: 'М73',
+      group: 'ВАЗ / LADA',
+      description: 'K-Line KWP2000 Fast Init: 72 параметра 21 01, АЦП 21 03, регистратор 21 05, 14 тестов ИМ, уставки и сброс.',
+      protocolType: 'm73',
+      protocolCode: '5',
+      builtin: true
+    },
+    {
+      id: 'vaz_auto',
+      name: 'ВАЗ / LADA — Автоопределение ЭБУ (K-Line / CAN)',
+      shortBadge: 'ВАЗ',
+      group: 'ВАЗ / LADA',
+      description: 'Автоопределение по прошивке: Январь 7.2, Bosch M7.9.7+, М74 / М74 CAN, М75, М86, ME17.9.7 + кузовные блоки K-Line.',
+      protocolType: 'vaz_ext',
+      ecuFamily: 'auto',
+      protocolCode: '5',
+      builtin: true
+    },
+    {
+      id: 'vaz_j72',
+      name: 'ВАЗ / LADA — Январь 7.2',
+      shortBadge: 'Я7.2',
+      group: 'ВАЗ / LADA',
+      description: 'K-Line KWP2000 (10/F1): параметры 21 01, ошибки 18 00 FF 00 / сброс 14 FF 00, диагностика кузовных блоков.',
+      protocolType: 'vaz_ext',
+      ecuFamily: 'vaz_j72',
+      protocolCode: '5',
+      builtin: true
+    },
+    {
+      id: 'vaz_b797',
+      name: 'ВАЗ / LADA — Bosch M7.9.7 / M7.9.7+',
+      shortBadge: 'B797',
+      group: 'ВАЗ / LADA',
+      description: 'K-Line KWP2000 (10/F1): параметры 21 01, ошибки 18 00 FF 00 / сброс 14 FF 00, диагностика кузовных блоков.',
+      protocolType: 'vaz_ext',
+      ecuFamily: 'vaz_b797',
+      protocolCode: '5',
+      builtin: true
+    },
+    {
+      id: 'vaz_m74',
+      name: 'ВАЗ / LADA — Итэлма М74 (K-Line)',
+      shortBadge: 'М74',
+      group: 'ВАЗ / LADA',
+      description: 'K-Line KWP2000 (10/F1): е-газ М74 K-Line, чтение/сброс DTC ДВС и кузовных блоков.',
+      protocolType: 'vaz_ext',
+      ecuFamily: 'vaz_m74',
+      protocolCode: '5',
+      builtin: true
+    },
+    {
+      id: 'vaz_m74_can',
+      name: 'ВАЗ / LADA — Итэлма М74 CAN / М74.5',
+      shortBadge: 'М74C',
+      group: 'ВАЗ / LADA',
+      description: 'CAN 11-bit (7E0/7E8) с явным Flow Control: Granta / Kalina 2 / Priora CAN, OBD-II + UDS.',
+      protocolType: 'vaz_ext',
+      ecuFamily: 'vaz_m74_can',
+      protocolCode: '6',
+      builtin: true
+    },
+    {
+      id: 'vaz_m75',
+      name: 'ВАЗ / LADA — Итэлма М75',
+      shortBadge: 'М75',
+      group: 'ВАЗ / LADA',
+      description: 'K-Line / CAN 11-bit: Приора / Гранта с ЭБУ М75, автоопределение шины и диагностика DTC.',
+      protocolType: 'vaz_ext',
+      ecuFamily: 'vaz_m75',
+      protocolCode: '6',
+      builtin: true
+    },
+    {
+      id: 'vaz_m86',
+      name: 'ВАЗ / LADA — Итэлма М86 (Vesta / XRAY / Largus)',
+      shortBadge: 'М86',
+      group: 'ВАЗ / LADA',
+      description: 'CAN 11-bit (7E0/7E8) с явным Flow Control: Vesta, XRAY, Granta FL, Largus (OBD-II + UDS).',
+      protocolType: 'vaz_ext',
+      ecuFamily: 'vaz_m86',
+      protocolCode: '6',
+      builtin: true
+    },
+    {
+      id: 'vaz_me1797',
+      name: 'ВАЗ / LADA — Bosch ME17.9.7 / ME17.9.71',
+      shortBadge: 'ME17',
+      group: 'ВАЗ / LADA',
+      description: 'K-Line / CAN: Kalina / Priora / Niva / УАЗ с Bosch ME17.9.7.',
+      protocolType: 'vaz_ext',
+      ecuFamily: 'vaz_me1797',
+      protocolCode: '5',
+      builtin: true
+    },
+    {
+      id: 'vag_tp20',
+      name: 'VAG 2004–2012 — TP 2.0 CAN (VW / Audi / Skoda / SEAT)',
+      shortBadge: 'TP2.0',
+      group: 'Иномарки (OBD-II / CAN)',
+      description: 'Транспортный протокол VAG TP 2.0 поверх CAN 11-bit: открытие канала 0x200, keep-alive A3, группы измерений и DTC.',
+      protocolType: 'vag_tp20',
+      moduleAddr: 0x01,
+      protocolCode: '6',
+      builtin: true
+    },
+    {
+      id: 'obd2_auto',
+      name: 'Иномарки — Универсальный OBD-II (Авто)',
+      shortBadge: 'OBD-II',
+      group: 'Иномарки (OBD-II / CAN)',
+      description: 'Автоопределение CAN / KWP / ISO 9141, Multi-PID на CAN, Mode 01/02/03/04/07/0A/09 (VIN, Freeze Frame).',
+      protocolType: 'obd2',
+      protocolCode: '0',
+      defaultHeader: '',
+      useObd2: true,
+      enableUdsScan: false,
+      customPids: [],
+      builtin: true
+    },
+    {
+      id: 'obd2_uds_can11',
+      name: 'Иномарки — OBD-II + UDS CAN 11-bit',
+      shortBadge: 'UDS',
+      group: 'Иномарки (OBD-II / CAN)',
+      description: 'CAN 11-bit 500 кбод + многоблочный сканер 7E0–7E7, чтение/сброс UDS DTC (19 02 / 14 FF FF FF) и UDS DID.',
+      protocolType: 'obd2',
+      protocolCode: '6',
+      defaultHeader: '7DF',
+      useObd2: true,
+      enableUdsScan: true,
+      customPids: [],
+      udsEcus: [
+        { tx: '7E0', rx: '7E8', name: 'Двигатель (ECM / PCM)' },
+        { tx: '7E1', rx: '7E9', name: 'Трансмиссия (TCM / АКПП)' },
+        { tx: '7E2', rx: '7EA', name: 'Гибрид / Силовой модуль #2' },
+        { tx: '7E4', rx: '7EC', name: 'Высоковольтная батарея (BMS)' }
+      ],
+      builtin: true
+    },
+    {
+      id: 'obd2_can29',
+      name: 'Иномарки — OBD-II CAN 29-bit',
+      shortBadge: 'CAN29',
+      group: 'Иномарки (OBD-II / CAN)',
+      description: 'ISO 15765-4 CAN 29-bit 500 кбод (Honda / Acura / Fiat / Volvo / часть PSA).',
+      protocolType: 'obd2',
+      protocolCode: '7',
+      defaultHeader: '18DB33F1',
+      useObd2: true,
+      enableUdsScan: false,
+      customPids: [],
+      builtin: true
+    },
+    {
+      id: 'obd2_kwp_iso',
+      name: 'Иномарки 1998–2008 — OBD-II KWP / ISO',
+      shortBadge: 'KWP',
+      group: 'Иномарки (OBD-II / CAN)',
+      description: 'Автопоиск K-Line KWP2000 / ISO 9141-2 для иномарок без CAN-диагностики.',
+      protocolType: 'obd2',
+      protocolCode: '0',
+      defaultHeader: '',
+      useObd2: true,
+      enableUdsScan: false,
+      customPids: [],
+      builtin: true
+    }
+  ];
+
+  const MAX_IMPORT_TEXT_BYTES = 2 * 1024 * 1024;
+  const MAX_PIDS_PER_PROFILE = 500;
+
+  const CYR_MAP = {
+    а: 'a', б: 'b', в: 'v', г: 'g', д: 'd', е: 'e', ё: 'e', ж: 'zh', з: 'z',
+    и: 'i', й: 'y', к: 'k', л: 'l', м: 'm', н: 'n', о: 'o', п: 'p', р: 'r',
+    с: 's', т: 't', у: 'u', ф: 'f', х: 'h', ц: 'ts', ч: 'ch', ш: 'sh', щ: 'sch',
+    ъ: '', ы: 'y', ь: '', э: 'e', ю: 'yu', я: 'ya'
+  };
+
+  function _hash32(str) {
+    let h = 2166136261;
+    for (let i = 0; i < str.length; i++) {
+      h ^= str.charCodeAt(i);
+      h = Math.imul(h, 16777619);
+    }
+    return (h >>> 0).toString(36).slice(0, 6);
+  }
+
+  function _slugId(text, fallback = 'pid') {
+    const raw = String(text || '').trim().toLowerCase();
+    let translit = '';
+    for (let i = 0; i < raw.length; i++) {
+      const ch = raw[i];
+      translit += CYR_MAP[ch] !== undefined ? CYR_MAP[ch] : ch;
+    }
+    const clean = translit
+      .replace(/[^a-z0-9]+/g, '_')
+      .replace(/^_+|_+$/g, '');
+    if (clean) return clean;
+    if (raw) return `${fallback}_${_hash32(raw)}`;
+    return fallback;
+  }
+
+  function _uniqueId(base, usedSet) {
+    let cand = base;
+    let n = 2;
+    while (usedSet.has(cand)) {
+      cand = `${base}_${n++}`;
+    }
+    usedSet.add(cand);
+    return cand;
+  }
+
+  function _parseCsvRows(csvText) {
+    const src = String(csvText || '').replace(/^\uFEFF/, '');
+    // Автоопределение разделителя по первой строке (',' для Torque, ';' для локализованных CSV)
+    const firstNl = src.indexOf('\n');
+    const firstLine = (firstNl === -1 ? src : src.slice(0, firstNl));
+    const commaCount = (firstLine.match(/,/g) || []).length;
+    const semiCount = (firstLine.match(/;/g) || []).length;
+    const delim = (semiCount > commaCount && commaCount < 3) ? ';' : ',';
+
+    const rows = [];
+    let row = [];
+    let cur = '';
+    let inQuotes = false;
+
+    for (let i = 0; i < src.length; i++) {
+      const ch = src[i];
+      if (inQuotes) {
+        if (ch === '"' && src[i + 1] === '"') {
+          cur += '"';
+          i++;
+        } else if (ch === '"') {
+          inQuotes = false;
+        } else {
+          cur += ch;
+        }
+      } else {
+        if (ch === '"') {
+          inQuotes = true;
+        } else if (ch === delim) {
+          row.push(cur.trim());
+          cur = '';
+        } else if (ch === '\r') {
+          continue;
+        } else if (ch === '\n') {
+          row.push(cur.trim());
+          if (row.some(cell => cell.length > 0)) rows.push(row);
+          row = [];
+          cur = '';
+        } else {
+          cur += ch;
+        }
+      }
+    }
+    row.push(cur.trim());
+    if (row.some(cell => cell.length > 0)) rows.push(row);
+    return rows;
+  }
+
+  function _normalizeObdbCmd(cmdField) {
+    if (!cmdField) return '';
+    if (typeof cmdField === 'string') {
+      return cmdField.replace(/[^0-9A-Fa-f]/g, '').toUpperCase();
+    }
+    if (typeof cmdField === 'object') {
+      const keys = Object.keys(cmdField);
+      if (keys.length === 0) return '';
+      const service = String(keys[0]).replace(/[^0-9A-Fa-f]/g, '').toUpperCase().padStart(2, '0');
+      const param = String(cmdField[keys[0]] || '').replace(/[^0-9A-Fa-f]/g, '').toUpperCase();
+      return service + param;
+    }
+    return '';
+  }
+
+  class VehicleProfileManager {
+    constructor() {
+      this.customProfiles = this._loadCustomProfiles();
+      this.activeProfileId = this._loadActiveProfileId();
+    }
+
+    _loadCustomProfiles() {
+      try {
+        if (typeof localStorage === 'undefined') return [];
+        const raw = localStorage.getItem(STORAGE_CUSTOM_PROFILES);
+        if (!raw) return [];
+        const parsed = JSON.parse(raw);
+        if (!Array.isArray(parsed)) return [];
+        return parsed.filter(p => p && typeof p.id === 'string' && typeof p.name === 'string');
+      } catch (e) {
+        return [];
+      }
+    }
+
+    _saveCustomProfiles() {
+      if (typeof localStorage === 'undefined') return;
+      try {
+        localStorage.setItem(STORAGE_CUSTOM_PROFILES, JSON.stringify(this.customProfiles));
+      } catch (e) {
+        const msg = (e && e.name === 'QuotaExceededError')
+          ? 'Недостаточно памяти localStorage для сохранения профиля. Удалите лишние импортированные профили.'
+          : `Не удалось сохранить профиль в хранилище: ${(e && e.message) || e}`;
+        throw new Error(msg);
+      }
+    }
+
+    _loadActiveProfileId() {
+      try {
+        if (typeof localStorage !== 'undefined') {
+          const saved = localStorage.getItem(STORAGE_ACTIVE_PROFILE);
+          if (saved && this.getProfileById(saved)) {
+            return saved;
+          }
+        }
+      } catch (e) {}
+      return 'vaz_m73';
+    }
+
+    getAllProfiles() {
+      return BUILTIN_PROFILES.concat(this.customProfiles);
+    }
+
+    getProfileById(id) {
+      return this.getAllProfiles().find(p => p.id === id) || null;
+    }
+
+    getActiveProfile() {
+      return this.getProfileById(this.activeProfileId) || BUILTIN_PROFILES[0];
+    }
+
+    setActiveProfileId(id) {
+      const found = this.getProfileById(id);
+      if (!found) return null;
+      this.activeProfileId = found.id;
+      try {
+        if (typeof localStorage !== 'undefined') {
+          localStorage.setItem(STORAGE_ACTIVE_PROFILE, found.id);
+        }
+      } catch (e) {}
+      return found;
+    }
+
+    saveCustomProfile(profile) {
+      if (!profile || !profile.id || !profile.name) {
+        throw new Error('Некорректная структура профиля автомобиля');
+      }
+      const clean = {
+        ...profile,
+        builtin: false,
+        protocolType: profile.protocolType || 'obd2',
+        shortBadge: profile.shortBadge || 'CUSTOM'
+      };
+      const prevSnapshot = this.customProfiles.slice();
+      const idx = this.customProfiles.findIndex(p => p.id === clean.id);
+      if (idx >= 0) {
+        this.customProfiles[idx] = clean;
+      } else {
+        this.customProfiles.push(clean);
+      }
+      try {
+        this._saveCustomProfiles();
+      } catch (err) {
+        this.customProfiles = prevSnapshot;
+        throw err;
+      }
+      return clean;
+    }
+
+    deleteCustomProfile(id) {
+      const before = this.customProfiles.length;
+      this.customProfiles = this.customProfiles.filter(p => p.id !== id);
+      if (this.customProfiles.length !== before) {
+        this._saveCustomProfiles();
+        if (this.activeProfileId === id) {
+          this.setActiveProfileId('vaz_m73');
+        }
+        return true;
+      }
+      return false;
+    }
+
+    /**
+     * Импорт открытого JSON-профиля формата OBDb (github.com/OBDb).
+     */
+    importObdbJson(jsonInput, profileName = '') {
+      if (typeof jsonInput === 'string' && jsonInput.length > MAX_IMPORT_TEXT_BYTES) {
+        throw new Error('Файл OBDb JSON слишком большой (максимум 2 МБ)');
+      }
+      const obj = (typeof jsonInput === 'string') ? JSON.parse(jsonInput.replace(/^\uFEFF/, '')) : jsonInput;
+      if (!obj || !Array.isArray(obj.commands)) {
+        throw new Error('Некорректный OBDb JSON: ожидается массив commands[]');
+      }
+
+      const customPids = [];
+      const usedPidIds = new Set();
+      const udsEcusMap = new Map();
+      let pidCounter = 0;
+
+      for (const entry of obj.commands) {
+        if (customPids.length >= MAX_PIDS_PER_PROFILE) break;
+        if (!entry || !Array.isArray(entry.signals)) continue;
+        const cmdHex = _normalizeObdbCmd(entry.cmd);
+        if (!cmdHex || cmdHex.length < 4 || (cmdHex.length % 2 !== 0)) continue;
+        const rawHdr = entry.hdr ? String(entry.hdr).replace(/[^0-9A-Fa-f]/g, '').toUpperCase() : '';
+        const rawRax = entry.rax ? String(entry.rax).replace(/[^0-9A-Fa-f]/g, '').toUpperCase() : '';
+        const hdr = (rawHdr.length >= 3 && rawHdr.length <= 8) ? rawHdr : '';
+        const rax = (rawRax.length >= 3 && rawRax.length <= 8) ? rawRax : '';
+        if (hdr && rax && !udsEcusMap.has(hdr)) {
+          udsEcusMap.set(hdr, { tx: hdr, rx: rax, name: `ЭБУ ${hdr}/${rax}` });
+        }
+
+        const freq = Number(entry.freq) || 1;
+        const priority = freq >= 3 ? 6 : (freq >= 2 ? 3 : 1);
+
+        for (const sig of entry.signals) {
+          if (customPids.length >= MAX_PIDS_PER_PROFILE) break;
+          if (!sig || !sig.fmt) continue;
+          const mul = (sig.fmt.mul !== undefined && sig.fmt.mul !== null) ? Number(sig.fmt.mul) : 1;
+          const div = (sig.fmt.div !== undefined && sig.fmt.div !== null) ? Number(sig.fmt.div) : 1;
+          const add = (sig.fmt.add !== undefined && sig.fmt.add !== null) ? Number(sig.fmt.add) : 0;
+          if (!Number.isFinite(mul) || !Number.isFinite(div) || !Number.isFinite(add) || div === 0) continue;
+
+          pidCounter += 1;
+          const sid = _slugId(sig.id || sig.name, `obdb_${pidCounter}`);
+          const uniquePidId = _uniqueId(`obdb_${sid}`, usedPidIds);
+          const fmt = {
+            bix: Math.max(0, Number(sig.fmt.bix) || 0),
+            len: Math.max(1, Math.min(53, Number(sig.fmt.len) || 8)),
+            mul,
+            div,
+            add,
+            sign: Boolean(sig.fmt.sign),
+            endian: sig.fmt.endian === 'little' ? 'little' : 'big'
+          };
+          customPids.push({
+            id: uniquePidId,
+            title: String(sig.name || sig.id || `Датчик ${pidCounter}`),
+            shortTitle: String(sig.name || sig.id || `PID ${pidCounter}`).slice(0, 24),
+            cmd: cmdHex,
+            header: hdr,
+            rxFilter: rax,
+            fmt,
+            unit: String(sig.fmt.unit || ''),
+            decimals: (fmt.div > 1 || (fmt.mul % 1 !== 0)) ? 2 : 0,
+            priority,
+            supported: true
+          });
+        }
+      }
+
+      if (customPids.length === 0) {
+        throw new Error('В OBDb JSON не найдено ни одного валидного сигнала (commands[].signals[].fmt)');
+      }
+
+      const finalName = String(profileName || obj.model || obj.name || `OBDb профиль (${customPids.length} PID)`).trim();
+      const id = `custom_obdb_${_slugId(finalName, String(Date.now()))}`;
+      return this.saveCustomProfile({
+        id,
+        name: finalName,
+        shortBadge: 'OBDb',
+        group: 'Импортированные профили',
+        description: `Импорт OBDb JSON: ${customPids.length} расширенных датчиков + базовый OBD-II.`,
+        protocolType: 'obd2',
+        protocolCode: '0',
+        defaultHeader: '',
+        useObd2: true,
+        enableUdsScan: udsEcusMap.size > 0,
+        udsEcus: Array.from(udsEcusMap.values()),
+        customPids
+      });
+    }
+
+    /**
+     * Импорт открытого CSV-файла кастомных PID формата Torque Pro:
+     * Name,ShortName,ModeAndPID,Equation,Min Value,Max Value,Units,Header
+     */
+    importTorqueCsv(csvText, profileName = '') {
+      const rawStr = String(csvText || '');
+      if (rawStr.length > MAX_IMPORT_TEXT_BYTES) {
+        throw new Error('CSV-файл слишком большой (максимум 2 МБ)');
+      }
+      const rows = _parseCsvRows(rawStr);
+      if (rows.length === 0) {
+        throw new Error('Пустой CSV-файл');
+      }
+
+      const engine = global.FormulaEngine ? new global.FormulaEngine() : null;
+      const customPids = [];
+      const usedPidIds = new Set();
+      let skippedInvalid = 0;
+      let startRow = 0;
+      if (rows[0].some(c => /mode\s*and\s*pid|equation|shortname/i.test(c))) {
+        startRow = 1;
+      }
+
+      for (let i = startRow; i < rows.length; i++) {
+        if (customPids.length >= MAX_PIDS_PER_PROFILE) break;
+        const cols = rows[i];
+        if (cols.length < 4) continue;
+        const name = cols[0];
+        const shortName = cols[1] || name;
+        const cmdHex = String(cols[2] || '').replace(/[^0-9A-Fa-f]/g, '').toUpperCase();
+        const equation = String(cols[3] || '').trim();
+        const unit = cols[6] || '';
+        const rawHdr = cols[7] ? String(cols[7]).replace(/[^0-9A-Fa-f]/g, '').toUpperCase() : '';
+        const header = (rawHdr.length >= 3 && rawHdr.length <= 8) ? rawHdr : '';
+
+        if (!name || cmdHex.length < 4 || (cmdHex.length % 2 !== 0) || !equation) continue;
+        if (engine) {
+          try {
+            // Проверяем валидность формулы при импорте (без eval); некорректную строку пропускаем, не ломая весь файл
+            engine.compile(equation);
+          } catch (e) {
+            skippedInvalid += 1;
+            continue;
+          }
+        }
+
+        const uniquePidId = _uniqueId(`csv_${_slugId(shortName || name, `pid_${i}`)}`, usedPidIds);
+        customPids.push({
+          id: uniquePidId,
+          title: name,
+          shortTitle: shortName,
+          cmd: cmdHex,
+          header,
+          rxFilter: '',
+          formula: equation,
+          unit,
+          decimals: 2,
+          priority: 3,
+          supported: true
+        });
+      }
+
+      if (customPids.length === 0) {
+        throw new Error(
+          skippedInvalid > 0
+            ? `Ни одна строка CSV не прошла проверку формул (пропущено с неподдерживаемым синтаксисом: ${skippedInvalid})`
+            : 'В CSV не найдено валидных строк формата Name,ShortName,ModeAndPID,Equation,Min,Max,Units,Header'
+        );
+      }
+
+      const finalName = String(profileName || `Torque CSV (${customPids.length} PID)`).trim();
+      const id = `custom_csv_${_slugId(finalName, String(Date.now()))}`;
+      const skipHint = skippedInvalid > 0 ? ` (пропущено несовместимых строк: ${skippedInvalid})` : '';
+      return this.saveCustomProfile({
+        id,
+        name: finalName,
+        shortBadge: 'CSV',
+        group: 'Импортированные профили',
+        description: `Импорт Torque CSV: ${customPids.length} пользовательских PID + базовый OBD-II${skipHint}.`,
+        protocolType: 'obd2',
+        protocolCode: '0',
+        defaultHeader: '',
+        useObd2: true,
+        enableUdsScan: false,
+        customPids
+      });
+    }
+
+    createProtocolInstance(elm, profile = null) {
+      const target = profile || this.getActiveProfile();
+      if (target.protocolType === 'm73') {
+        return new global.ItelmaM73Protocol(elm);
+      }
+      if (target.protocolType === 'vaz_ext' && global.VazExtendedProtocol) {
+        return new global.VazExtendedProtocol(elm, target);
+      }
+      if (target.protocolType === 'vag_tp20' && global.VagTp20Protocol) {
+        return new global.VagTp20Protocol(elm, target);
+      }
+      if (global.Obd2Protocol) {
+        return new global.Obd2Protocol(elm, target);
+      }
+      return new global.ItelmaM73Protocol(elm);
+    }
+  }
+
+  VehicleProfileManager.BUILTIN_PROFILES = BUILTIN_PROFILES;
+  global.VehicleProfileManager = VehicleProfileManager;
+})(typeof window !== 'undefined' ? window : globalThis);

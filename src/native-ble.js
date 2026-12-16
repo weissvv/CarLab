@@ -54,6 +54,47 @@
       return p.connect({ deviceId, timeoutMs });
     },
 
+    async listBondedSppDevices() {
+      const p = getPlugin();
+      if (!p || typeof p.listBondedSppDevices !== 'function') {
+        return { supported: false, devices: [] };
+      }
+      return p.listBondedSppDevices();
+    },
+
+    async connectSpp(address, timeoutMs = 12000) {
+      const p = getPlugin();
+      if (!p || typeof p.connectSpp !== 'function') {
+        throw new Error('Нативный транспорт Bluetooth Classic SPP недоступен');
+      }
+      return p.connectSpp({ address, timeoutMs });
+    },
+
+    async connectWifi(host = '192.168.0.10', port = 35000, timeoutMs = 8000) {
+      const p = getPlugin();
+      if (!p || typeof p.connectWifi !== 'function') {
+        throw new Error('Нативный транспорт Wi-Fi ELM327 недоступен');
+      }
+      const cleanHost = String(host || '192.168.0.10').trim();
+      if (!cleanHost || /\s/.test(cleanHost)) {
+        throw new Error('Некорректный IP-адрес или хост Wi-Fi адаптера');
+      }
+      const parsedPort = Number(port);
+      if (!Number.isInteger(parsedPort) || parsedPort < 1 || parsedPort > 65535) {
+        throw new Error('Порт Wi-Fi адаптера должен быть целым числом от 1 до 65535');
+      }
+      return p.connectWifi({ host: cleanHost, port: parsedPort, timeoutMs });
+    },
+
+    getSupportedTransports() {
+      const plat = this.getPlatform();
+      return {
+        ble: true,
+        spp: plat === 'android',
+        wifi: this.isNative()
+      };
+    },
+
     async disconnect() {
       const p = getPlugin();
       if (!p) return;
@@ -149,7 +190,15 @@
         const raw = global.localStorage && global.localStorage.getItem(LAST_DEVICE_STORAGE_KEY);
         if (!raw) return null;
         const parsed = JSON.parse(raw);
-        if (parsed && typeof parsed.id === 'string' && parsed.id) return parsed;
+        if (parsed && typeof parsed.id === 'string' && parsed.id) {
+          return {
+            id: parsed.id,
+            name: parsed.name || 'ELM327',
+            transport: parsed.transport || 'ble',
+            host: parsed.host || '',
+            port: Number(parsed.port) || 0
+          };
+        }
       } catch (e) {}
       return null;
     },
@@ -159,7 +208,10 @@
         if (!global.localStorage || !dev || !dev.id) return;
         global.localStorage.setItem(LAST_DEVICE_STORAGE_KEY, JSON.stringify({
           id: String(dev.id),
-          name: String(dev.name || 'ELM327 BLE')
+          name: String(dev.name || 'ELM327 BLE'),
+          transport: String(dev.transport || 'ble'),
+          host: dev.host ? String(dev.host) : '',
+          port: dev.port ? Number(dev.port) : 0
         }));
       } catch (e) {}
     },
@@ -193,6 +245,7 @@
     constructor() {
       this.isConnected = false;
       this.device = null;
+      this.transportType = 'ble'; // 'ble' | 'spp' | 'wifi'
       this.onLog = null;
       this.onDisconnect = null;
       this.onStreamFrame = null;
@@ -202,7 +255,10 @@
       this._connGen = 0;
       this._connectingGen = 0;
       this._listenersReady = false;
+      this._listenerGen = 0;
       this._listenerHandles = [];
+      this._sendQueue = Promise.resolve();
+      this.state = (typeof global !== 'undefined' && global.ElmState) ? new global.ElmState() : null;
       this._ensurePluginListeners();
     }
 
@@ -213,12 +269,20 @@
     _ensurePluginListeners() {
       if (this._listenersReady || !M73Native.isNative()) return;
       this._listenersReady = true;
+      const myListenerGen = ++this._listenerGen;
 
       const register = (eventName, fn) => {
         const handlePromise = M73Native.addListener(eventName, fn);
         if (handlePromise && typeof handlePromise.then === 'function') {
           handlePromise.then((h) => {
-            if (h) this._listenerHandles.push(h);
+            if (!h) return;
+            if (myListenerGen !== this._listenerGen) {
+              if (typeof h.remove === 'function') {
+                try { h.remove(); } catch (e) {}
+              }
+              return;
+            }
+            this._listenerHandles.push(h);
           }).catch(() => {});
         }
       };
@@ -231,13 +295,18 @@
 
       register('disconnected', (ev) => {
         const explicit = Boolean(ev && ev.explicit);
-        // Не даём запоздавшему событию disconnected от старой сессии сорвать активную фазу _connectById()
-        if (this._connectingGen !== 0 && this._connectingGen === this._connGen && !explicit) {
+        const evTransport = ev && ev.transport ? String(ev.transport) : '';
+        // Игнорируем событие от другого (уже сменённого) транспорта или запоздалое событие во время фазы _connectTarget()
+        if (evTransport && this.transportType && evTransport !== this.transportType) {
+          return;
+        }
+        if (this._connectingGen !== 0 && this._connectingGen === this._connGen) {
           return;
         }
         this._connGen += 1;
         this.isConnected = false;
         this.consecutiveZeroRxTimeouts = 0;
+        if (this.state) this.state.reset(true);
         if (this.device && this.device.gatt) {
           this.device.gatt.connected = false;
         }
@@ -251,6 +320,10 @@
         this.consecutiveZeroRxTimeouts = 0;
         const resp = typeof ev.response === 'string' ? ev.response : '';
         const rttMs = typeof ev.rttMs === 'number' ? ev.rttMs : undefined;
+        if (this.state && resp && this.state.isUnexpectedResetResponse('', resp)) {
+          this.state.unexpectedResetCount += 1;
+          this.state.resetBusState();
+        }
         if (this.onStreamFrame) {
           this.onStreamFrame(ev);
         }
@@ -279,6 +352,7 @@
     }
 
     destroyListeners() {
+      this._listenerGen += 1;
       const handles = this._listenerHandles.slice();
       this._listenerHandles = [];
       this._listenersReady = false;
@@ -290,11 +364,11 @@
     }
 
     supportsPollingStream() {
-      return M73Native.supportsPollingStream();
+      return this.transportType === 'ble' && M73Native.supportsPollingStream();
     }
 
     async startPollingStream(config) {
-      if (!this.isConnected) return false;
+      if (!this.isConnected || this.transportType !== 'ble') return false;
       this._ensurePluginListeners();
       return M73Native.startPollingStream(config);
     }
@@ -318,44 +392,73 @@
         cancelErr.isCancelled = true;
         throw cancelErr;
       }
-      if (!selected || !selected.id) {
+      if (!selected || (!selected.id && selected.transport !== 'wifi')) {
         const cancelErr = new Error('Поиск устройства отменен пользователем');
         cancelErr.isCancelled = true;
         throw cancelErr;
       }
 
-      return this._connectById(selected.id, selected.name || 'ELM327 BLE', 12000);
+      return this._connectTarget(selected, 12000);
     }
 
     async silentReconnect() {
       this._ensurePluginListeners();
       const target = (this.device && this.device.id)
-        ? { id: this.device.id, name: this.device.name || 'OBD BLE' }
+        ? {
+            id: this.device.id,
+            name: this.device.name || 'OBD',
+            transport: this.device.transport || this.transportType || 'ble',
+            host: this.device.host || '',
+            port: this.device.port || 0
+          }
         : M73Native.getLastSavedDevice();
 
-      if (!target || !target.id) {
+      if (!target || (!target.id && target.transport !== 'wifi')) {
         throw new Error('Адаптер ранее не выбирался, тихое подключение невозможно');
       }
 
       this._userCancelled = false;
-      this.log('info', `Тихое переподключение к "${target.name}"...`);
-      await this._connectById(target.id, target.name, 10000);
+      this.log('info', `Тихое переподключение (${(target.transport || 'ble').toUpperCase()}) к "${target.name}"...`);
+      await this._connectTarget(target, 10000);
       return true;
     }
 
     async _connectById(deviceId, deviceName, timeoutMs) {
+      return this._connectTarget({ transport: 'ble', id: deviceId, name: deviceName }, timeoutMs);
+    }
+
+    async _connectTarget(target, timeoutMs = 12000) {
+      const kind = (target && (target.transport === 'spp' || target.transport === 'wifi')) ? target.transport : 'ble';
+      const deviceId = (target && target.id) || (kind === 'wifi' ? `wifi:${target.host || '192.168.0.10'}:${target.port || 35000}` : '');
+      const deviceName = (target && target.name) || (kind === 'wifi' ? `Wi-Fi ELM327 (${target.host || '192.168.0.10'})` : (kind === 'spp' ? 'ELM327 BT SPP' : 'ELM327 BLE'));
+
       const myGen = ++this._connGen;
       this._connectingGen = myGen;
       // Синхронно сбрасываем статус подключения ДО нативного connect() (нативный слой сразу закрывает старый порт)
       this.isConnected = false;
+      this.transportType = kind;
       this.consecutiveZeroRxTimeouts = 0;
+      if (this.state) this.state.reset(true);
       if (this.device && this.device.gatt) {
         this.device.gatt.connected = false;
       }
-      this.log('info', `Подключение к GATT серверу адаптера "${deviceName}"...`);
+      if (kind === 'wifi') {
+        this.log('info', `Подключение к Wi-Fi ELM327 (${target.host || '192.168.0.10'}:${target.port || 35000})...`);
+      } else if (kind === 'spp') {
+        this.log('info', `Подключение к BT Classic SPP "${deviceName}" (${deviceId})...`);
+      } else {
+        this.log('info', `Подключение к GATT серверу адаптера "${deviceName}"...`);
+      }
+
       let info;
       try {
-        info = await M73Native.connect(deviceId, timeoutMs);
+        if (kind === 'wifi') {
+          info = await M73Native.connectWifi(target.host || '192.168.0.10', target.port || 35000, Math.min(timeoutMs, 10000));
+        } else if (kind === 'spp') {
+          info = await M73Native.connectSpp(deviceId, timeoutMs);
+        } else {
+          info = await M73Native.connect(deviceId, timeoutMs);
+        }
       } finally {
         if (this._connectingGen === myGen) {
           this._connectingGen = 0;
@@ -368,26 +471,50 @@
           cancelErr.isCancelled = true;
           throw cancelErr;
         }
-        // Если не стартовала более новая попытка подключения, закрываем «осиротевший» нативный канал
-        if (this._connectingGen === 0) {
+        // Если не стартовала более новая попытка подключения и нет уже установленного нового соединения,
+        // закрываем «осиротевший» нативный канал
+        if (this._connectingGen === 0 && !this.isConnected) {
           await M73Native.disconnect();
         }
         throw new Error('Соединение разорвано во время подключения');
       }
       const finalId = (info && info.id) || deviceId;
-      const finalName = (info && info.name) || deviceName || 'ELM327 BLE';
+      const finalName = (info && info.name) || deviceName;
+      const finalHost = (info && info.host) || (target && target.host) || '';
+      const finalPort = (info && info.port) || (target && target.port) || 0;
+      this.transportType = (info && info.transport) || kind;
       this.device = {
         id: finalId,
         name: finalName,
+        transport: this.transportType,
+        host: finalHost,
+        port: finalPort,
         gatt: { connected: true }
       };
       this.isConnected = true;
       this.consecutiveZeroRxTimeouts = 0;
-      M73Native.setLastSavedDevice({ id: finalId, name: finalName });
+      M73Native.setLastSavedDevice({
+        id: finalId,
+        name: finalName,
+        transport: this.transportType,
+        host: finalHost,
+        port: finalPort
+      });
     }
 
-    async send(command, timeoutMs = 1200) {
+    send(command, timeoutMs = 1200) {
+      const sendGen = this._connGen;
       if (!this.isConnected) {
+        return Promise.reject(new Error('Адаптер не подключен'));
+      }
+      const run = () => this._sendImmediate(command, timeoutMs, sendGen);
+      const task = this._sendQueue.then(run, run);
+      this._sendQueue = task.catch(() => {});
+      return task;
+    }
+
+    async _sendImmediate(command, timeoutMs, sendGen) {
+      if (!this.isConnected || sendGen !== this._connGen) {
         throw new Error('Адаптер не подключен');
       }
       const trimmed = (command === null || command === undefined) ? '' : String(command).trim();
@@ -396,7 +523,12 @@
         const res = await M73Native.send(trimmed, timeoutMs);
         const resp = (res && typeof res.response === 'string') ? res.response : '';
         const rttMs = (res && typeof res.rttMs === 'number') ? res.rttMs : undefined;
-        this.consecutiveZeroRxTimeouts = (res && typeof res.zeroRxTimeouts === 'number') ? res.zeroRxTimeouts : 0;
+        if (sendGen === this._connGen) {
+          this.consecutiveZeroRxTimeouts = (res && typeof res.zeroRxTimeouts === 'number') ? res.zeroRxTimeouts : 0;
+          if (this.state && trimmed) {
+            this.state.updateFromCommand(trimmed, resp);
+          }
+        }
         // RawCommandLogger лениво экранирует переносы строк при отображении/экспорте —
         // избегаем regex-замены на каждом 150-символьном кадре горячего пути
         this.log('rx', resp || '<пустой ответ>', rttMs !== undefined ? { rttMs } : null);
@@ -405,16 +537,21 @@
         const msg = (err && (err.message || err.code)) ? String(err.message || err.code) : String(err);
         const errCode = (err && err.code) ? String(err.code) : '';
         if (msg === 'BG_HANDOFF' || msg.includes('BG_HANDOFF') || errCode === 'BG_HANDOFF') {
+          if (this.state && sendGen === this._connGen) {
+            this.state.resetBusState();
+          }
           const handoffErr = new Error('BG_HANDOFF');
           handoffErr.isBgHandoff = true;
           throw handoffErr;
         }
         const timeoutCodeMatch = errCode.match(/^TIMEOUT_(\d+)$/);
         if (timeoutCodeMatch || /Таймаут/i.test(msg)) {
-          if (timeoutCodeMatch) {
-            this.consecutiveZeroRxTimeouts = parseInt(timeoutCodeMatch[1], 10);
-          } else {
-            this.consecutiveZeroRxTimeouts += 1;
+          if (sendGen === this._connGen) {
+            if (timeoutCodeMatch) {
+              this.consecutiveZeroRxTimeouts = parseInt(timeoutCodeMatch[1], 10);
+            } else {
+              this.consecutiveZeroRxTimeouts += 1;
+            }
           }
           this.log('err', msg, { isTimeout: true });
         } else {
@@ -430,11 +567,13 @@
       this._connGen += 1;
       this.isConnected = false;
       this.consecutiveZeroRxTimeouts = 0;
+      this._sendQueue = Promise.resolve();
+      if (this.state) this.state.reset(true);
       if (this.device && this.device.gatt) {
         this.device.gatt.connected = false;
       }
       await M73Native.disconnect();
-      this.log('info', 'Отключено от Bluetooth адаптера');
+      this.log('info', 'Отключено от адаптера ELM327');
     }
   }
 
