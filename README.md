@@ -7,8 +7,8 @@
 <br>
 
 [![Latest Release](https://img.shields.io/github/v/release/weissvv/CarLab?style=for-the-badge&color=0A84FF&label=Release)](https://github.com/weissvv/CarLab/releases/latest)
-[![Android](https://img.shields.io/github/actions/workflow/status/weissvv/CarLab/android-release.yml?style=for-the-badge&logo=android&logoColor=white&label=Android)](https://github.com/weissvv/CarLab/actions/workflows/android-release.yml)
-[![iOS](https://img.shields.io/github/actions/workflow/status/weissvv/CarLab/ios-release.yml?style=for-the-badge&logo=apple&logoColor=white&label=iOS)](https://github.com/weissvv/CarLab/actions/workflows/ios-release.yml)
+[![Android & iOS](https://img.shields.io/github/actions/workflow/status/weissvv/CarLab/release.yml?style=for-the-badge&logo=githubactions&logoColor=white&label=Android%20%26%20iOS)](https://github.com/weissvv/CarLab/actions/workflows/release.yml)
+[![PWA](https://img.shields.io/github/actions/workflow/status/weissvv/CarLab/pages.yml?style=for-the-badge&logo=googlechrome&logoColor=white&label=PWA)](https://github.com/weissvv/CarLab/actions/workflows/pages.yml)
 [![Web](https://img.shields.io/badge/Web-Открыть-1C1C1E?style=for-the-badge&logo=googlechrome&logoColor=white)](https://weissvv.github.io/CarLab/)
 
 <p>

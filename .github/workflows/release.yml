@@ -7,7 +7,7 @@ on:
   workflow_dispatch:
     inputs:
       version:
-        description: 'Версия сборки (например 60.2; пусто = из package.json)'
+        description: 'Версия сборки (например 61.0; пусто = из package.json)'
         required: false
         default: ''
       publish_release:
@@ -87,13 +87,13 @@ jobs:
               const ver = process.env.APP_VERSION;
               const pkgVer = String(JSON.parse(fs.readFileSync("package.json", "utf8")).version || "");
               const pkgShort = pkgVer.replace(/\.0$/, "");
-              const html = fs.readFileSync("index.html", "utf8");
+              const sessionTypes = fs.readFileSync("src/core/session-types.ts", "utf8");
               if (pkgVer !== ver && pkgShort !== ver) {
                 console.error(`ERROR: Tag version (${ver}) != package.json version (${pkgVer})`);
                 process.exit(1);
               }
-              if (!html.includes(`>v${ver}<`)) {
-                console.error(`ERROR: index.html does not match tag version v${ver}`);
+              if (!sessionTypes.includes(`APP_VERSION = 'v${ver}'`)) {
+                console.error(`ERROR: src/core/session-types.ts APP_VERSION does not match tag version v${ver}`);
                 process.exit(1);
               }
             '
