@@ -92,7 +92,8 @@ jobs:
                 console.error(`ERROR: Tag version (${ver}) != package.json version (${pkgVer})`);
                 process.exit(1);
               }
-              if (!sessionTypes.includes(`APP_VERSION = 'v${ver}'`)) {
+              const verRe = new RegExp(`APP_VERSION\\s*=\\s*[\\x27"]v${ver.replace(/\./g, "\\.")}[\\x27"]`);
+              if (!verRe.test(sessionTypes)) {
                 console.error(`ERROR: src/core/session-types.ts APP_VERSION does not match tag version v${ver}`);
                 process.exit(1);
               }
