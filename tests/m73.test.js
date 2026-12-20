@@ -4,6 +4,29 @@
 
 import assert from 'node:assert';
 import { test } from 'vitest';
+import {
+  DEFAULT_ELM_OPTIONS,
+  getActiveElmOptions,
+  loadElmOptions,
+  normalizeElmOptions,
+  resetActiveElmOptions,
+  saveElmOptions,
+  setActiveElmOptions
+} from '../src/core/elm-options.ts';
+import {
+  computeKwpChecksum,
+  isDesyncResponseForRequest,
+  parseKwpFrame
+} from '../src/core/protocols/kwp-frame.ts';
+import {
+  classifyPollErrorFromRaw,
+  handlePollLoopError
+} from '../src/core/session-poll-recovery.ts';
+import {
+  elmOptions,
+  resetElmOptions,
+  updateElmOptions
+} from '../src/features/connection/store.ts';
 import { createMockElm } from '../src/transports/mock-elm.ts';
 import { loadAppContext, makeTestApp, makeFakeElm, buildSample6101Hex } from './helpers/test-env.js';
 
@@ -1140,4 +1163,408 @@ test('MockElm327Adapter simulates M73 2101/2103/2105/1800FF00, 7F..78 pending, a
   mockElm.queueTimeout('2101');
   await assert.rejects(() => mockElm.send('2101', 500), /Timeout: 2101/);
   assert.strictEqual(mockElm.consecutiveZeroRxTimeouts, 1);
+});
+
+// Этап 1: Автоматический fallback паспорта М73 на 1A 80 / 1A 91 / 1A 9A при отказе 21 05 (7F 21 / NO DATA)
+test('ItelmaM73Protocol readEcuInfo falls back to 1A 80 / 1A 91 / 1A 9A when 21 05 returns 7F 21 or NO DATA', async () => {
+  const { ctx } = loadAppContext();
+
+  // 1) Отказ 21 05 (7F 21 12) -> fallback на 1A 80 / 1A 91 / 1A 9A
+  const sent1 = [];
+  const elm7F = makeFakeElm((cmd) => {
+    const up = cmd.replace(/\s+/g, '').toUpperCase();
+    sent1.push(up);
+    if (up === '2105') return '7F 21 12';
+    if (up === '1A80') return '5A80' + Buffer.from('21126-1411020-11 M73').toString('hex').toUpperCase();
+    if (up === '1A91') return '5A91' + Buffer.from('I373DA02').toString('hex').toUpperCase();
+    if (up === '1A9A') return '5A9A' + Buffer.from('21126').toString('hex').toUpperCase();
+    return 'OK';
+  });
+  const m73a = new ctx.ItelmaM73Protocol(elm7F);
+  const info7F = await m73a.readEcuInfo();
+  assert.strictEqual(info7F.calibrationId, 'I373DA02');
+  assert.strictEqual(info7F.ecuName, '21126-1411020-11 M73');
+  assert.strictEqual(info7F.engineCode, '21126');
+  assert.strictEqual(info7F.recorder, undefined);
+  assert.strictEqual(m73a._busConfigDirty, false, 'readEcuInfo fallback must restore bus config');
+  assert.ok(sent1.includes('1A80') && sent1.includes('1A91') && sent1.includes('1A9A'));
+
+  // 2) NO DATA на 21 05, отвечает только 1A 9A
+  const elmNoData = makeFakeElm((cmd) => {
+    const up = cmd.replace(/\s+/g, '').toUpperCase();
+    if (up === '2105') return 'NO DATA';
+    if (up === '1A80') return '7F 1A 12';
+    if (up === '1A91') return 'NO DATA';
+    if (up === '1A9A') return '5A9A' + Buffer.from('A373DB04').toString('hex').toUpperCase();
+    return 'OK';
+  });
+  const m73b = new ctx.ItelmaM73Protocol(elmNoData);
+  const info9A = await m73b.readEcuInfo();
+  assert.strictEqual(info9A.calibrationId, 'A373DB04');
+  assert.strictEqual(info9A.ecuName, 'Итэлма / Автэл М73');
+  assert.strictEqual(info9A.recorder, undefined);
+
+  // 3) Если ни 21 05, ни 1A 80/91/9A не ответили -> пробрасывает ошибку
+  const elmDead = makeFakeElm((cmd) => {
+    const up = cmd.replace(/\s+/g, '').toUpperCase();
+    if (up === '2105' || up === '1A80' || up === '1A91' || up === '1A9A') return 'NO DATA';
+    return 'OK';
+  });
+  const m73c = new ctx.ItelmaM73Protocol(elmDead);
+  await assert.rejects(() => m73c.readEcuInfo(), /21 05/);
+});
+
+function buildKwpHeaderedFrameHex(payloadHex, { longHeader = true, leadingFf = false, corruptCs = false, spaced = false, dataError = false } = {}) {
+  const payloadBytes = new Uint8Array(payloadHex.length / 2);
+  for (let i = 0; i < payloadBytes.length; i++) {
+    payloadBytes[i] = Number.parseInt(payloadHex.slice(i * 2, i * 2 + 2), 16);
+  }
+  const header = longHeader
+    ? [0x80, 0xf1, 0x10, payloadBytes.length]
+    : [0x80 + payloadBytes.length, 0xf1, 0x10];
+  const frameNoCs = new Uint8Array(header.length + payloadBytes.length);
+  frameNoCs.set(header, 0);
+  frameNoCs.set(payloadBytes, header.length);
+  let cs = computeKwpChecksum(frameNoCs);
+  if (corruptCs) cs = (cs ^ 0xff) & 0xff;
+  const full = new Uint8Array((leadingFf ? 1 : 0) + frameNoCs.length + 1);
+  let off = 0;
+  if (leadingFf) full[off++] = 0xff;
+  full.set(frameNoCs, off);
+  full[off + frameNoCs.length] = cs;
+  const parts = Array.from(full, (b) => b.toString(16).toUpperCase().padStart(2, '0'));
+  let out = spaced ? parts.join(' ') : parts.join('');
+  if (dataError) out += ' <DATA ERROR';
+  return out;
+}
+
+// Этап 3.1: Чистый парсер kwp-frame.ts (80/8x заголовки, КС sum & 0xFF, ведущий FF, хвост <DATA ERROR, 7F xx 78)
+test('Stage 3: kwp-frame.ts parses 80/8x KWP frames, verifies checksum, strips FF and <DATA ERROR', () => {
+  const payload6101 = buildSample6101Hex();
+
+  // 1) Формат 80 <DST> <SRC> <LEN> <DATA> <CS>
+  const longFrame = buildKwpHeaderedFrameHex(payload6101, { longHeader: true, spaced: true });
+  const rLong = parseKwpFrame(longFrame);
+  assert.strictEqual(rLong.ok, true);
+  assert.strictEqual(rLong.formatByte, 0x80);
+  assert.strictEqual(rLong.dst, 0xf1);
+  assert.strictEqual(rLong.src, 0x10);
+  assert.strictEqual(rLong.checksumValid, true);
+  assert.strictEqual(rLong.payloadHex, payload6101);
+
+  // 2) Формат 8x <DST> <SRC> <DATA> <CS> (0x81..0xBF) с ведущим FF и хвостом <DATA ERROR
+  const shortPayload = '5801030160';
+  const shortFrame = buildKwpHeaderedFrameHex(shortPayload, {
+    longHeader: false,
+    leadingFf: true,
+    spaced: true,
+    dataError: true
+  });
+  const rShort = parseKwpFrame(shortFrame);
+  assert.strictEqual(rShort.ok, true);
+  assert.strictEqual(rShort.formatByte, 0x85);
+  assert.strictEqual(rShort.strippedLeadingFf, true);
+  assert.strictEqual(rShort.hadDataError, true);
+  assert.strictEqual(rShort.checksumValid, true);
+  assert.strictEqual(rShort.payloadHex, shortPayload);
+
+  // 3) Повреждённая КС должна отклоняться
+  const badCsFrame = buildKwpHeaderedFrameHex(shortPayload, { longHeader: false, corruptCs: true });
+  const rBad = parseKwpFrame(badCsFrame);
+  assert.strictEqual(rBad.ok, false);
+  assert.strictEqual(rBad.error, 'CHECKSUM_MISMATCH');
+  assert.strictEqual(rBad.checksumValid, false);
+
+  // 4) Склеенные кадры 7F 18 78 + 58 01 03 01 60 с заголовками
+  const pendingFrame = buildKwpHeaderedFrameHex('7F1878', { longHeader: false });
+  const finalFrame = buildKwpHeaderedFrameHex(shortPayload, { longHeader: false });
+  const rCombined = parseKwpFrame(`${pendingFrame} ${finalFrame}`);
+  assert.strictEqual(rCombined.ok, true);
+  assert.strictEqual(rCombined.payloadHex, shortPayload);
+
+  // 5) Детектор рассинхрона ответа для авто-фолбэка AT H1
+  assert.strictEqual(isDesyncResponseForRequest('80 F1 10 4A 61 01', '21'), true);
+  assert.strictEqual(isDesyncResponseForRequest('AA BB CC DD', '21'), true);
+  assert.strictEqual(isDesyncResponseForRequest('61 01 00 00', '21'), false);
+  assert.strictEqual(isDesyncResponseForRequest('7F 21 10', '21'), false);
+  assert.strictEqual(isDesyncResponseForRequest('NO DATA', '21'), false);
+  assert.strictEqual(isDesyncResponseForRequest('STOPPED', '21'), false);
+});
+
+// Этап 3.2: Авто-фолбэк на AT H1 в ItelmaM73Protocol + запись в rawLogger + валидация КС
+test('Stage 3: ItelmaM73Protocol auto-enables AT H1 after 2 desync responses, logs to rawLogger, and parses headered frames', async () => {
+  const { app, ctx } = makeTestApp();
+  const sent = [];
+  const rawLogs = [];
+  const elm = makeFakeElm((cmd) => {
+    sent.push(cmd);
+    return 'OK';
+  });
+  elm.onLog = (type, msg, meta) => {
+    rawLogs.push({ type, msg, meta });
+    app.rawLogger.record(type, msg, 'tab-dashboard', meta || null);
+  };
+  const m73 = new ctx.ItelmaM73Protocol(elm);
+  m73.singleFrameSuffixSupported = false;
+
+  // 7F NRC не должен активировать AT H1
+  assert.strictEqual(await m73.commitRawFrame('2101', '7F 21 10'), null);
+  assert.strictEqual(await m73.commitRawFrame('2101', '7F 21 10'), null);
+  assert.strictEqual(m73._headersFallbackActive, false);
+  assert.ok(!sent.includes('AT H1'));
+
+  // 1-й рассинхронный ответ -> ещё не включаем AT H1
+  assert.strictEqual(await m73.commitRawFrame('2101', 'AA BB CC DD EE'), null);
+  assert.strictEqual(m73._headersFallbackActive, false);
+  assert.ok(!sent.includes('AT H1'));
+
+  // 2-й рассинхронный ответ подряд -> автоматическое включение AT H1 + запись в rawLogger
+  assert.strictEqual(await m73.commitRawFrame('2101', 'CC DD EE FF 00'), null);
+  assert.strictEqual(m73._headersFallbackActive, true);
+  assert.ok(sent.includes('AT H1'), 'Must send AT H1 on 2nd consecutive desync response');
+  assert.ok(
+    rawLogs.some((e) => e.msg.includes('KWP_ATH1_FALLBACK') && e.meta?.event === 'KWP_ATH1_FALLBACK'),
+    'Must emit KWP_ATH1_FALLBACK event with metadata'
+  );
+  assert.ok(
+    app.rawLogger.getTail(10).some((e) => e.msg && e.msg.includes('KWP_ATH1_FALLBACK')),
+    'Must record KWP_ATH1_FALLBACK event in rawLogger'
+  );
+
+  // В режиме AT H1 валидный кадр с заголовком и КС разбирается, а с битой КС — отклоняется
+  const sample6101 = buildSample6101Hex();
+  const goodHeadered = buildKwpHeaderedFrameHex(sample6101, {
+    longHeader: true,
+    leadingFf: true,
+    spaced: true,
+    dataError: true
+  });
+  const parsedOk = await m73.commitRawFrame('2101', goodHeadered);
+  assert.ok(parsedOk, 'Headered 2101 frame with valid checksum must parse in AT H1 mode');
+  assert.strictEqual(parsedOk.temp, 90);
+
+  const badHeadered = buildKwpHeaderedFrameHex(sample6101, { longHeader: true, corruptCs: true });
+  const parsedBad = await m73.commitRawFrame('2101', badHeadered);
+  assert.strictEqual(parsedBad, null, 'Headered 2101 frame with bad checksum must be rejected');
+
+  // restoreBusConfig обязан сохранять AT H1 при активном фолбэке
+  sent.length = 0;
+  m73._busConfigDirty = true;
+  assert.strictEqual(await m73.restoreBusConfig(), true);
+  assert.ok(sent.includes('AT H1'), 'restoreBusConfig must preserve AT H1 when fallback is active');
+});
+
+// Этап 3.3: STOPPED в initEcu/readDtcCodes, <DATA ERROR и опции связи (AT BI + 81, AT S1, AT AT 0 + AT ST 64)
+test('Stage 3: ItelmaM73Protocol handles STOPPED, <DATA ERROR, AT BI bypass, and ELM connection options', async () => {
+  const { ctx } = loadAppContext();
+  const sample6101 = buildSample6101Hex();
+
+  try {
+    // 1) Мягкий повтор при STOPPED в initEcu и readDtcCodes + <DATA ERROR в readDtcCodes
+    let fiCount = 0;
+    let dtcCount = 0;
+    const elmStopped = makeFakeElm((cmd) => {
+      const up = cmd.replace(/\s+/g, '').toUpperCase();
+      if (up === 'ATFI') {
+        fiCount++;
+        return fiCount === 1 ? 'STOPPED' : 'BUS INIT: ...OK';
+      }
+      if (up === '21011' || up === '2101') return sample6101;
+      if (up === '1800FF00') {
+        dtcCount++;
+        if (dtcCount === 1) return 'STOPPED';
+        return buildKwpHeaderedFrameHex('5801030160', {
+          longHeader: false,
+          leadingFf: true,
+          dataError: true
+        });
+      }
+      return 'OK';
+    });
+    const m73 = new ctx.ItelmaM73Protocol(elmStopped);
+    m73.delay = async () => {};
+    assert.strictEqual(await m73.initEcu(), true);
+    assert.strictEqual(fiCount, 2, 'initEcu must retry softly after STOPPED');
+
+    const dtcs = await m73.readDtcCodes();
+    assert.strictEqual(dtcCount, 2, 'readDtcCodes must retry softly after STOPPED');
+    assert.strictEqual(dtcs.length, 1);
+    assert.strictEqual(dtcs[0].code, 'P0301');
+
+    // Битая КС с <DATA ERROR должна отклоняться в readDtcCodes
+    const elmBadDataErr = makeFakeElm((cmd) => {
+      const up = cmd.replace(/\s+/g, '').toUpperCase();
+      if (up === '1800FF00') {
+        return buildKwpHeaderedFrameHex('5801030160', {
+          longHeader: false,
+          corruptCs: true,
+          dataError: true
+        });
+      }
+      return 'OK';
+    });
+    const m73Bad = new ctx.ItelmaM73Protocol(elmBadDataErr);
+    m73Bad.delay = async () => {};
+    await assert.rejects(() => m73Bad.readDtcCodes(), /DATA ERROR|контрольная сумма/i);
+
+    // 2) Опции связи: bypassKlineInit (AT BI + 81), spacesInResponse (AT S1), adaptiveTiming=false + atstMode='64' (AT AT 0 + AT ST 64)
+    const sentBypass = [];
+    const elmBypass = makeFakeElm((cmd) => {
+      sentBypass.push(cmd);
+      const up = cmd.replace(/\s+/g, '').toUpperCase();
+      if (up === 'ATBI') return 'OK';
+      if (up === '81') return 'C1 EF 8F';
+      if (up === '21011' || up === '2101') return sample6101;
+      return 'OK';
+    });
+    setActiveElmOptions({
+      atstMode: '64',
+      adaptiveTiming: false,
+      spacesInResponse: true,
+      interCommandDelayMs: 40,
+      bypassKlineInit: true
+    });
+    const m73Bypass = new ctx.ItelmaM73Protocol(elmBypass);
+    m73Bypass.delay = async () => {};
+    assert.strictEqual(await m73Bypass.initEcu(), true);
+    assert.ok(sentBypass.includes('AT S1'), 'spacesInResponse=true must send AT S1');
+    assert.ok(sentBypass.includes('AT BI'), 'bypassKlineInit=true must send AT BI');
+    assert.ok(sentBypass.includes('81'), 'bypassKlineInit=true must send 81');
+    assert.ok(!sentBypass.includes('AT FI'), 'bypassKlineInit=true must not send AT FI');
+    assert.ok(sentBypass.includes('AT ST 64'), 'atstMode=64 must send AT ST 64');
+    assert.ok(!sentBypass.includes('AT AT 2'), 'adaptiveTiming=false must not send AT AT 2');
+    assert.strictEqual(
+      m73Bypass.isRawFrameValidForPipeline('2101', sample6101, true),
+      false,
+      'interCommandDelayMs > 0 must disable pipelined prefetch'
+    );
+
+    // 3) Нормализация, персистенция в storage и store.ts (updateElmOptions / resetElmOptions)
+    const mem = new Map();
+    const fakeStorage = {
+      getItem: (k) => (mem.has(k) ? mem.get(k) : null),
+      setItem: (k, v) => mem.set(k, String(v))
+    };
+    const saved = saveElmOptions(
+      { atstMode: 'c8', adaptiveTiming: false, spacesInResponse: true, interCommandDelayMs: 999, bypassKlineInit: true },
+      fakeStorage
+    );
+    assert.strictEqual(saved.atstMode, 'C8');
+    assert.strictEqual(saved.interCommandDelayMs, 500);
+    const loaded = loadElmOptions(fakeStorage);
+    assert.deepStrictEqual(loaded, saved);
+    assert.deepStrictEqual(normalizeElmOptions({ atstMode: 'BAD', interCommandDelayMs: -50 }), {
+      ...DEFAULT_ELM_OPTIONS
+    });
+
+    updateElmOptions({ atstMode: '96', spacesInResponse: true });
+    assert.strictEqual(elmOptions.value.atstMode, '96');
+    assert.strictEqual(getActiveElmOptions().spacesInResponse, true);
+    resetElmOptions();
+    assert.deepStrictEqual(elmOptions.value, DEFAULT_ELM_OPTIONS);
+    assert.deepStrictEqual(getActiveElmOptions(), DEFAULT_ELM_OPTIONS);
+  } finally {
+    resetActiveElmOptions();
+  }
+});
+
+// Этап 3.4: Временной watchdog (>=1500 мс при >=2 сбоях) и разделение linkHealth (ecu_silent vs adapter_silent)
+test('Stage 3: session-poll-recovery watchdog trips at >=1500ms on NO DATA/BUS ERROR/7Fxx10 and splits ecu_silent vs adapter_silent', async () => {
+  const origDateNow = Date.now;
+  let fakeNow = 1_700_000_000_000;
+  Date.now = () => fakeNow;
+
+  try {
+    const linkEvents = [];
+    const banners = [];
+    const sysLogs = [];
+    let reinitCalls = 0;
+
+    const fakeCtx = {
+      elm: {
+        isConnected: true,
+        device: { id: 'dev1', name: 'ELM' },
+        consecutiveZeroRxTimeouts: 0,
+        log: () => {},
+        send: async () => 'OK'
+      },
+      m73: {
+        initEcu: async () => true
+      },
+      protocol: {
+        initEcu: async () => true
+      },
+      activeProfile: { id: 'vaz_m73', shortBadge: 'М73' },
+      logger: { isRecording: false, records: [], resetCadence: () => {} },
+      currentTab: 'tab-dashboard',
+      isPolling: true,
+      shouldBeConnected: true,
+      userExplicitDisconnect: false,
+      _disconnecting: false,
+      _resumeBgRecoveryPending: false,
+      callbacks: { onPollHz: () => {} },
+      getVisibilityState: () => 'visible',
+      delay: async () => {},
+      isObd2Mode: () => false,
+      logSys: (_t, msg) => sysLogs.push(msg),
+      setConnectionStatus: (text, level) => banners.push({ text, level }),
+      setLinkHealth: (h) => linkEvents.push(h),
+      saveRawLogSnapshot: async () => null,
+      tryFastKlineReinit: async () => {
+        reinitCalls++;
+        return { fastOk: true, fiResp: 'OK', data: {}, bleDead: false };
+      },
+      verifyBleChipAlive: async () => true
+    };
+
+    const state = {
+      failures: 0,
+      recoveryAttempts: 0,
+      nextRecoveryAt: 0,
+      lastTesterPresent: fakeNow,
+      bgPaused: false,
+      healthyBeforeBg: false,
+      zombieReconnectNeeded: false,
+      busWatchdogStartedAt: 0,
+      busWatchdogFailures: 0
+    };
+
+    // 1-й сбой 7F 21 10 (адаптер отвечает -> ecu_silent)
+    const err1 = classifyPollErrorFromRaw('7F 21 10', new Error('Пустой кадр 21 01'));
+    assert.strictEqual(err1.isGeneralReject7F10, true);
+    await handlePollLoopError(fakeCtx, err1, state, () => {});
+    assert.strictEqual(reinitCalls, 0, 'Single failure must not trigger watchdog recovery');
+    assert.strictEqual(linkEvents[linkEvents.length - 1], 'ecu_silent');
+
+    // Через 1600 мс 2-й сбой BUS ERROR -> watchdog >= 1500 мс должен сработать уже на 2-м сбое
+    fakeNow += 1600;
+    const err2 = classifyPollErrorFromRaw('BUS ERROR', new Error('Пустой кадр 21 01'));
+    assert.strictEqual(err2.isBusErrorFail, true);
+    await handlePollLoopError(fakeCtx, err2, state, () => {});
+    assert.strictEqual(reinitCalls, 1, 'Watchdog must trigger recovery after >=1500ms and >=2 failures');
+    assert.ok(sysLogs.some((m) => m.includes('BUS_WATCHDOG_TRIPPED')));
+    assert.ok(banners.some((b) => b.level === 'warn' && /ЭБУ не отвечает/.test(b.text)));
+
+    // 2) Нулевые RX-таймауты -> adapter_silent + баннер danger
+    fakeCtx.elm.consecutiveZeroRxTimeouts = 2;
+    const state2 = {
+      failures: 2,
+      recoveryAttempts: 0,
+      nextRecoveryAt: fakeNow + 60000,
+      lastTesterPresent: fakeNow,
+      bgPaused: false,
+      healthyBeforeBg: false,
+      zombieReconnectNeeded: false,
+      busWatchdogStartedAt: 0,
+      busWatchdogFailures: 0
+    };
+    await handlePollLoopError(fakeCtx, new Error('Timeout: 2101'), state2, () => {});
+    assert.strictEqual(linkEvents[linkEvents.length - 1], 'adapter_silent');
+    assert.ok(
+      banners.some((b) => b.level === 'danger' && /Адаптер ELM327 не отвечает/.test(b.text)),
+      'Zero-RX timeouts must show adapter_silent danger status'
+    );
+  } finally {
+    Date.now = origDateNow;
+  }
 });

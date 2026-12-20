@@ -110,6 +110,8 @@ export class Elm327BLE implements ElmTransport {
   _needsResync = false;
   _lastUnsolicitedRxAt = 0;
   consecutiveZeroRxTimeouts = 0;
+  interCommandDelayMs = 0;
+  _lastCmdCompletedAt = 0;
   _connGen = 0;
   _userCancelled = false;
   _forceWriteWithResponse = false;
@@ -806,7 +808,8 @@ export class Elm327BLE implements ElmTransport {
       this.activeResolver = (resp: string) => {
         if (settled) return;
         settled = true;
-        const rttMs = Math.round(performance.now() - txMono);
+        this._lastCmdCompletedAt = performance.now();
+        const rttMs = Math.round(this._lastCmdCompletedAt - txMono);
         if (this.state && trimmed) {
           this.state.updateFromCommand(trimmed, resp);
         }
@@ -918,8 +921,13 @@ export class Elm327BLE implements ElmTransport {
 
     const sendGen = this._connGen;
 
-    // Fast-path без лишних микротасков очереди, когда шина BLE свободна и resync не требуется
-    if (this._queueDepth === 0 && !this._activeWritePromise && !this._needsResync) {
+    // Fast-path без лишних микротасков очереди, когда шина BLE свободна и resync/пауза не требуются
+    if (
+      this._queueDepth === 0 &&
+      !this._activeWritePromise &&
+      !this._needsResync &&
+      !(this.interCommandDelayMs > 0)
+    ) {
       this._queueDepth = 1;
       const taskPromise = this._dispatchCommandNow(command, timeoutMs, sendGen);
       const tail = taskPromise.then(
@@ -986,6 +994,17 @@ export class Elm327BLE implements ElmTransport {
         }
         this.rxBuffer = '';
         if (this._decoder) this._decoder.decode();
+      }
+
+      if (this.interCommandDelayMs > 0 && this._lastCmdCompletedAt > 0) {
+        const remainingDelay =
+          this.interCommandDelayMs - (performance.now() - this._lastCmdCompletedAt);
+        if (remainingDelay > 0) {
+          await new Promise<void>((r) => setTimeout(r, remainingDelay));
+          if (sendGen !== this._connGen || !this.isConnected || !this.txCharacteristic) {
+            throw new Error('Адаптер не подключен');
+          }
+        }
       }
 
       return this._dispatchCommandNow(command, timeoutMs, sendGen);

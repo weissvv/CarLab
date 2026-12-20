@@ -2,10 +2,12 @@
  * 0-hop нативный потоковый опрос ELM327 BLE (iOS CoreBluetooth / Android BleTransportManager).
  */
 
+import { getActiveElmOptions, isDefaultElmOptions } from './elm-options';
 import type { SessionInternalContext, SessionTabId } from './session-types';
 
 export function canUseNativeStream(ctx: SessionInternalContext): boolean {
   if (ctx.isObd2Mode()) return false;
+  if (!isDefaultElmOptions(getActiveElmOptions())) return false;
   return Boolean(
     ctx.isNativeApp &&
       ctx.elm &&
@@ -13,6 +15,7 @@ export function canUseNativeStream(ctx: SessionInternalContext): boolean {
       ctx.elm.supportsPollingStream() &&
       ctx.m73 &&
       ctx.m73.singleFrameSuffixSupported !== null &&
+      !ctx.m73._headersFallbackActive &&
       !ctx.m73._busConfigDirty &&
       !ctx.m73._regulatorBusActive &&
       !ctx._needsAtSt10Restore &&

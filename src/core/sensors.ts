@@ -35,7 +35,7 @@ function readNumField(
 
 /**
  * Полный декларативный список стандартных и расширенных датчиков CarLab.
- * Порядок CSV-колонок и параметры осциллографа синхронизированы с OpenDiag Mobile / ReadLogs
+ * Порядок CSV-колонок и параметры осциллографа синхронизированы со стандартным CSV-форматом телеметрии CarLab (66 каналов, разделитель ';', десятичная запятая ',')
  * и адаптивной приборной панелью CarLab v60.2.
  */
 export const SENSOR_DEFINITIONS: readonly SensorDefinition[] = [
@@ -1118,6 +1118,7 @@ export interface ProfileGroupProtocolHint {
   detectedFamily?: { id?: string } | null;
   detectedBus?: string;
   _canDelegate?: unknown;
+  nativeUdsActive?: boolean;
 }
 
 export function resolveProfileGroup(
@@ -1127,15 +1128,27 @@ export function resolveProfileGroup(
   const pType = profile?.protocolType || 'm73';
   if (pType === 'm73') return 'm73';
   if (pType === 'vag_tp20') return 'vag';
+  if (pType === 'mikas_kwp') return 'vaz_kline';
   if (pType === 'vaz_ext') {
     if (protocol?.isInitialized) {
       const famId = protocol.detectedFamily?.id;
-      if (famId === 'vaz_m73') return 'm73';
+      if (famId === 'vaz_m73' || famId === 'vaz_b797') return 'm73';
+      const canDelegate = protocol._canDelegate as { nativeUdsActive?: boolean } | null | undefined;
+      const isNativeCanUds = Boolean(protocol.nativeUdsActive || canDelegate?.nativeUdsActive);
+      if (isNativeCanUds) return 'm73';
       if (protocol.detectedBus === 'CAN' || protocol._canDelegate) return 'obd2';
       return 'vaz_kline';
     }
     const fam = profile?.ecuFamily || 'auto';
-    if (fam === 'vaz_m74_can' || fam === 'vaz_m75' || fam === 'vaz_m86') return 'obd2';
+    if (fam === 'vaz_b797') return 'm73';
+    if (
+      fam === 'vaz_m74_can' ||
+      fam === 'vaz_m74_can_map' ||
+      fam === 'vaz_m75' ||
+      fam === 'vaz_m86'
+    ) {
+      return 'obd2';
+    }
     return 'vaz_kline';
   }
   return 'obd2';

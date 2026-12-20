@@ -1,8 +1,9 @@
 /**
- * Каталог регуляторов (ХХ/РХХ/КПА) и 14 тестов исполнительных механизмов ВАЗ М73.
+ * Каталог регуляторов (ХХ/РХХ/КПА/дроссель E-Gas) и тестов исполнительных механизмов
+ * для ЭБУ ВАЗ (М73 / Bosch 7.9.7+, М74 CAN / MAP, М75 CAN, М86, Bosch ME17.9.7 CAN).
  */
 
-export type RegulatorKey = 'idleRpm' | 'rxx' | 'purge';
+export type RegulatorKey = 'idleRpm' | 'rxx' | 'purge' | 'throttleOpen' | 'coCorrection';
 
 export type RelayActuatorTestId =
   'fan1_on' | 'fan2_on' | 'pump_on' | 'ac_on' | 'mil_test' | 'starter_on';
@@ -15,7 +16,7 @@ export type ActuatorTestId = RelayActuatorTestId | InjectorActuatorTestId | Coil
 
 export interface RegulatorDef {
   key: RegulatorKey;
-  idHex: '41' | '42' | '43';
+  idHex: '41' | '42' | '43' | '55' | '61';
   min: number;
   max: number;
   step: number;
@@ -31,6 +32,17 @@ export interface RegulatorDef {
   iconTitle: string;
   decLabel: string;
   incLabel: string;
+}
+
+export interface FamilyActuatorCatalog {
+  familyId: string;
+  familyLabel: string;
+  isCanUds: boolean;
+  hasSeparateControllerReset: boolean;
+  regulators: readonly RegulatorDef[];
+  relays: readonly RelayActuatorDef[];
+  injectors: readonly CompactActuatorDef[];
+  coils: readonly CompactActuatorDef[];
 }
 
 export interface RelayActuatorDef {
@@ -107,10 +119,52 @@ export const REGULATOR_DEFS: readonly RegulatorDef[] = Object.freeze([
   }
 ]);
 
+export const THROTTLE_REGULATOR_DEF: Readonly<RegulatorDef> = Object.freeze({
+  key: 'throttleOpen',
+  idHex: '55',
+  min: 0,
+  max: 100,
+  step: 5,
+  defaultValue: 10,
+  unit: '%',
+  toRaw: (v: number) => Math.round(v),
+  cardId: 'regCardThrottleOpen',
+  statusId: 'regStatusThrottleOpen',
+  valId: 'regValThrottleOpen',
+  title: 'Открытие дросселя (E-Gas)',
+  subtitle: 'Проводить на заглушенном двигателе (0 об/мин)',
+  iconClass: 'act-icon-rxx',
+  iconTitle: 'Электронный дроссель',
+  decLabel: '−5%',
+  incLabel: '+5%'
+});
+
+export const CO_CORRECTION_REGULATOR_DEF: Readonly<RegulatorDef> = Object.freeze({
+  key: 'coCorrection',
+  idHex: '61',
+  min: -0.5,
+  max: 0.5,
+  step: 0.01,
+  defaultValue: 0,
+  unit: 'CO',
+  toRaw: (v: number) => Math.round(Math.max(-0.5, Math.min(0.5, v)) * 255) & 0xff,
+  cardId: 'regCardCoCorrection',
+  statusId: 'regStatusCoCorrection',
+  valId: 'regValCoCorrection',
+  title: 'Коррекция CO (R83 / Я7.2)',
+  subtitle: 'Запись в память ЭБУ (30 61 08) с подтверждением',
+  iconClass: 'act-icon-purge',
+  iconTitle: 'Коэффициент коррекции CO',
+  decLabel: '−0.01',
+  incLabel: '+0.01'
+});
+
 export const REGULATOR_DEF_MAP: Readonly<Record<RegulatorKey, RegulatorDef>> = Object.freeze({
   idleRpm: REGULATOR_DEFS[0],
   rxx: REGULATOR_DEFS[1],
-  purge: REGULATOR_DEFS[2]
+  purge: REGULATOR_DEFS[2],
+  throttleOpen: THROTTLE_REGULATOR_DEF,
+  coCorrection: CO_CORRECTION_REGULATOR_DEF
 });
 
 export const RELAY_ACTUATOR_TESTS: readonly RelayActuatorDef[] = Object.freeze([
@@ -185,6 +239,263 @@ export const ALLOWED_ON_RUNNING_ENGINE: ReadonlySet<string> = new Set<ActuatorTe
   'mil_test'
 ]);
 
+export const INJECTOR_TEST_IDS: ReadonlySet<ActuatorTestId> = new Set<ActuatorTestId>([
+  'inj1_test',
+  'inj2_test',
+  'inj3_test',
+  'inj4_test'
+]);
+
+export const CYLINDER_BALANCE_MIN_RPM = 500;
+export const CYLINDER_BALANCE_MAX_RPM = 1500;
+export const CYLINDER_BALANCE_HOLD_MS = 3000;
+export const CYLINDER_BALANCE_MAX_THROTTLE_PCT = 3;
+
+export interface CylinderBalanceSafetySample {
+  speed: number;
+  rpm: number;
+  throttle?: number;
+  flags?: {
+    idle?: boolean;
+  } | null;
+}
+
+export interface CylinderBalanceSafetyCheck {
+  allowed: boolean;
+  reason?: string;
+}
+
+export function isInjectorTestId(id: string): id is InjectorActuatorTestId {
+  return INJECTOR_TEST_IDS.has(id as ActuatorTestId);
+}
+
+/**
+ * Проверка стартовых условий безопасности эксперт-режима «Баланс цилиндров на ХХ»:
+ * speed === 0, flags.idle === true, throttle <= 3%, rpm в диапазоне 500–1500 об/мин.
+ */
+export function evaluateCylinderBalanceSafety(
+  sample: CylinderBalanceSafetySample | null | undefined
+): CylinderBalanceSafetyCheck {
+  if (!sample) {
+    return {
+      allowed: false,
+      reason: 'Нет актуальной телеметрии двигателя (ЭБУ не ответил). Проверьте зажигание.'
+    };
+  }
+  if (sample.speed > 0) {
+    return {
+      allowed: false,
+      reason: `Проверка баланса цилиндров разрешена строго на стоянке (текущая скорость ${sample.speed} км/ч).`
+    };
+  }
+  if (sample.flags?.idle !== true) {
+    return {
+      allowed: false,
+      reason:
+        'Не активен признак холостого хода (flags.idle !== true). Отпустите педаль газа и дождитесь стабилизации ХХ.'
+    };
+  }
+  if (typeof sample.throttle === 'number' && sample.throttle > CYLINDER_BALANCE_MAX_THROTTLE_PCT) {
+    return {
+      allowed: false,
+      reason: `Нажата педаль газа (ДПДЗ ${sample.throttle}%). Отпустите педаль перед запуском теста.`
+    };
+  }
+  if (sample.rpm < CYLINDER_BALANCE_MIN_RPM || sample.rpm > CYLINDER_BALANCE_MAX_RPM) {
+    return {
+      allowed: false,
+      reason: `Обороты двигателя (${Math.round(sample.rpm)} об/мин) вне допустимого диапазона ХХ (${CYLINDER_BALANCE_MIN_RPM}–${CYLINDER_BALANCE_MAX_RPM} об/мин).`
+    };
+  }
+  return { allowed: true };
+}
+
+/**
+ * Проверка мгновенного аварийного прерывания во время 3-секундного отключения форсунки:
+ * прерывает тест при начале движения (speed > 0) или нажатии газа (flags.idle === false / throttle > 3%).
+ */
+export function evaluateCylinderBalanceLiveAbort(
+  sample: CylinderBalanceSafetySample | null | undefined
+): string | null {
+  if (!sample) return null;
+  if (sample.speed > 0) {
+    return `Началось движение автомобиля (${sample.speed} км/ч) — тест баланса мгновенно прерван.`;
+  }
+  if (sample.flags?.idle === false) {
+    return 'Пропал признак холостого хода (нажата педаль газа) — тест баланса мгновенно прерван.';
+  }
+  if (typeof sample.throttle === 'number' && sample.throttle > CYLINDER_BALANCE_MAX_THROTTLE_PCT) {
+    return `Нажата педаль газа (ДПДЗ ${sample.throttle}%) — тест баланса мгновенно прерван.`;
+  }
+  return null;
+}
+
+export function formatDeltaRpm(deltaRpm: number): string {
+  const rounded = Math.round(deltaRpm);
+  if (rounded > 0) return `+${rounded}\u00A0об/мин`;
+  if (rounded < 0) return `−${Math.abs(rounded)}\u00A0об/мин`;
+  return '0\u00A0об/мин';
+}
+
 export function formatRegulatorValue(def: RegulatorDef, value: number): string {
+  if (def.key === 'coCorrection') {
+    const sign = value > 0 ? '+' : '';
+    return `${sign}${value.toFixed(2)}`;
+  }
   return def.unit === '%' ? `${value}%` : `${value}\u00A0${def.unit}`;
+}
+
+/**
+ * Возвращает набор регуляторов, ИМ и сбросов, соответствующий активному семейству ЭБУ ВАЗ:
+ *  - М73 / B797: ХХ + РХХ + КПА, 6 реле, 4 форсунки, 4 катушки, сброс 11 01;
+ *  - М74 CAN / MAP / М75 CAN / М86 (UDS IOControl): ХХ + КПА (без РХХ — е-газ),
+ *    6 реле, 4 форсунки, 4 катушки, раздельные сбросы (контроллер 11 01 + инициализация 11 90);
+ *  - Bosch ME17.9.7 CAN (UDS IOControl): ХХ + КПА + дроссель 55, 5 реле (без стартера),
+ *    4 форсунки, 4 катушки, раздельные сбросы.
+ */
+export function getActuatorCatalogForFamily(familyId?: string | null): FamilyActuatorCatalog {
+  const fam = String(familyId || 'vaz_m73').toLowerCase();
+
+  if (fam === 'vaz_me1797') {
+    return {
+      familyId: 'vaz_me1797',
+      familyLabel: 'Bosch ME17.9.7 / ME17.9.71 CAN',
+      isCanUds: true,
+      hasSeparateControllerReset: true,
+      regulators: [REGULATOR_DEF_MAP.idleRpm, REGULATOR_DEF_MAP.purge, THROTTLE_REGULATOR_DEF],
+      relays: RELAY_ACTUATOR_TESTS.filter((r) => r.id !== 'starter_on'),
+      injectors: INJECTOR_ACTUATOR_TESTS,
+      coils: COIL_ACTUATOR_TESTS
+    };
+  }
+
+  if (
+    fam === 'vaz_m74_can' ||
+    fam === 'vaz_m74_can_map' ||
+    fam === 'vaz_m74m' ||
+    fam === 'vaz_m74_8' ||
+    fam === 'vaz_m74_9' ||
+    fam === 'vaz_m75' ||
+    fam === 'vaz_m86'
+  ) {
+    const labelMap: Record<string, string> = {
+      vaz_m74_can: 'Итэлма М74 CAN / М74.5',
+      vaz_m74_can_map: 'Итэлма М74 CAN (MAP)',
+      vaz_m74m: 'Итэлма М74М (CAN)',
+      vaz_m74_8: 'Итэлма М74.8 (CAN)',
+      vaz_m74_9: 'Итэлма М74.9 (CAN)',
+      vaz_m75: 'Итэлма М75 CAN',
+      vaz_m86: 'Итэлма М86 CAN'
+    };
+    return {
+      familyId: fam,
+      familyLabel: labelMap[fam] || 'ВАЗ CAN UDS',
+      isCanUds: true,
+      hasSeparateControllerReset: true,
+      regulators: [REGULATOR_DEF_MAP.idleRpm, REGULATOR_DEF_MAP.purge],
+      relays: RELAY_ACTUATOR_TESTS,
+      injectors: INJECTOR_ACTUATOR_TESTS,
+      coils: COIL_ACTUATOR_TESTS
+    };
+  }
+
+  if (fam === 'vaz_mp70') {
+    return {
+      familyId: 'vaz_mp70',
+      familyLabel: 'Bosch MP7.0 (K-Line 0x11)',
+      isCanUds: false,
+      hasSeparateControllerReset: false,
+      regulators: [REGULATOR_DEF_MAP.idleRpm, REGULATOR_DEF_MAP.rxx],
+      relays: RELAY_ACTUATOR_TESTS.filter((r) => r.id !== 'mil_test' && r.id !== 'starter_on'),
+      injectors: INJECTOR_ACTUATOR_TESTS,
+      coils: COIL_ACTUATOR_TESTS.slice(0, 2).map((c, idx) => ({
+        ...c,
+        title: idx === 0 ? 'Катушка 1–4' : 'Катушка 2–3'
+      }))
+    };
+  }
+
+  if (fam === 'vaz_j5' || fam === 'vaz_vs51' || fam === 'vaz_m154' || fam === 'vaz_j72') {
+    const labelMap: Record<string, string> = {
+      vaz_j5: 'Январь 5.1 / 5.1.x',
+      vaz_vs51: 'Итэлма VS5.1',
+      vaz_m154: 'Bosch M1.5.4',
+      vaz_j72: 'Январь 7.2'
+    };
+    return {
+      familyId: fam,
+      familyLabel: labelMap[fam] || 'Ранний ВАЗ K-Line',
+      isCanUds: false,
+      hasSeparateControllerReset: false,
+      regulators: [REGULATOR_DEF_MAP.idleRpm, REGULATOR_DEF_MAP.rxx, CO_CORRECTION_REGULATOR_DEF],
+      relays: RELAY_ACTUATOR_TESTS.filter((r) => r.id !== 'fan2_on' && r.id !== 'starter_on'),
+      injectors: INJECTOR_ACTUATOR_TESTS,
+      coils: COIL_ACTUATOR_TESTS.slice(0, 2).map((c, idx) => ({
+        ...c,
+        title: idx === 0 ? 'Катушка 1–4' : 'Катушка 2–3'
+      }))
+    };
+  }
+
+  if (fam === 'zaz_mikas76' || fam === 'mikas_10_3') {
+    return {
+      familyId: fam,
+      familyLabel: fam === 'zaz_mikas76' ? 'Микас 7.6 (ЗАЗ)' : 'Микас 10.3 / 11.3 / 11.4+',
+      isCanUds: false,
+      hasSeparateControllerReset: false,
+      regulators: [REGULATOR_DEF_MAP.idleRpm, REGULATOR_DEF_MAP.rxx, REGULATOR_DEF_MAP.purge],
+      relays: RELAY_ACTUATOR_TESTS.filter((r) => r.id !== 'fan2_on' && r.id !== 'starter_on'),
+      injectors: INJECTOR_ACTUATOR_TESTS,
+      coils: COIL_ACTUATOR_TESTS.slice(0, 2).map((c, idx) => ({
+        ...c,
+        title: idx === 0 ? 'Катушка 1–4' : 'Катушка 2–3'
+      }))
+    };
+  }
+
+  if (
+    fam === 'mikas_11' ||
+    fam === 'mikas_11_e2' ||
+    fam === 'mikas_11_cr' ||
+    fam === 'mikas_11_mt' ||
+    fam === 'mikas_11_et'
+  ) {
+    const labelMap: Record<string, string> = {
+      mikas_11: 'Микас 11',
+      mikas_11_e2: 'Микас 11 / VS8 (Евро-2)',
+      mikas_11_cr: 'Микас 11CR (Евро-3)',
+      mikas_11_mt: 'Микас 11MT (Евро-3)',
+      mikas_11_et: 'Микас 11ET (Евро-3, е-газ)'
+    };
+    const regs =
+      fam === 'mikas_11_et'
+        ? [
+            REGULATOR_DEF_MAP.idleRpm,
+            REGULATOR_DEF_MAP.rxx,
+            REGULATOR_DEF_MAP.purge,
+            THROTTLE_REGULATOR_DEF
+          ]
+        : [REGULATOR_DEF_MAP.idleRpm, REGULATOR_DEF_MAP.rxx, REGULATOR_DEF_MAP.purge];
+    return {
+      familyId: fam,
+      familyLabel: labelMap[fam] || 'Микас 11',
+      isCanUds: false,
+      hasSeparateControllerReset: false,
+      regulators: regs,
+      relays: RELAY_ACTUATOR_TESTS.filter((r) => r.id !== 'fan2_on' && r.id !== 'starter_on'),
+      injectors: INJECTOR_ACTUATOR_TESTS,
+      coils: COIL_ACTUATOR_TESTS
+    };
+  }
+
+  return {
+    familyId: fam === 'vaz_b797' ? 'vaz_b797' : 'vaz_m73',
+    familyLabel: fam === 'vaz_b797' ? 'Bosch M7.9.7+' : 'Итэлма / Автэл М73',
+    isCanUds: false,
+    hasSeparateControllerReset: false,
+    regulators: REGULATOR_DEFS,
+    relays: RELAY_ACTUATOR_TESTS,
+    injectors: INJECTOR_ACTUATOR_TESTS,
+    coils: COIL_ACTUATOR_TESTS
+  };
 }

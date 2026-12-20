@@ -2,20 +2,25 @@
  * Модальное окно выбора нативного адаптера ELM327 (BLE / BT Classic SPP на Android / Wi-Fi TCP).
  */
 
+import { type ElmAtstMode, isDefaultElmOptions } from '../../core/elm-options';
 import { M73Native } from '../../transports/native-bridge';
 import {
   bondedSppDevices,
   closeNativeBlePicker,
+  elmOptions,
+  elmOptionsExpanded,
   isAdapterPickerOpen,
   pickerErrorText,
   pickerScanning,
   pickerShowAllBle,
   pickerStatusText,
   pickerTransport,
+  resetElmOptions,
   restartNativeScan,
   scannedBleDevices,
   submitWifiConnect,
   switchNativePickerTransport,
+  updateElmOptions,
   wifiHost,
   wifiPort
 } from './store';
@@ -31,6 +36,9 @@ export function AdapterPickerModal() {
   const sppItems = bondedSppDevices.value;
   const errorText = pickerErrorText.value;
   const lastDev = M73Native.getLastSavedDevice();
+  const opts = elmOptions.value;
+  const optsExpanded = elmOptionsExpanded.value;
+  const isDefaultOpts = isDefaultElmOptions(opts);
 
   return (
     // biome-ignore lint/a11y/useKeyWithClickEvents: Escape обрабатывается централизованно в GlobalDialogs
@@ -255,6 +263,160 @@ export function AdapterPickerModal() {
             </div>
           </>
         )}
+
+        <div class="elm-options-section" id="elmAdvancedOptions">
+          <button
+            type="button"
+            id="btnToggleElmOptions"
+            class="elm-options-toggle"
+            aria-expanded={optsExpanded}
+            onClick={() => {
+              elmOptionsExpanded.value = !optsExpanded;
+            }}
+          >
+            <span class="elm-options-toggle-title">
+              Продвинутые опции ELM327
+              {!isDefaultOpts ? <span class="elm-options-badge">изменено</span> : null}
+            </span>
+            <span class="elm-options-chevron" aria-hidden="true">
+              {optsExpanded ? '▲' : '▼'}
+            </span>
+          </button>
+
+          {optsExpanded ? (
+            <div class="elm-options-body" id="elmAdvancedOptionsBody">
+              <div class="elm-option-row">
+                <label class="unit-field elm-option-field" htmlFor="elmOptAtstMode">
+                  <span>Таймаут ответа (AT ST)</span>
+                  <select
+                    id="elmOptAtstMode"
+                    class="glass-input unit-select"
+                    value={opts.atstMode}
+                    onChange={(e) => {
+                      updateElmOptions({
+                        atstMode: (e.currentTarget as HTMLSelectElement).value as ElmAtstMode
+                      });
+                    }}
+                  >
+                    <option value="auto">Авто (Турбо CarLab)</option>
+                    <option value="32">200 мс (AT ST 32)</option>
+                    <option value="64">400 мс (AT ST 64)</option>
+                    <option value="96">600 мс (AT ST 96)</option>
+                    <option value="C8">800 мс (AT ST C8)</option>
+                  </select>
+                </label>
+                <div class="elm-option-hint">
+                  По умолчанию — турбо-режим без замедлений. Увеличьте при частых NO DATA на
+                  медленных клонах.
+                </div>
+              </div>
+
+              <div class="elm-option-row">
+                <label class="elm-option-switch-row" htmlFor="elmOptAdaptiveTiming">
+                  <span>Адаптивный тайминг (AT AT)</span>
+                  <span class="auto-rec-label">
+                    <input
+                      type="checkbox"
+                      id="elmOptAdaptiveTiming"
+                      checked={opts.adaptiveTiming}
+                      onChange={(e) => {
+                        updateElmOptions({
+                          adaptiveTiming: (e.currentTarget as HTMLInputElement).checked
+                        });
+                      }}
+                    />
+                    <span class="switch-slider" />
+                  </span>
+                </label>
+                <div class="elm-option-hint">
+                  При отключении принудительно задаёт AT AT 0 с выбранным AT ST.
+                </div>
+              </div>
+
+              <div class="elm-option-row">
+                <label class="elm-option-switch-row" htmlFor="elmOptSpaces">
+                  <span>Пробелы в ответах (AT S1)</span>
+                  <span class="auto-rec-label">
+                    <input
+                      type="checkbox"
+                      id="elmOptSpaces"
+                      checked={opts.spacesInResponse}
+                      onChange={(e) => {
+                        updateElmOptions({
+                          spacesInResponse: (e.currentTarget as HTMLInputElement).checked
+                        });
+                      }}
+                    />
+                    <span class="switch-slider" />
+                  </span>
+                </label>
+                <div class="elm-option-hint">
+                  Выкл = AT S0 (быстрее). Включите для старых клонов v1.5/v2.1, ломающих ответы без
+                  пробелов.
+                </div>
+              </div>
+
+              <div class="elm-option-row">
+                <label class="unit-field elm-option-field" htmlFor="elmOptDelayMs">
+                  <span>Пауза между командами (0–500 мс)</span>
+                  <input
+                    type="number"
+                    id="elmOptDelayMs"
+                    class="glass-input unit-select"
+                    min={0}
+                    max={500}
+                    step={10}
+                    value={opts.interCommandDelayMs}
+                    onInput={(e) => {
+                      const v = Number((e.currentTarget as HTMLInputElement).value);
+                      updateElmOptions({
+                        interCommandDelayMs: Number.isFinite(v) ? v : 0
+                      });
+                    }}
+                  />
+                </label>
+                <div class="elm-option-hint">
+                  0 мс — максимальная частота опроса. Задайте 20–100 мс при переполнении буфера
+                  адаптера.
+                </div>
+              </div>
+
+              <div class="elm-option-row">
+                <label class="elm-option-switch-row" htmlFor="elmOptBypassInit">
+                  <span>Обход K-Line Fast Init (AT BI + 81)</span>
+                  <span class="auto-rec-label">
+                    <input
+                      type="checkbox"
+                      id="elmOptBypassInit"
+                      checked={opts.bypassKlineInit}
+                      onChange={(e) => {
+                        updateElmOptions({
+                          bypassKlineInit: (e.currentTarget as HTMLInputElement).checked
+                        });
+                      }}
+                    />
+                    <span class="switch-slider" />
+                  </span>
+                </label>
+                <div class="elm-option-hint">
+                  Крайний режим вместо AT FI, если клон не открывает сессию на K-Line.
+                </div>
+              </div>
+
+              <div class="elm-options-actions">
+                <button
+                  type="button"
+                  id="btnResetElmOptions"
+                  class="glass-btn btn-glass-secondary btn-compact"
+                  disabled={isDefaultOpts}
+                  onClick={() => resetElmOptions()}
+                >
+                  Сбросить на дефолт
+                </button>
+              </div>
+            </div>
+          ) : null}
+        </div>
 
         <div class="modal-footer flags-modal-footer">
           <button

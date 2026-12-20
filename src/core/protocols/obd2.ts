@@ -8,6 +8,16 @@
  *    Freeze Frame 02, VIN/CalID 09, сканер ЭБУ, поддержка профильных UDS/OBDb/Torque PID.
  */
 
+import {
+  type DtcBrand,
+  type DtcLookupContext,
+  type DtcSystem,
+  formatDtcWithSymptom,
+  lookupDtc,
+  lookupFtbSymptom,
+  OBD2_DTC_DICTIONARY
+} from '../dtc-catalog';
+import { getActiveElmOptions, getSpacesAtCommand, resolveElmPollingTiming } from '../elm-options';
 import { ElmState } from '../elm-state';
 import { FormulaEngine } from '../formula-engine';
 import type {
@@ -29,7 +39,8 @@ import type {
   VehicleProfile
 } from '../types';
 import { BaseProtocol } from './base';
-import { ItelmaM73Protocol } from './m73';
+
+export { OBD2_DTC_DICTIONARY };
 
 export type NumericTelemetryKey = {
   [K in keyof TelemetryData]: TelemetryData[K] extends number ? K : never;
@@ -1071,105 +1082,6 @@ const MODE01_BY_HEX = new Map<string, StandardMode01PidDef>(
   STANDARD_MODE01_PIDS.map((p) => [p.pid, p])
 );
 
-// Расширенный справочник стандартных кодов OBD-II (SAE J2012)
-export const OBD2_DTC_DICTIONARY: Record<string, string> = {
-  P0010: 'Неисправность цепи привода фазорегулятора впускного распредвала (Банк 1)',
-  P0011: 'Чрезмерное опережение фаз впускного распредвала (Банк 1)',
-  P0012: 'Чрезмерное запаздывание фаз впускного распредвала (Банк 1)',
-  P0013: 'Неисправность цепи привода фазорегулятора выпускного распредвала (Банк 1)',
-  P0014: 'Чрезмерное опережение фаз выпускного распредвала (Банк 1)',
-  P0016: 'Нарушение синхронизации датчиков коленвала и распредвала (Банк 1, датчик A)',
-  P0017: 'Нарушение синхронизации датчиков коленвала и распредвала (Банк 1, датчик B)',
-  P0030: 'Неисправность цепи нагревателя датчика кислорода (Банк 1, датчик 1)',
-  P0036: 'Неисправность цепи нагревателя датчика кислорода (Банк 1, датчик 2)',
-  P0087: 'Слишком низкое давление топлива в рампе / системе',
-  P0088: 'Слишком высокое давление топлива в рампе / системе',
-  P0100: 'Неисправность цепи датчика массового расхода воздуха (MAF)',
-  P0101: 'Выход сигнала MAF за допустимый диапазон / производительность',
-  P0102: 'Низкий уровень сигнала датчика расхода воздуха (MAF)',
-  P0103: 'Высокий уровень сигнала датчика расхода воздуха (MAF)',
-  P0105: 'Неисправность цепи датчика абсолютного давления во впуске (MAP)',
-  P0106: 'Выход сигнала MAP/BARO за допустимый диапазон',
-  P0107: 'Низкий уровень сигнала датчика MAP',
-  P0108: 'Высокий уровень сигнала датчика MAP',
-  P0110: 'Неисправность цепи датчика температуры впускного воздуха (IAT)',
-  P0112: 'Низкий уровень сигнала датчика температуры впуска (IAT)',
-  P0113: 'Высокий уровень сигнала датчика температуры впуска (IAT)',
-  P0115: 'Неисправность цепи датчика температуры ОЖ (ECT)',
-  P0116: 'Выход сигнала датчика температуры ОЖ за диапазон',
-  P0117: 'Низкий уровень сигнала датчика температуры ОЖ (ECT)',
-  P0118: 'Высокий уровень сигнала датчика температуры ОЖ (ECT)',
-  P0120: 'Неисправность цепи датчика положения дроссельной заслонки (TPS A)',
-  P0121: 'Выход сигнала TPS A за допустимый диапазон',
-  P0122: 'Низкий уровень сигнала TPS A',
-  P0123: 'Высокий уровень сигнала TPS A',
-  P0128: 'Температура ОЖ ниже температуры открытия термостата',
-  P0130: 'Неисправность цепи датчика кислорода (Банк 1, датчик 1)',
-  P0131: 'Низкое напряжение датчика кислорода (Банк 1, датчик 1)',
-  P0132: 'Высокое напряжение датчика кислорода (Банк 1, датчик 1)',
-  P0133: 'Медленный отклик датчика кислорода (Банк 1, датчик 1)',
-  P0134: 'Нет активности датчика кислорода (Банк 1, датчик 1)',
-  P0135: 'Неисправность нагревателя датчика кислорода (Банк 1, датчик 1)',
-  P0136: 'Неисправность цепи датчика кислорода (Банк 1, датчик 2)',
-  P0137: 'Низкое напряжение датчика кислорода (Банк 1, датчик 2)',
-  P0138: 'Высокое напряжение датчика кислорода (Банк 1, датчик 2)',
-  P0140: 'Нет активности датчика кислорода (Банк 1, датчик 2)',
-  P0141: 'Неисправность нагревателя датчика кислорода (Банк 1, датчик 2)',
-  P0171: 'Слишком бедная топливовоздушная смесь (Банк 1)',
-  P0172: 'Слишком богатая топливовоздушная смесь (Банк 1)',
-  P0174: 'Слишком бедная топливовоздушная смесь (Банк 2)',
-  P0175: 'Слишком богатая топливовоздушная смесь (Банк 2)',
-  P0201: 'Неисправность цепи форсунки цилиндра 1',
-  P0202: 'Неисправность цепи форсунки цилиндра 2',
-  P0203: 'Неисправность цепи форсунки цилиндра 3',
-  P0204: 'Неисправность цепи форсунки цилиндра 4',
-  P0205: 'Неисправность цепи форсунки цилиндра 5',
-  P0206: 'Неисправность цепи форсунки цилиндра 6',
-  P0234: 'Превышение давления наддува турбокомпрессора',
-  P0299: 'Недостаточное давление наддува турбокомпрессора',
-  P0300: 'Обнаружены случайные / множественные пропуски воспламенения',
-  P0301: 'Пропуски воспламенения в цилиндре 1',
-  P0302: 'Пропуски воспламенения в цилиндре 2',
-  P0303: 'Пропуски воспламенения в цилиндре 3',
-  P0304: 'Пропуски воспламенения в цилиндре 4',
-  P0305: 'Пропуски воспламенения в цилиндре 5',
-  P0306: 'Пропуски воспламенения в цилиндре 6',
-  P0325: 'Неисправность цепи датчика детонации 1 (Банк 1)',
-  P0335: 'Неисправность цепи датчика положения коленвала (CKP)',
-  P0340: 'Неисправность цепи датчика положения распредвала (CMP)',
-  P0351: 'Неисправность первичной/вторичной цепи катушки зажигания A',
-  P0352: 'Неисправность первичной/вторичной цепи катушки зажигания B',
-  P0353: 'Неисправность первичной/вторичной цепи катушки зажигания C',
-  P0354: 'Неисправность первичной/вторичной цепи катушки зажигания D',
-  P0400: 'Нарушение рециркуляции отработавших газов (EGR)',
-  P0401: 'Недостаточный поток рециркуляции отработавших газов (EGR)',
-  P0420: 'Эффективность катализатора ниже порога (Банк 1)',
-  P0430: 'Эффективность катализатора ниже порога (Банк 2)',
-  P0440: 'Неисправность системы улавливания паров топлива (EVAP)',
-  P0441: 'Некорректный расход продувки системы EVAP',
-  P0442: 'Обнаружена малая утечка в системе EVAP',
-  P0443: 'Неисправность цепи клапана продувки адсорбера (EVAP)',
-  P0455: 'Обнаружена крупная утечка в системе EVAP',
-  P0500: 'Неисправность датчика скорости автомобиля (VSS)',
-  P0505: 'Неисправность системы регулирования холостого хода',
-  P0506: 'Обороты холостого хода ниже заданных',
-  P0507: 'Обороты холостого хода выше заданных',
-  P0562: 'Пониженное напряжение бортовой сети',
-  P0563: 'Повышенное напряжение бортовой сети',
-  P0606: 'Внутренняя ошибка процессора ЭБУ (ECM/PCM)',
-  P0700: 'Запрос индикации неисправности блока управления АКПП (TCM)',
-  P2004: 'Заклинивание заслонки впускного коллектора в открытом положении',
-  P2101: 'Неисправность цепи/диапазона привода электронной дроссельной заслонки',
-  P2138: 'Несоответствие сигналов датчиков педали акселератора D/E',
-  P2187: 'Слишком бедная смесь на холостом ходу (Банк 1)',
-  P2188: 'Слишком богатая смесь на холостом ходу (Банк 1)',
-  U0100: 'Потеря связи с блоком управления двигателем (ECM/PCM)',
-  U0101: 'Потеря связи с блоком управления трансмиссией (TCM)',
-  U0121: 'Потеря связи с блоком управления ABS',
-  U0140: 'Потеря связи с блоком кузовной электроники (BCM)',
-  U0155: 'Потеря связи с панелью приборов (IPC)'
-};
-
 // Типовые адреса CAN 11-bit блоков для сканера ЭБУ (ISO 15765-4 / ISO 14229)
 export const STANDARD_CAN11_ECUS: UdsEcuTarget[] = [
   { tx: '7E0', rx: '7E8', name: 'Двигатель (ECM / PCM)' },
@@ -1382,15 +1294,22 @@ export class Obd2Protocol extends BaseProtocol {
     await this.elm.send('AT Z', 1600).catch(() => {});
     await this.delay(100);
 
+    const elmOpts = getActiveElmOptions();
+    const spacesCmd = getSpacesAtCommand(elmOpts);
+    const initTiming = resolveElmPollingTiming(elmOpts, {
+      atCmd: 'AT AT 1',
+      stCmd: 'AT ST 32',
+      fixedAutoStCmd: 'AT ST 32'
+    });
     for (const cmd of [
       'AT E0',
       'AT L0',
-      'AT S0',
+      spacesCmd,
       'AT H1',
       'AT AL',
       'AT CAF 1',
-      'AT AT 1',
-      'AT ST 32'
+      initTiming.atCmd,
+      initTiming.stCmd
     ]) {
       const r = await this.elm.send(cmd, 600).catch(() => '');
       if (st && this.elm.state !== st) st.updateFromCommand(cmd, r);
@@ -1479,9 +1398,14 @@ export class Obd2Protocol extends BaseProtocol {
         await st.sendIfChanged(this.elm, 'STCSEGR1', 500).catch(() => {});
         await st.sendIfChanged(this.elm, 'STCSEGT1', 500).catch(() => {});
       }
-      // Настраиваем ускоренный адаптивный тайминг AT AT 2 + AT ST 19 (~100 мс) для живого опроса
-      await this._sendAt('AT AT 2', 500).catch(() => {});
-      await this._sendAt('AT ST 19', 500).catch(() => {});
+      // Настраиваем ускоренный адаптивный тайминг AT AT 2 + AT ST 19 (~100 мс) или пользовательский AT AT / AT ST
+      const canTiming = resolveElmPollingTiming(elmOpts, {
+        atCmd: 'AT AT 2',
+        stCmd: 'AT ST 19',
+        fixedAutoStCmd: 'AT ST 32'
+      });
+      await this._sendAt(canTiming.atCmd, 500).catch(() => {});
+      await this._sendAt(canTiming.stCmd, 500).catch(() => {});
     } else {
       // На не-CAN шинах суффикс числа строк CAN отключаем
       this.optimizer.suffixSupported = false;
@@ -1517,12 +1441,23 @@ export class Obd2Protocol extends BaseProtocol {
       const defHdr = this.profile.defaultHeader || (this.busFormat === 'CAN_11BIT' ? '7DF' : '');
       await this._ensureBusTarget(defHdr, '').catch(() => {});
     }
+    const elmOpts = getActiveElmOptions();
     if (this._isCanBus()) {
-      await this._sendAt('AT AT 2', 500).catch(() => {});
-      await this._sendAt('AT ST 19', 500).catch(() => {});
+      const canTiming = resolveElmPollingTiming(elmOpts, {
+        atCmd: 'AT AT 2',
+        stCmd: 'AT ST 19',
+        fixedAutoStCmd: 'AT ST 32'
+      });
+      await this._sendAt(canTiming.atCmd, 500).catch(() => {});
+      await this._sendAt(canTiming.stCmd, 500).catch(() => {});
     } else {
-      await this._sendAt('AT AT 1', 500).catch(() => {});
-      await this._sendAt('AT ST 32', 500).catch(() => {});
+      const kwpTiming = resolveElmPollingTiming(elmOpts, {
+        atCmd: 'AT AT 1',
+        stCmd: 'AT ST 32',
+        fixedAutoStCmd: 'AT ST 32'
+      });
+      await this._sendAt(kwpTiming.atCmd, 500).catch(() => {});
+      await this._sendAt(kwpTiming.stCmd, 500).catch(() => {});
     }
   }
 
@@ -2091,17 +2026,29 @@ export class Obd2Protocol extends BaseProtocol {
     return okCount;
   }
 
-  _lookupDtcDesc(code: string): string {
-    if (OBD2_DTC_DICTIONARY[code]) return OBD2_DTC_DICTIONARY[code];
-    if (ItelmaM73Protocol.DTC_DICTIONARY[code]) {
-      return ItelmaM73Protocol.DTC_DICTIONARY[code];
-    }
-    const grp = code[0];
-    if (grp === 'P') return 'Код неисправности силовой установки (OBD-II)';
-    if (grp === 'C') return 'Код неисправности шасси / ABS / ESP';
-    if (grp === 'B') return 'Код неисправности кузовной электроники';
-    if (grp === 'U') return 'Код неисправности сети CAN / связи между блоками';
-    return 'Неизвестный диагностический код';
+  _inferDtcBrand(): DtcBrand {
+    const id = String(this.profile.id || '').toLowerCase();
+    const name = String(this.profile.name || '').toLowerCase();
+    if (id.startsWith('vaz_') || /ваз|lada|итэлма|м74|м75|м86/i.test(name)) return 'vaz';
+    if (id.startsWith('gaz_') || /газ|микас/i.test(name)) return 'gaz';
+    if (id.startsWith('uaz_') || /уаз/i.test(name)) return 'uaz';
+    if (id.startsWith('zaz_') || /заз/i.test(name)) return 'zaz';
+    return 'generic';
+  }
+
+  _inferUdsSystem(ecu: UdsEcuTarget): DtcSystem {
+    const label = `${ecu.name || ''} ${ecu.tx || ''}`;
+    if (/абс|abs|esp/i.test(label)) return 'abs';
+    if (/эур|eps/i.test(label)) return 'eps';
+    if (/srs|подуш|airbag|takata/i.test(label)) return 'srs';
+    if (/цбкэ|bcm|кузов|электропакет/i.test(label)) return 'bcm';
+    if (/климат|hvac/i.test(label)) return 'climate';
+    if (/амт|акпп|tcm|трансмисс/i.test(label)) return 'amt';
+    return 'engine';
+  }
+
+  _lookupDtcDesc(code: string, context?: DtcLookupContext): string {
+    return lookupDtc(code, context || { system: 'engine', brand: this._inferDtcBrand() });
   }
 
   _extractStandardObdDtcs(
@@ -2239,13 +2186,17 @@ export class Obd2Protocol extends BaseProtocol {
             const st = bytes[i + 3];
             if (b1 === 0 && b2 === 0) continue;
             const baseCode = _formatDtcBytes(b1, b2);
-            const code = ftb
-              ? `${baseCode}-${ftb.toString(16).toUpperCase().padStart(2, '0')}`
-              : baseCode;
+            const ftbHex = ftb ? ftb.toString(16).toUpperCase().padStart(2, '0') : undefined;
+            const code = ftbHex ? `${baseCode}-${ftbHex}` : baseCode;
+            const dtcContext: DtcLookupContext = {
+              system: this._inferUdsSystem(ecu),
+              brand: this._inferDtcBrand()
+            };
+            const ftbSymptom = ftbHex ? (lookupFtbSymptom(ftbHex) ?? undefined) : undefined;
             const isActive = (st & 0x01) !== 0 || (st & 0x08) !== 0;
             out.push({
               code,
-              desc: `${ecu.name}: ${this._lookupDtcDesc(baseCode)}`,
+              desc: `${ecu.name}: ${formatDtcWithSymptom(baseCode, ftbHex, dtcContext)}`,
               ecu: `${ecu.tx}/${ecu.rx}`,
               statusByte: st,
               isActive,
@@ -2254,7 +2205,9 @@ export class Obd2Protocol extends BaseProtocol {
                   ? 'Активная (UDS)'
                   : st & 0x08
                     ? 'Подтверждённая (UDS)'
-                    : 'Сохранённая (UDS)'
+                    : 'Сохранённая (UDS)',
+              ftbHex,
+              ftbSymptom
             });
           }
         }

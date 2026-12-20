@@ -3,6 +3,7 @@
  */
 
 import { TripLogger, type TripTuple } from '../storage/trip-logger';
+import { getActiveElmOptions, getSpacesAtCommand, resolveElmPollingTiming } from './elm-options';
 import type { NativeBgStopResult, SessionInternalContext } from './session-types';
 
 export function shouldArmNativeBg(ctx: SessionInternalContext): boolean {
@@ -15,6 +16,7 @@ export function shouldArmNativeBg(ctx: SessionInternalContext): boolean {
       !ctx.isObd2Mode() &&
       ctx.protocol === (ctx.m73 as unknown as SessionInternalContext['protocol']) &&
       ctx.m73?.isInitialized &&
+      !ctx.m73?._headersFallbackActive &&
       !ctx.userExplicitDisconnect &&
       !ctx._disconnecting &&
       !ctx._resettingEcu &&
@@ -31,8 +33,15 @@ export function syncNativeBgConfig(ctx: SessionInternalContext): void {
   const pollCmd = ctx.m73?.singleFrameSuffixSupported === false ? '2101' : '21011';
   const activeRegulatorId = ctx.activeRegulator?.idHex ? ctx.activeRegulator.idHex : '';
   const useStableSuffixTiming = Boolean(ctx.m73?._useStableSuffixTiming);
-  const atCmd = useStableSuffixTiming ? 'AT AT 0' : 'AT AT 2';
-  const stCmd = useStableSuffixTiming ? 'AT ST 19' : 'AT ST 10';
+  const elmOpts = getActiveElmOptions();
+  const timing = resolveElmPollingTiming(elmOpts, {
+    atCmd: useStableSuffixTiming ? 'AT AT 0' : 'AT AT 2',
+    stCmd: useStableSuffixTiming ? 'AT ST 19' : 'AT ST 10',
+    fixedAutoStCmd: 'AT ST 32'
+  });
+  const atCmd = timing.atCmd;
+  const stCmd = timing.stCmd;
+  const spacesCmd = getSpacesAtCommand(elmOpts);
   void ctx.nativeBridge.configureBackgroundPolling({
     armed,
     pollCmd,
@@ -54,7 +63,7 @@ export function syncNativeBgConfig(ctx: SessionInternalContext): void {
       'AT L0',
       'AT AL',
       atCmd,
-      'AT S0',
+      spacesCmd,
       'AT SW 00',
       stCmd,
       'AT H0',

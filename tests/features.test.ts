@@ -5,6 +5,13 @@ import {
   ALLOWED_ON_RUNNING_ENGINE,
   adjustRegulatorAction,
   applyRegulatorAction,
+  CYLINDER_BALANCE_HOLD_MS,
+  clearCylinderBalanceResultsAction,
+  cylinderBalanceMode,
+  cylinderBalanceResults,
+  evaluateCylinderBalanceLiveAbort,
+  evaluateCylinderBalanceSafety,
+  formatDeltaRpm,
   isVibroTapValid,
   REGULATOR_DEF_MAP,
   regulatorValues,
@@ -14,7 +21,8 @@ import {
   supportsAnyActuatorFeature,
   supportsRegulators,
   supportsResetWithInit,
-  testActuatorAction
+  testActuatorAction,
+  toggleCylinderBalanceModeAction
 } from '../src/features/actuators/index.ts';
 import {
   ADC_CHANNELS,
@@ -28,7 +36,9 @@ import {
   toggleEuro2Mode
 } from '../src/features/adc/index.ts';
 import {
+  bodyScanResults,
   clearDtcAction,
+  connectSingleBodyModuleAction,
   type DtcHost,
   dtcCleanSubtitle,
   dtcCleanTitle,
@@ -38,7 +48,8 @@ import {
   dtcPanelSubtitle,
   dtcViewMode,
   readDtcAction,
-  resetDtcFeatureState
+  resetDtcFeatureState,
+  runBodyModuleActuatorAction
 } from '../src/features/dtc/index.ts';
 import {
   appendTerminalEntry,
@@ -322,5 +333,216 @@ describe('src/features/actuators', () => {
     adjustRegulatorAction(stubHost, 'idleRpm', 40);
     expect(regulatorValues.value.idleRpm).toBe(920);
     expect(REGULATOR_DEF_MAP.idleRpm.toRaw(920)).toBe(92);
+  });
+
+  test('enforces cylinder balance safety guards, computes delta RPM, and aborts immediately on throttle or movement', async () => {
+    // 1) Pure safety guards
+    expect(
+      evaluateCylinderBalanceSafety({ speed: 0, rpm: 850, throttle: 0, flags: { idle: true } })
+        .allowed
+    ).toBe(true);
+    expect(
+      evaluateCylinderBalanceSafety({ speed: 5, rpm: 850, throttle: 0, flags: { idle: true } })
+        .allowed
+    ).toBe(false);
+    expect(
+      evaluateCylinderBalanceSafety({ speed: 0, rpm: 850, throttle: 0, flags: { idle: false } })
+        .allowed
+    ).toBe(false);
+    expect(
+      evaluateCylinderBalanceSafety({ speed: 0, rpm: 850, throttle: 8, flags: { idle: true } })
+        .allowed
+    ).toBe(false);
+    expect(
+      evaluateCylinderBalanceSafety({ speed: 0, rpm: 420, throttle: 0, flags: { idle: true } })
+        .allowed
+    ).toBe(false);
+    expect(
+      evaluateCylinderBalanceSafety({ speed: 0, rpm: 1600, throttle: 0, flags: { idle: true } })
+        .allowed
+    ).toBe(false);
+
+    expect(
+      evaluateCylinderBalanceLiveAbort({ speed: 0, rpm: 680, throttle: 0, flags: { idle: true } })
+    ).toBeNull();
+    expect(
+      evaluateCylinderBalanceLiveAbort({ speed: 4, rpm: 680, throttle: 0, flags: { idle: true } })
+    ).toMatch(/движение/i);
+    expect(
+      evaluateCylinderBalanceLiveAbort({ speed: 0, rpm: 920, throttle: 0, flags: { idle: false } })
+    ).toMatch(/холостого хода/i);
+    expect(formatDeltaRpm(-170)).toBe('−170\u00A0об/мин');
+
+    // 2) Store flow: enable expert mode, measure -170 RPM drop, and verify instant abort on gas press
+    setCapabilities({ regulators: true, actuators: true, resetWithInit: true, obd2: false });
+    const alerts: string[] = [];
+    const toasts: string[] = [];
+    let currentSafety = { speed: 0, rpm: 850, throttle: 0, flags: { idle: true } };
+    let nextSamples: Array<{
+      speed: number;
+      rpm: number;
+      throttle?: number;
+      flags?: { idle?: boolean };
+    }> = [
+      { speed: 0, rpm: 730, throttle: 0, flags: { idle: true } },
+      { speed: 0, rpm: 680, throttle: 0, flags: { idle: true } }
+    ];
+    let capturedOpts: { allowIdleCylinderBalance?: boolean; durationMs?: number } | null = null;
+    const proto = {
+      capabilities: { regulators: true, actuators: true, resetWithInit: true },
+      _abortActuatorTest: false,
+      async runActuatorTest(
+        _testType: string,
+        opts?: {
+          allowIdleCylinderBalance?: boolean;
+          durationMs?: number;
+          onSample?: (s: {
+            speed: number;
+            rpm: number;
+            throttle?: number;
+            flags?: { idle?: boolean };
+          }) => boolean | undefined;
+        } | null
+      ) {
+        capturedOpts = opts || null;
+        for (const s of nextSamples) {
+          const cont = opts?.onSample?.(s);
+          if (cont === false) return false;
+        }
+        return true;
+      }
+    };
+    const host = {
+      getElm: () => ({ isConnected: true, log: () => {}, send: async () => 'OK' }),
+      getActiveProtocol: () => proto,
+      getM73Protocol: () => proto,
+      getCurrentTab: () => 'tab-actuators',
+      isEcuChannelReady: () => true,
+      isActuatorBusy: () => false,
+      isPollingOrShouldBeConnected: () => true,
+      isOperationAborted: () => false,
+      getActiveRegulator: () => null,
+      setActiveRegulator: () => {},
+      setForceRegulatorSend: () => {},
+      setCancelRegulatorRequested: () => {},
+      resetRegHoldFailCount: () => {},
+      addPendingRelease: () => {},
+      clearPendingReleases: () => {},
+      beginBusyOperation: () => {},
+      endBusyAfterDisconnect: () => {},
+      setResettingEcu: () => {},
+      disconnectAfterEcuReset: async () => {},
+      stopPolling: async () => {},
+      finishBusy: async () => {},
+      readFresh2101ForSafety: async () => currentSafety,
+      delay: async () => {},
+      syncNativeBgConfig: () => {},
+      setConnectionStatus: () => {},
+      restoreConnectedStatusIfReady: () => {},
+      saveRawLogSnapshot: () => {},
+      logSys: () => {},
+      showToast: (m: string) => toasts.push(m),
+      showConfirm: async () => true,
+      showAlert: (m: string) => {
+        alerts.push(m);
+      },
+      openEcuPassportModal: () => {},
+      openVehicleProfileModal: () => {}
+    } as unknown as ActuatorsHost;
+
+    expect(await toggleCylinderBalanceModeAction(host, true)).toBe(true);
+    expect(cylinderBalanceMode.value).toBe(true);
+
+    // Run normal idle cylinder balance on inj1 -> ΔRPM = -170
+    await testActuatorAction(host, 'inj1_test');
+    expect(capturedOpts?.allowIdleCylinderBalance).toBe(true);
+    expect(capturedOpts?.durationMs).toBe(CYLINDER_BALANCE_HOLD_MS);
+    expect(cylinderBalanceResults.value.inj1_test?.deltaRpm).toBe(-170);
+    expect(toasts.some((t) => t.includes('−170'))).toBe(true);
+
+    // Run inj2 when driver presses gas mid-test -> instant abort
+    proto._abortActuatorTest = false;
+    nextSamples = [
+      { speed: 0, rpm: 790, throttle: 0, flags: { idle: true } },
+      { speed: 0, rpm: 1200, throttle: 14, flags: { idle: false } }
+    ];
+    await testActuatorAction(host, 'inj2_test');
+    expect(proto._abortActuatorTest).toBe(true);
+    expect(cylinderBalanceResults.value.inj2_test?.abortedReason).toBeTruthy();
+    expect(alerts.some((a) => /холостого хода|газа/i.test(a))).toBe(true);
+
+    // Reject start if idle flag is false
+    alerts.length = 0;
+    currentSafety = { speed: 0, rpm: 850, throttle: 0, flags: { idle: false } };
+    await testActuatorAction(host, 'inj3_test');
+    expect(alerts.some((a) => /холостого хода/i.test(a))).toBe(true);
+    expect(cylinderBalanceResults.value.inj3_test).toBeUndefined();
+
+    clearCylinderBalanceResultsAction();
+    expect(Object.keys(cylinderBalanceResults.value)).toHaveLength(0);
+  });
+
+  test('body module UI actions require double parking warning for ABS valves and block when speed > 0', async () => {
+    resetDtcFeatureState();
+    const confirmTitles: string[] = [];
+    const alerts: string[] = [];
+    let mockSpeed = 0;
+    const elm = {
+      isConnected: true,
+      log: () => {},
+      send: async (cmd: string) => {
+        const up = cmd.replace(/\s+/g, '').toUpperCase();
+        if (up === 'ATFI') return 'BUS INIT: OK';
+        if (up === '1A80') return '5A80424F534348382E31';
+        if (up === '1800FF00') return '5800';
+        if (up.startsWith('31')) return '71FB';
+        return 'OK';
+      }
+    };
+    const host = {
+      getElm: () => elm,
+      getActiveProtocol: () => ({
+        initEcu: async () => {},
+        readDtcCodes: async () => [],
+        clearDtcCodes: async () => true
+      }),
+      isEcuChannelReady: () => true,
+      isActuatorBusy: () => false,
+      isDisconnectingOrReconnecting: () => false,
+      isPollingOrShouldBeConnected: () => false,
+      beginBusyOperation: () => {},
+      stopPolling: async () => {},
+      finishBusy: async () => {},
+      readFresh2101ForSafety: async () => ({ speed: mockSpeed, rpm: 0 }),
+      updateDockDtcBadge: () => {},
+      openEcuPassportModal: () => {},
+      logSys: () => {},
+      showToast: () => {},
+      showConfirm: async (_msg: string, opts?: { title?: string }) => {
+        confirmTitles.push(opts?.title || '');
+        return true;
+      },
+      showAlert: (msg: string) => {
+        alerts.push(msg);
+      }
+    } as unknown as DtcHost;
+
+    // Single connect without full scan
+    const res = await connectSingleBodyModuleAction(host, 'abs_b81_90');
+    expect(res?.online).toBe(true);
+    expect(bodyScanResults.value).toHaveLength(1);
+
+    // ABS valve actuator must ask TWO confirmations (double parking warning)
+    confirmTitles.length = 0;
+    const absOk = await runBodyModuleActuatorAction(host, 'abs_b81_90', 'abs81_fl_in');
+    expect(absOk).toBe(true);
+    expect(confirmTitles).toHaveLength(2);
+
+    // Moving car (speed > 0) must block body actuator before K-Line switch
+    alerts.length = 0;
+    mockSpeed = 12;
+    const blocked = await runBodyModuleActuatorAction(host, 'bcm_41', 'pcupr_turn_left');
+    expect(blocked).toBe(false);
+    expect(alerts.some((a) => /движении/i.test(a))).toBe(true);
   });
 });

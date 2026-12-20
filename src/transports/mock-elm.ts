@@ -547,6 +547,8 @@ export class MockElm327Adapter {
   onLog: ((type: string, msg: string, meta?: Record<string, unknown> | null) => void) | null = null;
   onDisconnect: (() => void) | null = null;
   consecutiveZeroRxTimeouts = 0;
+  interCommandDelayMs = 0;
+  private _lastCmdCompletedAt = 0;
   state: MockElmStateLike | null;
   readonly sent: MockElmSentCommand[] = [];
   readonly logs: MockElmLogEntry[] = [];
@@ -883,6 +885,16 @@ export class MockElm327Adapter {
       throw new Error('Адаптер не подключен');
     }
 
+    if (this.interCommandDelayMs > 0 && this._lastCmdCompletedAt > 0) {
+      const remainingDelay = this.interCommandDelayMs - (Date.now() - this._lastCmdCompletedAt);
+      if (remainingDelay > 0) {
+        await new Promise((resolve) => setTimeout(resolve, remainingDelay));
+        if (!this.isConnected) {
+          throw new Error('Связь с адаптером потеряна');
+        }
+      }
+    }
+
     const trimmed = command === null || command === undefined ? '' : String(command).trim();
     const norm = normalizeElmCommand(trimmed);
     this.sent.push({ cmd: trimmed, normalized: norm, timeoutMs, timestamp: Date.now() });
@@ -914,6 +926,7 @@ export class MockElm327Adapter {
     }
 
     this.consecutiveZeroRxTimeouts = 0;
+    this._lastCmdCompletedAt = Date.now();
     if (this.state && trimmed) {
       this.state.updateFromCommand(trimmed, resp);
     }

@@ -8,6 +8,7 @@
 import { FormulaEngine } from './formula-engine';
 import type { BaseProtocol } from './protocols/base';
 import { ItelmaM73Protocol, type M73ProtocolOptions } from './protocols/m73';
+import { MikasKwpProtocol } from './protocols/mikas-kwp';
 import { Obd2Protocol } from './protocols/obd2';
 import { VagTp20Protocol } from './protocols/vag-tp20';
 import { VazExtendedProtocol } from './protocols/vaz';
@@ -96,9 +97,22 @@ export const BUILTIN_PROFILES: VehicleProfile[] = [
     category: 'vaz',
     group: 'ВАЗ / LADA',
     description:
-      'Granta, Kalina 2, Priora (с 2012 года): диагностика двигателя и чтение/сброс ошибок.',
+      'Granta, Kalina 2, Priora (с 2012 года): быстрый UDS-опрос 22 00 01, АЦП, регистратор, тесты ИМ и сбросы.',
     protocolType: 'vaz_ext',
     ecuFamily: 'vaz_m74_can',
+    protocolCode: '6',
+    builtin: true
+  },
+  {
+    id: 'vaz_m74_can_map',
+    name: 'Итэлма М74 CAN (MAP)',
+    shortBadge: 'М74 MAP',
+    category: 'vaz',
+    group: 'ВАЗ / LADA',
+    description:
+      'Granta, Kalina 2, Datsun с ДАД (MAP): быстрый UDS-опрос 22 00 01 (давление впуска), АЦП, регистратор, тесты ИМ и сбросы.',
+    protocolType: 'vaz_ext',
+    ecuFamily: 'vaz_m74_can_map',
     protocolCode: '6',
     builtin: true
   },
@@ -109,7 +123,7 @@ export const BUILTIN_PROFILES: VehicleProfile[] = [
     category: 'vaz',
     group: 'ВАЗ / LADA',
     description:
-      'Priora, Granta (16 клапанов): автопоиск связи, параметры двигателя и диагностика ошибок.',
+      'Priora, Granta (16 клапанов): быстрый UDS-опрос по CAN (или K-Line), АЦП, регистратор, тесты ИМ и сбросы.',
     protocolType: 'vaz_ext',
     ecuFamily: 'vaz_m75',
     protocolCode: '6',
@@ -122,7 +136,7 @@ export const BUILTIN_PROFILES: VehicleProfile[] = [
     category: 'vaz',
     group: 'ВАЗ / LADA',
     description:
-      'LADA Vesta, XRAY, Granta FL, Largus: диагностика двигателя и чтение/сброс ошибок.',
+      'LADA Vesta, XRAY, Granta FL, Largus: быстрый UDS-опрос 22 00 01, АЦП, регистратор, тесты ИМ и сбросы.',
     protocolType: 'vaz_ext',
     ecuFamily: 'vaz_m86',
     protocolCode: '6',
@@ -135,9 +149,127 @@ export const BUILTIN_PROFILES: VehicleProfile[] = [
     category: 'vaz',
     group: 'ВАЗ / LADA',
     description:
-      'Priora, Kalina, Niva 4×4, Chevrolet Niva, УАЗ: параметры двигателя и диагностика ошибок.',
+      'Priora, Kalina, Niva 4×4, Chevrolet Niva, УАЗ: диагностика по K-Line или CAN UDS (ИМ, АЦП, ошибки).',
     protocolType: 'vaz_ext',
     ecuFamily: 'vaz_me1797',
+    protocolCode: '5',
+    builtin: true
+  },
+  {
+    id: 'vaz_j5',
+    name: 'Январь 5.1 / VS 5.1 / Bosch M1.5.4',
+    shortBadge: 'Я5.1',
+    category: 'vaz',
+    group: 'Ранние ВАЗ (K-Line)',
+    description:
+      'ВАЗ 2108–2115, 2110–2112 (R83 / Евро-2): параметры 21 01, АЦП 21 03, тесты ИМ, регуляторы и коррекция CO (R83).',
+    protocolType: 'vaz_ext',
+    ecuFamily: 'vaz_j5',
+    protocolCode: '5',
+    builtin: true
+  },
+  {
+    id: 'vaz_mp70',
+    name: 'Bosch MP7.0 (Евро-2 / Евро-3)',
+    shortBadge: 'MP7.0',
+    category: 'vaz',
+    group: 'Ранние ВАЗ (K-Line)',
+    description:
+      'ВАЗ 2110–2112, Нива 21214 / 2123 (адрес K-Line 0x11): параметры 21 01, АЦП, тесты ИМ (31 10) и регуляторы.',
+    protocolType: 'vaz_ext',
+    ecuFamily: 'vaz_mp70',
+    protocolCode: '5',
+    builtin: true
+  },
+  {
+    id: 'mikas_auto',
+    name: 'Автоопределение Микас (KWP2000)',
+    shortBadge: 'Микас Авто',
+    category: 'gaz',
+    group: 'ГАЗ / УАЗ / ЗАЗ (Микас)',
+    recommended: true,
+    description:
+      'Автоопределение ЭБУ ГАЗ, УАЗ и ЗАЗ по K-Line (Микас 7.6, 10.3 / 11.3 / 11.4+, Микас 11 / VS8 / 11CR / 11MT / 11ET).',
+    protocolType: 'mikas_kwp',
+    ecuFamily: 'auto',
+    protocolCode: '5',
+    builtin: true
+  },
+  {
+    id: 'zaz_mikas76',
+    name: 'Микас 7.6 (ЗАЗ Sens / Шанс)',
+    shortBadge: 'М7.6',
+    category: 'gaz',
+    group: 'ГАЗ / УАЗ / ЗАЗ (Микас)',
+    description:
+      'ЗАЗ Sens, Славута, Таврия: параметры 21 01, АЦП 21 E2, ошибки DTC, тесты ИМ и сброс с инициализацией.',
+    protocolType: 'mikas_kwp',
+    ecuFamily: 'zaz_mikas76',
+    protocolCode: '5',
+    builtin: true
+  },
+  {
+    id: 'mikas_10_3',
+    name: 'Микас 10.3 / 11.3 / 11.4+ (ГАЗ / УАЗ / ЗАЗ)',
+    shortBadge: 'М10.3',
+    category: 'gaz',
+    group: 'ГАЗ / УАЗ / ЗАЗ (Микас)',
+    description:
+      'Газель (УМЗ-4216), УАЗ, ЗАЗ Sens / Chance: телеметрия 21 01, АЦП, ошибки, ИМ, регуляторы ХХ/РХХ/КПА и сброс.',
+    protocolType: 'mikas_kwp',
+    ecuFamily: 'mikas_10_3',
+    protocolCode: '5',
+    builtin: true
+  },
+  {
+    id: 'mikas_11_e2',
+    name: 'Микас 11 / VS8 (Евро-2)',
+    shortBadge: 'М11 E2',
+    category: 'gaz',
+    group: 'ГАЗ / УАЗ / ЗАЗ (Микас)',
+    description:
+      'ГАЗ Волга / Газель (ЗМЗ-40522), УАЗ (ЗМЗ-409): параметры 21 01, АЦП 21 03, ошибки, 4 катушки/форсунки и сброс.',
+    protocolType: 'mikas_kwp',
+    ecuFamily: 'mikas_11_e2',
+    protocolCode: '5',
+    builtin: true
+  },
+  {
+    id: 'mikas_11_cr',
+    name: 'Микас 11CR (Евро-3, Chrysler)',
+    shortBadge: 'М11CR',
+    category: 'gaz',
+    group: 'ГАЗ / УАЗ / ЗАЗ (Микас)',
+    description:
+      'ГАЗ Волга / Газель с ДВС Chrysler 2.4L DOHC: параметры 21 07 / 21 01, АЦП 21 03, ошибки и базовые ИМ.',
+    protocolType: 'mikas_kwp',
+    ecuFamily: 'mikas_11_cr',
+    protocolCode: '5',
+    builtin: true
+  },
+  {
+    id: 'mikas_11_mt',
+    name: 'Микас 11MT (Евро-3, мех. дроссель)',
+    shortBadge: 'М11MT',
+    category: 'gaz',
+    group: 'ГАЗ / УАЗ / ЗАЗ (Микас)',
+    description:
+      'ГАЗ / УАЗ Евро-3 с механическим дросселем: параметры 21 07 / 21 01, АЦП 21 03, ошибки и тесты ИМ.',
+    protocolType: 'mikas_kwp',
+    ecuFamily: 'mikas_11_mt',
+    protocolCode: '5',
+    builtin: true
+  },
+  {
+    id: 'mikas_11_et',
+    name: 'Микас 11ET (Евро-3, е-газ)',
+    shortBadge: 'М11ET',
+    category: 'gaz',
+    group: 'ГАЗ / УАЗ / ЗАЗ (Микас)',
+    description:
+      'Газель (ЗМЗ-40524) с электронным дросселем: параметры 21 07 / 21 01, АЦП 21 03, ошибки и ИМ.',
+    protocolType: 'mikas_kwp',
+    ecuFamily: 'mikas_11_et',
     protocolCode: '5',
     builtin: true
   },
@@ -763,6 +895,9 @@ export class VehicleProfileManager {
     }
     if (target.protocolType === 'vaz_ext') {
       return new VazExtendedProtocol(elm, target);
+    }
+    if (target.protocolType === 'mikas_kwp') {
+      return new MikasKwpProtocol(elm, target);
     }
     if (target.protocolType === 'vag_tp20') {
       return new VagTp20Protocol(elm, target);

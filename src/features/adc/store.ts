@@ -7,6 +7,7 @@ import {
   type AdcEvaluationOptions,
   type AdcEvaluationResult,
   type AdcFrame2101Snapshot,
+  type AdcProfileKind,
   type AdcRawInput,
   type AdcWindowState,
   evaluateAdcHealth
@@ -31,6 +32,7 @@ export interface AdcHost {
     lastFrame2101At: number | null;
     latestAdc?: AdcRawInput | null;
   };
+  getAdcProfile?(): AdcProfileKind;
   getStorage?(): KeyValueStorage | null;
   openEcuPassportModal(): void;
   openVehicleProfileModal(): void;
@@ -88,6 +90,7 @@ export function evaluateAndStoreAdcHealth(
   context?: {
     latestData?: AdcFrame2101Snapshot | null;
     lastFrame2101At?: number | null;
+    adcProfile?: AdcProfileKind;
     skipSignalUpdate?: boolean;
   } | null,
   options?: AdcEvaluationOptions | null
@@ -100,6 +103,7 @@ export function evaluateAndStoreAdcHealth(
     latestData: context?.latestData ?? null,
     lastFrame2101At: context?.lastFrame2101At ?? null,
     isEuro2Mode: isEuro2Mode.value,
+    adcProfile: context?.adcProfile,
     state: adcWindowState,
     options: options ?? null
   });
@@ -139,6 +143,7 @@ export function toggleEuro2Mode(enabled: boolean, host?: AdcHost | null): void {
       {
         latestData: frameCtx?.latestData ?? null,
         lastFrame2101At: frameCtx?.lastFrame2101At ?? null,
+        adcProfile: host?.getAdcProfile?.(),
         skipSignalUpdate: true
       },
       { skipWindowPush: true }

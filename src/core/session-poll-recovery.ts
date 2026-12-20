@@ -5,10 +5,16 @@
 
 import type { SessionInternalContext } from './session-types';
 
+export const BUS_WATCHDOG_MS = 1500;
+
 export interface PollError extends Error {
   isBgHandoff?: boolean;
   isBusInitFail?: boolean;
   isNoDataFail?: boolean;
+  isBusErrorFail?: boolean;
+  isGeneralReject7F10?: boolean;
+  isSecurityAccessDenied?: boolean;
+  rawResponse?: string;
 }
 
 export interface PollLoopMutableState {
@@ -19,6 +25,28 @@ export interface PollLoopMutableState {
   bgPaused: boolean;
   healthyBeforeBg: boolean;
   zombieReconnectNeeded: boolean;
+  busWatchdogStartedAt?: number;
+  busWatchdogFailures?: number;
+}
+
+export function classifyPollErrorFromRaw(
+  raw: string | null | undefined,
+  err: PollError
+): PollError {
+  const src = String(raw || '');
+  err.rawResponse = src;
+  if (/BUS\s*INIT/i.test(src)) err.isBusInitFail = true;
+  if (/NO\s*DATA|NODATA/i.test(src)) err.isNoDataFail = true;
+  if (
+    /BUS\s*ERROR|BUSERROR|BUS\s*BUSY|BUSBUSY|CAN\s*ERROR|CANERROR|FB\s*ERROR|FBERROR/i.test(src)
+  ) {
+    err.isBusErrorFail = true;
+  }
+  const compact = src.replace(/[\s\r\n>]/g, '').toUpperCase();
+  if (/^7F[0-9A-F]{2}10/.test(compact) || /\b7F\s*[0-9A-F]{2}\s*10\b/i.test(src)) {
+    err.isGeneralReject7F10 = true;
+  }
+  return err;
 }
 
 export async function handlePollLoopError(
@@ -27,6 +55,15 @@ export async function handlePollLoopError(
   state: PollLoopMutableState,
   markRecoveredIfNeeded: (via?: string) => void
 ): Promise<'continue' | 'break'> {
+  if (err?.isSecurityAccessDenied) {
+    const msg = err.message || 'ЭБУ требует закрытый SecurityAccess (7F xx 33)';
+    ctx.logSys('warn', `SECURITY_ACCESS_DENIED: ${msg}`);
+    ctx.setLinkHealth('ecu_silent');
+    ctx.setConnectionStatus('ЭБУ защищён SecurityAccess (7F xx 33)', 'warn');
+    ctx.isPolling = false;
+    return 'break';
+  }
+
   if (err?.isBgHandoff) {
     ctx._nativeBgActive = true;
     ctx._pollWasInNativeBg = true;
@@ -84,6 +121,7 @@ export async function handlePollLoopError(
           'err',
           `ZOMBIE_BLE_DETECTED timeouts=${ctx.elm.consecutiveZeroRxTimeouts || 0} tab=${ctx.currentTab} via=bg-reinit`
         );
+        ctx.setLinkHealth('adapter_silent');
         ctx.elm.log(
           'err',
           'BLE-канал адаптера перестал отвечать (зависший GATT) — запуск авто-переподключения...'
@@ -139,6 +177,7 @@ export async function handlePollLoopError(
         'err',
         `ZOMBIE_BLE_DETECTED timeouts=${ctx.elm.consecutiveZeroRxTimeouts || 0} tab=${ctx.currentTab}`
       );
+      ctx.setLinkHealth('adapter_silent');
       ctx.elm.log(
         'err',
         'BLE-канал адаптера перестал отвечать (зависший GATT) — запуск авто-переподключения...'
@@ -150,12 +189,52 @@ export async function handlePollLoopError(
     }
   }
 
+  const now = Date.now();
   const isServiceTab =
     ctx.currentTab === 'tab-dtc' ||
     ctx.currentTab === 'tab-actuators' ||
     ctx.currentTab === 'tab-terminal';
   const isBusInitErr = Boolean(err?.isBusInitFail);
   const isNoDataErr = Boolean(err?.isNoDataFail);
+  const isBusErrorErr = Boolean(err?.isBusErrorFail);
+  const isReject7F10 = Boolean(err?.isGeneralReject7F10);
+  const isWatchdogTrigger = isNoDataErr || isBusErrorErr || isReject7F10;
+
+  if (isWatchdogTrigger) {
+    if (!state.busWatchdogStartedAt) {
+      state.busWatchdogStartedAt = now;
+    }
+    state.busWatchdogFailures = (state.busWatchdogFailures || 0) + 1;
+  } else {
+    state.busWatchdogStartedAt = 0;
+    state.busWatchdogFailures = 0;
+  }
+
+  const watchdogElapsedMs =
+    state.busWatchdogStartedAt && state.busWatchdogStartedAt > 0
+      ? now - state.busWatchdogStartedAt
+      : 0;
+  const watchdogTripped =
+    isWatchdogTrigger &&
+    (state.busWatchdogFailures || 0) >= 2 &&
+    watchdogElapsedMs >= BUS_WATCHDOG_MS;
+
+  if (watchdogTripped) {
+    ctx.logSys(
+      'warn',
+      `BUS_WATCHDOG_TRIPPED elapsedMs=${watchdogElapsedMs} count=${state.busWatchdogFailures} tab=${ctx.currentTab}`
+    );
+    state.busWatchdogStartedAt = 0;
+    state.busWatchdogFailures = 0;
+  }
+
+  const zeroRx = ctx.elm.consecutiveZeroRxTimeouts || 0;
+  if (zeroRx >= 2) {
+    ctx.setLinkHealth('adapter_silent');
+  } else if (zeroRx === 0 && (isWatchdogTrigger || isBusInitErr || state.failures >= 2)) {
+    ctx.setLinkHealth('ecu_silent');
+  }
+
   const recoveryThreshold = isServiceTab
     ? 3
     : state.recoveryAttempts === 0
@@ -191,6 +270,7 @@ export async function handlePollLoopError(
         'err',
         `ZOMBIE_BLE_DETECTED timeouts=${ctx.elm.consecutiveZeroRxTimeouts || 0} tab=${ctx.currentTab} via=service-reinit`
       );
+      ctx.setLinkHealth('adapter_silent');
       ctx.elm.log(
         'err',
         'BLE-канал адаптера перестал отвечать (зависший GATT) — запуск авто-переподключения...'
@@ -217,11 +297,21 @@ export async function handlePollLoopError(
     }
   }
 
-  if (state.failures === 3) {
-    ctx.setConnectionStatus('ЭБУ не отвечает — проверьте зажигание', 'warn');
+  if (state.failures === 3 || (watchdogTripped && state.failures < 3)) {
+    if (zeroRx >= 2) {
+      ctx.setLinkHealth('adapter_silent');
+      ctx.setConnectionStatus('Адаптер ELM327 не отвечает — проверьте питание/канал', 'danger');
+    } else {
+      ctx.setLinkHealth('ecu_silent');
+      ctx.setConnectionStatus('ЭБУ не отвечает — проверьте зажигание', 'warn');
+    }
     ctx.callbacks.onPollHz?.(0);
     if (typeof ctx.logger?.resetCadence === 'function') ctx.logger.resetCadence();
-    void ctx.saveRawLogSnapshot('ecu_no_response', { minIntervalMs: 20000 });
+    void ctx.saveRawLogSnapshot(zeroRx >= 2 ? 'adapter_no_response' : 'ecu_no_response', {
+      minIntervalMs: 20000
+    });
+  } else if (zeroRx >= 2) {
+    ctx.setConnectionStatus('Адаптер ELM327 не отвечает — проверьте питание/канал', 'danger');
   }
 
   if (
@@ -242,7 +332,10 @@ export async function handlePollLoopError(
 
   if (!ctx.isPolling || !ctx.elm.isConnected) return 'break';
   if (ctx.isObd2Mode()) {
-    if (state.failures >= recoveryThreshold && Date.now() >= state.nextRecoveryAt) {
+    if (
+      (state.failures >= recoveryThreshold || watchdogTripped) &&
+      Date.now() >= state.nextRecoveryAt
+    ) {
       const backoffSchedule = [2000, 5000, 10000, 15000];
       const backoffMs =
         backoffSchedule[Math.min(state.recoveryAttempts, backoffSchedule.length - 1)];
@@ -258,6 +351,7 @@ export async function handlePollLoopError(
         obdOk = false;
       }
       if (obdOk) {
+        ctx.setLinkHealth('ok');
         ctx.setConnectionStatus(
           `Подключено (${ctx.activeProfile.shortBadge || 'OBD-II'})`,
           'normal'
@@ -266,19 +360,24 @@ export async function handlePollLoopError(
         state.failures = 0;
         state.recoveryAttempts = 0;
         state.nextRecoveryAt = 0;
+        state.busWatchdogStartedAt = 0;
+        state.busWatchdogFailures = 0;
         state.lastTesterPresent = Date.now();
         return 'continue';
       }
       state.recoveryAttempts++;
       state.nextRecoveryAt = Date.now() + backoffMs;
     }
-  } else if (!isServiceTab && state.failures === 6) {
+  } else if (!isServiceTab && state.failures === 6 && !watchdogTripped) {
     try {
       await ctx.elm.send('3E', 500);
     } catch {
       // ignore probe error
     }
-  } else if (state.failures >= recoveryThreshold && Date.now() >= state.nextRecoveryAt) {
+  } else if (
+    (state.failures >= recoveryThreshold || watchdogTripped) &&
+    Date.now() >= state.nextRecoveryAt
+  ) {
     const backoffSchedule = [2000, 5000, 10000, 15000];
     const backoffMs = backoffSchedule[Math.min(state.recoveryAttempts, backoffSchedule.length - 1)];
     let fastOk: boolean = fastRecoveryOk;
@@ -296,6 +395,7 @@ export async function handlePollLoopError(
           'err',
           `ZOMBIE_BLE_DETECTED timeouts=${ctx.elm.consecutiveZeroRxTimeouts || 0} tab=${ctx.currentTab} via=recovery-reinit`
         );
+        ctx.setLinkHealth('adapter_silent');
         ctx.elm.log(
           'err',
           'BLE-канал адаптера перестал отвечать (зависший GATT) — запуск авто-переподключения...'
@@ -335,6 +435,8 @@ export async function handlePollLoopError(
       state.failures = 0;
       state.recoveryAttempts = 0;
       state.nextRecoveryAt = 0;
+      state.busWatchdogStartedAt = 0;
+      state.busWatchdogFailures = 0;
       ctx._resumeBgRecoveryPending = false;
       state.healthyBeforeBg = false;
       state.lastTesterPresent = Date.now();

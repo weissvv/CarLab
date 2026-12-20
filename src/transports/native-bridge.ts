@@ -536,6 +536,8 @@ export class NativeElm327BLE implements ElmTransport {
   onStreamFrame: ((ev: NativePollFrameEvent) => void) | null = null;
   onStreamError: ((ev: NativePollErrorEvent) => void) | null = null;
   consecutiveZeroRxTimeouts = 0;
+  interCommandDelayMs = 0;
+  _lastCmdCompletedAt = 0;
   _userCancelled = false;
   _connGen = 0;
   _connectingGen = 0;
@@ -852,6 +854,16 @@ export class NativeElm327BLE implements ElmTransport {
     if (!this.isConnected || sendGen !== this._connGen) {
       throw new Error('Адаптер не подключен');
     }
+    if (this.interCommandDelayMs > 0 && this._lastCmdCompletedAt > 0) {
+      const remainingDelay =
+        this.interCommandDelayMs - (performance.now() - this._lastCmdCompletedAt);
+      if (remainingDelay > 0) {
+        await new Promise<void>((r) => setTimeout(r, remainingDelay));
+        if (!this.isConnected || sendGen !== this._connGen) {
+          throw new Error('Адаптер не подключен');
+        }
+      }
+    }
     const trimmed = command === null || command === undefined ? '' : String(command).trim();
     this.log('tx', trimmed || '<CR>', { timeoutMs, writeMode: 'native' });
     try {
@@ -867,6 +879,7 @@ export class NativeElm327BLE implements ElmTransport {
       }
       // RawCommandLogger лениво экранирует переносы строк при отображении/экспорте —
       // избегаем regex-замены на каждом 150-символьном кадре горячего пути
+      this._lastCmdCompletedAt = performance.now();
       this.log('rx', resp || '<пустой ответ>', rttMs !== undefined ? { rttMs } : null);
       return resp;
     } catch (err) {

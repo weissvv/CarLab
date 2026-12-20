@@ -50,9 +50,15 @@ export function loadEngineParams(): EngineParams {
 
 export function getProfileCategory(prof?: Partial<VehicleProfile> | null): ProfileCategory {
   if (!prof) return 'vaz';
-  if (prof.category === 'vaz' || prof.category === 'foreign' || prof.category === 'vag') {
+  if (
+    prof.category === 'vaz' ||
+    prof.category === 'gaz' ||
+    prof.category === 'foreign' ||
+    prof.category === 'vag'
+  ) {
     return prof.category;
   }
+  if (prof.protocolType === 'mikas_kwp') return 'gaz';
   if (prof.protocolType === 'm73' || prof.protocolType === 'vaz_ext') return 'vaz';
   if (prof.protocolType === 'vag_tp20') return 'vag';
   return 'foreign';

@@ -3,13 +3,60 @@
  */
 
 import type { VazBodyScanResult } from '../../core/protocols/vaz';
+import {
+  type DetectedVazBus,
+  identifyEcuFirmware
+} from '../../core/protocols/vaz-firmware-registry';
 import type {
   DiscoveredEcu,
+  EcuDetectedMeta,
   EcuInfo,
   FreezeFrameResult,
   Mode06TestResult,
   ReadinessResult
 } from '../../core/types';
+
+const BRAND_LABELS: Record<EcuDetectedMeta['brand'], string> = {
+  vaz: 'ВАЗ / LADA',
+  gaz: 'ГАЗ',
+  uaz: 'УАЗ',
+  zaz: 'ЗАЗ'
+};
+
+const BUS_TYPE_LABELS: Record<EcuDetectedMeta['bus'], string> = {
+  KLINE: 'K-Line (KWP2000)',
+  CAN: 'CAN (ISO 15765, 500 кбод)',
+  CAN_OR_KLINE: 'CAN / K-Line',
+  KLINE_9600_RAW: 'K-Line 9600 бод (RAW / Микас)'
+};
+
+const CONFIDENCE_LABELS: Record<EcuDetectedMeta['confidence'], string> = {
+  high: 'Высокая (по идентификатору ПО)',
+  medium: 'Средняя (по каталожному номеру)',
+  low: 'Низкая (по типу шины)'
+};
+
+function _inferBusHint(busStr?: string): DetectedVazBus | null {
+  if (!busStr) return null;
+  if (/CAN/i.test(busStr)) return 'CAN';
+  if (/K-?Line|KWP/i.test(busStr)) return 'KLINE';
+  return null;
+}
+
+function _formatEuroLabel(euroClass: string): string {
+  const map: Record<string, string> = {
+    R83: 'Россия-83 (без ДК)',
+    E2: 'Евро-2',
+    E3: 'Евро-3',
+    E4: 'Евро-4',
+    E5: 'Евро-5',
+    'R83/E2': 'Россия-83 / Евро-2',
+    'E2/E3': 'Евро-2 / Евро-3',
+    'E3/E4': 'Евро-3 / Евро-4',
+    'E4/E5': 'Евро-4 / Евро-5'
+  };
+  return map[euroClass] || euroClass;
+}
 
 export type PassportRow = [string, string | number];
 
@@ -26,23 +73,60 @@ export interface PassportSection {
 }
 
 export function buildEcuInfoSections(info: EcuInfo): PassportSection[] {
+  const generalRows: PassportRow[] = [
+    ['Профиль', info.protocol || '—'],
+    ['Шина', info.bus || '—'],
+    ['VIN', info.vin || '—'],
+    ['Калибровка / Прошивка', info.calibrationId || '—']
+  ];
+  if (info.hardwareId && info.hardwareId !== '—') {
+    generalRows.push(['Каталожный номер ЭБУ', info.hardwareId]);
+  }
+  generalRows.push(['Блок управления', info.ecuName || '—']);
+
   const sections: PassportSection[] = [
     {
       title: 'Общие сведения ЭБУ',
-      rows: [
-        ['Профиль', info.protocol || '—'],
-        ['Шина', info.bus || '—'],
-        ['VIN', info.vin || '—'],
-        ['Калибровка / Прошивка', info.calibrationId || '—'],
-        ['Блок управления', info.ecuName || '—']
-      ]
+      rows: generalRows
     }
   ];
 
+  const resolvedMeta: EcuDetectedMeta | null =
+    info.ecuMeta ||
+    identifyEcuFirmware({
+      softwareId: info.calibrationId && info.calibrationId !== '—' ? info.calibrationId : undefined,
+      hardwareId: info.hardwareId && info.hardwareId !== '—' ? info.hardwareId : undefined,
+      busHint: _inferBusHint(info.bus)
+    });
+
+  if (resolvedMeta) {
+    sections.push({
+      title: 'Классификация ЭБУ (реестр)',
+      rows: [
+        ['Марка', BRAND_LABELS[resolvedMeta.brand] || resolvedMeta.brand.toUpperCase()],
+        ['Семейство ЭБУ', resolvedMeta.name],
+        ['Экокласс', _formatEuroLabel(resolvedMeta.euroClass)],
+        [
+          'Привод дросселя',
+          resolvedMeta.throttleType === 'electronic'
+            ? 'Электронный (E-Gas)'
+            : 'Механический (тросик)'
+        ],
+        ['Шина семейства', BUS_TYPE_LABELS[resolvedMeta.bus] || resolvedMeta.bus],
+        [
+          'Точность определения',
+          CONFIDENCE_LABELS[resolvedMeta.confidence] || resolvedMeta.confidence
+        ]
+      ]
+    });
+  }
+
   if (info.recorder) {
     const r = info.recorder;
+    const isCanRecorder =
+      /CAN|UDS|22\s*00/i.test(String(info.protocol || '')) || /CAN/i.test(String(info.bus || ''));
     sections.push({
-      title: 'Регистратор М73 (Кадр 21 05)',
+      title: isCanRecorder ? 'Регистратор ЭБУ (Кадр 22 00 05)' : 'Регистратор М73 (Кадр 21 05)',
       rows: [
         ['Код двигателя', r.engineCode || '—'],
         ['Дата программирования', r.programDate || '—'],
@@ -104,7 +188,7 @@ export function buildVazBodySections(results: VazBodyScanResult[]): PassportSect
     return [
       {
         title: 'Кузовные блоки ВАЗ (K-Line)',
-        rows: [['Результат', 'Кузовные блоки на K-Line (01/04/22/2C/30/41/60) не ответили']]
+        rows: [['Результат', 'Кузовные блоки на K-Line (01/04/22/28/2C/30/41/60/B1) не ответили']]
       }
     ];
   }

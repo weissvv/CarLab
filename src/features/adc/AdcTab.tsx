@@ -3,6 +3,7 @@
  * режим Евро-2 и модалка справочника заводских допусков.
  */
 
+import type { AdcProfileKind } from '../../core/adc-evaluator';
 import {
   adcAirTemp,
   adcHealth,
@@ -67,12 +68,24 @@ function getChannelSignalValue(key: AdcChannelKey): number | null {
 
 interface AdcChannelRowProps {
   meta: AdcChannelMeta;
+  adcProfile: AdcProfileKind;
   hasFrame: boolean;
   awaitingFrame: boolean;
   euro2: boolean;
 }
 
-function AdcChannelRow({ meta, hasFrame, awaitingFrame, euro2 }: AdcChannelRowProps) {
+function getEffectiveChannelTitle(meta: AdcChannelMeta, adcProfile: AdcProfileKind): string {
+  if (adcProfile === 'vaz_can_map') {
+    if (meta.key === 'maf') return 'ДАД (MAP)';
+    if (meta.key === 'tps') return 'Дроссель (E-Gas)';
+  } else if (adcProfile === 'vaz_can_uds') {
+    if (meta.key === 'maf') return 'ДМРВ / Воздух';
+    if (meta.key === 'tps') return 'Дроссель (E-Gas)';
+  }
+  return meta.title;
+}
+
+function AdcChannelRow({ meta, adcProfile, hasFrame, awaitingFrame, euro2 }: AdcChannelRowProps) {
   const health = adcHealth.value;
   const ch = hasFrame && health ? health.channels[meta.key] : null;
   const rawValue = getChannelSignalValue(meta.key);
@@ -120,7 +133,7 @@ function AdcChannelRow({ meta, hasFrame, awaitingFrame, euro2 }: AdcChannelRowPr
     <div class={rowClasses} id={meta.rowId} hidden={mutedByEuro2}>
       <div class="adc-info">
         <div class="adc-title-line">
-          <strong>{meta.title}</strong>
+          <strong>{getEffectiveChannelTitle(meta, adcProfile)}</strong>
           <span class={`badge-health badge-health-${badgeStatus}`} id={meta.healthId}>
             <span class="badge-dot" />
             {badgeText}
@@ -156,14 +169,17 @@ export function AdcTab({ host }: AdcTabProps) {
   const awaitingFrame = adcPendingAwaitingFrame.value;
   const euro2 = isEuro2Mode.value;
   const health = adcHealth.value;
+  const adcProfile: AdcProfileKind = host.getAdcProfile?.() || 'm73_hfm5';
+  const isCanAdc = adcProfile === 'vaz_can_uds' || adcProfile === 'vaz_can_map';
 
   if (!canReadAdc) {
     return (
       <div id="obdAdcNotice" class="glass-card obd-mode-notice">
         <h2 class="panel-heading">Проверка напряжений недоступна для этого авто</h2>
         <p class="panel-sub">
-          Прямая проверка напряжений датчиков (АЦП) работает только для ВАЗ / LADA М73. Для вашего
-          автомобиля доступны паспорт (VIN), стоп-кадр ошибки и сканер блоков.
+          Прямая проверка напряжений датчиков (АЦП) работает для ВАЗ / LADA (М73, Bosch 7.9.7+, М74
+          CAN, М75, М86, ME17.9.7 CAN). Для остальных авто доступны паспорт (VIN), стоп-кадр ошибки
+          и сканер блоков.
         </p>
         <div class="obd-notice-actions">
           <button
@@ -191,7 +207,9 @@ export function AdcTab({ host }: AdcTabProps) {
     hasFrame && health
       ? health.summary.text
       : awaitingFrame
-        ? 'Ожидание кадра АЦП (Кадр\u00A021\u00A003)...'
+        ? isCanAdc
+          ? 'Ожидание кадра АЦП (UDS\u00A022\u00A000\u00A003)...'
+          : 'Ожидание кадра АЦП (Кадр\u00A021\u00A003)...'
         : 'Ожидание подключения к автомобилю';
   const countOk = hasFrame && health ? health.summary.countOk : 0;
   const countWarn = hasFrame && health ? health.summary.countWarn : 0;
@@ -277,6 +295,7 @@ export function AdcTab({ host }: AdcTabProps) {
               <AdcChannelRow
                 key={meta.key}
                 meta={meta}
+                adcProfile={adcProfile}
                 hasFrame={hasFrame}
                 awaitingFrame={awaitingFrame}
                 euro2={euro2}

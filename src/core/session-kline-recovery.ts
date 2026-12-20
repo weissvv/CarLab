@@ -2,16 +2,25 @@
  * Восстановление шины K-Line (AT FI, пинг чипа AT I, safety 21 01, освобождение мьютекса busy).
  */
 
+import { getActiveElmOptions, getSpacesAtCommand, resolveElmPollingTiming } from './elm-options';
+import { hasStoppedToken } from './protocols/kwp-frame';
 import { ItelmaM73Protocol } from './protocols/m73';
 import type { SessionInternalContext } from './session-types';
 import type { TelemetryData } from './types';
 
 export function getCoreBusRestoreCmds(ctx: SessionInternalContext): string[] {
+  const opts = getActiveElmOptions();
   const useStable = Boolean(ctx.m73?._useStableSuffixTiming);
-  if (!useStable) return [...ItelmaM73Protocol.CORE_ELM_CMDS];
+  const timing = resolveElmPollingTiming(opts, {
+    atCmd: useStable ? 'AT AT 0' : 'AT AT 2',
+    stCmd: useStable ? 'AT ST 19' : 'AT ST 10',
+    fixedAutoStCmd: 'AT ST 32'
+  });
+  const spacesCmd = getSpacesAtCommand(opts);
   return ItelmaM73Protocol.CORE_ELM_CMDS.map((cmd) => {
-    if (cmd === 'AT AT 2') return 'AT AT 0';
-    if (cmd === 'AT ST 10') return 'AT ST 19';
+    if (cmd === 'AT AT 2') return timing.atCmd;
+    if (cmd === 'AT ST 10') return timing.stCmd;
+    if (cmd === 'AT S0') return spacesCmd;
     return cmd;
   });
 }
@@ -95,13 +104,25 @@ export async function tryFastKlineReinit(
     }
 
     let fiOk = false;
+    const elmOpts = getActiveElmOptions();
     const maxFastFiAttempts = 2;
     for (let fiTry = 1; fiTry <= maxFastFiAttempts; fiTry++) {
       if (shouldAbort()) {
         abortedByBg = ctx.getVisibilityState() === 'hidden';
         return { fastOk: false, fiResp, data: null, bleDead: false };
       }
-      fiResp = await ctx.elm.send('ATFI', 2000);
+      if (elmOpts.bypassKlineInit) {
+        await ctx.elm.send('AT BI', 1000).catch(() => '');
+        fiResp = await ctx.elm.send('81', 2000);
+      } else {
+        fiResp = await ctx.elm.send('ATFI', 2000);
+      }
+      if (hasStoppedToken(fiResp) && !shouldAbort()) {
+        await ctx.delay(200);
+        fiResp = elmOpts.bypassKlineInit
+          ? await ctx.elm.send('81', 2000)
+          : await ctx.elm.send('ATFI', 2000);
+      }
       if (shouldAbort()) {
         abortedByBg = ctx.getVisibilityState() === 'hidden';
         return { fastOk: false, fiResp, data: null, bleDead: false };
@@ -135,7 +156,7 @@ export async function tryFastKlineReinit(
         abortedByBg = ctx.getVisibilityState() === 'hidden';
         return { fastOk: false, fiResp, data: null, bleDead: false };
       }
-      await ctx.elm.send('ATH0', 1000);
+      await ctx.elm.send(ctx.m73?._headersFallbackActive ? 'AT H1' : 'ATH0', 1000);
       await ctx.elm.send('AT SH 81 10 F1', 800);
       if (ctx.m73) ctx.m73._busConfigDirty = false;
       if (shouldAbort()) {
@@ -174,6 +195,35 @@ export async function readFresh2101ForSafety(
   ctx: SessionInternalContext,
   { checkRegCancel = false } = {}
 ): Promise<TelemetryData | null> {
+  if (ctx.isObd2Mode()) {
+    const activeProto = ctx.getActiveProtocol();
+    for (let attempt = 0; attempt < 2; attempt++) {
+      if (!ctx.elm.isConnected || (checkRegCancel && ctx._cancelRegulatorRequested)) return null;
+      try {
+        const data = activeProto?.pollCycle ? await activeProto.pollCycle() : null;
+        if (data) {
+          ctx.logSys(
+            'sys',
+            `SAFETY_CAN ok attempt=${attempt + 1} rpm=${data.rpm} speed=${data.speed} temp=${data.temp} volt=${data.voltage}`
+          );
+          return data;
+        }
+      } catch (e) {
+        const msg = e instanceof Error ? e.message : String(e);
+        ctx.logSys('warn', `SAFETY_CAN err attempt=${attempt + 1}: ${msg}`);
+      }
+      if (
+        attempt === 0 &&
+        ctx.elm.isConnected &&
+        !(checkRegCancel && ctx._cancelRegulatorRequested)
+      ) {
+        await ctx.delay(100);
+      }
+    }
+    ctx.logSys('err', 'SAFETY_CAN failed after 2 attempts');
+    return null;
+  }
+
   for (let attempt = 0; attempt < 2; attempt++) {
     if (!ctx.elm.isConnected || (checkRegCancel && ctx._cancelRegulatorRequested)) return null;
     try {
@@ -240,15 +290,23 @@ export async function finishBusyOperation(
   try {
     const ids = [...ctx._pendingReleases];
     ctx._pendingReleases.clear();
-    if (canTouchBus() && ctx.m73?.isInitialized) {
+    const activeForRelease = ctx.getActiveProtocol();
+    const releaseProto =
+      activeForRelease?.isInitialized &&
+      typeof activeForRelease.releaseActuatorControl === 'function'
+        ? activeForRelease
+        : ctx.m73?.isInitialized
+          ? ctx.m73
+          : null;
+    if (canTouchBus() && releaseProto?.releaseActuatorControl) {
       for (const id of ids) {
         if (!canTouchBus()) break;
         try {
-          const ok = await ctx.m73.releaseActuatorControl(id);
+          const ok = await releaseProto.releaseActuatorControl(id);
           if (ok === false) {
             ctx.elm.log(
               'warn',
-              'Возврат управления регулятором не подтверждён ЭБУ (М73 снимет удержание автоматически по таймауту ~2–3 с).'
+              'Возврат управления регулятором не подтверждён ЭБУ (контроллер снимет удержание автоматически по таймауту).'
             );
           }
         } catch {
@@ -280,7 +338,8 @@ export async function finishBusyOperation(
             await activeProto.restoreBusConfig();
           }
         } else {
-          for (const cmd of [...getCoreBusRestoreCmds(ctx), 'AT H0', 'AT SH 81 10 F1']) {
+          const hdrCmd = ctx.m73?._headersFallbackActive ? 'AT H1' : 'AT H0';
+          for (const cmd of [...getCoreBusRestoreCmds(ctx), hdrCmd, 'AT SH 81 10 F1']) {
             if (!canTouchBus()) break;
             await ctx.elm.send(cmd, 500);
           }
@@ -377,7 +436,8 @@ export async function restoreTerminalBusConfig(ctx: SessionInternalContext): Pro
         await activeProto.restoreBusConfig();
       }
     } else {
-      for (const cmd of [...getCoreBusRestoreCmds(ctx), 'AT H0', 'AT SH 81 10 F1']) {
+      const hdrCmd = ctx.m73?._headersFallbackActive ? 'AT H1' : 'AT H0';
+      for (const cmd of [...getCoreBusRestoreCmds(ctx), hdrCmd, 'AT SH 81 10 F1']) {
         if (!ctx.elm.isConnected || ctx._disconnecting || ctx.isReconnecting) break;
         await ctx.elm.send(cmd, 500);
       }

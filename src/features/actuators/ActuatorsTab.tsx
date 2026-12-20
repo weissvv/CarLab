@@ -6,12 +6,12 @@
  */
 
 import { useEffect, useMemo } from 'preact/hooks';
+import { activeProfile } from '../../state/session';
 import {
-  COIL_ACTUATOR_TESTS,
+  formatDeltaRpm,
   formatRegulatorValue,
-  INJECTOR_ACTUATOR_TESTS,
-  REGULATOR_DEFS,
-  RELAY_ACTUATOR_TESTS,
+  getActuatorCatalogForFamily,
+  type InjectorActuatorTestId,
   type RegulatorKey,
   type RelayActuatorTestId
 } from './catalog';
@@ -20,15 +20,20 @@ import {
   activeRegulatorKey,
   adjustRegulatorAction,
   applyRegulatorAction,
+  clearCylinderBalanceResultsAction,
+  cylinderBalanceMode,
+  cylinderBalanceResults,
   regulatorValues,
   releaseRegulatorAction,
+  resetControllerAction,
   resetWithInitAction,
   runningActuatorTest,
   supportsActuators,
   supportsAnyActuatorFeature,
   supportsRegulators,
   supportsResetWithInit,
-  testActuatorAction
+  testActuatorAction,
+  toggleCylinderBalanceModeAction
 } from './store';
 import { createVibroTapController } from './vibroTap';
 
@@ -56,7 +61,7 @@ function RegulatorIcon({ regKey }: { regKey: RegulatorKey }) {
       </svg>
     );
   }
-  if (regKey === 'rxx') {
+  if (regKey === 'rxx' || regKey === 'throttleOpen') {
     return (
       <svg
         width="18"
@@ -222,6 +227,12 @@ export function ActuatorsTab({ host }: ActuatorsTabProps) {
   const regVals = regulatorValues.value;
   const activeKey = activeRegulatorKey.value;
   const runningTest = runningActuatorTest.value;
+  const balanceMode = cylinderBalanceMode.value;
+  const balanceMap = cylinderBalanceResults.value;
+  const hasBalanceResults = Object.keys(balanceMap).length > 0;
+  const profile = activeProfile.value;
+  const activeFamily = host.getActiveEcuFamily?.() || profile.ecuFamily || profile.id || 'vaz_m73';
+  const catalog = useMemo(() => getActuatorCatalogForFamily(activeFamily), [activeFamily]);
 
   const vibroTap = useMemo(
     () =>
@@ -251,10 +262,12 @@ export function ActuatorsTab({ host }: ActuatorsTabProps) {
   if (!hasAny) {
     return (
       <div id="obdActuatorsNotice" class="glass-card obd-mode-notice">
-        <h2 class="panel-heading">Тесты механизмов доступны только для ВАЗ М73</h2>
+        <h2 class="panel-heading">Тесты механизмов недоступны для этого ЭБУ</h2>
         <p class="panel-sub">
-          Ручное управление вентиляторами, форсунками и холостым ходом работает только на ВАЗ / LADA
-          М73 и отключено для других авто в целях безопасности.
+          Ручное управление вентиляторами, форсунками, регуляторами и сбросами работает на
+          поддерживаемых ЭБУ ВАЗ / LADA (Январь 5.1 / 7.2, VS5.1, M1.5.4, MP7.0, М73, Bosch 7.9.7+,
+          М74 / М75 / М86 / ME17.9.7) и ГАЗ / УАЗ / ЗАЗ (Микас 7.6 / 10.3 / 11) и отключено для
+          остальных авто в целях безопасности.
         </p>
         <div class="obd-notice-actions">
           <button
@@ -284,7 +297,11 @@ export function ActuatorsTab({ host }: ActuatorsTabProps) {
           <div class="panel-header">
             <div>
               <h2 class="panel-heading">Ручная регулировка</h2>
-              <p class="panel-sub">Временное управление оборотами, холостым ходом и продувкой</p>
+              <p class="panel-sub">
+                {catalog.isCanUds
+                  ? `Временное управление уставками (${catalog.familyLabel})`
+                  : 'Временное управление оборотами, холостым ходом и продувкой'}
+              </p>
             </div>
           </div>
 
@@ -297,7 +314,7 @@ export function ActuatorsTab({ host }: ActuatorsTabProps) {
             onPointerCancel={() => vibroTap.onPointerCancel()}
             onClick={(e) => vibroTap.onClick(e as unknown as MouseEvent)}
           >
-            {REGULATOR_DEFS.map((reg) => {
+            {catalog.regulators.map((reg) => {
               const isActive = activeKey === reg.key;
               return (
                 <div
@@ -383,7 +400,7 @@ export function ActuatorsTab({ host }: ActuatorsTabProps) {
           </div>
 
           <div class="actuator-list">
-            {RELAY_ACTUATOR_TESTS.map((item) => {
+            {catalog.relays.map((item) => {
               const isRunning = runningTest === item.id;
               return (
                 <div
@@ -436,8 +453,51 @@ export function ActuatorsTab({ host }: ActuatorsTabProps) {
           <div class="panel-header">
             <div>
               <h2 class="panel-heading">Цепи форсунок и зажигания</h2>
-              <p class="panel-sub">Проводить на заглушенном двигателе при включенном зажигании</p>
+              <p class="panel-sub">
+                {balanceMode
+                  ? 'Эксперт-режим ХХ: отключение форсунки на 3 с при 0 км/ч, ХХ и 500–1500 об/мин'
+                  : 'Проводить на заглушенном двигателе при включенном зажигании'}
+              </p>
             </div>
+          </div>
+
+          <div class={balanceMode ? 'cyl-balance-box cyl-balance-box-active' : 'cyl-balance-box'}>
+            <label class="auto-rec-label cyl-balance-toggle" htmlFor="chkCylinderBalanceMode">
+              <input
+                id="chkCylinderBalanceMode"
+                type="checkbox"
+                checked={balanceMode}
+                disabled={Boolean(runningTest)}
+                onChange={(e) => {
+                  const target = e.currentTarget as HTMLInputElement;
+                  const next = target.checked;
+                  target.checked = balanceMode;
+                  void toggleCylinderBalanceModeAction(host, next);
+                }}
+              />
+              <span class="switch-slider" />
+              <span class="cyl-balance-label-text">Режим проверки баланса цилиндров (на ХХ)</span>
+            </label>
+            {balanceMode ? (
+              <div class="cyl-balance-warning">
+                Кратковременное отключение форсунки на 3 с (автоотмена). Допуск: 0 км/ч, признак ХХ,
+                500–1500 об/мин. При нажатии газа или движении тест мгновенно прерывается.
+              </div>
+            ) : null}
+            {hasBalanceResults ? (
+              <div class="cyl-balance-actions-row">
+                <span class="cyl-balance-hint">
+                  Чем меньше падение ΔRPM, тем слабее вклад цилиндра
+                </span>
+                <button
+                  type="button"
+                  class="glass-btn btn-glass-secondary btn-sm"
+                  onClick={() => clearCylinderBalanceResultsAction()}
+                >
+                  Сбросить ΔRPM
+                </button>
+              </div>
+            ) : null}
           </div>
 
           <div class="actuator-grid-2col">
@@ -461,8 +521,16 @@ export function ActuatorsTab({ host }: ActuatorsTabProps) {
               <span>Топливные форсунки</span>
             </div>
 
-            {INJECTOR_ACTUATOR_TESTS.map((item) => {
+            {catalog.injectors.map((item) => {
               const isRunning = runningTest === item.id;
+              const bal = balanceMap[item.id as InjectorActuatorTestId];
+              const deltaBadgeClass = bal
+                ? bal.abortedReason
+                  ? 'badge-health-danger'
+                  : bal.deltaRpm <= -80
+                    ? 'badge-health-ok'
+                    : 'badge-health-warn'
+                : '';
               return (
                 <div
                   key={item.id}
@@ -474,13 +542,23 @@ export function ActuatorsTab({ host }: ActuatorsTabProps) {
                 >
                   <div class="act-compact-info">
                     <strong>{item.title}</strong>
-                    <span>{item.subtitle}</span>
+                    <span>{balanceMode ? 'Откл. на ХХ (3\u00A0сек)' : item.subtitle}</span>
+                    {bal ? (
+                      <span
+                        class={`badge-health cyl-delta-badge ${deltaBadgeClass}`}
+                        title={`ХХ: ${bal.baselineRpm} → мин. ${bal.minRpm} об/мин`}
+                      >
+                        {bal.abortedReason ? 'Прерван' : `ΔRPM ${formatDeltaRpm(bal.deltaRpm)}`}
+                      </span>
+                    ) : null}
                   </div>
                   <button
                     class={
                       isRunning
                         ? 'glass-btn btn-glass-secondary btn-sm actuator-btn-running'
-                        : 'glass-btn btn-glass-secondary btn-sm'
+                        : balanceMode
+                          ? 'glass-btn btn-glass-danger btn-sm'
+                          : 'glass-btn btn-glass-secondary btn-sm'
                     }
                     type="button"
                     data-actuator-test={item.id}
@@ -489,7 +567,13 @@ export function ActuatorsTab({ host }: ActuatorsTabProps) {
                       void testActuatorAction(host, item.id);
                     }}
                   >
-                    {isRunning ? <span class="act-spinner" style={{ margin: 0 }} /> : 'Тест'}
+                    {isRunning ? (
+                      <span class="act-spinner" style={{ margin: 0 }} />
+                    ) : balanceMode ? (
+                      'Откл.'
+                    ) : (
+                      'Тест'
+                    )}
                   </button>
                 </div>
               );
@@ -514,7 +598,7 @@ export function ActuatorsTab({ host }: ActuatorsTabProps) {
               <span>Катушки зажигания</span>
             </div>
 
-            {COIL_ACTUATOR_TESTS.map((item) => {
+            {catalog.coils.map((item) => {
               const isRunning = runningTest === item.id;
               return (
                 <div
@@ -551,7 +635,7 @@ export function ActuatorsTab({ host }: ActuatorsTabProps) {
         </div>
       ) : null}
 
-      {/* БЛОК 4: СБРОС С ИНИЦИАЛИЗАЦИЕЙ */}
+      {/* БЛОК 4: СЕРВИСНЫЕ СБРОСЫ ЭБУ */}
       {canResetInit ? (
         <div class="glass-danger-zone" style={{ marginTop: 0 }}>
           <div class="danger-heading">
@@ -570,21 +654,51 @@ export function ActuatorsTab({ host }: ActuatorsTabProps) {
               <path d="M3 12a9 9 0 1 0 9-9 9.75 9.75 0 0 0-6.74 2.74L3 8" />
               <path d="M3 3v5h5" />
             </svg>
-            <span>Сброс с инициализацией (сброс адаптаций)</span>
+            <span>
+              {catalog.hasSeparateControllerReset
+                ? 'Сервисные сбросы ЭБУ (UDS)'
+                : 'Сброс с инициализацией (сброс адаптаций)'}
+            </span>
           </div>
           <p class="danger-text">
-            Очищает таблицы самообучения топлива и угла опережения зажигания к заводским значениям.
-            Проводить строго при включенном зажигании и заглушенном моторе.
+            {catalog.hasSeparateControllerReset
+              ? 'Сброс контроллера перезапускает ЭБУ без очистки адаптаций. Сброс с инициализацией обнуляет таблицы самообучения топлива, дросселя и УОЗ. Проводить строго при 0 км/ч и 0 об/мин.'
+              : 'Очищает таблицы самообучения топлива и угла опережения зажигания к заводским значениям. Проводить строго при включенном зажигании и заглушенном моторе.'}
           </p>
-          <button
-            class="glass-btn btn-danger-fluid"
-            type="button"
-            onClick={() => {
-              void resetWithInitAction(host);
-            }}
-          >
-            Выполнить сброс с инициализацией
-          </button>
+          {catalog.hasSeparateControllerReset ? (
+            <div style={{ display: 'flex', flexDirection: 'column', gap: '8px' }}>
+              <button
+                class="glass-btn btn-glass-secondary"
+                type="button"
+                data-ecu-reset="controller"
+                onClick={() => {
+                  void resetControllerAction(host);
+                }}
+              >
+                Сброс контроллера (11 01)
+              </button>
+              <button
+                class="glass-btn btn-danger-fluid"
+                type="button"
+                data-ecu-reset="init"
+                onClick={() => {
+                  void resetWithInitAction(host);
+                }}
+              >
+                Сброс с инициализацией обучения (11 90)
+              </button>
+            </div>
+          ) : (
+            <button
+              class="glass-btn btn-danger-fluid"
+              type="button"
+              onClick={() => {
+                void resetWithInitAction(host);
+              }}
+            >
+              Выполнить сброс с инициализацией
+            </button>
+          )}
         </div>
       ) : null}
     </div>

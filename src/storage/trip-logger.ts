@@ -1,6 +1,6 @@
 /**
  * Хранилище телеметрии поездок (`CarLab_Logs` v3) и скоростной CSV-логгер (`TripLogger`).
- * Полностью согласован со структурой и названиями колонок OpenDiag Mobile / ReadLogs.
+ * Стандартный CSV-формат телеметрии CarLab (66 каналов, разделитель ';', десятичная запятая ',').
  */
 
 import { IndexedDbClient } from './indexed-db';
@@ -505,7 +505,7 @@ export class TripStorage extends IndexedDbClient {
 
 /**
  * Модуль скоростного логирования телеметрии и экспорта в формат CSV.
- * Полностью согласован со структурой и названиями колонок OpenDiag Mobile.
+ * Использует стандартный CSV-формат телеметрии CarLab (66 базовых каналов).
  * Включает фоновый режим работы на iOS (Silent Audio Loop), WakeLock и автосохранение.
  */
 export class TripLogger {
@@ -627,7 +627,7 @@ export class TripLogger {
 
   /**
    * Настраивает динамические расширенные колонки (OBD-II MAP/Boost/STFT/LTFT/Масло/Бак/Кат + импортированные OBDb/Torque PID).
-   * На профиле М73 схема пустая -> кортеж остаётся ровно 66 колонок OpenDiag/ReadLogs.
+   * На профиле М73 схема пустая -> кортеж остаётся ровно 66 базовых колонок телеметрии.
    */
   configureExtraColumns(extraSchema: TripExtraColumn[] = []): void {
     const clean: TripExtraColumn[] = [];
@@ -916,7 +916,7 @@ export class TripLogger {
     const c3 = mis.cyl3 || 0;
     const c4 = mis.cyl4 || 0;
 
-    // Полный эталонный набор параметров OpenDiag Mobile и ReadLogs (66 каналов, порядок соответствует TripLogger.COLUMNS)
+    // Стандартный набор телеметрии CarLab (66 каналов, порядок соответствует TripLogger.COLUMNS)
     const base: TripTuple = [
       elapsedSec,
       params.rpm || 0,
@@ -1106,7 +1106,7 @@ export class TripLogger {
   }
 
   /**
-   * Генерация компактного файла .csv (стандарт OpenDiag Mobile / ReadLogs / Excel: разделитель ';', десятичная запятая ',').
+   * Генерация компактного файла .csv (стандартный CSV-формат телеметрии CarLab / Excel: разделитель ';', десятичная запятая ',').
    * Обратная совместимость как с новыми кортежами v56.4, так и со старыми объектными записями в IndexedDB.
    */
   async exportToCsv(

@@ -2,8 +2,8 @@
  * Базовые доменные типы протокольного слоя CarLab (0 зависимостей от DOM, UI и Capacitor).
  */
 
-export type ProtocolType = 'm73' | 'vaz_ext' | 'obd2' | 'vag_tp20';
-export type ProfileCategory = 'vaz' | 'foreign' | 'vag';
+export type ProtocolType = 'm73' | 'vaz_ext' | 'mikas_kwp' | 'obd2' | 'vag_tp20';
+export type ProfileCategory = 'vaz' | 'gaz' | 'foreign' | 'vag';
 export type ProfileGroup = 'm73' | 'vaz_kline' | 'vag' | 'obd2';
 export type BusFormat = 'CAN_11BIT' | 'CAN_29BIT' | 'KWP' | 'ISO9141' | 'J1850' | 'UNKNOWN';
 export type SensorCategory = 'main' | 'air' | 'fuel' | 'ignition' | 'dynamics' | 'obd2' | 'custom';
@@ -206,6 +206,8 @@ export interface DtcCode {
   statusText: string;
   ecu?: string;
   vagCode?: string;
+  ftbHex?: string;
+  ftbSymptom?: string;
 }
 
 export interface ProtocolCapabilities {
@@ -315,12 +317,25 @@ export interface DiscoveredEcu {
   partNumber?: string;
 }
 
+export interface EcuDetectedMeta {
+  familyId: string;
+  brand: 'vaz' | 'gaz' | 'uaz' | 'zaz';
+  name: string;
+  bus: 'KLINE' | 'CAN' | 'CAN_OR_KLINE' | 'KLINE_9600_RAW';
+  euroClass: string;
+  throttleType: 'mechanical' | 'electronic';
+  confidence: 'high' | 'medium' | 'low';
+  matchedBy?: 'softwareId' | 'hardwareId' | 'busFallback';
+}
+
 export interface EcuInfo {
   protocol: string;
   bus?: string;
   vin?: string;
   calibrationId?: string;
+  hardwareId?: string;
   ecuName?: string;
+  ecuMeta?: EcuDetectedMeta;
   engineCode?: string;
   programDate?: string;
   recorder?: Recorder2105Data;

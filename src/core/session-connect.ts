@@ -2,6 +2,7 @@
  * Подключение, отключение, отмена поиска/реконнекта и полная очистка состояния сессии.
  */
 
+import { getActiveElmOptions } from './elm-options';
 import type { ReconnectHost } from './session-reconnect';
 
 export interface ConnectHost extends ReconnectHost {
@@ -92,7 +93,8 @@ export async function toggleConnectionImpl(ctx: ConnectHost): Promise<void> {
       ctx._pendingReleases.clear();
       for (const id of releaseIds) {
         if (!ctx.isObd2Mode()) {
-          await ctx.m73.releaseActuatorControl(id).catch(() => {});
+          const activeM73 = ctx.protocol?._m73Delegate || ctx.m73;
+          await activeM73.releaseActuatorControl(id).catch(() => {});
         }
       }
       const activeProto = ctx.getActiveProtocol();
@@ -135,10 +137,18 @@ export async function toggleConnectionImpl(ctx: ConnectHost): Promise<void> {
       return;
     }
 
+    ctx.elm.interCommandDelayMs = getActiveElmOptions().interCommandDelayMs;
+    ctx.setLinkHealth('ok');
     ctx.setConnectionStatus('Связь...', 'info');
     const activeProto = ctx.getActiveProtocol();
     if (activeProto && activeProto.elm !== ctx.elm) activeProto.elm = ctx.elm;
+    if (activeProto && '_sharedM73' in activeProto && !activeProto._sharedM73) {
+      activeProto._sharedM73 = ctx.m73;
+    }
     await activeProto.initEcu();
+    if (activeProto?._m73Delegate && activeProto._m73Delegate !== ctx.m73) {
+      ctx.m73 = activeProto._m73Delegate;
+    }
 
     if (
       seq !== ctx._connectSeq ||
@@ -163,6 +173,7 @@ export async function toggleConnectionImpl(ctx: ConnectHost): Promise<void> {
       `CONNECT_OK profile=${ctx.activeProfile.id || 'vaz_m73'} device=${ctx.elm.device?.name || 'unknown'} suffix=${String(ctx.m73.singleFrameSuffixSupported)} tab=${ctx.currentTab}`
     );
     ctx.callbacks.onConnectionPhase?.('connected', ctx.elm.transportType);
+    ctx.setLinkHealth('ok');
     ctx.setConnectionStatus(
       ctx.isObd2Mode()
         ? `Подключено (${ctx.activeProfile.shortBadge || 'OBD-II'})`
@@ -281,6 +292,12 @@ export async function handleDisconnectedStateImpl(ctx: ConnectHost): Promise<voi
   }
   if (ctx.protocol && ctx.protocol !== (ctx.m73 as unknown)) {
     ctx.protocol.isInitialized = false;
+    if (ctx.protocol._m73Delegate && ctx.protocol._m73Delegate !== ctx.m73) {
+      ctx.protocol._m73Delegate.isInitialized = false;
+      ctx.protocol._m73Delegate._abortActuatorTest = false;
+      ctx.protocol._m73Delegate._regulatorBusActive = false;
+      ctx.protocol._m73Delegate._busConfigDirty = false;
+    }
   }
   ctx.clearActiveRegulatorLocal();
   ctx._cancelRegulatorRequested = false;
@@ -322,6 +339,7 @@ export async function handleDisconnectedStateImpl(ctx: ConnectHost): Promise<voi
   if (disconnectSeq !== ctx._connectSeq) return;
   ctx.callbacks.onStopOscLoop?.();
   ctx.callbacks.onConnectionPhase?.('disconnected', ctx.elm.transportType);
+  ctx.setLinkHealth('ok');
   ctx.setConnectionStatus('Не подключено', 'normal');
   ctx.callbacks.onPollHz?.(0);
   ctx._nativeSuffixSynced = false;

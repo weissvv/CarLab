@@ -4,6 +4,7 @@
 
 import { canUseNativeStream } from './session-native-stream';
 import {
+  classifyPollErrorFromRaw,
   handlePollLoopError,
   type PollError,
   type PollLoopMutableState
@@ -63,7 +64,9 @@ export async function runPollLoop(ctx: SessionInternalContext): Promise<void> {
     lastTesterPresent: Date.now(),
     bgPaused: false,
     healthyBeforeBg: false,
-    zombieReconnectNeeded: false
+    zombieReconnectNeeded: false,
+    busWatchdogStartedAt: 0,
+    busWatchdogFailures: 0
   };
   let adcTick = 0;
   let prefetched: { target: '2101' | '2103'; promise: Promise<string> } | null = null;
@@ -79,22 +82,33 @@ export async function runPollLoop(ctx: SessionInternalContext): Promise<void> {
     }
   };
 
+  const getActiveM73 = () => ctx.protocol?._m73Delegate || ctx.m73;
+  const getActiveRegulatorProto = () => {
+    const active = ctx.getActiveProtocol();
+    if (active?.capabilities?.regulators && typeof active.setActuatorSetpoint === 'function') {
+      return active;
+    }
+    return getActiveM73();
+  };
+
   const syncSuffixIfReady = (): void => {
+    const m73 = getActiveM73();
     if (
       ctx.isNativeApp &&
       !ctx.isObd2Mode() &&
-      ctx.m73 &&
-      ctx.m73.singleFrameSuffixSupported !== null &&
-      ctx._lastSyncedNativeSuffix !== ctx.m73.singleFrameSuffixSupported
+      m73 &&
+      m73.singleFrameSuffixSupported !== null &&
+      ctx._lastSyncedNativeSuffix !== m73.singleFrameSuffixSupported
     ) {
-      ctx._lastSyncedNativeSuffix = ctx.m73.singleFrameSuffixSupported;
+      ctx._lastSyncedNativeSuffix = m73.singleFrameSuffixSupported;
       ctx._nativeSuffixSynced = true;
       ctx.syncNativeBgConfig();
     }
   };
 
   const markRecoveredIfNeeded = (via?: string): void => {
-    if (state.failures >= 3) {
+    ctx.setLinkHealth('ok');
+    if (state.failures >= 2) {
       ctx.logSys(
         'sys',
         `POLL_RECOVERED after=${state.failures} tab=${ctx.currentTab}${via ? ` via=${via}` : ''}`
@@ -113,9 +127,12 @@ export async function runPollLoop(ctx: SessionInternalContext): Promise<void> {
     state.failures = 0;
     state.recoveryAttempts = 0;
     state.nextRecoveryAt = 0;
+    state.busWatchdogStartedAt = 0;
+    state.busWatchdogFailures = 0;
     ctx._resumeBgRecoveryPending = false;
     state.healthyBeforeBg = false;
     state.lastTesterPresent = Date.now();
+    ctx.setLinkHealth('ok');
   };
 
   try {
@@ -175,19 +192,21 @@ export async function runPollLoop(ctx: SessionInternalContext): Promise<void> {
           'sys',
           `POLL_RESUMED_BG tab=${ctx.currentTab} fastCheck=${ctx._resumeBgRecoveryPending && state.failures === 0 ? 1 : 0} nativeBg=${wasNativeBg ? 1 : 0}`
         );
+        const m73Resume = getActiveM73();
         if (
-          ctx.m73 &&
-          (ctx.m73._busConfigDirty || ctx.m73._regulatorBusActive) &&
+          m73Resume &&
+          (m73Resume._busConfigDirty || m73Resume._regulatorBusActive) &&
           !ctx.activeRegulator
         ) {
-          await ctx.m73.restoreBusConfig();
+          await m73Resume.restoreBusConfig();
         }
       }
 
       if (ctx._needsAtSt10Restore && ctx.getVisibilityState() !== 'hidden') {
-        if (ctx.m73) {
-          ctx.m73._busConfigDirty = true;
-          if (await ctx.m73.restoreBusConfig()) {
+        const m73Restore = getActiveM73();
+        if (m73Restore) {
+          m73Restore._busConfigDirty = true;
+          if (await m73Restore.restoreBusConfig()) {
             ctx._needsAtSt10Restore = false;
           }
         } else {
@@ -208,19 +227,22 @@ export async function runPollLoop(ctx: SessionInternalContext): Promise<void> {
             if (ctx._forceRegulatorSend || Date.now() - state.lastTesterPresent > 650) {
               ctx._forceRegulatorSend = false;
               if (ctx.activeRegulator) {
+                const regProto = getActiveRegulatorProto();
                 try {
-                  const sent = await ctx.m73.setActuatorSetpoint(
-                    ctx.activeRegulator.idHex,
-                    ctx.activeRegulator.rawByte,
-                    {
-                      keepBusConfig: true,
-                      isCancelled: () =>
-                        !ctx.activeRegulator ||
-                        ctx._cancelRegulatorRequested ||
-                        !ctx.isPolling ||
-                        !ctx.elm.isConnected
-                    }
-                  );
+                  const sent = regProto.setActuatorSetpoint
+                    ? await regProto.setActuatorSetpoint(
+                        ctx.activeRegulator.idHex,
+                        ctx.activeRegulator.rawByte,
+                        {
+                          keepBusConfig: true,
+                          isCancelled: () =>
+                            !ctx.activeRegulator ||
+                            ctx._cancelRegulatorRequested ||
+                            !ctx.isPolling ||
+                            !ctx.elm.isConnected
+                        }
+                      )
+                    : false;
                   if (sent === false) {
                     await ctx.delay(120);
                     continue;
@@ -239,7 +261,7 @@ export async function runPollLoop(ctx: SessionInternalContext): Promise<void> {
                     ctx.activeRegulator = null;
                     ctx.callbacks.onActiveRegulatorSync?.(null);
                     try {
-                      await ctx.m73.releaseActuatorControl(failedReg.idHex);
+                      await regProto.releaseActuatorControl?.(failedReg.idHex);
                     } catch {
                       // ignore release error
                     }
@@ -304,8 +326,7 @@ export async function runPollLoop(ctx: SessionInternalContext): Promise<void> {
             );
             const rawStr = String(ev.rawResponse || '');
             if (ev.code === 'BG_HANDOFF') streamErr.isBgHandoff = true;
-            if (/BUS\s*INIT/i.test(rawStr)) streamErr.isBusInitFail = true;
-            if (/NO\s*DATA/i.test(rawStr)) streamErr.isNoDataFail = true;
+            classifyPollErrorFromRaw(rawStr, streamErr);
             throw streamErr;
           }
           continue;
@@ -338,6 +359,30 @@ export async function runPollLoop(ctx: SessionInternalContext): Promise<void> {
               emptyErr.isNoDataFail = true;
               throw emptyErr;
             }
+          } else if (
+            ctx.currentTab === 'tab-adc' &&
+            ctx.protocol.capabilities?.adc &&
+            typeof ctx.protocol.pollAdcCycle === 'function'
+          ) {
+            const adcData = await ctx.protocol.pollAdcCycle();
+            if (adcData) {
+              try {
+                ctx.dispatchAdcFrame(adcData);
+              } catch (uiErr) {
+                const msg = uiErr instanceof Error ? uiErr.message : String(uiErr);
+                ctx.logSys('err', `UI_ADC_ERROR: ${msg}`);
+              }
+              try {
+                ctx.logger.updateCadenceOnly();
+              } catch (logErr) {
+                const msg = logErr instanceof Error ? logErr.message : String(logErr);
+                ctx.logSys('err', `LOGGER_CADENCE_ERROR: ${msg}`);
+              }
+            } else {
+              const emptyErr: PollError = new Error('Пустой кадр АЦП CAN (22 00 03)');
+              emptyErr.isNoDataFail = true;
+              throw emptyErr;
+            }
           } else {
             if (Date.now() - state.lastTesterPresent > 1800) {
               const alive = await ctx.protocol.checkEcuAlive().catch(() => false);
@@ -348,6 +393,7 @@ export async function runPollLoop(ctx: SessionInternalContext): Promise<void> {
             continue;
           }
         } else if (ctx.currentTab === 'tab-dashboard') {
+          const m73Dash = getActiveM73();
           let raw1: string;
           if (prefetched && prefetched.target === '2101') {
             const p = prefetched.promise;
@@ -355,25 +401,28 @@ export async function runPollLoop(ctx: SessionInternalContext): Promise<void> {
             raw1 = await p;
           } else {
             await drainPrefetched();
-            raw1 = await ctx.m73.sendRawFrame('2101');
+            raw1 = await m73Dash.sendRawFrame('2101');
           }
 
-          const clean1 = ctx.m73.cleanRawHex(raw1);
+          const clean1 = m73Dash.cleanRawHex(raw1);
           if (
             ctx.isPolling &&
             ctx.elm.isConnected &&
             !ctx.isActuatorBusy &&
             ctx.getVisibilityState() !== 'hidden' &&
             ctx.currentTab === 'tab-dashboard' &&
-            ctx.m73.isRawFrameValidForPipeline('2101', clean1, true)
+            m73Dash.isRawFrameValidForPipeline('2101', clean1, true)
           ) {
-            const nextPromise = ctx.m73.sendRawFrame('2101');
+            const nextPromise = m73Dash.sendRawFrame('2101');
             nextPromise.catch(() => {});
             prefetched = { target: '2101', promise: nextPromise };
           }
 
-          const data = await ctx.m73.commitRawFrame('2101', raw1, clean1);
+          const data = await m73Dash.commitRawFrame('2101', raw1, clean1);
           if (data) {
+            if (ctx.protocol && ctx.protocol !== (m73Dash as unknown)) {
+              ctx.protocol.latestData = m73Dash.latestData;
+            }
             try {
               ctx.dispatchDashboardFrame(data);
             } catch (uiErr) {
@@ -390,12 +439,14 @@ export async function runPollLoop(ctx: SessionInternalContext): Promise<void> {
             }
           } else {
             await drainPrefetched();
-            const emptyErr: PollError = new Error('Пустой кадр 21 01');
-            if (/BUS\s*INIT/i.test(raw1 || '')) emptyErr.isBusInitFail = true;
-            if (/NO\s*DATA/i.test(raw1 || '')) emptyErr.isNoDataFail = true;
+            const emptyErr: PollError = classifyPollErrorFromRaw(
+              raw1,
+              new Error('Пустой кадр 21 01')
+            );
             throw emptyErr;
           }
         } else if (ctx.currentTab === 'tab-adc') {
+          const m73Adc = getActiveM73();
           let wantTarget: '2101' | '2103';
           let rawFrame: string;
           if (prefetched && (prefetched.target === '2103' || prefetched.target === '2101')) {
@@ -404,17 +455,17 @@ export async function runPollLoop(ctx: SessionInternalContext): Promise<void> {
             prefetched = null;
             rawFrame = await p;
           } else {
-            const since2101 = ctx.m73._lastFrame2101At
-              ? Date.now() - ctx.m73._lastFrame2101At
+            const since2101 = m73Adc._lastFrame2101At
+              ? Date.now() - m73Adc._lastFrame2101At
               : Number.POSITIVE_INFINITY;
             wantTarget = adcTick > 0 && since2101 >= 2800 ? '2101' : '2103';
             await drainPrefetched();
-            rawFrame = await ctx.m73.sendRawFrame(wantTarget);
+            rawFrame = await m73Adc.sendRawFrame(wantTarget);
           }
 
-          const cleanFrame = ctx.m73.cleanRawHex(rawFrame);
-          const nextSince2101 = ctx.m73._lastFrame2101At
-            ? Date.now() - ctx.m73._lastFrame2101At
+          const cleanFrame = m73Adc.cleanRawHex(rawFrame);
+          const nextSince2101 = m73Adc._lastFrame2101At
+            ? Date.now() - m73Adc._lastFrame2101At
             : Number.POSITIVE_INFINITY;
           const nextAdcTick: number = wantTarget === '2101' ? 0 : adcTick + 1;
           const nextTarget: '2101' | '2103' =
@@ -430,15 +481,18 @@ export async function runPollLoop(ctx: SessionInternalContext): Promise<void> {
             !ctx.isActuatorBusy &&
             ctx.getVisibilityState() !== 'hidden' &&
             ctx.currentTab === 'tab-adc' &&
-            ctx.m73.isRawFrameValidForPipeline(wantTarget, cleanFrame, true)
+            m73Adc.isRawFrameValidForPipeline(wantTarget, cleanFrame, true)
           ) {
-            const nextPromise = ctx.m73.sendRawFrame(nextTarget);
+            const nextPromise = m73Adc.sendRawFrame(nextTarget);
             nextPromise.catch(() => {});
             prefetched = { target: nextTarget, promise: nextPromise };
           }
 
-          const parsedData = await ctx.m73.commitRawFrame(wantTarget, rawFrame, cleanFrame);
+          const parsedData = await m73Adc.commitRawFrame(wantTarget, rawFrame, cleanFrame);
           if (parsedData) {
+            if (ctx.protocol && ctx.protocol !== (m73Adc as unknown)) {
+              ctx.protocol.latestData = m73Adc.latestData;
+            }
             adcTick = nextAdcTick;
             if (wantTarget === '2103') {
               try {
@@ -456,11 +510,12 @@ export async function runPollLoop(ctx: SessionInternalContext): Promise<void> {
             }
           } else {
             await drainPrefetched();
-            const emptyErr: PollError = new Error(
-              wantTarget === '2103' ? 'Пустой кадр АЦП 21 03' : 'Пустой синхро-кадр 21 01'
+            const emptyErr: PollError = classifyPollErrorFromRaw(
+              rawFrame,
+              new Error(
+                wantTarget === '2103' ? 'Пустой кадр АЦП 21 03' : 'Пустой синхро-кадр 21 01'
+              )
             );
-            if (/BUS\s*INIT/i.test(rawFrame || '')) emptyErr.isBusInitFail = true;
-            if (/NO\s*DATA/i.test(rawFrame || '')) emptyErr.isNoDataFail = true;
             throw emptyErr;
           }
         }

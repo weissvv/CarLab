@@ -11,6 +11,8 @@ import type { ProtocolCapabilities, VehicleProfile } from '../core/types';
 export type ConnectionState =
   'disconnected' | 'connecting' | 'connected' | 'reconnecting' | 'paused_bg';
 
+export type LinkHealth = 'ok' | 'ecu_silent' | 'adapter_silent';
+
 export type ActiveTransport = 'ble' | 'spp' | 'wifi' | 'web-ble' | 'mock';
 
 export type AppTabId = 'tab-dashboard' | 'tab-dtc' | 'tab-adc' | 'tab-actuators' | 'tab-terminal';
@@ -45,8 +47,10 @@ const KNOWN_TABS = new Set<string>([
 ]);
 
 const BANNER_LEVELS = new Set<string>(['normal', 'info', 'warn', 'danger']);
+const LINK_HEALTH_VALUES = new Set<string>(['ok', 'ecu_silent', 'adapter_silent']);
 
 export const connectionState = signal<ConnectionState>('disconnected');
+export const linkHealth = signal<LinkHealth>('ok');
 export const activeTransport = signal<ActiveTransport>('web-ble');
 export const connectedDevice = signal<SessionDeviceInfo | null>(null);
 export const activeProfile = signal<VehicleProfile>({ ...DEFAULT_PROFILE });
@@ -124,8 +128,18 @@ export function setConnectionState(
     if (nextState === 'disconnected') {
       isPolling.value = false;
       pollHz.value = 0;
+      linkHealth.value = 'ok';
+    } else if (nextState === 'connecting') {
+      linkHealth.value = 'ok';
     }
   });
+}
+
+export function setLinkHealth(next: LinkHealth | string): void {
+  const safe: LinkHealth = LINK_HEALTH_VALUES.has(next) ? (next as LinkHealth) : 'ok';
+  if (linkHealth.value !== safe) {
+    linkHealth.value = safe;
+  }
 }
 
 export function setCapabilities(caps?: Partial<ProtocolCapabilities> | null): void {
@@ -192,6 +206,7 @@ export function setIsPolling(polling: boolean): void {
 export function resetSessionState(): void {
   batch(() => {
     connectionState.value = 'disconnected';
+    linkHealth.value = 'ok';
     activeTransport.value = isNativeApp.value ? 'ble' : 'web-ble';
     connectedDevice.value = null;
     activeProfile.value = { ...DEFAULT_PROFILE };
@@ -209,6 +224,7 @@ export function resetSessionState(): void {
 
 export const sessionStore = {
   connectionState,
+  linkHealth,
   activeTransport,
   connectedDevice,
   activeProfile,
@@ -226,6 +242,7 @@ export const sessionStore = {
   setPlatformContext,
   setActiveTransport,
   setConnectionState,
+  setLinkHealth,
   setCapabilities,
   setActiveProfile,
   setPollHz,

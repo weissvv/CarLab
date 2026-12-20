@@ -1,0 +1,1259 @@
+/**
+ * VazLegacyKlineProtocol — поддержка ранних KWP2000 ЭБУ ВАЗ (Fast Init через ELM327):
+ *  - Январь 5.1 / 5.1.x (R83 / Евро-2)
+ *  - Итэлма VS5.1 (R83 / Евро-2)
+ *  - Bosch M1.5.4 (R83 / Евро-2)
+ *  - Январь 7.2 (Евро-2 / R83, АЦП, ИМ и коррекция CO 30 61 08)
+ *  - Bosch MP7.0 (Евро-2 / Евро-3, нестандартный адрес шины RADR=0x11, TADR=0xF1, TP=3E)
+ */
+
+import type { AdcProfileKind } from '../adc-evaluator';
+import { lookupDtc as lookupCatalogDtc } from '../dtc-catalog';
+import {
+  type ElmConnectionOptions,
+  getActiveElmOptions,
+  getSpacesAtCommand,
+  normalizeElmOptions,
+  resolveElmPollingTiming
+} from '../elm-options';
+import type { DtcCode, EcuInfo, ElmTransportLike, TelemetryData, VehicleProfile } from '../types';
+import { BaseProtocol } from './base';
+import {
+  hasStoppedToken,
+  isDesyncResponseForRequest,
+  looksLikeKwpHeaderedFrame,
+  parseKwpFrame,
+  stripDataErrorTail
+} from './kwp-frame';
+import type { M73ResetResult, M73SetpointOptions } from './m73';
+import {
+  type FirmwareIdentification,
+  identifyEcuFirmware,
+  VAZ_ECU_FAMILIES,
+  type VazEcuFamily
+} from './vaz-firmware-registry';
+
+export type LegacyVazFamilyId = 'vaz_j5' | 'vaz_vs51' | 'vaz_m154' | 'vaz_j72' | 'vaz_mp70';
+export type LegacyVazVariant = 'auto' | 'r83' | 'e2' | 'e3';
+
+export interface LegacyVazBusConfig {
+  radr: string;
+  tadr: string;
+  tpCmd: string;
+  initHeader: string;
+  iiaCmd: string;
+}
+
+export interface LegacyParseOptions {
+  variant?: LegacyVazVariant;
+  target?: TelemetryData | null;
+  requireHeadered?: boolean;
+}
+
+interface LegacyActuatorCommand {
+  id: string;
+  name: string;
+  durationMs: number;
+  startCmd: string;
+  stopCmd: string;
+  releaseCmd?: string;
+}
+
+export const LEGACY_VAZ_FAMILY_IDS: ReadonlySet<string> = new Set<LegacyVazFamilyId>([
+  'vaz_j5',
+  'vaz_vs51',
+  'vaz_m154',
+  'vaz_j72',
+  'vaz_mp70'
+]);
+
+export function isLegacyVazFamily(familyId?: string | null): familyId is LegacyVazFamilyId {
+  return Boolean(familyId && LEGACY_VAZ_FAMILY_IDS.has(familyId));
+}
+
+export function getLegacyVazBusConfig(familyId?: string | null): LegacyVazBusConfig {
+  if (familyId === 'vaz_mp70') {
+    return {
+      radr: '11',
+      tadr: 'F1',
+      tpCmd: '3E',
+      initHeader: 'AT SH 81 11 F1',
+      iiaCmd: 'AT IIA 11'
+    };
+  }
+  return {
+    radr: '10',
+    tadr: 'F1',
+    tpCmd: '3E01',
+    initHeader: 'AT SH 81 10 F1',
+    iiaCmd: 'AT IIA 10'
+  };
+}
+
+function _round1(v: number): number {
+  return Math.round(v * 10) / 10;
+}
+function _round2(v: number): number {
+  return Math.round(v * 100) / 100;
+}
+function _round3(v: number): number {
+  return Math.round(v * 1000) / 1000;
+}
+function _s8(b: number): number {
+  return b > 127 ? b - 256 : b;
+}
+function _u16le(lo: number, hi: number): number {
+  return ((hi & 0xff) << 8) | (lo & 0xff);
+}
+function _u16be(hi: number, lo: number): number {
+  return ((hi & 0xff) << 8) | (lo & 0xff);
+}
+
+function _cleanHex(raw: string | null | undefined): string {
+  return String(raw || '')
+    .replace(/SEARCHING\.\.\./gi, '')
+    .replace(/BUS\s*INIT:[^\r\n]*/gi, '')
+    .replace(/OK|NO\s*DATA|ERROR|\?|>/gi, '')
+    .replace(/[^0-9A-Fa-f]/g, '')
+    .toUpperCase();
+}
+
+function _hexToBytes(hex: string | null | undefined): Uint8Array {
+  const clean = _cleanHex(hex);
+  const len = clean.length >> 1;
+  const out = new Uint8Array(len);
+  for (let i = 0; i < len; i++) {
+    out[i] = Number.parseInt(clean.slice(i * 2, i * 2 + 2), 16);
+  }
+  return out;
+}
+
+function _bytesToAscii(bytes: Uint8Array, start = 0, end = bytes.length): string {
+  let s = '';
+  for (let i = start; i < Math.min(bytes.length, end); i++) {
+    const b = bytes[i];
+    if (b >= 0x20 && b <= 0x7e) s += String.fromCharCode(b);
+  }
+  return s.trim();
+}
+
+function _formatDtc2Bytes(b1: number, b2: number): string {
+  const prefix = ['P', 'C', 'B', 'U'][(b1 >> 6) & 0x03];
+  const d1 = (b1 >> 4) & 0x03;
+  const d2 = (b1 & 0x0f).toString(16);
+  const d3 = ((b2 >> 4) & 0x0f).toString(16);
+  const d4 = (b2 & 0x0f).toString(16);
+  return `${prefix}${d1}${d2}${d3}${d4}`.toUpperCase();
+}
+
+function _extractPayload(
+  rawResp: string | null | undefined,
+  positiveSidByte: number,
+  requireHeadered = false
+): Uint8Array | null {
+  if (requireHeadered) {
+    const parsed = parseKwpFrame(rawResp);
+    if (!parsed.ok || parsed.payloadBytes.length < 2) return null;
+    if (parsed.payloadBytes[0] !== positiveSidByte) return null;
+    return parsed.payloadBytes;
+  }
+
+  const { text: stripped, hadDataError } = stripDataErrorTail(rawResp);
+  if (hadDataError && looksLikeKwpHeaderedFrame(rawResp)) {
+    const parsed = parseKwpFrame(rawResp);
+    if (!parsed.ok || parsed.payloadBytes.length < 2) return null;
+    if (parsed.payloadBytes[0] !== positiveSidByte) return null;
+    return parsed.payloadBytes;
+  }
+
+  const clean = _cleanHex(stripped);
+  if (!clean || clean.length < 4) return null;
+  const sidHex = positiveSidByte.toString(16).toUpperCase().padStart(2, '0');
+  for (let pos = 0; pos + 1 < clean.length; pos += 2) {
+    if (clean[pos] === sidHex[0] && clean[pos + 1] === sidHex[1]) {
+      return _hexToBytes(clean.slice(pos));
+    }
+  }
+  return null;
+}
+
+function _checkNegativeResponse(
+  rawResp: string | null | undefined,
+  reqSidHex: string
+): string | null {
+  const clean = _cleanHex(stripDataErrorTail(rawResp).text);
+  const prefix = `7F${reqSidHex.toUpperCase()}`;
+  const idx = clean.indexOf(prefix);
+  if (idx < 0 || idx + 6 > clean.length) return null;
+  const nrc = clean.slice(idx + 4, idx + 6);
+  if (nrc === '78') return null; // ResponsePending
+  return nrc;
+}
+
+function _computeDerivedEngineMetrics(d: TelemetryData): void {
+  if (d.rpm > 100 && d.maf > 0) {
+    if (!d.cycleAir) {
+      d.cycleAir = _round1((d.maf * 8333.33) / d.rpm);
+    }
+    d.enginePower = _round2(d.maf / 3.49);
+    d.engineTorque = d.rpm > 200 ? _round2((d.enginePower * 7016) / d.rpm) : 0;
+    d.dutyCycle = _round1((d.injTime * d.rpm) / 1200);
+  } else {
+    d.enginePower = 0;
+    d.engineTorque = 0;
+    d.dutyCycle = 0;
+  }
+}
+
+/**
+ * Парсер кадра 21 01 -> 61 01 для Январь-5.1 / Bosch M1.5.4 / Итэлма VS5.1 / Январь 7.2 (R83 и Евро-2).
+ * Формат кадра KWP2000 (ISO 14230):
+ *  - R83 (без ДК): 34 байта (`61 01` + 32 байта), b[11] = коррекция CO `s8 / 256`, injTime с байта 22.
+ *  - E2 (с ДК): >=36 байт, b[11] = заданный AFR `(b[11]+128)*14.7/256`, b[22] = U_DK1, b[23] = флаги ДК1, injTime с байта 24.
+ */
+export function parseJanvar5Frame2101(
+  rawResp: string,
+  options: LegacyParseOptions | null = null
+): TelemetryData | null {
+  const b = _extractPayload(rawResp, 0x61, Boolean(options?.requireHeadered));
+  if (!b || b.length < 30 || b[1] !== 0x01) return null;
+
+  const variant = options?.variant || 'auto';
+  const isR83 = variant === 'r83' ? true : variant === 'e2' ? false : b.length <= 35;
+  const offset = isR83 ? 0 : 2;
+  if (b.length < 30 + offset) return null;
+
+  const d = options?.target || BaseProtocol.createEmptyData();
+  d.temp = _round1(b[10] - 40);
+  if (isR83) {
+    const coFactor = _round3(_s8(b[11]) / 256);
+    d.customSensors = { ...(d.customSensors || {}), coCorrection: coFactor };
+    d.targetLambda = 1.0;
+    d.o2Volt = 0;
+  } else {
+    d.targetLambda = _round3((b[11] + 128) / 256);
+    d.o2Volt = _round3((b[22] * 1.25) / 256);
+  }
+  d.throttle = b[12];
+  d.rpm = b[13] * 40;
+  d.idleRpm = b[14] * 10;
+  d.iacSteps = b[15];
+  // b[16] — желаемое положение РХХ (шаги)
+  d.lambdaCorr = _round3((b[17] + 128) / 256);
+  d.spark = _round1(_s8(b[18]) / 2);
+  d.speed = b[19];
+  d.voltage = _round2(5.2 + b[20] * 0.05);
+  d.idleTarget = b[21] * 10;
+
+  d.injTime = _round2(_u16le(b[22 + offset], b[23 + offset]) / 125);
+  d.maf = _round1(_u16le(b[24 + offset], b[25 + offset]) / 10);
+  d.cycleAir = _round1(_u16le(b[26 + offset], b[27 + offset]) / 6);
+  d.fuelRate = _round2(_u16le(b[28 + offset], b[29 + offset]) / 50);
+
+  if (b.length >= 32 + offset) {
+    const rawInst = _u16le(b[30 + offset], b[31 + offset]);
+    d.fuelInst100 = rawInst === 0xffff ? 0 : _round2(rawInst / 128);
+  }
+  if (b.length >= 34 + offset) {
+    d.ecuChecksum = _u16be(b[32 + offset], b[33 + offset]);
+  }
+  if (!isR83 && b.length >= 37) {
+    d.intakeTemp = _round1(b[36] - 40);
+  }
+
+  _computeDerivedEngineMetrics(d);
+
+  if (d.flags) {
+    const f1 = b[4] || 0;
+    const f2 = b[5] || 0;
+    const o2Flags = !isR83 ? b[23] || 0 : 0;
+    d.flags.idle = (f1 & 0x02) !== 0;
+    d.flags.fullLoad = (f1 & 0x04) !== 0;
+    d.flags.fuelCut = (f1 & 0x08) !== 0;
+    d.flags.lambda = (f1 & 0x10) !== 0 || (!isR83 && (o2Flags & 0x02) !== 0);
+    d.flags.knock = (f1 & 0x20) !== 0;
+    d.flags.purgeActive = (f1 & 0x40) !== 0;
+    d.flags.baseAdapt = (f1 & 0x80) !== 0;
+    d.flags.fuelPump = (f2 & 0x01) !== 0;
+    d.flags.fan1 = (f2 & 0x02) !== 0;
+    d.flags.fan2 = (f2 & 0x04) !== 0;
+    d.flags.mil = (f2 & 0x08) !== 0;
+    d.flags.acAllowed = (f2 & 0x10) !== 0;
+    d.flags.o2Ready = !isR83 && (o2Flags & 0x01) !== 0;
+  }
+
+  d.timestamp = Date.now();
+  return d;
+}
+
+/**
+ * Парсер кадра АЦП 21 03 -> 61 03 для Январь-5.1 / Bosch M1.5.4 / Итэлма VS5.1 / Январь 7.2.
+ * Калибровка каналов: b[2..4, 6..7] = raw * 5.0 / 256.0, b[5] (бортсеть) = raw / 11.0.
+ */
+export function parseJanvar5Frame2103(
+  rawResp: string,
+  options: LegacyParseOptions | null = null
+): TelemetryData | null {
+  const b = _extractPayload(rawResp, 0x61, Boolean(options?.requireHeadered));
+  if (!b || b.length < 8 || b[1] !== 0x03) return null;
+
+  const d = options?.target || BaseProtocol.createEmptyData();
+  d.knockVolt = _round3((b[2] * 5.0) / 256);
+  d.adc.temp = _round3((b[3] * 5.0) / 256);
+  d.adc.maf = _round3((b[4] * 5.0) / 256);
+  d.adc.volt = _round3(b[5] / 11.0);
+  d.adc.o2 = _round3((b[6] * 5.0) / 256);
+  d.adc.tps = _round3((b[7] * 5.0) / 256);
+  d.adc.airTemp = null;
+  d.adc.o2_2 = null;
+  d.adc.o2Resist1 = null;
+  d.adc.o2Resist2 = null;
+  d.adc.roughRoad = null;
+  d.adc.roughRoadG = null;
+  d.adc.valvePurge = null;
+  d.timestamp = Date.now();
+  return d;
+}
+
+/**
+ * Парсер кадра 21 01 -> 61 01 для Bosch MP7.0 (Евро-2 / Евро-3, RADR=0x11).
+ * Карта параметров KWP2000 для Bosch MP7.0 (Евро-2 / Евро-3).
+ */
+export function parseMp70Frame2101(
+  rawResp: string,
+  options: LegacyParseOptions | null = null
+): TelemetryData | null {
+  const b = _extractPayload(rawResp, 0x61, Boolean(options?.requireHeadered));
+  if (!b || b.length < 34 || b[1] !== 0x01) return null;
+
+  const variant = options?.variant || 'auto';
+  const isE3 = variant === 'e3' ? true : variant === 'e2' ? false : b.length >= 47;
+
+  const d = options?.target || BaseProtocol.createEmptyData();
+  d.dtcCount = b[2] || 0;
+  d.voltage = _round2(b[11] * 0.0943);
+  d.temp = _round1(b[12] * 0.75 - 48.0);
+  d.spark = _round1(108.0 - b[13] * 0.75);
+  d.sparkRetard = _round1(b[14] * 0.75);
+  d.throttle = _round1((b[15] * 100.0) / 256.0);
+  d.speed = b[16];
+  d.rpm = b[17] * 40;
+  d.injTime = _round2((b[18] * 6144 + b[19] * 24) / 1000.0);
+  d.iacSteps = b[20];
+  d.idleRpm = b[21] * 10;
+  d.idleAdapt = b[23] - 128;
+  d.idleTarget = b[24] * 10;
+
+  if (isE3 && b.length >= 43 && (b[41] > 0 || b[42] > 0)) {
+    d.maf = _round1(b[41] * 25.6 + b[42] * 0.1);
+  } else {
+    d.maf = _round1(b[25] * 0.25);
+  }
+  d.airTargetIdle = _round1(b[26] * 0.25);
+  d.o2Volt = _round3(b[27] * 0.00443);
+  d.purgeRate = _round1((b[31] * 100.0) / 256.0);
+
+  if (b.length >= 36) {
+    d.o2Volt2 = _round3(b[35] * 0.00443);
+  }
+  if (b.length >= 37) {
+    d.knockVolt = _round3(b[36] * 0.0039);
+  }
+  if (isE3 && b.length >= 41) {
+    d.multAdapt = _round3(b[28] / 128.0 + b[38] / 32768.0);
+  }
+  if (b.length >= 46) {
+    d.intakeTemp = _round1(b[45] * 0.75 - 48.0);
+  }
+  if (b.length >= 47) {
+    d.tempAtStart = _round1(b[46] * 0.75 - 48.0);
+  }
+  if (b.length >= 50) {
+    d.lambdaCorr = _round3(b[49] / 128.0);
+  }
+  if (b.length >= 67) {
+    d.altitudeFactor = _round3(b[66] / 64.0);
+  }
+
+  // Оценка часового расхода топлива по MAF (стехиометрия 14.7, плотность бензина 0.745 кг/л)
+  d.fuelRate = d.maf > 0 ? _round2(d.maf / (14.7 * 0.745)) : 0;
+  d.cycleAir = d.rpm > 100 && d.maf > 0 ? _round1((d.maf * 8333.33) / d.rpm) : 0;
+  _computeDerivedEngineMetrics(d);
+
+  if (d.flags) {
+    const f32 = b[32] || 0;
+    const f33 = b[33] || 0;
+    d.flags.idle = (f32 & 0x02) !== 0;
+    d.flags.fullLoad = (f32 & 0x04) !== 0;
+    d.flags.fuelCut = (f32 & 0x08) !== 0;
+    d.flags.o2Ready = (f32 & 0x20) !== 0;
+    d.flags.lambda = (f32 & 0x40) !== 0;
+    d.flags.fuelPump = (f33 & 0x01) !== 0;
+    d.flags.fan1 = (f33 & 0x02) !== 0;
+    d.flags.fan2 = (f33 & 0x04) !== 0;
+    d.flags.mil = (f33 & 0x08) !== 0;
+    d.flags.acAllowed = (f33 & 0x10) !== 0;
+  }
+
+  d.timestamp = Date.now();
+  return d;
+}
+
+/**
+ * Парсер АЦП Bosch MP7.0:
+ *  - поддерживает стандартный KWP-кадр `61 03` (если прошивка/адаптер отвечает на `21 03`),
+ *  - а также сборку из нативных ответов ReadMemoryByAddress `23 40 00 xx 01` -> `63 <val>`.
+ */
+export function parseMp70Frame2103(
+  rawResp: string,
+  options: LegacyParseOptions | null = null
+): TelemetryData | null {
+  const b = _extractPayload(rawResp, 0x61, Boolean(options?.requireHeadered));
+  if (!b || b.length < 7 || b[1] !== 0x03) return null;
+
+  const d = options?.target || BaseProtocol.createEmptyData();
+  d.adc.maf = _round3((b[2] * 5.0) / 256);
+  d.adc.temp = _round3((b[3] * 5.0) / 256);
+  d.adc.tps = _round3((b[4] * 5.0) / 256);
+  d.adc.volt = _round2(b[5] * 0.0943);
+  d.adc.o2 = _round3((b[6] * 5.0) / 256);
+  d.adc.o2_2 = b.length >= 8 ? _round3((b[7] * 5.0) / 256) : null;
+  d.adc.airTemp = null;
+  d.adc.o2Resist1 = null;
+  d.adc.o2Resist2 = null;
+  d.adc.roughRoad = b.length >= 9 ? _round3((b[8] * 5.0) / 256) : null;
+  d.adc.roughRoadG = null;
+  d.adc.valvePurge = null;
+  d.timestamp = Date.now();
+  return d;
+}
+
+export function parseMp70ReadMemoryAdcByte(
+  rawResp: string,
+  requireHeadered = false
+): number | null {
+  const b = _extractPayload(rawResp, 0x63, requireHeadered);
+  if (!b || b.length < 2) return null;
+  return b[1];
+}
+
+export const VazLegacyParsers = {
+  parseJanvar5Frame2101,
+  parseJanvar5Frame2103,
+  parseMp70Frame2101,
+  parseMp70Frame2103,
+  parseMp70ReadMemoryAdcByte
+};
+
+/** Таблица ИМ для Январь-5.1 / VS5.1 / Bosch M1.5.4 / Январь 7.2 (KWP2000 IOControl 30 <ID> 06 01/00) */
+const J5_ACTUATOR_MAP: Readonly<Record<string, LegacyActuatorCommand>> = Object.freeze({
+  pump_on: {
+    id: '09',
+    name: 'Реле бензонасоса',
+    durationMs: 3000,
+    startCmd: '30090601',
+    stopCmd: '30090600',
+    releaseCmd: '300900'
+  },
+  fan1_on: {
+    id: '0A',
+    name: 'Вентилятор охлаждения',
+    durationMs: 4000,
+    startCmd: '300A0601',
+    stopCmd: '300A0600',
+    releaseCmd: '300A00'
+  },
+  ac_on: {
+    id: '0B',
+    name: 'Муфта кондиционера',
+    durationMs: 3500,
+    startCmd: '300B0601',
+    stopCmd: '300B0600',
+    releaseCmd: '300B00'
+  },
+  mil_test: {
+    id: '0C',
+    name: 'Лампа Check Engine (MIL)',
+    durationMs: 3500,
+    startCmd: '300C0601',
+    stopCmd: '300C0600',
+    releaseCmd: '300C00'
+  },
+  inj1_test: {
+    id: '01',
+    name: 'Форсунка 1',
+    durationMs: 2500,
+    startCmd: '30010601',
+    stopCmd: '30010600',
+    releaseCmd: '300100'
+  },
+  inj2_test: {
+    id: '02',
+    name: 'Форсунка 2',
+    durationMs: 2500,
+    startCmd: '30020601',
+    stopCmd: '30020600',
+    releaseCmd: '300200'
+  },
+  inj3_test: {
+    id: '03',
+    name: 'Форсунка 3',
+    durationMs: 2500,
+    startCmd: '30030601',
+    stopCmd: '30030600',
+    releaseCmd: '300300'
+  },
+  inj4_test: {
+    id: '04',
+    name: 'Форсунка 4',
+    durationMs: 2500,
+    startCmd: '30040601',
+    stopCmd: '30040600',
+    releaseCmd: '300400'
+  },
+  coil1_test: {
+    id: '05',
+    name: 'Катушка зажигания 1–4',
+    durationMs: 2500,
+    startCmd: '30050601',
+    stopCmd: '30050600',
+    releaseCmd: '300500'
+  },
+  coil2_test: {
+    id: '06',
+    name: 'Катушка зажигания 2–3',
+    durationMs: 2500,
+    startCmd: '30060601',
+    stopCmd: '30060600',
+    releaseCmd: '300600'
+  }
+});
+
+/** Таблица ИМ для Bosch MP7.0 (сервис Start/StopRoutineByLocalIdentifier 31 10 / 32 10) */
+const MP70_ACTUATOR_MAP: Readonly<Record<string, LegacyActuatorCommand>> = Object.freeze({
+  pump_on: {
+    id: '03',
+    name: 'Реле бензонасоса (MP7.0)',
+    durationMs: 3000,
+    startCmd: '311003FFFF',
+    stopCmd: '321003FFFF'
+  },
+  fan1_on: {
+    id: '46',
+    name: 'Вентилятор 1 (MP7.0)',
+    durationMs: 4000,
+    startCmd: '311046FFFF',
+    stopCmd: '321046FFFF'
+  },
+  fan2_on: {
+    id: '06',
+    name: 'Вентилятор 2 (MP7.0)',
+    durationMs: 4000,
+    startCmd: '311006FFFF',
+    stopCmd: '321006FFFF'
+  },
+  ac_on: {
+    id: '23',
+    name: 'Муфта кондиционера (MP7.0)',
+    durationMs: 3500,
+    startCmd: '311023FFFF',
+    stopCmd: '321023FFFF'
+  },
+  inj1_test: {
+    id: '17',
+    name: 'Форсунка 1 (цил. 1)',
+    durationMs: 2500,
+    startCmd: '3110178010',
+    stopCmd: '3210178010'
+  },
+  inj2_test: {
+    id: '35',
+    name: 'Форсунка 2 (цил. 3)',
+    durationMs: 2500,
+    startCmd: '3110358010',
+    stopCmd: '3210358010'
+  },
+  inj3_test: {
+    id: '16',
+    name: 'Форсунка 3 (цил. 4)',
+    durationMs: 2500,
+    startCmd: '3110168010',
+    stopCmd: '3210168010'
+  },
+  inj4_test: {
+    id: '34',
+    name: 'Форсунка 4 (цил. 2)',
+    durationMs: 2500,
+    startCmd: '3110348010',
+    stopCmd: '3210348010'
+  },
+  coil1_test: {
+    id: '01',
+    name: 'Катушка зажигания 1–4',
+    durationMs: 2500,
+    startCmd: '3110011005',
+    stopCmd: '3210011005'
+  },
+  coil2_test: {
+    id: '21',
+    name: 'Катушка зажигания 2–3',
+    durationMs: 2500,
+    startCmd: '3110211005',
+    stopCmd: '3210211005'
+  }
+});
+
+/** Каналы ReadMemoryByAddress Bosch MP7.0 для АЦП (23 40 00 xx 01) */
+const MP70_ADC_MEM_CMDS: ReadonlyArray<{
+  key: 'maf' | 'temp' | 'tps' | 'volt' | 'o2' | 'o2_2' | 'roughRoad';
+  cmd: string;
+  e3Only?: boolean;
+}> = [
+  { key: 'maf', cmd: '2340000001' },
+  { key: 'temp', cmd: '2340000201' },
+  { key: 'tps', cmd: '2340000301' },
+  { key: 'volt', cmd: '2340000401' },
+  { key: 'o2', cmd: '2340000501' },
+  { key: 'o2_2', cmd: '2340000601', e3Only: true },
+  { key: 'roughRoad', cmd: '2340000701', e3Only: true }
+];
+
+export interface VazLegacyProtocolOptions {
+  id?: string;
+  name?: string;
+  ecuFamily?: LegacyVazFamilyId;
+  variant?: LegacyVazVariant;
+  firmwareId?: string;
+  hardwareId?: string;
+  detectedMatch?: FirmwareIdentification | null;
+  elmOptions?: Partial<ElmConnectionOptions> | null;
+}
+
+export class VazLegacyKlineProtocol extends BaseProtocol {
+  static Parsers = VazLegacyParsers;
+  static getBusConfig = getLegacyVazBusConfig;
+
+  familyId: LegacyVazFamilyId;
+  variant: LegacyVazVariant;
+  busConfig: LegacyVazBusConfig;
+  detectedFamily: VazEcuFamily;
+  detectedMatch: FirmwareIdentification | null = null;
+  detectedFirmware = '';
+  detectedHardwareId = '';
+  _abortActuatorTest = false;
+  _lastFrame2101At = 0;
+  _headersFallbackActive = false;
+  _desyncResponseCount = 0;
+  _mp70UseReadMemoryAdc = true;
+  private _elmOptionsOverride: Partial<ElmConnectionOptions> | null;
+
+  constructor(
+    elm: ElmTransportLike,
+    options: (VazLegacyProtocolOptions & Partial<VehicleProfile>) | null = null
+  ) {
+    const fam: LegacyVazFamilyId = isLegacyVazFamily(options?.ecuFamily)
+      ? options.ecuFamily
+      : 'vaz_j5';
+    const famInfo = VAZ_ECU_FAMILIES[fam] || VAZ_ECU_FAMILIES.vaz_j5;
+    super(elm, {
+      id: options?.id || fam,
+      name: options?.name || famInfo.name
+    });
+    this.familyId = fam;
+    this.variant = options?.variant || 'auto';
+    this.busConfig = getLegacyVazBusConfig(fam);
+    this.detectedFamily = famInfo;
+    this.detectedFirmware = options?.firmwareId || '';
+    this.detectedHardwareId = options?.hardwareId || '';
+    this.detectedMatch = options?.detectedMatch || null;
+    this._elmOptionsOverride = options?.elmOptions ?? null;
+    this._syncVariantFromMatch();
+    this.capabilities = BaseProtocol.createDefaultCapabilities({
+      adc: true,
+      actuators: true,
+      regulators: true,
+      resetWithInit: true,
+      obd2: true,
+      vazBodyScan: true
+    });
+  }
+
+  private _syncVariantFromMatch(): void {
+    if (this.variant !== 'auto') return;
+    const euro = this.detectedMatch?.euroClass;
+    if (euro === 'R83') this.variant = 'r83';
+    else if (euro === 'E2') this.variant = 'e2';
+    else if (euro === 'E3') this.variant = 'e3';
+  }
+
+  private _getElmOptions(): ElmConnectionOptions {
+    const active = getActiveElmOptions();
+    if (!this._elmOptionsOverride) return active;
+    return normalizeElmOptions({ ...active, ...this._elmOptionsOverride });
+  }
+
+  private _getKlineTimingCmds(): { atCmd: string; stCmd: string; customTiming: boolean } {
+    return resolveElmPollingTiming(this._getElmOptions(), {
+      atCmd: 'AT AT 2',
+      stCmd: 'AT ST 19',
+      fixedAutoStCmd: 'AT ST 32'
+    });
+  }
+
+  private _headerForCmd(cmdHex: string): string {
+    const byteLen = Math.max(
+      1,
+      Math.min(7, Math.floor(String(cmdHex || '').replace(/\s+/g, '').length / 2))
+    );
+    const fmt = (0x80 | byteLen).toString(16).toUpperCase();
+    return `AT SH ${fmt} ${this.busConfig.radr} ${this.busConfig.tadr}`;
+  }
+
+  private _isInitOk(resp: string | null | undefined): boolean {
+    const clean = String(resp || '')
+      .replace(/\s+/g, '')
+      .toUpperCase();
+    if (!clean) return false;
+    if (/ERROR|NODATA|UNABLE|\?|STOPPED|BUSBUSY|FBERROR/.test(clean)) return false;
+    return (
+      clean.includes('OK') ||
+      clean.includes('C1') ||
+      clean.includes(`81${this.busConfig.radr}${this.busConfig.tadr}`)
+    );
+  }
+
+  private async _trackDesyncAndMaybeEnableHeaders(
+    rawResp: string,
+    reqSidHex: string
+  ): Promise<boolean> {
+    if (this._headersFallbackActive) return false;
+    if (!isDesyncResponseForRequest(rawResp, reqSidHex)) {
+      const sidByte = Number.parseInt(reqSidHex.slice(0, 2), 16);
+      const expectedHex = ((sidByte + 0x40) & 0xff).toString(16).toUpperCase().padStart(2, '0');
+      const cleaned = _cleanHex(stripDataErrorTail(rawResp).text);
+      if (cleaned.startsWith(expectedHex)) {
+        this._desyncResponseCount = 0;
+      }
+      return false;
+    }
+
+    this._desyncResponseCount += 1;
+    if (this._desyncResponseCount < 2) return false;
+
+    this._headersFallbackActive = true;
+    this._desyncResponseCount = 0;
+    if (this.elm?.isConnected) {
+      await this.elm.send('AT H1', 500).catch(() => {});
+    }
+    this.elm.log(
+      'warn',
+      `KWP_ATH1_FALLBACK: 2 рассинхронизированных ответа подряд на SID ${reqSidHex} (${this.detectedFamily.name}) — включён AT H1`
+    );
+    return true;
+  }
+
+  private _extractResponseForParser(raw: string): string | null {
+    if (this._headersFallbackActive) {
+      const parsedHdr = parseKwpFrame(raw);
+      return parsedHdr.ok ? parsedHdr.payloadHex : null;
+    }
+    const { text: stripped, hadDataError } = stripDataErrorTail(raw);
+    if (hadDataError && looksLikeKwpHeaderedFrame(raw)) {
+      const parsedHdr = parseKwpFrame(raw);
+      return parsedHdr.ok ? parsedHdr.payloadHex : null;
+    }
+    return stripped;
+  }
+
+  /**
+   * Инициализация KWP2000 Fast Init для раннего ВАЗ (AT IIA 10 для Я5.1/M1.5.4/VS5.1/Я7.2, AT IIA 11 для Bosch MP7.0).
+   */
+  async initEcu(options?: { skipAtReset?: boolean; skipFastInit?: boolean }): Promise<boolean> {
+    this.isInitialized = false;
+    this._headersFallbackActive = false;
+    this._desyncResponseCount = 0;
+    this.latestData = BaseProtocol.createEmptyData();
+
+    const elmOpts = this._getElmOptions();
+    const spacesCmd = getSpacesAtCommand(elmOpts);
+
+    if (!options?.skipFastInit) {
+      if (!options?.skipAtReset) {
+        await this.elm.send('AT Z', 1500).catch(() => {});
+        await this.delay(100);
+      }
+      for (const cmd of [
+        'AT E0',
+        'AT L0',
+        spacesCmd,
+        'AT H0',
+        'AT AL',
+        'AT AT 0',
+        'AT ST 40',
+        'AT SP 5',
+        this.busConfig.iiaCmd,
+        this.busConfig.initHeader
+      ]) {
+        await this.elm.send(cmd, 500).catch(() => '');
+      }
+
+      let initResp = '';
+      if (elmOpts.bypassKlineInit) {
+        for (let attempt = 0; attempt < 2; attempt++) {
+          const bi = await this.elm.send('AT BI', 1200).catch(() => '');
+          if (hasStoppedToken(bi)) {
+            await this.delay(200);
+            continue;
+          }
+          initResp = await this.elm.send('81', 2200).catch(() => '');
+          if (hasStoppedToken(initResp)) {
+            await this.delay(200);
+            continue;
+          }
+          break;
+        }
+      } else {
+        for (let attempt = 0; attempt < 2; attempt++) {
+          initResp = await this.elm.send('AT FI', 2200).catch(() => '');
+          if (!hasStoppedToken(initResp)) break;
+          await this.delay(200);
+        }
+      }
+
+      if (!this._isInitOk(initResp)) {
+        throw new Error(
+          `ЭБУ ${this.detectedFamily.name} не ответил по K-Line (RADR=${this.busConfig.radr}, AT FI)`
+        );
+      }
+
+      // Чтение идентификации прошивки для точного определения R83 / E2 / E3
+      for (const q of ['1A91', '1A9A', '1A80', '2180']) {
+        const resp = await this.elm.send(q, 1200).catch(() => '');
+        const b = _hexToBytes(stripDataErrorTail(resp).text);
+        if (b.length > 4 && (b[0] === 0x5a || b[0] === 0x61)) {
+          const ascii = _bytesToAscii(b, 2);
+          if (ascii.length >= 3) {
+            this.detectedFirmware = ascii;
+            break;
+          }
+        }
+      }
+
+      if (this.detectedFirmware) {
+        const match = identifyEcuFirmware({
+          softwareId: this.detectedFirmware,
+          busHint: 'KLINE'
+        });
+        if (match) {
+          this.detectedMatch = match;
+          if (isLegacyVazFamily(match.familyId) && this.familyId !== 'vaz_mp70') {
+            this.familyId = match.familyId;
+            this.detectedFamily = VAZ_ECU_FAMILIES[match.familyId] || this.detectedFamily;
+          }
+          this._syncVariantFromMatch();
+        }
+      }
+    }
+
+    const timing = this._getKlineTimingCmds();
+    await this.elm.send(timing.atCmd, 500).catch(() => {});
+    await this.elm.send(timing.stCmd, 500).catch(() => {});
+
+    this.isInitialized = true;
+    this.elm.log(
+      'info',
+      `Ранний ВАЗ K-Line активен: ${this.detectedMatch?.name || this.detectedFamily.name} (RADR=0x${this.busConfig.radr}, TP=${this.busConfig.tpCmd})`
+    );
+    return true;
+  }
+
+  async stopSession(): Promise<boolean> {
+    this.isInitialized = false;
+    if (this.elm?.isConnected) {
+      await this.elm.send('AT PC', 400).catch(() => {});
+    }
+    return true;
+  }
+
+  async restoreBusConfig(): Promise<boolean> {
+    if (!this.elm?.isConnected) return false;
+    const timing = this._getKlineTimingCmds();
+    await this.elm.send(this._headersFallbackActive ? 'AT H1' : 'AT H0', 500).catch(() => {});
+    await this.elm.send(this.busConfig.initHeader, 500).catch(() => {});
+    await this.elm.send(timing.atCmd, 500).catch(() => {});
+    await this.elm.send(timing.stCmd, 500).catch(() => {});
+    return true;
+  }
+
+  async checkEcuAlive(): Promise<boolean> {
+    if (!this.elm?.isConnected) return false;
+    try {
+      const hdr = this._headerForCmd(this.busConfig.tpCmd);
+      if (hdr !== this.busConfig.initHeader) {
+        await this.elm.send(hdr, 400).catch(() => {});
+      }
+      const r = await this.elm.send(this.busConfig.tpCmd, 700);
+      await this._trackDesyncAndMaybeEnableHeaders(r, '3E');
+      if (hdr !== this.busConfig.initHeader) {
+        await this.elm.send(this.busConfig.initHeader, 400).catch(() => {});
+      }
+      if (this._headersFallbackActive) {
+        const parsed = parseKwpFrame(r);
+        return (
+          parsed.ok && (parsed.payloadHex.startsWith('7E') || parsed.payloadHex.startsWith('7F3E'))
+        );
+      }
+      const cleaned = _cleanHex(stripDataErrorTail(r).text);
+      return cleaned.includes('7E');
+    } catch {
+      return false;
+    }
+  }
+
+  async pollCycle(): Promise<TelemetryData | null> {
+    const raw = await this.elm.send('2101', 1200);
+    await this._trackDesyncAndMaybeEnableHeaders(raw, '21');
+    const frameInput = this._extractResponseForParser(raw);
+    if (!frameInput) return null;
+
+    const parsed =
+      this.familyId === 'vaz_mp70'
+        ? parseMp70Frame2101(frameInput, {
+            variant: this.variant,
+            target: this.latestData
+          })
+        : parseJanvar5Frame2101(frameInput, {
+            variant: this.variant,
+            target: this.latestData
+          });
+    if (!parsed) return null;
+    this._lastFrame2101At = Date.now();
+    return this.latestData;
+  }
+
+  async pollAdcCycle(): Promise<TelemetryData | null> {
+    if (this.familyId === 'vaz_mp70') {
+      return this._pollMp70AdcCycle();
+    }
+    const raw = await this.elm.send('2103', 1200);
+    await this._trackDesyncAndMaybeEnableHeaders(raw, '21');
+    const frameInput = this._extractResponseForParser(raw);
+    if (!frameInput) return null;
+    const parsed = parseJanvar5Frame2103(frameInput, { target: this.latestData });
+    return parsed ? this.latestData : null;
+  }
+
+  private async _pollMp70AdcCycle(): Promise<TelemetryData | null> {
+    // Сначала пробуем нативные команды ReadMemoryByAddress 23 40 00 xx 01
+    if (this._mp70UseReadMemoryAdc) {
+      await this.elm.send(this._headerForCmd('2340000001'), 500).catch(() => {});
+      let okCount = 0;
+      const isE3 = this.variant === 'e3';
+      try {
+        for (const ch of MP70_ADC_MEM_CMDS) {
+          if (ch.e3Only && !isE3) continue;
+          const raw = await this.elm.send(ch.cmd, 900).catch(() => '');
+          const nrc = _checkNegativeResponse(raw, '23');
+          if (nrc === '11' || nrc === '12') {
+            this._mp70UseReadMemoryAdc = false;
+            break;
+          }
+          const val = parseMp70ReadMemoryAdcByte(raw, this._headersFallbackActive);
+          if (val === null) continue;
+          okCount += 1;
+          if (ch.key === 'volt') {
+            this.latestData.adc.volt = _round2(val * 0.0943);
+          } else {
+            const v = _round3((val * 5.0) / 256);
+            this.latestData.adc[ch.key] = v;
+          }
+        }
+      } finally {
+        await this.elm.send(this.busConfig.initHeader, 400).catch(() => {});
+      }
+      if (okCount >= 3) {
+        this.latestData.timestamp = Date.now();
+        return this.latestData;
+      }
+    }
+
+    // Резервный вариант: стандартный KWP 21 03 -> 61 03
+    const raw = await this.elm.send('2103', 1200);
+    await this._trackDesyncAndMaybeEnableHeaders(raw, '21');
+    const frameInput = this._extractResponseForParser(raw);
+    if (!frameInput) return null;
+    const parsed = parseMp70Frame2103(frameInput, { target: this.latestData });
+    return parsed ? this.latestData : null;
+  }
+
+  async readDtcCodes(): Promise<DtcCode[]> {
+    await this.elm.send('AT AT 0', 500).catch(() => {});
+    await this.elm.send('AT ST 40', 500).catch(() => {});
+    await this.elm.send(this._headerForCmd('1800FF00'), 500).catch(() => {});
+    try {
+      let raw = await this.elm.send('1800FF00', 2200);
+      await this._trackDesyncAndMaybeEnableHeaders(raw, '18');
+      if (hasStoppedToken(raw) && this.elm?.isConnected) {
+        await this.delay(200);
+        raw = await this.elm.send('1800FF00', 2200);
+      }
+      const bytes =
+        _extractPayload(raw, 0x58, this._headersFallbackActive) ||
+        _extractPayload(raw, 0x57, this._headersFallbackActive);
+      if (!bytes || bytes.length < 2) return [];
+      const count = bytes[1];
+      const ecuLabel = this.detectedMatch?.name || this.detectedFamily.name;
+      const dtcs: DtcCode[] = [];
+      for (let i = 2; i + 2 < bytes.length && dtcs.length < Math.max(count, 16); i += 3) {
+        const b1 = bytes[i];
+        const b2 = bytes[i + 1];
+        const st = bytes[i + 2];
+        if (b1 === 0 && b2 === 0) continue;
+        const code = _formatDtc2Bytes(b1, b2);
+        const isActive = (st & 0x60) !== 0 || (st & 0x01) !== 0;
+        dtcs.push({
+          code,
+          desc: lookupCatalogDtc(code, { system: 'engine', brand: 'vaz' }),
+          ecu: ecuLabel,
+          statusByte: st,
+          isActive,
+          statusText: isActive ? 'Текущая (KWP)' : 'Сохранённая (KWP)'
+        });
+      }
+      return dtcs;
+    } finally {
+      await this.restoreBusConfig();
+    }
+  }
+
+  async clearDtcCodes(): Promise<boolean> {
+    await this.elm.send('AT AT 0', 500).catch(() => {});
+    await this.elm.send('AT ST 40', 500).catch(() => {});
+    await this.elm.send(this._headerForCmd('14FF00'), 500).catch(() => {});
+    try {
+      const raw = await this.elm.send('14FF00', 2500);
+      return _extractPayload(raw, 0x54, this._headersFallbackActive) !== null;
+    } finally {
+      await this.restoreBusConfig();
+    }
+  }
+
+  async readEcuInfo(): Promise<EcuInfo> {
+    const st = this.elm?.state ? this.elm.state.getSummary() : null;
+    return {
+      protocol: this.detectedMatch?.name || this.detectedFamily.name,
+      bus: `K-Line KWP2000 (Fast Init, RADR=0x${this.busConfig.radr})`,
+      vin: '—',
+      calibrationId: this.detectedFirmware || '—',
+      hardwareId: this.detectedHardwareId || undefined,
+      ecuName: this.detectedMatch?.name || this.detectedFamily.name,
+      ecuMeta: this.detectedMatch || undefined,
+      adapter: st
+    };
+  }
+
+  getAdcProfile(): AdcProfileKind {
+    return 'm73_hfm5';
+  }
+
+  getActuatorFamilyId(): string {
+    return this.familyId;
+  }
+
+  private async _delayInterruptible(totalMs: number): Promise<void> {
+    const stepMs = 150;
+    let elapsed = 0;
+    while (elapsed < totalMs) {
+      if (this._abortActuatorTest || !this.elm?.isConnected) return;
+      const chunk = Math.min(stepMs, totalMs - elapsed);
+      await this.delay(chunk);
+      elapsed += chunk;
+    }
+  }
+
+  /**
+   * Тест исполнительного механизма (Я5.1 / VS5.1 / M1.5.4 / Я7.2 -> 30 xx 06 01/00; Bosch MP7.0 -> 31 10 / 32 10).
+   */
+  async runActuatorTest(
+    testType: string,
+    options?: {
+      allowIdleCylinderBalance?: boolean;
+      durationMs?: number;
+      onSample?: (sample: TelemetryData) => boolean | undefined;
+    } | null
+  ): Promise<boolean> {
+    const map = this.familyId === 'vaz_mp70' ? MP70_ACTUATOR_MAP : J5_ACTUATOR_MAP;
+    const item = map[testType];
+    if (!item) {
+      throw new Error(`Механизм «${testType}» не поддерживается ЭБУ ${this.detectedFamily.name}`);
+    }
+    const holdDurationMs =
+      typeof options?.durationMs === 'number' && options.durationMs > 0
+        ? options.durationMs
+        : item.durationMs;
+    const onSample = typeof options?.onSample === 'function' ? options.onSample : null;
+
+    this._abortActuatorTest = false;
+    await this.elm.send('AT AT 0', 500).catch(() => {});
+    await this.elm.send('AT ST 40', 500).catch(() => {});
+    const reqSid = item.startCmd.slice(0, 2);
+    const positiveSid = ((Number.parseInt(reqSid, 16) + 0x40) & 0xff)
+      .toString(16)
+      .toUpperCase()
+      .padStart(2, '0');
+
+    try {
+      await this.elm.send(this._headerForCmd(item.startCmd), 500).catch(() => {});
+      const resp = await this.elm.send(item.startCmd, 1800);
+      const nrc = _checkNegativeResponse(resp, reqSid);
+      if (nrc) {
+        throw new Error(`ЭБУ отклонил активацию «${item.name}» (7F ${reqSid} ${nrc})`);
+      }
+      const clean = _cleanHex(stripDataErrorTail(resp).text);
+      if (!clean.includes(positiveSid)) {
+        throw new Error(`Нет подтверждения активации «${item.name}» от ЭБУ`);
+      }
+
+      if (onSample) {
+        const startAt = Date.now();
+        while (!this._abortActuatorTest && this.elm.isConnected) {
+          const remaining = holdDurationMs - (Date.now() - startAt);
+          if (remaining <= 0) break;
+          await this._delayInterruptible(Math.min(350, remaining));
+          if (this._abortActuatorTest || !this.elm.isConnected) break;
+          const sample = await this.pollCycle().catch(() => null);
+          if (sample && onSample(sample) === false) {
+            this._abortActuatorTest = true;
+            break;
+          }
+        }
+      } else {
+        await this._delayInterruptible(holdDurationMs);
+      }
+
+      await this.elm.send(this._headerForCmd(item.stopCmd), 500).catch(() => {});
+      await this.elm.send(item.stopCmd, 1200).catch(() => '');
+      if (item.releaseCmd) {
+        await this.elm.send(this._headerForCmd(item.releaseCmd), 500).catch(() => {});
+        await this.elm.send(item.releaseCmd, 1000).catch(() => '');
+      }
+      return true;
+    } finally {
+      await this.restoreBusConfig();
+    }
+  }
+
+  private _resolveRegulatorCommand(
+    idHex: string,
+    rawByte: number
+  ): { wireId: string; subFunc: string; cmd: string } {
+    const cleanId = String(idHex || '')
+      .replace(/[^0-9A-Fa-f]/g, '')
+      .toUpperCase()
+      .padStart(2, '0');
+    const byteHex = (Math.round(rawByte) & 0xff).toString(16).toUpperCase().padStart(2, '0');
+
+    if (this.familyId === 'vaz_mp70') {
+      // В MP7.0: 31 06 = желаемые обороты ХХ (из UI может прийти '42'), 70 07 = РХХ (из UI '41')
+      if (cleanId === '42' || cleanId === '31') {
+        return { wireId: '31', subFunc: '06', cmd: `303106${byteHex}` };
+      }
+      if (cleanId === '41' || cleanId === '70') {
+        return { wireId: '70', subFunc: '07', cmd: `307007${byteHex}` };
+      }
+      throw new Error(`Регулятор 0x${cleanId} не поддерживается Bosch MP7.0`);
+    }
+
+    // Январь 5.1 / VS5.1 / M1.5.4 / Январь 7.2:
+    // 61 -> коррекция CO (`30 61 08 <signedByte>`), 41 -> РХХ (`30 41 07`), 42 -> ХХ (`30 42 07`)
+    const subFunc = cleanId === '61' ? '08' : '07';
+    return { wireId: cleanId, subFunc, cmd: `30${cleanId}${subFunc}${byteHex}` };
+  }
+
+  /**
+   * Установка уставки регулятора (ХХ `30 42 07`, РХХ `30 41 07`, коррекция CO R83/Я7.2 `30 61 08`,
+   * либо MP7.0 `30 31 06` / `30 70 07`).
+   */
+  async setActuatorSetpoint(
+    idHex: string,
+    rawByte: number,
+    options: M73SetpointOptions | null = null
+  ): Promise<boolean> {
+    if (options?.isCancelled?.()) return false;
+    const { cmd } = this._resolveRegulatorCommand(idHex, rawByte);
+
+    await this.elm.send('AT AT 0', 500).catch(() => {});
+    await this.elm.send('AT ST 40', 500).catch(() => {});
+    await this.elm.send(this._headerForCmd(cmd), 500).catch(() => {});
+
+    try {
+      const resp = await this.elm.send(cmd, 1500);
+      const nrc = _checkNegativeResponse(resp, '30');
+      if (nrc) {
+        throw new Error(`ЭБУ отклонил уставку ${cmd} (7F 30 ${nrc})`);
+      }
+      const clean = _cleanHex(stripDataErrorTail(resp).text);
+      if (!clean.includes('70')) {
+        throw new Error(`Нет ответа ЭБУ (70) на команду ${cmd}`);
+      }
+      return true;
+    } finally {
+      if (!options?.keepBusConfig) {
+        await this.restoreBusConfig();
+      }
+    }
+  }
+
+  async releaseActuatorControl(idHex: string): Promise<boolean> {
+    const cleanId = String(idHex || '')
+      .replace(/[^0-9A-Fa-f]/g, '')
+      .toUpperCase()
+      .padStart(2, '0');
+    const wireId =
+      this.familyId === 'vaz_mp70'
+        ? cleanId === '42'
+          ? '31'
+          : cleanId === '41'
+            ? '70'
+            : cleanId
+        : cleanId;
+    const cmd = `30${wireId}00`;
+    await this.elm.send('AT AT 0', 500).catch(() => {});
+    await this.elm.send('AT ST 40', 500).catch(() => {});
+    await this.elm.send(this._headerForCmd(cmd), 500).catch(() => {});
+    try {
+      const resp = await this.elm.send(cmd, 1200);
+      const clean = _cleanHex(stripDataErrorTail(resp).text);
+      return clean.includes('70');
+    } finally {
+      await this.restoreBusConfig();
+    }
+  }
+
+  async restoreRegulatorBusConfig(): Promise<boolean> {
+    return this.restoreBusConfig();
+  }
+
+  async resetWithInit(): Promise<M73ResetResult> {
+    await this.elm.send('AT AT 0', 500).catch(() => {});
+    await this.elm.send('AT ST 40', 500).catch(() => {});
+    await this.elm.send(this._headerForCmd('1101'), 500).catch(() => {});
+    try {
+      const resp = await this.elm.send('1101', 2500);
+      const nrc = _checkNegativeResponse(resp, '11');
+      if (nrc) return 'failed';
+      const clean = _cleanHex(stripDataErrorTail(resp).text);
+      if (clean.includes('51')) {
+        this.isInitialized = false;
+        return 'ok';
+      }
+      if (/NO\s*DATA|STOPPED/i.test(resp) || !clean) {
+        this.isInitialized = false;
+        return 'uncertain';
+      }
+      return 'failed';
+    } catch {
+      return 'uncertain';
+    }
+  }
+}

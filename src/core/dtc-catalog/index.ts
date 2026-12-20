@@ -1,0 +1,315 @@
+/**
+ * Единый модульный API каталога DTC и декодера симптомов ISO 14229-1 Annex D (FTB).
+ * - Синхронный поиск по отечественным модулям (`vaz-powertrain.ts`, `vaz-body-chassis.ts`) и базовому OBD-II (`obd2-base.ts`).
+ * - Ленивая подгрузка расширенных чанков SAE J2012 (`sae-p0.ts`, `sae-p2-p3.ts`, `sae-c-b-u.ts`)
+ *   через `ensureDtcCatalogLoaded()` при открытии вкладки «Ошибки» и перед чтением DTC.
+ */
+
+import { FTB_SYMPTOMS, lookupFtbSymptom, normalizeFtbHex, splitDtcCode } from './ftb-symptoms';
+import { OBD2_DTC_DICTIONARY } from './obd2-base';
+import {
+  VAZ_ABS_DTC_DICT,
+  VAZ_AMT_DTC_DICT,
+  VAZ_BCM_DTC_DICT,
+  VAZ_BODY_DTC_DICT,
+  VAZ_CLIMATE_DTC_DICT,
+  VAZ_EPS_DTC_DICT,
+  VAZ_SRS_DTC_DICT
+} from './vaz-body-chassis';
+import {
+  GAZ_UAZ_ZAZ_DTC_DICT,
+  M73_DTC_DICTIONARY,
+  VAZ_ENGINE_EXTRA_DTC_DICT,
+  VAZ_POWERTRAIN_DTC_DICT
+} from './vaz-powertrain';
+
+export type DtcSystem = 'engine' | 'abs' | 'eps' | 'srs' | 'bcm' | 'climate' | 'amt';
+export type DtcBrand = 'vaz' | 'gaz' | 'uaz' | 'zaz' | 'generic';
+
+export interface DtcLookupContext {
+  system?: DtcSystem;
+  brand?: DtcBrand;
+}
+
+export interface DtcLookupDetail {
+  code: string;
+  baseCode: string;
+  ftbHex: string | null;
+  description: string;
+  symptom: string | null;
+  formatted: string;
+  found: boolean;
+  source:
+    | 'system'
+    | 'brand'
+    | 'vaz_engine'
+    | 'vaz_body'
+    | 'obd2_base'
+    | 'sae_extended'
+    | 'fallback';
+}
+
+const SYSTEM_DICTS: Record<Exclude<DtcSystem, 'engine'>, Readonly<Record<string, string>>> = {
+  abs: VAZ_ABS_DTC_DICT,
+  eps: VAZ_EPS_DTC_DICT,
+  srs: VAZ_SRS_DTC_DICT,
+  bcm: VAZ_BCM_DTC_DICT,
+  climate: VAZ_CLIMATE_DTC_DICT,
+  amt: VAZ_AMT_DTC_DICT
+};
+
+let saeP0Dict: Readonly<Record<string, string>> | null = null;
+let saeP2P3Dict: Readonly<Record<string, string>> | null = null;
+let saeCbuDict: Readonly<Record<string, string>> | null = null;
+let extendedLoadPromise: Promise<void> | null = null;
+
+/**
+ * Ленивая подгрузка расширенных чанков стандартных кодов SAE J2012
+ * (`sae-p0.ts`, `sae-p2-p3.ts`, `sae-c-b-u.ts`).
+ * Безопасно вызывается многократно (повторные вызовы возвращают уже завершённый промис).
+ */
+export async function ensureDtcCatalogLoaded(): Promise<void> {
+  if (saeP0Dict && saeP2P3Dict && saeCbuDict) return;
+  if (!extendedLoadPromise) {
+    extendedLoadPromise = Promise.all([
+      import('./sae-p0'),
+      import('./sae-p2-p3'),
+      import('./sae-c-b-u')
+    ])
+      .then(([p0Mod, p2p3Mod, cbuMod]) => {
+        saeP0Dict = p0Mod.SAE_P0_DTC_DICT;
+        saeP2P3Dict = p2p3Mod.SAE_P2_P3_DTC_DICT;
+        saeCbuDict = cbuMod.SAE_C_B_U_DTC_DICT;
+      })
+      .catch(() => {
+        // Не блокируем диагностику при сбое динамической подгрузки чанков
+        extendedLoadPromise = null;
+      });
+  }
+  await extendedLoadPromise;
+}
+
+export function isExtendedDtcCatalogLoaded(): boolean {
+  return saeP0Dict !== null && saeP2P3Dict !== null && saeCbuDict !== null;
+}
+
+function _lookupExtendedSae(baseCode: string): string | null {
+  if (!saeP0Dict && !saeP2P3Dict && !saeCbuDict) return null;
+  if (baseCode.startsWith('P0')) {
+    return saeP0Dict?.[baseCode] ?? null;
+  }
+  if (baseCode.startsWith('P2') || baseCode.startsWith('P3')) {
+    return saeP2P3Dict?.[baseCode] ?? null;
+  }
+  if (baseCode.startsWith('C') || baseCode.startsWith('B') || baseCode.startsWith('U')) {
+    return saeCbuDict?.[baseCode] ?? null;
+  }
+  return saeP0Dict?.[baseCode] ?? saeP2P3Dict?.[baseCode] ?? saeCbuDict?.[baseCode] ?? null;
+}
+
+function _fallbackDescription(baseCode: string, context?: DtcLookupContext): string {
+  const sys = context?.system;
+  if (sys === 'eps') return 'Диагностический код блока ЭУР';
+  if (sys === 'abs') return 'Диагностический код блока АБС / ESP';
+  if (sys === 'srs') return 'Диагностический код блока подушек безопасности (SRS)';
+  if (sys === 'bcm') return 'Диагностический код блока кузовной электроники (ЦБКЭ)';
+  if (sys === 'climate') return 'Диагностический код блока климат-контроля';
+  if (sys === 'amt') return 'Диагностический код блока трансмиссии (АМТ)';
+
+  const brand = context?.brand;
+  if (brand === 'vaz') {
+    if (baseCode.startsWith('P')) return 'Неизвестный код ошибки контроллера ВАЗ';
+    if (baseCode.startsWith('C') || baseCode.startsWith('B')) {
+      return 'Диагностический код кузовного блока ВАЗ';
+    }
+  }
+  if (brand === 'gaz' || brand === 'uaz' || brand === 'zaz') {
+    return 'Диагностический код контроллера Микас / ГАЗ / УАЗ / ЗАЗ';
+  }
+
+  const grp = baseCode[0];
+  if (grp === 'P') return 'Код неисправности силовой установки (OBD-II)';
+  if (grp === 'C') return 'Код неисправности шасси / ABS / ESP';
+  if (grp === 'B') return 'Код неисправности кузовной электроники';
+  if (grp === 'U') return 'Код неисправности сети CAN / связи между блоками';
+  return 'Неизвестный диагностический код';
+}
+
+function _resolveBaseDtc(
+  baseCode: string,
+  context?: DtcLookupContext
+): { description: string; found: boolean; source: DtcLookupDetail['source'] } {
+  const sys = context?.system;
+  const brand = context?.brand;
+
+  // 1. Точный системный контекст (АБС, ЭУР, SRS, ЦБКЭ, Климат, АМТ):
+  // исключает подмешивание заводских C1xxx/B1xxx из других блоков
+  if (sys && sys !== 'engine') {
+    const sysDict = SYSTEM_DICTS[sys];
+    if (sysDict[baseCode]) {
+      return { description: sysDict[baseCode], found: true, source: 'system' };
+    }
+    if (OBD2_DTC_DICTIONARY[baseCode]) {
+      return { description: OBD2_DTC_DICTIONARY[baseCode], found: true, source: 'obd2_base' };
+    }
+    const extDesc = _lookupExtendedSae(baseCode);
+    if (extDesc) {
+      return { description: extDesc, found: true, source: 'sae_extended' };
+    }
+    return {
+      description: _fallbackDescription(baseCode, context),
+      found: false,
+      source: 'fallback'
+    };
+  }
+
+  // 2. Приоритет по марке автомобиля для ДВС / контекстно-независимых запросов
+  if (brand === 'gaz' || brand === 'uaz' || brand === 'zaz') {
+    if (GAZ_UAZ_ZAZ_DTC_DICT[baseCode]) {
+      return { description: GAZ_UAZ_ZAZ_DTC_DICT[baseCode], found: true, source: 'brand' };
+    }
+    if (M73_DTC_DICTIONARY[baseCode]) {
+      return { description: M73_DTC_DICTIONARY[baseCode], found: true, source: 'vaz_engine' };
+    }
+    if (VAZ_ENGINE_EXTRA_DTC_DICT[baseCode]) {
+      return {
+        description: VAZ_ENGINE_EXTRA_DTC_DICT[baseCode],
+        found: true,
+        source: 'vaz_engine'
+      };
+    }
+    if (OBD2_DTC_DICTIONARY[baseCode]) {
+      return { description: OBD2_DTC_DICTIONARY[baseCode], found: true, source: 'obd2_base' };
+    }
+  } else if (brand === 'vaz') {
+    if (M73_DTC_DICTIONARY[baseCode]) {
+      return { description: M73_DTC_DICTIONARY[baseCode], found: true, source: 'vaz_engine' };
+    }
+    if (VAZ_ENGINE_EXTRA_DTC_DICT[baseCode]) {
+      return {
+        description: VAZ_ENGINE_EXTRA_DTC_DICT[baseCode],
+        found: true,
+        source: 'vaz_engine'
+      };
+    }
+    if (!sys && VAZ_BODY_DTC_DICT[baseCode]) {
+      return { description: VAZ_BODY_DTC_DICT[baseCode], found: true, source: 'vaz_body' };
+    }
+    if (OBD2_DTC_DICTIONARY[baseCode]) {
+      return { description: OBD2_DTC_DICTIONARY[baseCode], found: true, source: 'obd2_base' };
+    }
+  } else {
+    // Generic / без явной марки: сначала стандартный OBD-II, затем ВАЗ и кузовные словари
+    if (OBD2_DTC_DICTIONARY[baseCode]) {
+      return { description: OBD2_DTC_DICTIONARY[baseCode], found: true, source: 'obd2_base' };
+    }
+    if (M73_DTC_DICTIONARY[baseCode]) {
+      return { description: M73_DTC_DICTIONARY[baseCode], found: true, source: 'vaz_engine' };
+    }
+    if (VAZ_ENGINE_EXTRA_DTC_DICT[baseCode]) {
+      return {
+        description: VAZ_ENGINE_EXTRA_DTC_DICT[baseCode],
+        found: true,
+        source: 'vaz_engine'
+      };
+    }
+    if (!sys && VAZ_BODY_DTC_DICT[baseCode]) {
+      return { description: VAZ_BODY_DTC_DICT[baseCode], found: true, source: 'vaz_body' };
+    }
+    if (GAZ_UAZ_ZAZ_DTC_DICT[baseCode]) {
+      return { description: GAZ_UAZ_ZAZ_DTC_DICT[baseCode], found: true, source: 'brand' };
+    }
+  }
+
+  // 3. Расширенные чанки SAE J2012 (если подгружены через ensureDtcCatalogLoaded)
+  const extendedDesc = _lookupExtendedSae(baseCode);
+  if (extendedDesc) {
+    return { description: extendedDesc, found: true, source: 'sae_extended' };
+  }
+
+  // 4. Поиск по остальным кузовным подсистемам (если system не задан явно)
+  if (!sys) {
+    for (const dict of Object.values(SYSTEM_DICTS)) {
+      if (dict[baseCode]) {
+        return { description: dict[baseCode], found: true, source: 'vaz_body' };
+      }
+    }
+  }
+
+  return {
+    description: _fallbackDescription(baseCode, context),
+    found: false,
+    source: 'fallback'
+  };
+}
+
+/**
+ * Подробный синхронный поиск DTC с разбором FTB-симптома и источником совпадения.
+ */
+export function lookupDtcDetail(code: string, context?: DtcLookupContext): DtcLookupDetail {
+  const { baseCode, ftbHex } = splitDtcCode(code);
+  const resolved = _resolveBaseDtc(baseCode, context);
+  const symptom = ftbHex && ftbHex !== '00' ? lookupFtbSymptom(ftbHex) : null;
+  const formatted = symptom ? `${resolved.description} — ${symptom}` : resolved.description;
+  const fullCode = ftbHex ? `${baseCode}-${ftbHex}` : baseCode;
+  return {
+    code: fullCode,
+    baseCode,
+    ftbHex,
+    description: resolved.description,
+    symptom,
+    formatted,
+    found: resolved.found,
+    source: resolved.source
+  };
+}
+
+/**
+ * Синхронный поиск описания DTC по базовым (и при загрузке — расширенным) словарям
+ * с учётом контекста системы и марки.
+ * Если в коде присутствует суффикс FTB (`P0102-13`), симптом добавляется автоматически.
+ */
+export function lookupDtc(code: string, context?: DtcLookupContext): string {
+  return lookupDtcDetail(code, context).formatted;
+}
+
+/**
+ * Форматирует описание кода неисправности вместе с расшифровкой 1-байтного FTB-симптома ISO 14229-1.
+ * Пример: `formatDtcWithSymptom('P0102', '13')` -> `'ДМРВ: низкий уровень сигнала — Обрыв цепи'`.
+ */
+export function formatDtcWithSymptom(
+  code: string,
+  ftbHex?: string | number | null,
+  context?: DtcLookupContext
+): string {
+  const parsed = splitDtcCode(code);
+  const resolvedFtb = normalizeFtbHex(ftbHex) ?? parsed.ftbHex;
+  const baseDesc = _resolveBaseDtc(parsed.baseCode, context).description;
+  if (!resolvedFtb || resolvedFtb === '00') {
+    return baseDesc;
+  }
+  const symptom = lookupFtbSymptom(resolvedFtb);
+  if (!symptom) {
+    return baseDesc;
+  }
+  return `${baseDesc} — ${symptom}`;
+}
+
+export {
+  FTB_SYMPTOMS,
+  GAZ_UAZ_ZAZ_DTC_DICT,
+  lookupFtbSymptom,
+  M73_DTC_DICTIONARY,
+  normalizeFtbHex,
+  OBD2_DTC_DICTIONARY,
+  splitDtcCode,
+  VAZ_ABS_DTC_DICT,
+  VAZ_AMT_DTC_DICT,
+  VAZ_BCM_DTC_DICT,
+  VAZ_BODY_DTC_DICT,
+  VAZ_CLIMATE_DTC_DICT,
+  VAZ_ENGINE_EXTRA_DTC_DICT,
+  VAZ_EPS_DTC_DICT,
+  VAZ_POWERTRAIN_DTC_DICT,
+  VAZ_SRS_DTC_DICT
+};

@@ -9,6 +9,8 @@ export type AdcBarFillClass = 'fill-ok' | 'fill-warn' | 'fill-danger' | 'fill-in
 
 export type AdcOrbStatus = 'ok' | 'warn' | 'danger' | 'neutral';
 
+export type AdcProfileKind = 'm73_hfm5' | 'vaz_can_uds' | 'vaz_can_map';
+
 export interface AdcRawInput {
   maf?: number | string | null;
   tps?: number | string | null;
@@ -53,6 +55,7 @@ export interface AdcEvaluationInput {
   latestData?: AdcFrame2101Snapshot | null;
   lastFrame2101At?: number | null;
   isEuro2Mode?: boolean;
+  adcProfile?: AdcProfileKind;
   state?: Partial<AdcWindowState> | null;
   options?: AdcEvaluationOptions | null;
 }
@@ -211,6 +214,8 @@ export function evaluateAdcHealth(input: AdcEvaluationInput): AdcEvaluationResul
       ? input.options.nowMs
       : Date.now();
   const isEuro2Mode = Boolean(input.isEuro2Mode);
+  const adcProfile: AdcProfileKind = input.adcProfile || 'm73_hfm5';
+  const isCanUdsProfile = adcProfile === 'vaz_can_uds' || adcProfile === 'vaz_can_map';
 
   const prevWindow = Array.isArray(input.state?.o2AdcWindow) ? input.state.o2AdcWindow.slice() : [];
   let o2OutSince = Number(input.state?.o2OutSince) || 0;
@@ -230,17 +235,81 @@ export function evaluateAdcHealth(input: AdcEvaluationInput): AdcEvaluationResul
     : (voltV !== null && voltV >= 13.35) ||
       (mafV !== null && mafV >= 1.22 && mafV <= 4.5 && voltV !== null && voltV >= 11.2);
 
-  // 1. ДМРВ (Bosch HFM5 0 280 218 116)
+  // 1. ДМРВ (Bosch HFM5 0 280 218 116 для М73; для CAN-блоков ВАЗ — оценка без допусков HFM5 116)
   let maf: AdcChannelResult;
   if (mafV === null) {
     maf = buildChannel(
       null,
       'neutral',
       'Нет данных',
-      'Канал ДМРВ не передан в ответе ЭБУ',
+      isCanUdsProfile
+        ? 'Канал ДАД / ДМРВ не передан в ответе ЭБУ'
+        : 'Канал ДМРВ не передан в ответе ЭБУ',
       0,
       'var(--text-primary)'
     );
+  } else if (adcProfile === 'vaz_can_map') {
+    const mapRatio = Math.min(1, Math.max(0, mafV / 5.0));
+    if (mafV < 0.25) {
+      maf = buildChannel(
+        mafV,
+        'danger',
+        'КЗ на массу',
+        'Сигнал ДАД (MAP) < 0.25 В. Замыкание цепи датчика на массу',
+        mapRatio,
+        'var(--apple-rose)'
+      );
+    } else if (mafV > 4.75) {
+      maf = buildChannel(
+        mafV,
+        'danger',
+        'Обрыв цепи (5В)',
+        'Сигнал ДАД (MAP) > 4.75 В. Обрыв сигнальной цепи или массы',
+        mapRatio,
+        'var(--apple-rose)'
+      );
+    } else if (!isRunning && mafV >= 3.2 && mafV <= 4.6) {
+      maf = buildChannel(
+        mafV,
+        'ok',
+        'ДАД покой ОК',
+        'Покой: атмосферное давление в норме (3.2–4.6\u00A0В)',
+        mapRatio,
+        'var(--apple-green)'
+      );
+    } else {
+      maf = buildChannel(
+        mafV,
+        'ok',
+        isRunning ? 'ДАД активен' : 'Цепь исправна',
+        isRunning
+          ? 'Двигатель запущен: сигнал ДАД (MAP) в рабочем диапазоне (0.25–4.75\u00A0В)'
+          : 'Сигнал ДАД (MAP) в допустимом диапазоне цепи (0.25–4.75\u00A0В)',
+        mapRatio,
+        'var(--apple-green)'
+      );
+    }
+  } else if (adcProfile === 'vaz_can_uds') {
+    const canRatio = Math.min(1, Math.max(0, mafV / 5.0));
+    if (mafV > 4.9) {
+      maf = buildChannel(
+        mafV,
+        'danger',
+        'Выход за пределы',
+        'Напряжение канала расхода воздуха > 4.9 В (обрыв / замыкание на +5В)',
+        canRatio,
+        'var(--apple-rose)'
+      );
+    } else {
+      maf = buildChannel(
+        mafV,
+        'ok',
+        isRunning ? 'Активен' : 'Цепь исправна',
+        'АЦП CAN-блока ВАЗ (без оценки аналогового Bosch HFM5 116)',
+        canRatio,
+        'var(--apple-green)'
+      );
+    }
   } else {
     const mafRatio = isRunning ? mafV / 5.0 : Math.min(1, Math.max(0, (mafV - 0.95) / 0.15));
     if (!isRunning) {
@@ -311,11 +380,38 @@ export function evaluateAdcHealth(input: AdcEvaluationInput): AdcEvaluationResul
     }
   }
 
-  // 2. ДПДЗ (Датчик положения дроссельной заслонки)
+  // 2. ДПДЗ (Датчик положения дроссельной заслонки; для CAN-блоков ВАЗ — E-Gas)
   const tpsV = toFinite(adc.tps);
   let tps: AdcChannelResult;
   if (tpsV === null) {
     tps = buildChannel(null, 'neutral', 'Нет данных', 'Канал ДПДЗ не передан в ответе ЭБУ', 0);
+  } else if (isCanUdsProfile) {
+    const tpsRatio = Math.min(1, Math.max(0, tpsV / 5.0));
+    if (tpsV < 0.25) {
+      tps = buildChannel(
+        tpsV,
+        'danger',
+        'КЗ на массу',
+        'Сигнал дросселя E-Gas < 0.25 В. Замыкание цепи на массу',
+        tpsRatio
+      );
+    } else if (tpsV > 4.75) {
+      tps = buildChannel(
+        tpsV,
+        'danger',
+        'Обрыв цепи',
+        'Сигнал дросселя E-Gas > 4.75 В. Обрыв цепи или массы',
+        tpsRatio
+      );
+    } else {
+      tps = buildChannel(
+        tpsV,
+        'ok',
+        'E-Gas в норме',
+        'Канал 1 электронного дросселя в рабочем диапазоне (0.25–4.75\u00A0В)',
+        tpsRatio
+      );
+    }
   } else {
     const tpsRatio = tpsV / 5.0;
     if (tpsV >= 0.35 && tpsV <= 0.65) {
@@ -885,7 +981,9 @@ export function evaluateAdcHealth(input: AdcEvaluationInput): AdcEvaluationResul
     summaryText = `Проверенные цепи в норме (${countMissing} кан. без данных)`;
   } else {
     orbStatus = 'ok';
-    summaryText = 'Все электрические цепи датчиков соответствуют норме М73';
+    summaryText = isCanUdsProfile
+      ? 'Все электрические цепи датчиков CAN ЭБУ в норме'
+      : 'Все электрические цепи датчиков соответствуют норме М73';
   }
 
   return {

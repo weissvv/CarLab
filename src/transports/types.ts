@@ -42,6 +42,7 @@ export interface ElmTransport {
   onLog: ElmLogHandler | null;
   onDisconnect: (() => void) | null;
   consecutiveZeroRxTimeouts: number;
+  interCommandDelayMs?: number;
   state: ElmStateLike | null;
   log(type: ElmLogLevel, msg: string, meta?: ElmLogMeta | null): void;
   requestAndConnect(): Promise<void>;

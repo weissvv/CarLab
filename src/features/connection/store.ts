@@ -4,6 +4,15 @@
  */
 
 import { batch, computed, signal } from '@preact/signals';
+import {
+  DEFAULT_ELM_OPTIONS,
+  type ElmConnectionOptions,
+  loadElmOptions,
+  normalizeElmOptions,
+  resetActiveElmOptions,
+  saveElmOptions,
+  setActiveElmOptions
+} from '../../core/elm-options';
 import { closeModal, isModalOpen, openModal, showToast } from '../../state/modals';
 import {
   activeTab,
@@ -68,6 +77,8 @@ export const pickerErrorText = signal<string>('');
 export const dockDtcBadgeCount = signal<number>(0);
 export const dockHidden = signal<boolean>(false);
 export const connectActionDisabled = signal<boolean>(false);
+export const elmOptions = signal<ElmConnectionOptions>({ ...DEFAULT_ELM_OPTIONS });
+export const elmOptionsExpanded = signal<boolean>(false);
 
 export const isAdapterPickerOpen = computed<boolean>(() => isModalOpen('bleDevice'));
 
@@ -88,6 +99,29 @@ let pendingPicker: {
 
 export function setDockDtcBadgeCount(count: number): void {
   dockDtcBadgeCount.value = Math.max(0, Number(count) || 0);
+}
+
+export function initElmConnectionOptions(): ElmConnectionOptions {
+  const loaded = loadElmOptions();
+  elmOptions.value = loaded;
+  return setActiveElmOptions(loaded);
+}
+
+export function updateElmOptions(patch: Partial<ElmConnectionOptions>): ElmConnectionOptions {
+  const merged = normalizeElmOptions({
+    ...elmOptions.value,
+    ...patch
+  });
+  elmOptions.value = merged;
+  saveElmOptions(merged);
+  return setActiveElmOptions(merged);
+}
+
+export function resetElmOptions(): ElmConnectionOptions {
+  const defaults = { ...DEFAULT_ELM_OPTIONS };
+  elmOptions.value = defaults;
+  saveElmOptions(defaults);
+  return resetActiveElmOptions();
 }
 
 function syncBleListSignal(): void {
@@ -266,7 +300,10 @@ export function resetConnectionFeatureState(): void {
     dockDtcBadgeCount.value = 0;
     dockHidden.value = false;
     connectActionDisabled.value = false;
+    elmOptions.value = { ...DEFAULT_ELM_OPTIONS };
+    elmOptionsExpanded.value = false;
   });
+  resetActiveElmOptions();
   scannedMap.clear();
   pendingPicker = null;
   resetPwaUpdaterState();

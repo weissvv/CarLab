@@ -128,10 +128,12 @@ export function createCarLabHosts(session: SessionController): CarLabHosts {
     getActiveProtocol: () => session.getActiveProtocol() as unknown as DtcProtocolLike,
     isEcuChannelReady: () => session.isEcuChannelReady(),
     isActuatorBusy: () => session.isActuatorBusy,
+    isDisconnectingOrReconnecting: () => session._disconnecting || session.isReconnecting,
     isPollingOrShouldBeConnected: () => session.isPolling || session.shouldBeConnected,
     beginBusyOperation: () => session.beginBusyOperation(false),
     stopPolling: () => session.stopPolling(),
     finishBusy: (prevPolling) => session.finishBusy(prevPolling),
+    readFresh2101ForSafety: (opts) => session.readFresh2101ForSafety(opts),
     updateDockDtcBadge: (count) => setDockDtcBadgeCount(count),
     openEcuPassportModal: openPassport,
     logSys: (type, msg) => session.logSys(type, msg),
@@ -141,11 +143,19 @@ export function createCarLabHosts(session: SessionController): CarLabHosts {
   };
 
   const adc: AdcHost = {
-    getLatestFrame2101: () => ({
-      latestData: session.m73.latestData,
-      lastFrame2101At: session.m73._lastFrame2101At,
-      latestAdc: session.m73.latestData?.adc ?? null
-    }),
+    getLatestFrame2101: () => {
+      const proto = session.getActiveProtocol();
+      const src = proto && proto !== (session.m73 as unknown) ? proto : session.m73;
+      return {
+        latestData: src.latestData,
+        lastFrame2101At: src._lastFrame2101At ?? session.m73._lastFrame2101At,
+        latestAdc: src.latestData?.adc ?? null
+      };
+    },
+    getAdcProfile: () => {
+      const proto = session.getActiveProtocol();
+      return typeof proto?.getAdcProfile === 'function' ? proto.getAdcProfile() : 'm73_hfm5';
+    },
     openEcuPassportModal: openPassport,
     openVehicleProfileModal: () => openVehicleProfileModal()
   };
@@ -153,7 +163,25 @@ export function createCarLabHosts(session: SessionController): CarLabHosts {
   const actuators: ActuatorsHost = {
     getElm: () => session.elm as unknown as ElmTransportLike & { disconnect?: () => Promise<void> },
     getActiveProtocol: () => session.getActiveProtocol() as unknown as ActuatorsProtocolLike,
-    getM73Protocol: () => session.m73 as unknown as ActuatorsProtocolLike,
+    getM73Protocol: () => {
+      const proto = session.getActiveProtocol();
+      if (proto && typeof proto.runActuatorTest === 'function') {
+        return proto as unknown as ActuatorsProtocolLike;
+      }
+      return session.m73 as unknown as ActuatorsProtocolLike;
+    },
+    getActiveEcuFamily: () => {
+      const proto = session.getActiveProtocol();
+      if (typeof proto?.getActuatorFamilyId === 'function') {
+        return proto.getActuatorFamilyId();
+      }
+      return (
+        proto?.detectedFamily?.id ||
+        session.activeProfile?.ecuFamily ||
+        session.activeProfile?.id ||
+        'vaz_m73'
+      );
+    },
     getCurrentTab: () => session.currentTab,
     isEcuChannelReady: () => session.isEcuChannelReady(),
     isActuatorBusy: () => session.isActuatorBusy,

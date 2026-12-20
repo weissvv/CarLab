@@ -8,6 +8,7 @@ import {
   connectionState,
   isConnected,
   isObd2Mode,
+  linkHealth,
   pollHzText,
   statusBanner
 } from '../../state/session';
@@ -26,6 +27,7 @@ export interface NavbarHeaderProps {
 
 export function NavbarHeader({ host, isEditMode }: NavbarHeaderProps) {
   const conn = connectionState.value;
+  const health = linkHealth.value;
   const connected = isConnected.value;
   const profile = activeProfile.value;
   const obd2 = isObd2Mode.value;
@@ -36,12 +38,29 @@ export function NavbarHeader({ host, isEditMode }: NavbarHeaderProps) {
   const btnLabel = connectButtonLabel.value;
   const btnDisabled = connectActionDisabled.value;
 
-  const indicatorClass =
-    conn === 'connected' && banner.level === 'normal'
-      ? 'status-pulse connected'
-      : conn === 'reconnecting' || conn === 'paused_bg' || (connected && banner.level === 'warn')
-        ? 'status-pulse reconnecting'
-        : 'status-pulse';
+  const isAdapterSilent = connected && (health === 'adapter_silent' || banner.level === 'danger');
+  const isEcuSilent =
+    !isAdapterSilent && connected && (health === 'ecu_silent' || banner.level === 'warn');
+
+  const indicatorClass = isAdapterSilent
+    ? 'status-pulse adapter-silent'
+    : isEcuSilent
+      ? 'status-pulse ecu-silent'
+      : conn === 'connected' && banner.level === 'normal'
+        ? 'status-pulse connected'
+        : conn === 'reconnecting' || conn === 'paused_bg'
+          ? 'status-pulse reconnecting'
+          : 'status-pulse';
+
+  const indicatorTitle = isAdapterSilent
+    ? 'Адаптер ELM327 не отвечает (таймаут приёма)'
+    : isEcuSilent
+      ? 'Адаптер на связи, но ЭБУ не отвечает (проверьте зажигание)'
+      : conn === 'connected'
+        ? 'Связь с ЭБУ активна'
+        : conn === 'reconnecting' || conn === 'paused_bg'
+          ? 'Восстановление связи...'
+          : 'Не подключено';
 
   const profileBadgeText = profile.shortBadge || (obd2 ? 'OBD-II' : 'М73');
   const statusText = banner.text || (connected ? 'Подключено к ЭБУ' : 'Не подключено');
@@ -50,7 +69,14 @@ export function NavbarHeader({ host, isEditMode }: NavbarHeaderProps) {
     <>
       <header class="glass-navbar">
         <div class="navbar-brand">
-          <span class={indicatorClass} id="connIndicator" />
+          <span
+            class={indicatorClass}
+            id="connIndicator"
+            role="img"
+            data-link-health={connected ? health : 'disconnected'}
+            title={indicatorTitle}
+            aria-label={indicatorTitle}
+          />
           <div class="brand-title-row">
             <button
               type="button"

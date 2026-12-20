@@ -2,7 +2,7 @@
  * Обработка неожиданного разрыва связи, авто-реконнекта и смены видимости/фокуса.
  */
 
-import type { SessionInternalContext } from './session-types';
+import type { ActiveRegulatorState, SessionInternalContext } from './session-types';
 
 export interface ReconnectHost extends SessionInternalContext {
   wakeLockMgr: { request(): Promise<void> | void; reapplyIfNeeded(): Promise<void> | void };
@@ -11,7 +11,7 @@ export interface ReconnectHost extends SessionInternalContext {
   _hadConnectedSession: boolean;
   _connectedAt: number;
   handleDisconnectedState(): Promise<void>;
-  releaseRegulatorByKey(key: 'idleRpm' | 'rxx' | 'purge'): void;
+  releaseRegulatorByKey(key: ActiveRegulatorState['key']): void;
 }
 
 export async function handleUnexpectedDisconnectImpl(ctx: ReconnectHost): Promise<void> {

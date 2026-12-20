@@ -1,9 +1,17 @@
 /**
  * Протокол взаимодействия с ЭБУ Итэлма / Автэл М73 (автомобили ВАЗ / LADA)
  * Стандарт KWP2000 (ISO 14230), Fast Init, 10400 бод.
- * Полный эталонный набор параметров OpenDiag Mobile и ReadLogs (кадры 21 01 и 21 03).
+ * Полная карта параметров протокола KWP2000 (ISO 14230) для ЭБУ Итэлма / Автэл М73 (кадры 21 01 и 21 03).
  */
 
+import { lookupDtc, M73_DTC_DICTIONARY } from '../dtc-catalog';
+import {
+  type ElmConnectionOptions,
+  getActiveElmOptions,
+  getSpacesAtCommand,
+  normalizeElmOptions,
+  resolveElmPollingTiming
+} from '../elm-options';
 import type {
   ActuatorDef,
   DtcCode,
@@ -13,9 +21,18 @@ import type {
   TelemetryData
 } from '../types';
 import { BaseProtocol } from './base';
+import {
+  hasStoppedToken,
+  isDesyncResponseForRequest,
+  looksLikeKwpHeaderedFrame,
+  parseKwpFrame,
+  stripDataErrorTail
+} from './kwp-frame';
+import { identifyEcuFirmware } from './vaz-firmware-registry';
 
 export interface M73ProtocolOptions {
   isBgFrozen?: () => boolean;
+  elmOptions?: Partial<ElmConnectionOptions> | null;
 }
 
 export interface M73InitOptions {
@@ -24,11 +41,18 @@ export interface M73InitOptions {
 
 export interface M73ParseOptions {
   stateless?: boolean;
+  target?: TelemetryData | null;
 }
 
 export interface M73CycleConfig {
   targetFrame?: '2101' | '2103' | string;
   frame2?: boolean;
+}
+
+export interface M73ActuatorRunOptions {
+  allowIdleCylinderBalance?: boolean;
+  durationMs?: number;
+  onSample?: (sample: TelemetryData) => boolean | undefined;
 }
 
 export interface M73SetpointOptions {
@@ -107,8 +131,11 @@ export class ItelmaM73Protocol extends BaseProtocol {
   _lastFrame2101At = 0;
   _frame2101Bytes = new Uint8Array(80);
   _frame2103Bytes = new Uint8Array(32);
+  _headersFallbackActive = false;
+  _desyncResponseCount = 0;
 
   private _isBgFrozen: (() => boolean) | null;
+  private _elmOptionsOverride: Partial<ElmConnectionOptions> | null;
 
   constructor(elm: ElmTransportLike, options: M73ProtocolOptions | null = null) {
     super(elm, {
@@ -116,6 +143,7 @@ export class ItelmaM73Protocol extends BaseProtocol {
       name: 'Итэлма / Автэл М73 (KWP2000)'
     });
     this._isBgFrozen = options?.isBgFrozen ?? null;
+    this._elmOptionsOverride = options?.elmOptions ?? null;
     this.capabilities = BaseProtocol.createDefaultCapabilities({
       adc: true,
       actuators: true,
@@ -141,11 +169,131 @@ export class ItelmaM73Protocol extends BaseProtocol {
     return ItelmaM73Protocol._CORE_ELM_CMDS;
   }
 
+  _getElmOptions(): ElmConnectionOptions {
+    const active = getActiveElmOptions();
+    if (!this._elmOptionsOverride) return active;
+    return normalizeElmOptions({ ...active, ...this._elmOptionsOverride });
+  }
+
+  _getPollingTimingCmds(): { atCmd: string; stCmd: string; customTiming: boolean } {
+    const opts = this._getElmOptions();
+    const defaultAt = this._useStableSuffixTiming ? 'AT AT 0' : 'AT AT 2';
+    const defaultSt = this._useStableSuffixTiming ? 'AT ST 19' : 'AT ST 10';
+    return resolveElmPollingTiming(opts, {
+      atCmd: defaultAt,
+      stCmd: defaultSt,
+      fixedAutoStCmd: 'AT ST 32'
+    });
+  }
+
+  _prepareResponseHex(
+    rawStr: string,
+    preCleanedHex: string | null = null
+  ): { hex: string; hadDataError: boolean; headerParsed: boolean } | null {
+    if (this._headersFallbackActive) {
+      const parsed = parseKwpFrame(rawStr);
+      if (!parsed.ok) return null;
+      return {
+        hex: parsed.payloadHex,
+        hadDataError: parsed.hadDataError,
+        headerParsed: true
+      };
+    }
+
+    const { text: strippedText, hadDataError } = stripDataErrorTail(rawStr);
+    if (hadDataError) {
+      if (looksLikeKwpHeaderedFrame(rawStr)) {
+        const parsed = parseKwpFrame(rawStr);
+        if (!parsed.ok) return null;
+        return {
+          hex: parsed.payloadHex,
+          hadDataError: true,
+          headerParsed: true
+        };
+      }
+      const cleaned = this.cleanRawHex(strippedText);
+      if (!cleaned) return null;
+      return { hex: cleaned, hadDataError: true, headerParsed: false };
+    }
+
+    return {
+      hex: preCleanedHex || this.cleanRawHex(rawStr),
+      hadDataError: false,
+      headerParsed: false
+    };
+  }
+
+  async _trackDesyncAndMaybeEnableHeaders(rawResp: string, reqSidHex: string): Promise<boolean> {
+    if (this._headersFallbackActive) return false;
+    if (!isDesyncResponseForRequest(rawResp, reqSidHex)) {
+      const sidByte = Number.parseInt(reqSidHex.slice(0, 2), 16);
+      const expectedHex = ((sidByte + 0x40) & 0xff).toString(16).toUpperCase().padStart(2, '0');
+      const cleaned = this.cleanRawHex(stripDataErrorTail(rawResp).text)
+        .replace(/SEARCHING\.+/g, '')
+        .replace(/BUSINIT:?\.*OK/g, '');
+      const stripped = this._stripPending78(cleaned, reqSidHex);
+      if (stripped.startsWith(expectedHex)) {
+        this._desyncResponseCount = 0;
+      }
+      return false;
+    }
+
+    this._desyncResponseCount += 1;
+    if (this._desyncResponseCount < 2) {
+      return false;
+    }
+
+    this._headersFallbackActive = true;
+    this._desyncResponseCount = 0;
+    this._lastFastCmd = null;
+    this._crRepeatSupported = false;
+
+    if (this.elm?.isConnected) {
+      await this.elm.send('AT H1', 500).catch(() => {});
+    }
+    this.elm.log(
+      'warn',
+      `KWP_ATH1_FALLBACK: 2 рассинхронизированных ответа подряд на SID ${reqSidHex} — активирован режим AT H1 с проверкой KWP-заголовка и КС`,
+      {
+        event: 'KWP_ATH1_FALLBACK',
+        reqSid: reqSidHex,
+        sample: String(rawResp || '').slice(0, 64)
+      }
+    );
+    return true;
+  }
+
   _cleanServiceResp(
     raw: string | null | undefined,
     sidHex = ''
   ): { hadPending78: boolean; hex: string; cleaned: string } {
-    const cleaned = (raw || '')
+    if (this._headersFallbackActive && raw) {
+      const parsed = parseKwpFrame(raw);
+      if (parsed.ok) {
+        const cleaned = parsed.payloadHex;
+        const sid = String(sidHex || '').toUpperCase();
+        const pendingRe = sid ? new RegExp(`^7F${sid}78`) : /^7F[0-9A-F]{2}78/;
+        const hadPending78 = pendingRe.test(cleaned);
+        const hex = this._stripPending78(cleaned, sid);
+        return { hadPending78, hex, cleaned };
+      }
+    }
+    const { text: withoutDataErr, hadDataError } = stripDataErrorTail(raw);
+    if (hadDataError && raw && looksLikeKwpHeaderedFrame(raw)) {
+      const parsed = parseKwpFrame(raw);
+      if (parsed.ok) {
+        const cleaned = parsed.payloadHex;
+        const sid = String(sidHex || '').toUpperCase();
+        const pendingRe = sid ? new RegExp(`^7F${sid}78`) : /^7F[0-9A-F]{2}78/;
+        return {
+          hadPending78: pendingRe.test(cleaned),
+          hex: this._stripPending78(cleaned, sid),
+          cleaned
+        };
+      }
+      return { hadPending78: false, hex: 'DATAERROR', cleaned: 'DATAERROR' };
+    }
+    const cleaned = (withoutDataErr || '')
       .replace(/[\s\r\n>]/g, '')
       .toUpperCase()
       .replace(/SEARCHING\.+/g, '')
@@ -211,10 +359,13 @@ export class ItelmaM73Protocol extends BaseProtocol {
    */
   async initEcu(options: M73InitOptions | null = null): Promise<boolean> {
     const preserveSuffix = Boolean(options?.preserveSuffix);
+    const elmOpts = this._getElmOptions();
     this.elm.log('info', 'Инициализация адаптера под ЭБУ Итэлма М73...');
     this.isInitialized = false;
     this._regulatorBusActive = false;
     this._busConfigDirty = true;
+    this._headersFallbackActive = false;
+    this._desyncResponseCount = 0;
 
     await this.elm.send('AT Z', 1500).catch(() => {});
     if (this._isWebBgFrozen()) {
@@ -226,7 +377,8 @@ export class ItelmaM73Protocol extends BaseProtocol {
     }
 
     // Базовая конфигурация с фиксированным окном (AT AT 0 + AT ST 40) на время Fast Init
-    for (const cmd of ['AT E0', 'AT L0', 'AT AL', 'AT AT 0', 'AT S0']) {
+    const spacesCmd = getSpacesAtCommand(elmOpts);
+    for (const cmd of ['AT E0', 'AT L0', 'AT AL', 'AT AT 0', spacesCmd]) {
       await this.elm.send(cmd);
     }
     // Сначала выбираем протокол 5 (ISO 14230-4 Fast Init), затем задаём адрес и заголовок —
@@ -237,34 +389,90 @@ export class ItelmaM73Protocol extends BaseProtocol {
     await this.elm.send('AT SW 00'); // Отключение авто-Wakeup ELM327 (управление сессией выполняется явно)
     await this.elm.send('AT ST 40'); // Расширенное окно (~256 мс) на время Fast Init при холодном старте/просадке
 
-    this.elm.log('info', 'Открытие диагностической сессии (AT FI)...');
-
     let session = { clean: '', ok: false };
     const maxFiAttempts = 3;
-    for (let attempt = 1; attempt <= maxFiAttempts; attempt++) {
-      try {
-        const resp = await this.elm.send('AT FI', 3000);
-        const clean = (resp || '').replace(/\s+/g, '').toUpperCase();
-        session = { clean, ok: this.isFastInitResponseOk(resp) };
-        if (session.ok) break;
-      } catch (e) {
-        if (isBgHandoffError(e)) {
-          throw e;
+    let stoppedRetries = 0;
+
+    if (elmOpts.bypassKlineInit) {
+      this.elm.log('info', 'Открытие диагностической сессии в обход Fast Init (AT BI + 81)...');
+      for (let attempt = 1; attempt <= maxFiAttempts; attempt++) {
+        try {
+          const biResp = await this.elm.send('AT BI', 1200);
+          if (hasStoppedToken(biResp) && stoppedRetries < 2) {
+            stoppedRetries++;
+            this.elm.log('warn', 'Адаптер вернул STOPPED на AT BI, мягкий повтор через 200мс...');
+            await this.delay(200);
+            attempt--;
+            continue;
+          }
+          const startResp = await this.elm.send('81', 2500);
+          if (hasStoppedToken(startResp) && stoppedRetries < 2) {
+            stoppedRetries++;
+            this.elm.log(
+              'warn',
+              'Адаптер вернул STOPPED на 81 (StartCommunication), повтор через 200мс...'
+            );
+            await this.delay(200);
+            attempt--;
+            continue;
+          }
+          const clean = (startResp || '').replace(/\s+/g, '').toUpperCase();
+          session = { clean, ok: this.isFastInitResponseOk(startResp) };
+          if (session.ok) break;
+        } catch (e) {
+          if (isBgHandoffError(e)) {
+            throw e;
+          }
+          session = { clean: getErrorMessage(e), ok: false };
         }
-        session = { clean: getErrorMessage(e), ok: false };
+        if (attempt < maxFiAttempts) {
+          if (!this.elm?.isConnected) {
+            throw new Error('Связь с Bluetooth адаптером разорвана во время инициализации');
+          }
+          if (this._isWebBgFrozen()) {
+            throw new Error('Инициализация приостановлена уходом в фон');
+          }
+          this.elm.log(
+            'warn',
+            `AT BI + 81 попытка ${attempt} не ответила (${session.clean}), повтор через 200мс...`
+          );
+          await this.delay(200);
+        }
       }
-      if (attempt < maxFiAttempts) {
-        if (!this.elm?.isConnected) {
-          throw new Error('Связь с Bluetooth адаптером разорвана во время инициализации');
+    } else {
+      this.elm.log('info', 'Открытие диагностической сессии (AT FI)...');
+      for (let attempt = 1; attempt <= maxFiAttempts; attempt++) {
+        try {
+          const resp = await this.elm.send('AT FI', 3000);
+          if (hasStoppedToken(resp) && stoppedRetries < 2) {
+            stoppedRetries++;
+            this.elm.log('warn', 'Адаптер вернул STOPPED на AT FI, мягкий повтор через 200мс...');
+            await this.delay(200);
+            attempt--;
+            continue;
+          }
+          const clean = (resp || '').replace(/\s+/g, '').toUpperCase();
+          session = { clean, ok: this.isFastInitResponseOk(resp) };
+          if (session.ok) break;
+        } catch (e) {
+          if (isBgHandoffError(e)) {
+            throw e;
+          }
+          session = { clean: getErrorMessage(e), ok: false };
         }
-        if (this._isWebBgFrozen()) {
-          throw new Error('Инициализация приостановлена уходом в фон');
+        if (attempt < maxFiAttempts) {
+          if (!this.elm?.isConnected) {
+            throw new Error('Связь с Bluetooth адаптером разорвана во время инициализации');
+          }
+          if (this._isWebBgFrozen()) {
+            throw new Error('Инициализация приостановлена уходом в фон');
+          }
+          this.elm.log(
+            'warn',
+            `Fast Init попытка ${attempt} не ответила (${session.clean}), повтор через 200мс...`
+          );
+          await this.delay(200);
         }
-        this.elm.log(
-          'warn',
-          `Fast Init попытка ${attempt} не ответила (${session.clean}), повтор через 200мс...`
-        );
-        await this.delay(200);
       }
     }
 
@@ -286,10 +494,11 @@ export class ItelmaM73Protocol extends BaseProtocol {
     this._lastFastCmd = null;
     this._lastParsedProbe = null;
 
-    // Отключаем заголовки (AT H0) и переключаемся в турбо-режим (AT AT 2 + AT ST 10 ~64 мс) для скоростного опроса
+    // Отключаем заголовки (AT H0) и переключаемся в турбо-режим (или пользовательский AT AT / AT ST)
+    const timing = this._getPollingTimingCmds();
     await this.elm.send('AT H0');
-    await this.elm.send('AT AT 2');
-    await this.elm.send('AT ST 10');
+    await this.elm.send(timing.atCmd);
+    await this.elm.send(timing.stCmd);
     this._busConfigDirty = false;
 
     // Проверяем живой отклик и сразу активируем турбо-суффикс 21011 до старта конвейера
@@ -309,8 +518,10 @@ export class ItelmaM73Protocol extends BaseProtocol {
     }
 
     // Если адаптер подтвердил суффикс 21011 на реальной шине (RTT >= 40 мс) — проверяем стабильный режим
-    // AT AT 0 + AT ST 19 (~100 мс): 0 мс потерь на 21011, но полностью исключает ложные NO DATA при скачках P2 на высоких оборотах
+    // AT AT 0 + AT ST 19 (~100 мс) только при дефолтных опциях связи
     if (
+      !timing.customTiming &&
+      !this._headersFallbackActive &&
       this.singleFrameSuffixSupported === true &&
       this._2101SuffixVerified &&
       baselineRttMs >= 40
@@ -426,8 +637,10 @@ export class ItelmaM73Protocol extends BaseProtocol {
       if (!restored) return false;
     }
     const resp = await this.elm.send('3E', 500);
-    const clean = (resp || '').replace(/[\s\r\n>]/g, '').toUpperCase();
-    if (!clean || /NODATA|ERROR|UNABLE|\?|BUSINIT|BUSBUSY|FBERROR|DATAERROR/.test(clean)) {
+    await this._trackDesyncAndMaybeEnableHeaders(resp, '3E');
+    const prepared = this._prepareResponseHex(resp);
+    const clean = prepared ? prepared.hex : '';
+    if (!clean || /NODATA|ERROR|UNABLE|\?|BUSINIT|BUSBUSY|FBERROR|DATAERROR|STOPPED/.test(clean)) {
       return false;
     }
     return clean.startsWith('7E') || clean.startsWith('7F3E');
@@ -455,7 +668,7 @@ export class ItelmaM73Protocol extends BaseProtocol {
           const cleanProbe = this.cleanRawHex(probeResp);
           const expectedHeader = `61${baseCmd.substring(2, 4)}`;
           const idx = this._findFrameHeaderIndex(cleanProbe, expectedHeader);
-          const minHexLen = baseCmd === '2101' ? 148 : 34;
+          const minHexLen = baseCmd === '2101' ? 130 : 34;
           const parsedOk =
             baseCmd === '2101'
               ? Boolean(this.parseFrame2101(probeResp, cleanProbe))
@@ -495,9 +708,11 @@ export class ItelmaM73Protocol extends BaseProtocol {
     const cmdToSend = this.singleFrameSuffixSupported ? `${baseCmd}1` : baseCmd;
 
     // Повтор идентичной команды 1-байтным <CR> на реальном Elm327BLE (экономит 5 байт UART/BLE),
-    // только когда в очереди BLE нет других ожидающих команд
+    // только когда в очереди BLE нет других ожидающих команд и не включён режим фолбэка AT H1 / межкомандной паузы
     const canTryCr = Boolean(
-      this.singleFrameSuffixSupported !== null &&
+      !this._headersFallbackActive &&
+        this._getElmOptions().interCommandDelayMs === 0 &&
+        this.singleFrameSuffixSupported !== null &&
         this._lastFastCmd === cmdToSend &&
         this.elm &&
         this.elm._lastWireCmd === cmdToSend &&
@@ -585,6 +800,8 @@ export class ItelmaM73Protocol extends BaseProtocol {
    */
   isRawFrameValidForPipeline(target = '2101', rawOrCleanHex = '', preCleaned = false): boolean {
     if (
+      this._headersFallbackActive ||
+      this._getElmOptions().interCommandDelayMs > 0 ||
       this.singleFrameSuffixSupported === null ||
       !rawOrCleanHex ||
       typeof rawOrCleanHex !== 'string'
@@ -597,7 +814,7 @@ export class ItelmaM73Protocol extends BaseProtocol {
       return idx !== -1 && clean.length - idx >= 34 && this._isPureHexSlice(clean, idx, 34);
     }
     const idx = this._findFrameHeaderIndex(clean, '6101');
-    return idx !== -1 && clean.length - idx >= 148 && this._isPureHexSlice(clean, idx, 148);
+    return idx !== -1 && clean.length - idx >= 130 && this._isPureHexSlice(clean, idx, 130);
   }
 
   /**
@@ -608,13 +825,17 @@ export class ItelmaM73Protocol extends BaseProtocol {
     raw: string,
     preCleanedHex: string | null = null
   ): Promise<TelemetryData | null> {
+    const justEnabledHeaders = await this._trackDesyncAndMaybeEnableHeaders(raw, '21');
+    const effectivePreCleaned =
+      this._headersFallbackActive || justEnabledHeaders ? null : preCleanedHex;
+
     if (target === '2103') {
       const alreadyParsedAdc =
         this._lastParsedProbe &&
         this._lastParsedProbe.cmd === '2103' &&
         this._lastParsedProbe.raw === raw;
       this._lastParsedProbe = null;
-      if (alreadyParsedAdc || this.parseFrame2103(raw, preCleanedHex)) {
+      if (alreadyParsedAdc || this.parseFrame2103(raw, effectivePreCleaned)) {
         this.latestData.timestamp = Date.now();
         return this.latestData;
       }
@@ -630,7 +851,7 @@ export class ItelmaM73Protocol extends BaseProtocol {
       this._lastParsedProbe.cmd === '2101' &&
       this._lastParsedProbe.raw === raw1;
     this._lastParsedProbe = null;
-    if (!alreadyParsed2101 && !this.parseFrame2101(raw1, preCleanedHex)) {
+    if (!alreadyParsed2101 && !this.parseFrame2101(raw1, effectivePreCleaned)) {
       // Если суффикс '1' был активирован на коротком кадре 2103, но полный 21011 ещё не подтверждён — откатываемся на 2101
       const clean1 = preCleanedHex || this.cleanRawHex(raw1);
       if (this.singleFrameSuffixSupported && !this._2101SuffixVerified && clean1.includes('6101')) {
@@ -658,7 +879,7 @@ export class ItelmaM73Protocol extends BaseProtocol {
   }
 
   /**
-   * ДИНАМИЧЕСКИЙ ОПРОС КАДРОВ (РАЗДЕЛЬНЫЙ ОПРОС КАК В OPENDIAG)
+   * ДИНАМИЧЕСКИЙ ОПРОС КАДРОВ (РАЗДЕЛЬНЫЙ ОПРОС 21 01 / 21 03)
    */
   async readConfiguredCycle(
     configOrFrame: string | M73CycleConfig = '2101'
@@ -678,24 +899,35 @@ export class ItelmaM73Protocol extends BaseProtocol {
     return this.readConfiguredCycle('2101');
   }
 
+  static parseSharedFrame2101(rawStr: string, target?: TelemetryData | null): TelemetryData | null {
+    const parser = new ItelmaM73Protocol(null as unknown as ElmTransportLike);
+    return parser.parseFrame2101(rawStr, null, {
+      stateless: true,
+      target: target || null
+    });
+  }
+
   /**
-   * Разбор Кадра 1 (21 01, ответ 61 01) — Полная карта всех 72 параметров М73
-   * Выверена до последнего бита по эталонам ReadLogs 3.3.5.1 и OpenDiag Mobile (hk.java)
+   * Разбор Кадра 1 (21 01, ответ 61 01) — Полная карта всех 72 параметров М73 / Bosch M7.9.7 / M7.9.7+
+   * Безопасно поддерживает укороченные кадры Евро-2 (от 63 байт полезной нагрузки без ДК2/ДНД).
    */
   parseFrame2101(
     rawStr: string,
     preCleanedHex: string | null = null,
     options: M73ParseOptions | null = null
   ): TelemetryData | null {
-    const hex = preCleanedHex || this.cleanRawHex(rawStr);
+    const prepared = this._prepareResponseHex(rawStr, preCleanedHex);
+    if (!prepared) return null;
+    const hex = prepared.hex;
     const idx = this._findFrameHeaderIndex(hex, '6101');
     if (idx === -1) return null;
 
-    const stateless = Boolean(options?.stateless);
+    const stateless = Boolean(options?.stateless || options?.target);
     const bytes = stateless ? new Uint8Array(80) : this._frame2101Bytes;
     const byteLen = this._hexToBytes(hex, idx + 4, bytes);
-    if (byteLen < 72) return null;
-    const target: TelemetryData = stateless ? BaseProtocol.createEmptyData() : this.latestData;
+    if (byteLen < 63) return null;
+    const target: TelemetryData =
+      options?.target || (stateless ? BaseProtocol.createEmptyData() : this.latestData);
 
     // 0: Количество ошибок DTC
     const dtcCount = bytes[0];
@@ -768,7 +1000,7 @@ export class ItelmaM73Protocol extends BaseProtocol {
     mis.cyl3 = (bytes[38] << 8) | bytes[39];
     mis.cyl4 = (bytes[40] << 8) | bytes[41];
     mis.cyl2 = (bytes[42] << 8) | bytes[43];
-    // 44-45 (байт 46 кадра 2101 в OpenDiag hk.java): Суммарный счётчик пропусков зажигания, влияющих на нейтрализатор
+    // 44-45 (байт 46-47 полного кадра 61 01): Суммарный счётчик пропусков зажигания, влияющих на нейтрализатор
     const totalMis = (bytes[44] << 8) | bytes[45];
     mis.total = totalMis;
     mis.cycle = totalMis; // синоним для обратной совместимости
@@ -805,8 +1037,8 @@ export class ItelmaM73Protocol extends BaseProtocol {
 
     // 62, 63, 64: Битовые флаги состояния (обновление на месте без аллокации нового объекта)
     const b62 = bytes[62];
-    const b63 = bytes[63];
-    const b64 = bytes[64];
+    const b63 = byteLen > 63 ? bytes[63] : 0;
+    const b64 = byteLen > 64 ? bytes[64] : 0;
     const flags = target.flags;
     flags.idle = (b62 & 0x01) !== 0;
     flags.fullLoad = (b62 & 0x02) !== 0;
@@ -832,19 +1064,20 @@ export class ItelmaM73Protocol extends BaseProtocol {
     flags.o2_2_ready = (b64 & 0x08) !== 0;
 
     // 65: Обороты двигателя на холостом ходу (об/мин)
-    const idleRpm = bytes[65] * 10;
-    // 66: Сигнал датчика кислорода ДК2 после нейтрализатора (В)
-    const o2Volt2 = _round3(bytes[66] / 192.0 - 0.2);
+    const idleRpm = byteLen > 65 ? bytes[65] * 10 : 0;
+    // 66: Сигнал датчика кислорода ДК2 после нейтрализатора (В) — отсутствует на Евро-2
+    const o2Volt2 = byteLen > 66 ? _round3(bytes[66] / 192.0 - 0.2) : 0;
     // 67: Период сигнала ДК1 до нейтрализатора (с)
-    const o2Period = _round2(bytes[67] / 25.0);
+    const o2Period = byteLen > 67 ? _round2(bytes[67] / 25.0) : 0;
     // 68: Интегральная часть задержки ОС по второму датчику (с)
-    const b68 = bytes[68];
-    const o2_2_integralDelay = _round2((b68 > 127 ? b68 - 256 : b68) / 100.0);
+    const b68 = byteLen > 68 ? bytes[68] : 0;
+    const o2_2_integralDelay = byteLen > 68 ? _round2((b68 > 127 ? b68 - 256 : b68) / 100.0) : 0;
     // 69: Корректированное среднее значение амплитуды ДК2 (-)
-    const b69 = bytes[69];
-    const o2_2_amplitude = _round3((b69 > 127 ? b69 - 256 : b69) / 256.0);
+    const b69 = byteLen > 69 ? bytes[69] : 0;
+    const o2_2_amplitude = byteLen > 69 ? _round3((b69 > 127 ? b69 - 256 : b69) / 256.0) : 0;
     // 70-71: Сигнал датчика неровной дороги ДНД (ускорение в g)
-    const roughRoad = _round3((((bytes[70] << 8) | bytes[71]) * 6.25) / 32768.0 - 6.25);
+    const roughRoad =
+      byteLen > 71 ? _round3((((bytes[70] << 8) | bytes[71]) * 6.25) / 32768.0 - 6.25) : 0;
 
     // Расчетные величины (расчёт по ДМРВ для бензинового ДВС ВАЗ)
     const cycleAir = rpm > 100 && maf > 0 ? _round1((maf * 8333.33) / rpm) : 0.0;
@@ -912,10 +1145,12 @@ export class ItelmaM73Protocol extends BaseProtocol {
 
   /**
    * Разбор Кадра АЦП (в М73 это 21 03, ответ 61 03)
-   * Точная калибровка каналов из OpenDiag Mobile (hk.java, метод E1)
+   * Калибровка каналов АЦП ЭБУ Итэлма / Автэл М73 (KWP2000)
    */
   parseFrame2103(rawStr: string, preCleanedHex: string | null = null): TelemetryData | null {
-    const hex = preCleanedHex || this.cleanRawHex(rawStr);
+    const prepared = this._prepareResponseHex(rawStr, preCleanedHex);
+    if (!prepared) return null;
+    const hex = prepared.hex;
     const idx = this._findFrameHeaderIndex(hex, '6103');
     if (idx === -1) return null;
 
@@ -924,41 +1159,41 @@ export class ItelmaM73Protocol extends BaseProtocol {
     const byteLen = this._hexToBytes(hex, idx, bytes);
     if (byteLen < 17) return null;
 
-    // Точная карта каналов АЦП из OpenDiag Mobile (hk.java -> E1):
-    // Байты 2-3 (2B, param_84): Напряжение бортовой сети (В)
+    // Карта каналов АЦП ЭБУ М73 (кадр 61 03):
+    // Байты 2-3 (u16BE): Напряжение бортовой сети (В)
     const adc = this.latestData.adc;
     adc.volt = _round2(((bytes[2] << 8) | bytes[3]) * 0.0176);
 
-    // Байт 4 (1B, param_82): ДТОЖ (В) -> (raw * 10.0) / 512.0
+    // Байт 4 (u8): ДТОЖ (В) -> (raw * 10.0) / 512.0
     adc.temp = _round3((bytes[4] * 10.0) / 512.0);
 
-    // Байты 5-6 (2B, param_83): ДМРВ — Датчик массового расхода воздуха (В) -> (raw * 1.25) / 256.0
+    // Байты 5-6 (u16BE): ДМРВ — Датчик массового расхода воздуха (В) -> (raw * 1.25) / 256.0
     adc.maf = _round3((((bytes[5] << 8) | bytes[6]) * 1.25) / 256.0);
 
-    // Байты 7-8 (2B, param_191): ДПДЗ — Датчик положения дроссельной заслонки (В) -> (raw * 1.25) / 16384.0
+    // Байты 7-8 (u16BE): ДПДЗ — Датчик положения дроссельной заслонки (В) -> (raw * 1.25) / 16384.0
     adc.tps = _round3((((bytes[7] << 8) | bytes[8]) * 1.25) / 16384.0);
 
-    // Байты 9-10 (2B, param_193): ДК1 — Управляющий лямбда-зонд до нейтрализатора (В) -> (raw * 1.25) / 256.0
+    // Байты 9-10 (u16BE): ДК1 — Управляющий лямбда-зонд до нейтрализатора (В) -> (raw * 1.25) / 256.0
     adc.o2 = _round3((((bytes[9] << 8) | bytes[10]) * 1.25) / 256.0);
 
-    // Байт 11 (1B, param_192): ДТВ — Датчик температуры впускного воздуха (В) -> (raw * 10.0) / 512.0
+    // Байт 11 (u8): ДТВ — Датчик температуры впускного воздуха (В) -> (raw * 10.0) / 512.0
     adc.airTemp = _round3((bytes[11] * 10.0) / 512.0);
 
-    // Байты 12-13 (2B, param_194): ДК2 — Диагностический зонд после нейтрализатора (В) -> (raw * 1.25) / 256.0
+    // Байты 12-13 (u16BE): ДК2 — Диагностический зонд после нейтрализатора (В) -> (raw * 1.25) / 256.0
     adc.o2_2 = _round3((((bytes[12] << 8) | bytes[13]) * 1.25) / 256.0);
 
-    // Байты 14-15 (2B, param_195): Сопротивление нагревателя ДК1 (Ом) -> raw * 2
+    // Байты 14-15 (u16BE): Сопротивление нагревателя ДК1 (Ом) -> raw * 2
     adc.o2Resist1 = byteLen >= 16 ? ((bytes[14] << 8) | bytes[15]) * 2 : null;
 
-    // Байт 16 (1B, param_196): Сигнал датчика неровной дороги ДНД
+    // Байт 16 (u8): Сигнал датчика неровной дороги ДНД
     adc.roughRoad = _round3((bytes[16] * 10.0) / 512.0);
     adc.roughRoadG = _round3((bytes[16] * 6.25) / 128.0 - 6.25);
 
-    // Байты 17-18 (2B, param_197): Напряжение клапана продувки адсорбера (В) -> (raw * 1.25) / 256.0
+    // Байты 17-18 (u16BE): Напряжение клапана продувки адсорбера (В) -> (raw * 1.25) / 256.0
     adc.valvePurge =
       byteLen >= 19 ? _round3((((bytes[17] << 8) | bytes[18]) * 1.25) / 256.0) : null;
 
-    // Байты 19-20 (2B, param_198): Сопротивление нагревателя ДК2 (Ом) -> raw * 2
+    // Байты 19-20 (u16BE): Сопротивление нагревателя ДК2 (Ом) -> raw * 2
     adc.o2Resist2 = byteLen >= 21 ? ((bytes[19] << 8) | bytes[20]) * 2 : null;
 
     return this.latestData;
@@ -999,7 +1234,9 @@ export class ItelmaM73Protocol extends BaseProtocol {
    * Содержит паспортные поля (VIN, ДВС, прошивка, дата) и накопленные счётчики «чёрного ящика».
    */
   parseFrame2105(rawStr: string, preCleanedHex: string | null = null): Recorder2105Data | null {
-    const hex = preCleanedHex || this.cleanRawHex(rawStr);
+    const prepared = this._prepareResponseHex(rawStr, preCleanedHex);
+    if (!prepared) return null;
+    const hex = prepared.hex;
     const idx = this._findFrameHeaderIndex(hex, '6105');
     if (idx === -1) return null;
 
@@ -1077,22 +1314,94 @@ export class ItelmaM73Protocol extends BaseProtocol {
     }
   }
 
+  async _readKwpIdentField(cmdHex: '1A80' | '1A91' | '1A9A'): Promise<string> {
+    const expectedHeader = `5A${cmdHex.slice(2, 4)}`;
+    const raw = await this.elm.send(cmdHex, 1500).catch(() => '');
+    const { hex } = this._cleanServiceResp(raw, '1A');
+    if (!hex || /NODATA|ERROR|UNABLE|\?/.test(hex)) return '';
+    if (hex.startsWith('7F') || hex.includes('7F1A')) return '';
+    const idx = this._findFrameHeaderIndex(hex, expectedHeader);
+    if (idx === -1) return '';
+    const payloadHex = hex.slice(idx + 4);
+    if (!payloadHex || payloadHex.length < 2) return '';
+    const buf = new Uint8Array(128);
+    const len = this._hexToBytes(payloadHex, 0, buf);
+    if (len === 0) return '';
+    return this._decodeAsciiField(buf, 0, len).replace(/\s+/g, ' ').trim();
+  }
+
   /**
    * Унифицированный паспорт ЭБУ (совместим с контрактом BaseProtocol).
+   * При отказе регистратора 21 05 (7F 21 / NO DATA) автоматически читает идентификацию 1A 80 / 1A 91 / 1A 9A.
    */
   async readEcuInfo(): Promise<EcuInfo> {
-    const rec = await this.readRecorder2105();
-    return {
-      protocol: this.protocolName,
-      bus: 'KWP2000 Fast Init (ISO 14230-4, 10400 бод)',
-      vin: rec.vin || '—',
-      calibrationId: rec.firmwareId || '—',
-      ecuName: 'Итэлма / Автэл М73',
-      engineCode: rec.engineCode || '—',
-      programDate: rec.programDate || '—',
-      recorder: rec,
-      adapter: this.elm?.state ? this.elm.state.getSummary() : null
-    };
+    try {
+      const rec = await this.readRecorder2105();
+      const fwId = rec.firmwareId || '';
+      const ecuMeta = identifyEcuFirmware({ softwareId: fwId, busHint: 'KLINE' }) || undefined;
+      return {
+        protocol: this.protocolName,
+        bus: 'KWP2000 Fast Init (ISO 14230-4, 10400 бод)',
+        vin: rec.vin || '—',
+        calibrationId: fwId || '—',
+        ecuName: ecuMeta?.name || 'Итэлма / Автэл М73',
+        ecuMeta,
+        engineCode: rec.engineCode || '—',
+        programDate: rec.programDate || '—',
+        recorder: rec,
+        adapter: this.elm?.state ? this.elm.state.getSummary() : null
+      };
+    } catch (recErr) {
+      if (!this.elm?.isConnected) throw recErr;
+      this.elm.log(
+        'warn',
+        `Регистратор 21 05 недоступен (${getErrorMessage(recErr)}), переход к идентификации KWP2000 (1A 80 / 1A 91 / 1A 9A)...`
+      );
+      this._regulatorBusActive = false;
+      this._busConfigDirty = true;
+      let ident80 = '';
+      let ident91 = '';
+      let ident9A = '';
+      try {
+        await this.elm.send('AT AT 0', 500).catch(() => {});
+        await this.elm.send('AT ST 40', 500).catch(() => {});
+        await this.elm.send('AT SH 81 10 F1', 500).catch(() => {});
+        ident80 = await this._readKwpIdentField('1A80');
+        ident91 = await this._readKwpIdentField('1A91');
+        ident9A = await this._readKwpIdentField('1A9A');
+      } finally {
+        await this.restoreBusConfig();
+      }
+      if (!ident80 && !ident91 && !ident9A) {
+        throw recErr;
+      }
+      const fwFrom80Match = ident80.match(
+        /\b([IA]3\w{4,6}|B1\w{4,6}|22Y[BC]\w{3,5}|[IA]2\w{4,6})\b/i
+      );
+      const calibrationId =
+        ident91 || ident9A || (fwFrom80Match ? fwFrom80Match[1] : '') || ident80 || '—';
+      const ecuMeta =
+        identifyEcuFirmware({
+          softwareId: calibrationId !== '—' ? calibrationId : undefined,
+          hardwareId: ident80 || undefined,
+          busHint: 'KLINE'
+        }) || undefined;
+      const ecuName =
+        ident80 && ident80 !== calibrationId ? ident80 : ecuMeta?.name || 'Итэлма / Автэл М73';
+      const engineCode = ident9A && ident9A !== calibrationId ? ident9A : '—';
+      return {
+        protocol: this.protocolName,
+        bus: 'KWP2000 Fast Init (ISO 14230-4, 10400 бод)',
+        vin: '—',
+        calibrationId,
+        ecuName,
+        ecuMeta,
+        engineCode,
+        programDate: '—',
+        recorder: undefined,
+        adapter: this.elm?.state ? this.elm.state.getSummary() : null
+      };
+    }
   }
 
   /**
@@ -1121,19 +1430,57 @@ export class ItelmaM73Protocol extends BaseProtocol {
       await this.elm.send('AT ST 40', 500).catch(() => {});
       await this.elm.send('AT SH 84 10 F1', 500);
       const cleanDtcResp = (r: string) => {
-        const cleaned = (r || '')
+        if (this._headersFallbackActive) {
+          const parsed = parseKwpFrame(r);
+          if (!parsed.ok) {
+            return { hadPending78: false, hex: 'DATAERROR', dataErrorRejected: true };
+          }
+          const cleaned = parsed.payloadHex;
+          return {
+            hadPending78: /^7F1878/.test(cleaned),
+            hex: this._stripPending78(cleaned, '18'),
+            dataErrorRejected: false
+          };
+        }
+        const { text: stripped, hadDataError } = stripDataErrorTail(r);
+        if (hadDataError && looksLikeKwpHeaderedFrame(r)) {
+          const parsed = parseKwpFrame(r);
+          if (!parsed.ok) {
+            return { hadPending78: false, hex: 'DATAERROR', dataErrorRejected: true };
+          }
+          const cleaned = parsed.payloadHex;
+          return {
+            hadPending78: /^7F1878/.test(cleaned),
+            hex: this._stripPending78(cleaned, '18'),
+            dataErrorRejected: false
+          };
+        }
+        const cleaned = (stripped || '')
           .replace(/[\s\r\n>]/g, '')
           .toUpperCase()
           .replace(/SEARCHING\.+/g, '')
           .replace(/BUSINIT:?\.*OK/g, '');
         return {
           hadPending78: /^7F1878/.test(cleaned),
-          hex: this._stripPending78(cleaned, '18')
+          hex: this._stripPending78(cleaned, '18'),
+          dataErrorRejected: false
         };
       };
 
       let raw = await this.elm.send('1800FF00', 2500);
-      let { hadPending78, hex } = cleanDtcResp(raw);
+      await this._trackDesyncAndMaybeEnableHeaders(raw, '18');
+      let { hadPending78, hex, dataErrorRejected } = cleanDtcResp(raw);
+
+      // Мягкий автоповтор при STOPPED: пауза 200 мс и повтор запроса
+      if (hasStoppedToken(raw) && this.elm?.isConnected) {
+        this.elm.log('warn', 'Адаптер вернул STOPPED на запрос DTC, мягкий повтор через 200мс...');
+        await this.delay(200);
+        if (this.elm?.isConnected) {
+          raw = await this.elm.send('1800FF00', 2500);
+          await this._trackDesyncAndMaybeEnableHeaders(raw, '18');
+          ({ hadPending78, hex, dataErrorRejected } = cleanDtcResp(raw));
+        }
+      }
 
       // Мягкий автоповтор при разовом NO DATA или незавершённом 7F 18 78 с расширенным окном AT ST 60 (~384 мс)
       if ((hex === 'NODATA' || (!hex && hadPending78)) && this.elm && this.elm.isConnected) {
@@ -1145,18 +1492,25 @@ export class ItelmaM73Protocol extends BaseProtocol {
         if (this.elm?.isConnected) {
           await this.elm.send('AT ST 60', 500).catch(() => {});
           raw = await this.elm.send('1800FF00', 2500);
-          ({ hadPending78, hex } = cleanDtcResp(raw));
+          await this._trackDesyncAndMaybeEnableHeaders(raw, '18');
+          ({ hadPending78, hex, dataErrorRejected } = cleanDtcResp(raw));
         }
       }
 
       const dtcList: DtcCode[] = [];
 
+      if (dataErrorRejected) {
+        throw new Error(
+          'Повреждённый ответ ЭБУ на запрос ошибок (<DATA ERROR / неверная контрольная сумма). Повторите чтение.'
+        );
+      }
       if (!hex && hadPending78) {
         throw new Error(
           'ЭБУ не успел завершить чтение ошибок (7F 18 78 ResponsePending). Повторите запрос.'
         );
       }
-      if (/NODATA|ERROR|UNABLE|\?/.test(hex)) throw new Error('ЭБУ не ответил на запрос ошибок');
+      if (/NODATA|ERROR|UNABLE|\?|STOPPED/.test(hex))
+        throw new Error('ЭБУ не ответил на запрос ошибок');
       if (!hex.startsWith('58')) {
         if (hex.startsWith('7F') || hex.includes('7F18')) {
           throw new Error(
@@ -1202,7 +1556,8 @@ export class ItelmaM73Protocol extends BaseProtocol {
 
         const codeStr = this._formatDtcCode(b1, b2);
         const desc =
-          ItelmaM73Protocol.DTC_DICTIONARY[codeStr] || 'Неизвестный код ошибки контроллера ВАЗ';
+          ItelmaM73Protocol.DTC_DICTIONARY[codeStr] ||
+          lookupDtc(codeStr, { system: 'engine', brand: 'vaz' });
         // ISO 14230-3 statusOfDTC (биты 6-5): 01 (0x20) = только сохранённая, 10/11 (бит 6 = 0x40) = текущая (активная)
         const isActive = (statusByte & 0x40) !== 0;
         const statusText = isActive ? 'Текущая' : 'Сохранённая';
@@ -1269,8 +1624,7 @@ export class ItelmaM73Protocol extends BaseProtocol {
   }
 
   /**
-   * Полный справочник всех 14 дискретных исполнительных механизмов Итэлма М73
-   * Выверен по res/menu/m73_im_menu.xml и FragmentParams.java из OpenDiag Mobile
+   * Справочник 14 дискретных исполнительных механизмов ЭБУ Итэлма М73 (KWP2000 IOControl 0x30)
    */
   static get ACTUATOR_MAP(): Record<string, ActuatorDef> {
     if (!ItelmaM73Protocol._ACTUATOR_MAP) {
@@ -1310,16 +1664,24 @@ export class ItelmaM73Protocol extends BaseProtocol {
   }
 
   /**
-   * Выполнение теста дискретного исполнительного механизма (тип <ID>NFF в OpenDiag)
+   * Выполнение теста дискретного исполнительного механизма (дискретное управление IOControl 30 <ID> 06 FF/00)
    * Последовательность KWP2000:
    *  1) AT SH 83 10 F1 -> 30 <ID> 01 (вход в режим управления ИМ / проверка статуса)
    *  2) AT SH 84 10 F1 -> 30 <ID> 06 FF (принудительное включение механизма)
    *  3) Удержание в течение duration мс с опросом 30 <ID> 01 каждые 650 мс
    *  4) AT SH 84 10 F1 -> 30 <ID> 06 00 (выключение) и AT SH 83 10 F1 -> 30 <ID> 00 (возврат ЭБУ)
    */
-  async runActuatorTest(testType: string): Promise<boolean> {
+  async runActuatorTest(
+    testType: string,
+    options: M73ActuatorRunOptions | null = null
+  ): Promise<boolean> {
     const target = ItelmaM73Protocol.ACTUATOR_MAP[testType];
     if (!target) throw new Error(`Неизвестный тест механизма: ${testType}`);
+    const holdDurationMs =
+      typeof options?.durationMs === 'number' && options.durationMs > 0
+        ? options.durationMs
+        : target.duration;
+    const onSample = typeof options?.onSample === 'function' ? options.onSample : null;
     if (this._abortActuatorTest) {
       this._abortActuatorTest = false;
       return false;
@@ -1420,7 +1782,7 @@ export class ItelmaM73Protocol extends BaseProtocol {
 
       this.elm.log(
         'info',
-        `[Тест ИМ] ${target.name} АКТИВИРОВАН! Удержание ${target.duration / 1000} сек...`
+        `[Тест ИМ] ${target.name} АКТИВИРОВАН! Удержание ${holdDurationMs / 1000} сек...`
       );
 
       // Шаг 3: Точное удержание активного состояния без перелёта длительности и с поддержкой быстрого прерывания (<=50 мс)
@@ -1432,22 +1794,36 @@ export class ItelmaM73Protocol extends BaseProtocol {
         );
       }
       const startTime = Date.now();
+      const stepWaitMs = onSample ? 350 : 650;
       while (true) {
         if (this._abortActuatorTest) break;
         if (!this.elm.isConnected) {
           throw new Error('Связь с адаптером потеряна во время теста');
         }
-        const remaining = target.duration - (Date.now() - startTime);
+        const remaining = holdDurationMs - (Date.now() - startTime);
         if (remaining <= 0) break;
 
-        await this._delayInterruptibleActuator(Math.min(650, remaining));
+        await this._delayInterruptibleActuator(Math.min(stepWaitMs, remaining));
         if (this._abortActuatorTest) break;
         if (!this.elm.isConnected) {
           throw new Error('Связь с адаптером потеряна во время теста');
         }
-        if (target.duration - (Date.now() - startTime) <= 150) break;
+        if (holdDurationMs - (Date.now() - startTime) <= 150) break;
 
         try {
+          if (onSample) {
+            await this.elm.send('AT SH 82 10 F1', 600).catch(() => '');
+            const raw2101 = await this.elm.send('2101', 900);
+            const parsed = this.parseFrame2101(raw2101);
+            if (parsed) {
+              const keepGoing = onSample(parsed);
+              if (keepGoing === false) {
+                this._abortActuatorTest = true;
+                break;
+              }
+            }
+            await this.elm.send('AT SH 83 10 F1', 600).catch(() => '');
+          }
           await this.elm.send(`30${target.id}01`, 800);
         } catch (e) {
           if (isBgHandoffError(e) || !this.elm.isConnected) throw e;
@@ -1457,7 +1833,7 @@ export class ItelmaM73Protocol extends BaseProtocol {
       const wasAborted = this._abortActuatorTest;
       this.elm.log(
         'info',
-        `[Тест ИМ] ${target.name}: ${wasAborted ? 'тест прерван досрочно' : `тест завершён по таймеру (${target.duration / 1000} сек)`}.`
+        `[Тест ИМ] ${target.name}: ${wasAborted ? 'тест прерван досрочно' : `тест завершён по таймеру (${holdDurationMs / 1000} сек)`}.`
       );
       return !wasAborted;
     } finally {
@@ -1560,12 +1936,14 @@ export class ItelmaM73Protocol extends BaseProtocol {
     }
     try {
       this._lastFastCmd = null;
-      const atCmd = this._useStableSuffixTiming ? 'AT AT 0' : 'AT AT 2';
-      const stCmd = this._useStableSuffixTiming ? 'AT ST 19' : 'AT ST 10';
+      const { atCmd, stCmd } = this._getPollingTimingCmds();
       const shResp = await this.elm.send('AT SH 81 10 F1', 1000);
       const atResp = await this.elm.send(atCmd, 500);
       const stResp = await this.elm.send(stCmd, 500);
-      if (this._isAtOk(shResp) && this._isAtOk(atResp) && this._isAtOk(stResp)) {
+      const hdrOk = this._headersFallbackActive
+        ? this._isAtOk(await this.elm.send('AT H1', 500))
+        : true;
+      if (this._isAtOk(shResp) && this._isAtOk(atResp) && this._isAtOk(stResp) && hdrOk) {
         this._busConfigDirty = false;
         return true;
       }
@@ -1582,7 +1960,7 @@ export class ItelmaM73Protocol extends BaseProtocol {
   }
 
   /**
-   * Плавное управление уставками (тип X07 в m73_im_menu.xml):
+   * Плавное управление уставками (установка уставки IOControl 30 <ID> 07 <val>):
    *  - idHex = "41" (РХХ, 0..255 шагов, rawByte = steps)
    *  - idHex = "42" (Обороты ХХ, 0..2550 об/мин, rawByte = Math.round(rpm / 10))
    *  - idHex = "43" (Клапан продувки адсорбера, 0..100 %, rawByte = percent)
@@ -1789,118 +2167,7 @@ export class ItelmaM73Protocol extends BaseProtocol {
 
   static get DTC_DICTIONARY(): Record<string, string> {
     if (!ItelmaM73Protocol._DTC_DICTIONARY) {
-      ItelmaM73Protocol._DTC_DICTIONARY = {
-        P0030: 'Неисправность цепи нагревателя датчика кислорода 1 (до нейтрализатора)',
-        P0031: 'Низкий уровень сигнала в цепи нагревателя датчика кислорода 1 (КЗ на массу)',
-        P0032:
-          'Высокий уровень сигнала в цепи нагревателя датчика кислорода 1 (КЗ на +12В / обрыв)',
-        P0036: 'Неисправность цепи нагревателя датчика кислорода 2 (после нейтрализатора)',
-        P0037: 'Низкий уровень сигнала в цепи нагревателя датчика кислорода 2 (КЗ на массу)',
-        P0038:
-          'Высокий уровень сигнала в цепи нагревателя датчика кислорода 2 (КЗ на +12В / обрыв)',
-        P0102: 'Низкий уровень сигнала в цепи датчика расхода воздуха (ДМРВ)',
-        P0103: 'Высокий уровень сигнала в цепи датчика расхода воздуха (ДМРВ)',
-        P0112: 'Низкий уровень сигнала датчика температуры впускного воздуха',
-        P0113: 'Высокий уровень сигнала датчика температуры впускного воздуха',
-        P0116: 'Выход сигнала датчика температуры ОЖ за допустимый диапазон',
-        P0117: 'Низкий уровень сигнала датчика температуры ОЖ (ДТОЖ)',
-        P0118: 'Высокий уровень сигнала датчика температуры ОЖ (ДТОЖ)',
-        P0122: 'Низкий уровень сигнала датчика положения дроссельной заслонки (ДПДЗ)',
-        P0123: 'Высокий уровень сигнала датчика положения дроссельной заслонки (ДПДЗ)',
-        P0130: 'Неисправность цепи датчика кислорода (лямбда 1)',
-        P0131: 'Низкий уровень сигнала датчика кислорода до нейтрализатора',
-        P0132: 'Высокий уровень сигнала датчика кислорода до нейтрализатора',
-        P0133: 'Медленный отклик датчика кислорода 1 (до нейтрализатора)',
-        P0134: 'Отсутствие отклика датчика кислорода до нейтрализатора',
-        P0135: 'Неисправность нагревателя датчика кислорода 1',
-        P0136: 'Неисправность цепи датчика кислорода 2 (после нейтрализатора)',
-        P0137: 'Низкий уровень сигнала датчика кислорода 2',
-        P0138: 'Высокий уровень сигнала датчика кислорода 2',
-        P0139: 'Медленный отклик датчика кислорода 2 (после нейтрализатора)',
-        P0140: 'Обрыв цепи сигнала датчика кислорода 2',
-        P0141: 'Неисправность нагревателя датчика кислорода 2',
-        P0171: 'Слишком бедная смесь в системе',
-        P0172: 'Слишком богатая смесь в системе',
-        P0201: 'Обрыв цепи управления форсункой цилиндра 1',
-        P0202: 'Обрыв цепи управления форсункой цилиндра 2',
-        P0203: 'Обрыв цепи управления форсункой цилиндра 3',
-        P0204: 'Обрыв цепи управления форсункой цилиндра 4',
-        P0230: 'Неисправность первичной цепи управления реле бензонасоса',
-        P0261: 'Замыкание на массу цепи управления форсункой цилиндра 1',
-        P0262: 'Замыкание на +12В цепи управления форсункой цилиндра 1',
-        P0264: 'Замыкание на массу цепи управления форсункой цилиндра 2',
-        P0265: 'Замыкание на +12В цепи управления форсункой цилиндра 2',
-        P0267: 'Замыкание на массу цепи управления форсункой цилиндра 3',
-        P0268: 'Замыкание на +12В цепи управления форсункой цилиндра 3',
-        P0270: 'Замыкание на массу цепи управления форсункой цилиндра 4',
-        P0271: 'Замыкание на +12В цепи управления форсункой цилиндра 4',
-        P0300: 'Случайные/множественные пропуски зажигания',
-        P0301: 'Пропуски зажигания в 1-м цилиндре',
-        P0302: 'Пропуски зажигания во 2-м цилиндре',
-        P0303: 'Пропуски зажигания в 3-м цилиндре',
-        P0304: 'Пропуски зажигания в 4-м цилиндре',
-        P0325: 'Обрыв цепи датчика детонации',
-        P0326: 'Выход сигнала датчика детонации за допустимый диапазон',
-        P0327: 'Низкий уровень сигнала датчика детонации',
-        P0328: 'Высокий уровень сигнала датчика детонации',
-        P0335: 'Ошибка в цепи датчика положения коленвала (ДПКВ)',
-        P0336: 'Ошибка сигнала датчика положения коленвала (ДПКВ)',
-        P0340: 'Неисправность датчика фаз (распредвала)',
-        P0342: 'Низкий уровень сигнала датчика фаз (распредвала)',
-        P0343: 'Высокий уровень сигнала датчика фаз (распредвала)',
-        P0351: 'Неисправность первичной/вторичной цепи катушки зажигания 1',
-        P0352: 'Неисправность первичной/вторичной цепи катушки зажигания 2',
-        P0353: 'Неисправность первичной/вторичной цепи катушки зажигания 3',
-        P0354: 'Неисправность первичной/вторичной цепи катушки зажигания 4',
-        P0363: 'Обнаружены пропуски воспламенения — отключение топливоподачи (форсунок)',
-        P0420: 'Низкая эффективность каталитического нейтрализатора',
-        P0422: 'Эффективность нейтрализатора ниже порога',
-        P0441: 'Некорректный расход воздуха через клапан продувки адсорбера',
-        P0443: 'Неисправность цепи управления клапаном продувки адсорбера',
-        P0444: 'Обрыв или замыкание на массу цепи клапана продувки адсорбера',
-        P0445: 'Замыкание на +12В цепи клапана продувки адсорбера',
-        P0480: 'Неисправность цепи управления реле вентилятора 1',
-        P0481: 'Неисправность цепи управления реле вентилятора 2',
-        P0482: 'Неисправность цепи управления реле вентилятора 3',
-        P0500: 'Неисправность в цепи датчика скорости автомобиля',
-        P0501: 'Сигнал датчика скорости автомобиля вне допустимого диапазона',
-        P0505: 'Неисправность регулятора холостого хода (РХХ)',
-        P0506: 'Слишком низкие обороты холостого хода',
-        P0507: 'Слишком высокие обороты холостого хода',
-        P0560: 'Неисправность напряжения питания системы',
-        P0562: 'Пониженное напряжение бортовой сети',
-        P0563: 'Повышенное напряжение бортовой сети',
-        P0601: 'Ошибка контрольной суммы ПЗУ (ЭБУ)',
-        P0603: 'Ошибка ОЗУ контроллера (внешнего/внутреннего)',
-        P0604: 'Ошибка оперативной памяти (ОЗУ) контроллера',
-        P0615: 'Неисправность цепи управления реле блокировки стартера',
-        P0627: 'Обрыв цепи управления реле бензонасоса',
-        P0645: 'Неисправность цепи управления реле муфты кондиционера',
-        P0650: 'Неисправность цепи управления лампой Check Engine (MIL)',
-        P1301: 'Критические пропуски зажигания в 1-м цилиндре (угроза нейтрализатору)',
-        P1302: 'Критические пропуски зажигания во 2-м цилиндре (угроза нейтрализатору)',
-        P1303: 'Критические пропуски зажигания в 3-м цилиндре (угроза нейтрализатору)',
-        P1304: 'Критические пропуски зажигания в 4-м цилиндре (угроза нейтрализатору)',
-        P1386: 'Ошибка канала обнаружения детонации (тест контроллера)',
-        P1410: 'Замыкание на +12В цепи управления клапаном продувки адсорбера',
-        P1425: 'Замыкание на массу цепи управления клапаном продувки адсорбера',
-        P1426: 'Обрыв цепи управления клапаном продувки адсорбера',
-        P1501: 'Замыкание на массу цепи управления реле бензонасоса',
-        P1502: 'Замыкание на +12В цепи управления реле бензонасоса',
-        P1509: 'Перегрузка цепи управления регулятором холостого хода (РХХ)',
-        P1513: 'Замыкание на массу цепи управления РХХ',
-        P1514: 'Обрыв или замыкание на +12В цепи управления РХХ',
-        P1541: 'Обрыв цепи управления реле бензонасоса',
-        P1545: 'Неисправность привода дроссельной заслонки / отклонение положения',
-        P1570: 'Ошибка иммобилайзера (нет положительного ответа от АПС)',
-        P1600: 'Нет связи с иммобилайзером (АПС)',
-        P1602: 'Пропадание напряжения бортовой сети на ЭБУ (снятие клеммы АКБ)',
-        P1603: 'Ошибка энергонезависимой памяти EEPROM контроллера',
-        P1606: 'Неисправность датчика неровной дороги (ДНД)',
-        P1612: 'Ошибка сброса процессора контроллера',
-        P2187: 'Слишком бедная смесь на холостом ходу',
-        P2188: 'Слишком богатая смесь на холостом ходу'
-      };
+      ItelmaM73Protocol._DTC_DICTIONARY = M73_DTC_DICTIONARY;
     }
     return ItelmaM73Protocol._DTC_DICTIONARY;
   }

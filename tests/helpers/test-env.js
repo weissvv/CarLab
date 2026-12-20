@@ -144,6 +144,7 @@ function createTestSessionFacade(env) {
           );
         }
       },
+      onLinkHealthChanged: (health) => CarLabState.session.setLinkHealth(health),
       onStatusBanner: (text, level) => CarLabState.session.setStatusBanner(text, level),
       onPollingChanged: (polling) => CarLabState.session.setIsPolling(polling),
       onPollHz: (hz) => CarLabState.session.setPollHz(hz),
@@ -716,7 +717,11 @@ function makeFakeElm(handler) {
     isBusy: false,
     sent,
     logs,
-    log(type, msg) { logs.push({ type, msg }); },
+    onLog: null,
+    log(type, msg, meta = null) {
+      logs.push({ type, msg, meta });
+      if (typeof this.onLog === 'function') this.onLog(type, msg, meta);
+    },
     async send(cmd, timeoutMs) {
       sent.push({ cmd, timeoutMs });
       return handler ? await handler(cmd, timeoutMs, sent.length) : 'OK';

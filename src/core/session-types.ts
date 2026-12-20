@@ -20,8 +20,10 @@ export type SessionConnectionPhase =
 
 export type SessionBannerLevel = 'normal' | 'info' | 'warn' | 'danger';
 
+export type SessionLinkHealth = 'ok' | 'ecu_silent' | 'adapter_silent';
+
 export interface ActiveRegulatorState {
-  key: 'idleRpm' | 'rxx' | 'purge';
+  key: 'idleRpm' | 'rxx' | 'purge' | 'throttleOpen' | 'coCorrection';
   idHex: string;
   rawByte: number;
 }
@@ -119,16 +121,22 @@ export interface SessionProtocolLike {
   latestData: TelemetryData;
   detectedBus?: string;
   detectedProtocolName?: string;
-  detectedFamily?: { id?: string } | null;
+  detectedFamily?: { id?: string; shortBadge?: string } | null;
   supportedMode01Pids?: Set<string>;
   customPids?: unknown[];
   _canDelegate?: SessionProtocolLike | null;
+  _m73Delegate?: ItelmaM73Protocol | null;
+  _sharedM73?: ItelmaM73Protocol | null;
   _lastFrame2101At?: number;
+  _abortActuatorTest?: boolean;
+  nativeUdsActive?: boolean;
   initEcu(options?: unknown): Promise<unknown>;
   stopSession(): Promise<void>;
   checkEcuAlive(): Promise<boolean>;
   restoreBusConfig?(): Promise<unknown>;
+  restoreRegulatorBusConfig?(): Promise<unknown>;
   pollCycle?(activeSensorIds?: string[] | null): Promise<TelemetryData | null>;
+  pollAdcCycle?(): Promise<TelemetryData | null>;
   setEngineParams?(params: EngineParams): void;
   readDtcCodes?(): Promise<unknown[]>;
   clearDtcCodes?(): Promise<boolean>;
@@ -137,10 +145,22 @@ export interface SessionProtocolLike {
   readMode06Tests?(): Promise<unknown>;
   readFreezeFrame?(): Promise<unknown>;
   scanSupportedEcus?(): Promise<unknown[]>;
+  setActuatorSetpoint?(
+    idHex: string,
+    rawByte: number,
+    options?: { keepBusConfig?: boolean; isCancelled?: () => boolean }
+  ): Promise<boolean | undefined>;
+  releaseActuatorControl?(idHex: string): Promise<boolean | undefined>;
+  runActuatorTest?(testType: string): Promise<unknown>;
+  resetController?(): Promise<string>;
+  resetWithInit?(): Promise<string>;
+  getAdcProfile?(): import('./adc-evaluator').AdcProfileKind;
+  getActuatorFamilyId?(): string;
 }
 
 export interface SessionUiCallbacks {
   onConnectionPhase?: (phase: SessionConnectionPhase, transport?: string | null) => void;
+  onLinkHealthChanged?: (health: SessionLinkHealth) => void;
   onStatusBanner?: (text: string, level: SessionBannerLevel) => void;
   onPollingChanged?: (polling: boolean) => void;
   onPollHz?: (hz: number) => void;
@@ -249,6 +269,7 @@ export interface SessionInternalContext {
   isObd2Mode(): boolean;
   logSys(type: string, msg: string, meta?: Record<string, unknown> | null): void;
   setConnectionStatus(text: string, level?: SessionBannerLevel): void;
+  setLinkHealth(health: SessionLinkHealth): void;
   clearActiveRegulatorLocal(): void;
   saveRawLogSnapshot(reason: string, options?: Record<string, unknown>): Promise<unknown>;
   startContinuousPolling(): Promise<void> | null;

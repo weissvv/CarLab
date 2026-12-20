@@ -37,9 +37,12 @@ export interface VehicleProfileModalProps {
 
 const CATEGORIES: readonly { id: ProfileCategory; title: string; sub: string }[] = [
   { id: 'vaz', title: 'ВАЗ / LADA', sub: 'Priora, Granta, Vesta…' },
+  { id: 'gaz', title: 'ГАЗ / УАЗ / ЗАЗ', sub: 'Микас 7.6, 10.3, 11…' },
   { id: 'foreign', title: 'Иномарки', sub: 'Toyota, Kia, Ford…' },
   { id: 'vag', title: 'VAG', sub: 'VW, Audi, Skoda…' }
 ];
+
+const LEGACY_VAZ_PROFILE_IDS = new Set(['vaz_j5', 'vaz_mp70']);
 
 export function VehicleProfileModal({ host }: VehicleProfileModalProps) {
   const isOpen = isModalOpen('vehicleProfile');
@@ -59,6 +62,12 @@ export function VehicleProfileModal({ host }: VehicleProfileModalProps) {
   const builtinProfiles = allProfiles.filter((p) => p.builtin);
   const customProfiles = allProfiles.filter((p) => !p.builtin);
   const catProfiles = builtinProfiles.filter((p) => getProfileCategory(p) === activeCat);
+  const primaryCatProfiles =
+    activeCat === 'vaz'
+      ? catProfiles.filter((p) => !LEGACY_VAZ_PROFILE_IDS.has(p.id))
+      : catProfiles;
+  const legacyVazProfiles =
+    activeCat === 'vaz' ? catProfiles.filter((p) => LEGACY_VAZ_PROFILE_IDS.has(p.id)) : [];
   const vag2013Profile =
     activeCat === 'vag' ? builtinProfiles.find((p) => p.id === 'obd2_uds_can11') : null;
 
@@ -177,7 +186,7 @@ export function VehicleProfileModal({ host }: VehicleProfileModalProps) {
             </div>
 
             <div class="profile-cat-list">
-              {catProfiles.map((prof) => renderCard(prof))}
+              {primaryCatProfiles.map((prof) => renderCard(prof))}
               {vag2013Profile &&
                 renderCard(
                   vag2013Profile,
@@ -187,6 +196,15 @@ export function VehicleProfileModal({ host }: VehicleProfileModalProps) {
                   '-vag2013'
                 )}
             </div>
+
+            {legacyVazProfiles.length > 0 && (
+              <>
+                <div class="profile-section-label">Ранние ЭБУ ВАЗ (K-Line 1997–2005)</div>
+                <div class="profile-cat-list">
+                  {legacyVazProfiles.map((prof) => renderCard(prof))}
+                </div>
+              </>
+            )}
 
             {customProfiles.length > 0 && (
               <>

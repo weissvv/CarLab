@@ -10,6 +10,13 @@ import { capabilities } from '../../state/session';
 import {
   type ActuatorTestId,
   ALLOWED_ON_RUNNING_ENGINE,
+  CYLINDER_BALANCE_HOLD_MS,
+  type CylinderBalanceSafetySample,
+  evaluateCylinderBalanceLiveAbort,
+  evaluateCylinderBalanceSafety,
+  formatDeltaRpm,
+  type InjectorActuatorTestId,
+  isInjectorTestId,
   REGULATOR_DEF_MAP,
   type RegulatorKey
 } from './catalog';
@@ -18,12 +25,23 @@ export interface RegulatorValues {
   idleRpm: number;
   rxx: number;
   purge: number;
+  throttleOpen: number;
+  coCorrection: number;
 }
 
 export interface ActiveRegulatorState {
   key: RegulatorKey;
-  idHex: '41' | '42' | '43';
+  idHex: '41' | '42' | '43' | '55' | '61';
   rawByte: number;
+}
+
+export interface CylinderBalanceResult {
+  cylinder: InjectorActuatorTestId;
+  baselineRpm: number;
+  minRpm: number;
+  deltaRpm: number;
+  abortedReason?: string;
+  timestamp: number;
 }
 
 export interface ActuatorsProtocolLike {
@@ -36,7 +54,15 @@ export interface ActuatorsProtocolLike {
   ): Promise<boolean | undefined>;
   releaseActuatorControl?(idHex: string): Promise<boolean | undefined>;
   restoreRegulatorBusConfig?(): Promise<unknown>;
-  runActuatorTest?(testType: string): Promise<unknown>;
+  runActuatorTest?(
+    testType: string,
+    options?: {
+      allowIdleCylinderBalance?: boolean;
+      durationMs?: number;
+      onSample?: (sample: CylinderBalanceSafetySample) => boolean | undefined;
+    } | null
+  ): Promise<unknown>;
+  resetController?(): Promise<'ok' | 'uncertain' | 'failed' | string>;
   resetWithInit?(): Promise<'ok' | 'uncertain' | 'failed' | string>;
 }
 
@@ -44,6 +70,7 @@ export interface ActuatorsHost {
   getElm(): (ElmTransportLike & { disconnect?: () => Promise<void> }) | null | undefined;
   getActiveProtocol(): ActuatorsProtocolLike | null | undefined;
   getM73Protocol(): ActuatorsProtocolLike | null | undefined;
+  getActiveEcuFamily?(): string;
   getCurrentTab(): string;
   isEcuChannelReady(): boolean;
   isActuatorBusy(): boolean;
@@ -64,7 +91,7 @@ export interface ActuatorsHost {
   finishBusy(prevPolling: boolean): Promise<void>;
   readFresh2101ForSafety(opts?: {
     checkRegCancel?: boolean;
-  }): Promise<{ speed: number; rpm: number } | null>;
+  }): Promise<CylinderBalanceSafetySample | null>;
   delay(ms: number): Promise<void>;
   syncNativeBgConfig(): void;
   setConnectionStatus(text: string, level?: string): void;
@@ -81,12 +108,34 @@ export interface ActuatorsHost {
 const DEFAULT_REGULATOR_VALUES: Readonly<RegulatorValues> = Object.freeze({
   idleRpm: 880,
   rxx: 60,
-  purge: 20
+  purge: 20,
+  throttleOpen: 10,
+  coCorrection: 0
 });
+
+function resolveActuatorProto(
+  host: ActuatorsHost,
+  methodName:
+    | 'setActuatorSetpoint'
+    | 'releaseActuatorControl'
+    | 'runActuatorTest'
+    | 'resetWithInit'
+    | 'resetController'
+): ActuatorsProtocolLike | null | undefined {
+  const active = host.getActiveProtocol();
+  if (active && typeof active[methodName] === 'function') {
+    return active;
+  }
+  return host.getM73Protocol();
+}
 
 export const regulatorValues = signal<RegulatorValues>({ ...DEFAULT_REGULATOR_VALUES });
 export const activeRegulatorKey = signal<RegulatorKey | null>(null);
 export const runningActuatorTest = signal<ActuatorTestId | null>(null);
+export const cylinderBalanceMode = signal<boolean>(false);
+export const cylinderBalanceResults = signal<
+  Partial<Record<InjectorActuatorTestId, CylinderBalanceResult>>
+>({});
 
 /** Опора на protocol.capabilities вместо isObd2Mode() */
 export const supportsRegulators = computed<boolean>(() => Boolean(capabilities.value.regulators));
@@ -102,6 +151,35 @@ export function syncActiveRegulatorKey(key: RegulatorKey | null): void {
   activeRegulatorKey.value = key;
 }
 
+export async function toggleCylinderBalanceModeAction(
+  host: ActuatorsHost,
+  enabled: boolean
+): Promise<boolean> {
+  if (!enabled) {
+    cylinderBalanceMode.value = false;
+    return false;
+  }
+  const confirmed = await host.showConfirm(
+    'ВНИМАНИЕ! Эксперт-режим «Баланс цилиндров на ХХ» разрешает кратковременное отключение одной форсунки (автоотмена через 3 сек) на работающем прогретом двигателе.\n\nУсловия допуска: стоянка 0 км/ч, активен признак ХХ, обороты 500–1500 об/мин. При нажатии газа или начале движения тест мгновенно прерывается. Включить режим?',
+    {
+      title: 'Режим проверки баланса цилиндров (на ХХ)',
+      confirmText: 'Включить эксперт-режим',
+      danger: true
+    }
+  );
+  if (!confirmed) {
+    cylinderBalanceMode.value = false;
+    return false;
+  }
+  cylinderBalanceMode.value = true;
+  host.logSys('sys', 'EXPERT cylinderBalanceMode=ON');
+  return true;
+}
+
+export function clearCylinderBalanceResultsAction(): void {
+  cylinderBalanceResults.value = {};
+}
+
 export function adjustRegulatorAction(
   host: ActuatorsHost,
   key: RegulatorKey,
@@ -111,7 +189,8 @@ export function adjustRegulatorAction(
   if (!cfg) return null;
 
   const current = regulatorValues.value[key];
-  const nextVal = Math.max(cfg.min, Math.min(cfg.max, current + delta));
+  const rawNext = Math.max(cfg.min, Math.min(cfg.max, current + delta));
+  const nextVal = cfg.step < 1 ? Math.round(rawNext * 1000) / 1000 : rawNext;
   regulatorValues.value = {
     ...regulatorValues.value,
     [key]: nextVal
@@ -134,16 +213,16 @@ async function releasePreviousActiveRegulator(host: ActuatorsHost): Promise<void
   host.setActiveRegulator(null);
   activeRegulatorKey.value = null;
   try {
-    const m73 = host.getM73Protocol();
-    const prevOk = m73?.releaseActuatorControl
-      ? await m73.releaseActuatorControl(prevIdHex)
+    const proto = resolveActuatorProto(host, 'releaseActuatorControl');
+    const prevOk = proto?.releaseActuatorControl
+      ? await proto.releaseActuatorControl(prevIdHex)
       : undefined;
     if (prevOk === false) {
       host
         .getElm()
         ?.log(
           'warn',
-          'Возврат управления регулятором не подтверждён ЭБУ (М73 снимет удержание автоматически по таймауту ~2–3 с).'
+          'Возврат управления регулятором не подтверждён ЭБУ (контроллер снимет удержание автоматически по таймауту).'
         );
     }
   } catch {
@@ -155,7 +234,7 @@ export async function applyRegulatorAction(host: ActuatorsHost, key: RegulatorKe
   const activeProto = host.getActiveProtocol();
   const protoCaps = activeProto?.capabilities || capabilities.value;
   if (!protoCaps.regulators) {
-    host.showToast('Управление уставками доступно только в профиле ВАЗ М73');
+    host.showToast('Управление уставками не поддерживается активным профилем ЭБУ');
     return;
   }
   const elm = host.getElm();
@@ -172,11 +251,15 @@ export async function applyRegulatorAction(host: ActuatorsHost, key: RegulatorKe
   const cfg = REGULATOR_DEF_MAP[key];
   if (!cfg) return;
 
+  const isCoWrite = cfg.idHex === '61';
   const confirmed = await host.showConfirm(
-    'Внимание! Ручное управление уставками разрешено выполнять только на стоянке автомобиля. Применить выбранное значение?',
+    isCoWrite
+      ? `Внимание! Команда 30 61 08 запишет коэффициент коррекции CO (${regulatorValues.value[key].toFixed(2)}) в память ЭБУ (R83 / Январь 7.2). Изменение состава смеси влияет на токсичность, расход топлива и стабильность ХХ. Выполнять строго на стоянке. Записать значение?`
+      : 'Внимание! Ручное управление уставками разрешено выполнять только на стоянке автомобиля. Применить выбранное значение?',
     {
-      title: 'Управление уставкой',
-      confirmText: 'Установить'
+      title: isCoWrite ? 'Запись коррекции CO (30 61 08)' : 'Управление уставкой',
+      confirmText: isCoWrite ? 'Записать CO' : 'Установить',
+      danger: isCoWrite
     }
   );
   if (!confirmed) return;
@@ -190,7 +273,7 @@ export async function applyRegulatorAction(host: ActuatorsHost, key: RegulatorKe
   const prevPolling = host.isPollingOrShouldBeConnected();
   await host.stopPolling();
 
-  const m73 = host.getM73Protocol();
+  const m73 = resolveActuatorProto(host, 'setActuatorSetpoint');
   let pendingAlert: string | null = null;
   try {
     await releasePreviousActiveRegulator(host);
@@ -207,12 +290,17 @@ export async function applyRegulatorAction(host: ActuatorsHost, key: RegulatorKe
         return;
       }
       pendingAlert =
-        'Не удалось проверить текущую скорость автомобиля (ЭБУ не ответил на запрос 21 01). Проверьте зажигание.';
+        'Не удалось проверить текущую скорость автомобиля (ЭБУ не ответил на запрос телеметрии). Проверьте зажигание.';
       return;
     }
     if (freshData.speed > 0) {
       pendingAlert =
         'Внимание! Ручное управление уставками разрешено только на стоянке (скорость 0 км/ч). При движении автомобиля управление блокируется в целях безопасности.';
+      return;
+    }
+    if (cfg.idHex === '55' && freshData.rpm > 0) {
+      pendingAlert =
+        'Внимание! Ручное открытие электронного дросселя разрешено только при заглушенном двигателе (0 об/мин).';
       return;
     }
     if (host.isOperationAborted(startTab)) {
@@ -223,7 +311,7 @@ export async function applyRegulatorAction(host: ActuatorsHost, key: RegulatorKe
     const rawByte = cfg.toRaw(regulatorValues.value[key]);
     const sent = m73?.setActuatorSetpoint
       ? await m73.setActuatorSetpoint(cfg.idHex, rawByte, {
-          keepBusConfig: true,
+          keepBusConfig: !isCoWrite,
           isCancelled: () => host.isOperationAborted(startTab)
         })
       : false;
@@ -232,6 +320,12 @@ export async function applyRegulatorAction(host: ActuatorsHost, key: RegulatorKe
       host.setActiveRegulator(null);
       activeRegulatorKey.value = null;
       await m73?.restoreRegulatorBusConfig?.();
+    } else if (isCoWrite) {
+      host.setActiveRegulator(null);
+      activeRegulatorKey.value = null;
+      host.showToast(
+        `Коэффициент CO (${regulatorValues.value[key].toFixed(2)}) записан в ЭБУ (30 61 08)`
+      );
     } else if (host.isOperationAborted(startTab)) {
       host.addPendingRelease(cfg.idHex);
       host.setActiveRegulator(null);
@@ -302,13 +396,13 @@ export async function releaseRegulatorAction(
 
   try {
     const elm = host.getElm();
-    const m73 = host.getM73Protocol();
-    if (elm?.isConnected && m73?.releaseActuatorControl) {
-      const ok = await m73.releaseActuatorControl(idHex);
+    const proto = resolveActuatorProto(host, 'releaseActuatorControl');
+    if (elm?.isConnected && proto?.releaseActuatorControl) {
+      const ok = await proto.releaseActuatorControl(idHex);
       if (ok === false) {
         elm.log(
           'warn',
-          'Возврат управления регулятором не подтверждён ЭБУ (М73 снимет удержание автоматически по таймауту ~2–3 с).'
+          'Возврат управления регулятором не подтверждён ЭБУ (контроллер снимет удержание автоматически по таймауту).'
         );
       }
     }
@@ -329,7 +423,7 @@ export async function testActuatorAction(
   const activeProto = host.getActiveProtocol();
   const protoCaps = activeProto?.capabilities || capabilities.value;
   if (!protoCaps.actuators) {
-    host.showToast('Тесты ИМ KWP2000 доступны только в профиле ВАЗ М73');
+    host.showToast('Тесты исполнительных механизмов не поддерживаются активным профилем ЭБУ');
     return;
   }
   const elm = host.getElm();
@@ -347,10 +441,14 @@ export async function testActuatorAction(
   }
 
   const allowRunning = ALLOWED_ON_RUNNING_ENGINE.has(testType);
+  const isIdleBalance = cylinderBalanceMode.value && isInjectorTestId(testType);
   let confirmMsg: string;
   if (testType === 'starter_on') {
     confirmMsg =
       'ВНИМАНИЕ! Тест реле блокировки стартера (ID 0E).\n\nПеред запуском убедитесь, что КПП находится на НЕЙТРАЛИ, стояночный тормоз затянут, двигатель заглушен (0 об/мин), а зажигание включено. Продолжить?';
+  } else if (isIdleBalance) {
+    confirmMsg =
+      'Эксперт-режим «Баланс цилиндров на ХХ»: кратковременно отключить выбранную форсунку на 3 сек для замера падения оборотов ΔRPM?\n\nАвтомобиль должен стоять (0 км/ч), педаль газа отпущена (ХХ), обороты 500–1500 об/мин.';
   } else if (allowRunning) {
     confirmMsg =
       'Внимание! Тест механизма разрешено выполнять на стоянке автомобиля (скорость 0 км/ч). Запустить проверку?';
@@ -360,9 +458,14 @@ export async function testActuatorAction(
   }
 
   const confirmed = await host.showConfirm(confirmMsg, {
-    title: testType === 'starter_on' ? 'Тест реле стартера' : 'Тест механизма',
+    title:
+      testType === 'starter_on'
+        ? 'Тест реле стартера'
+        : isIdleBalance
+          ? 'Баланс цилиндров на ХХ (3 с)'
+          : 'Тест механизма',
     confirmText: 'Запустить',
-    danger: testType === 'starter_on'
+    danger: testType === 'starter_on' || isIdleBalance
   });
   if (!confirmed) return;
 
@@ -371,7 +474,7 @@ export async function testActuatorAction(
 
   const startTab = host.getCurrentTab();
   host.beginBusyOperation(true);
-  host.logSys('sys', `ACTION testActuator(${testType})`);
+  host.logSys('sys', `ACTION testActuator(${testType}, idleBalance=${isIdleBalance ? 1 : 0})`);
   const prevPolling = host.isPollingOrShouldBeConnected();
   await host.stopPolling();
 
@@ -388,28 +491,94 @@ export async function testActuatorAction(
         'Не удалось считать текущее состояние двигателя (ЭБУ не ответил на запрос 21 01). Проверьте, включено ли зажигание.';
       return;
     }
-    if (freshData.speed > 0) {
-      pendingAlert =
-        'Внимание! Любые тесты исполнительных механизмов разрешены только на СТОЯНКЕ автомобиля (скорость 0 км/ч)!';
-      return;
-    }
-    if (!allowRunning && freshData.rpm > 0) {
-      pendingAlert =
-        'Внимание! Тесты форсунок, катушек зажигания, бензонасоса, кондиционера и стартера разрешены только при ЗАГЛУШЕННОМ двигателе (0 об/мин) и включенном зажигании!\n\nНа заведённом моторе разрешены тесты Вентиляторов 1/2 и Лампы Check Engine.';
-      return;
+    if (isIdleBalance) {
+      const safetyCheck = evaluateCylinderBalanceSafety(freshData);
+      if (!safetyCheck.allowed) {
+        pendingAlert =
+          safetyCheck.reason || 'Условия безопасности для баланса цилиндров на ХХ не соблюдены.';
+        return;
+      }
+    } else {
+      if (freshData.speed > 0) {
+        pendingAlert =
+          'Внимание! Любые тесты исполнительных механизмов разрешены только на СТОЯНКЕ автомобиля (скорость 0 км/ч)!';
+        return;
+      }
+      if (!allowRunning && freshData.rpm > 0) {
+        pendingAlert =
+          'Внимание! Тесты форсунок, катушек зажигания, бензонасоса, кондиционера и стартера разрешены только при ЗАГЛУШЕННОМ двигателе (0 об/мин) и включенном зажигании!\n\nНа заведённом моторе разрешены тесты Вентиляторов 1/2 и Лампы Check Engine.';
+        return;
+      }
     }
 
     await host.delay(150);
     if (host.isOperationAborted(startTab)) return;
 
     runningActuatorTest.value = testType;
+    const baselineRpm = Math.round(freshData.rpm);
+    let minRpm = baselineRpm;
+    let sawLiveSample = false;
+    let liveAbortReason: string | null = null;
+
     try {
-      host.setConnectionStatus('Выполняется тест исполнительного механизма...', 'info');
-      const m73 = host.getM73Protocol();
-      if (!m73?.runActuatorTest) {
+      host.setConnectionStatus(
+        isIdleBalance
+          ? 'Баланс цилиндров: отключение форсунки (3 сек)...'
+          : 'Выполняется тест исполнительного механизма...',
+        'info'
+      );
+      const proto = resolveActuatorProto(host, 'runActuatorTest');
+      if (!proto?.runActuatorTest) {
         throw new Error('Протокол не поддерживает тесты ИМ');
       }
-      await m73.runActuatorTest(testType);
+
+      if (isIdleBalance) {
+        await proto.runActuatorTest(testType, {
+          allowIdleCylinderBalance: true,
+          durationMs: CYLINDER_BALANCE_HOLD_MS,
+          onSample: (sample) => {
+            sawLiveSample = true;
+            if (typeof sample.rpm === 'number' && Number.isFinite(sample.rpm)) {
+              minRpm = Math.min(minRpm, Math.round(sample.rpm));
+            }
+            const abortMsg = evaluateCylinderBalanceLiveAbort(sample);
+            if (abortMsg) {
+              liveAbortReason = abortMsg;
+              proto._abortActuatorTest = true;
+              return false;
+            }
+            if (host.isOperationAborted(startTab)) {
+              liveAbortReason = 'Тест баланса прерван пользователем.';
+              proto._abortActuatorTest = true;
+              return false;
+            }
+            return true;
+          }
+        });
+
+        const deltaRpm = sawLiveSample ? minRpm - baselineRpm : 0;
+        cylinderBalanceResults.value = {
+          ...cylinderBalanceResults.value,
+          [testType]: {
+            cylinder: testType,
+            baselineRpm,
+            minRpm,
+            deltaRpm,
+            abortedReason: liveAbortReason || undefined,
+            timestamp: Date.now()
+          }
+        };
+
+        if (liveAbortReason) {
+          pendingAlert = liveAbortReason;
+        } else if (sawLiveSample) {
+          host.showToast(
+            `Баланс (${testType.replace('_test', '').toUpperCase()}): ΔRPM ${formatDeltaRpm(deltaRpm)} (ХХ ${baselineRpm} → ${minRpm})`
+          );
+        }
+      } else {
+        await proto.runActuatorTest(testType);
+      }
     } catch (err) {
       const message = err instanceof Error ? err.message : String(err);
       pendingAlert = `Ошибка выполнения теста: ${message}`;
@@ -426,11 +595,111 @@ export async function testActuatorAction(
   }
 }
 
+export async function resetControllerAction(host: ActuatorsHost): Promise<void> {
+  const activeProto = host.getActiveProtocol();
+  const protoCaps = activeProto?.capabilities || capabilities.value;
+  if (!protoCaps.resetWithInit) {
+    host.showToast('Сброс контроллера не поддерживается активным профилем ЭБУ');
+    return;
+  }
+  const elm = host.getElm();
+  if (!elm?.isConnected) {
+    host.showToast('Адаптер не подключен');
+    return;
+  }
+  if (!host.isEcuChannelReady()) {
+    host.showToast('Идёт инициализация или переподключение ЭБУ, подождите');
+    return;
+  }
+  if (host.isActuatorBusy()) {
+    host.showToast('Идёт тест механизма, подождите');
+    return;
+  }
+
+  const confirmed = await host.showConfirm(
+    'Выполнить перезапуск контроллера ЭБУ (UDS 11 01) без сброса таблиц самообучения? Двигатель должен быть заглушен (0 об/мин), скорость 0 км/ч, зажигание включено.',
+    {
+      title: 'Сброс контроллера (11 01)',
+      confirmText: 'Перезапустить ЭБУ',
+      danger: true
+    }
+  );
+  if (!confirmed) return;
+
+  const isHidden = typeof document !== 'undefined' && document.visibilityState === 'hidden';
+  if (!host.isEcuChannelReady() || host.isActuatorBusy() || isHidden) return;
+
+  const startTab = host.getCurrentTab();
+  host.beginBusyOperation(true);
+  host.logSys('sys', 'ACTION resetController()');
+  const prevPolling = host.isPollingOrShouldBeConnected();
+  await host.stopPolling();
+
+  let sessionEnded = false;
+  let pendingAlert: string | null = null;
+  try {
+    await releasePreviousActiveRegulator(host);
+    if (host.isOperationAborted(startTab)) return;
+
+    const freshData = await host.readFresh2101ForSafety({ checkRegCancel: true });
+    if (host.isOperationAborted(startTab)) return;
+
+    if (!freshData) {
+      pendingAlert =
+        'Не удалось проверить состояние двигателя (нет ответа от ЭБУ). Проверьте, включено ли зажигание.';
+      return;
+    }
+    if (freshData.rpm > 0 || freshData.speed > 0) {
+      pendingAlert =
+        'Внимание! Сброс контроллера разрешён строго на СТОЯНКЕ (0 км/ч) при ЗАГЛУШЕННОМ двигателе (0 об/мин)!';
+      return;
+    }
+    if (host.isOperationAborted(startTab)) return;
+
+    host.setResettingEcu(true);
+    const proto = resolveActuatorProto(host, 'resetController');
+    const runner = proto?.resetController?.bind(proto) ?? proto?.resetWithInit?.bind(proto);
+    if (!runner) {
+      throw new Error('Протокол не поддерживает сброс контроллера');
+    }
+    const resetStatus = await runner();
+    if (resetStatus === 'ok') {
+      sessionEnded = true;
+      pendingAlert =
+        'Сброс контроллера подтверждён ЭБУ (51 01)! Выключите зажигание на 10 секунд, затем включите и подключитесь заново.';
+      await host.disconnectAfterEcuReset();
+    } else if (resetStatus === 'uncertain') {
+      sessionEnded = true;
+      pendingAlert =
+        'Команда сброса контроллера (11 01) отправлена, ЭБУ перезагрузился без ответного кадра. Выключите зажигание на 10 секунд и подключитесь заново.';
+      await host.disconnectAfterEcuReset();
+    } else {
+      host.saveRawLogSnapshot('ecu_reset_failed', { minIntervalMs: 10000 });
+      pendingAlert =
+        'ЭБУ отклонил команду сброса контроллера или произошла ошибка обмена (подробности во вкладке «Терминал»).';
+    }
+  } catch (err) {
+    const message = err instanceof Error ? err.message : String(err);
+    pendingAlert = `Ошибка сброса контроллера: ${message}`;
+  } finally {
+    host.setResettingEcu(false);
+    if (sessionEnded) {
+      host.clearPendingReleases();
+      host.endBusyAfterDisconnect();
+    } else {
+      await host.finishBusy(prevPolling);
+    }
+    if (pendingAlert) {
+      host.showAlert(pendingAlert, { title: 'Сброс контроллера' });
+    }
+  }
+}
+
 export async function resetWithInitAction(host: ActuatorsHost): Promise<void> {
   const activeProto = host.getActiveProtocol();
   const protoCaps = activeProto?.capabilities || capabilities.value;
   if (!protoCaps.resetWithInit) {
-    host.showToast('Сброс с инициализацией (11 01) доступен только в профиле ВАЗ М73');
+    host.showToast('Сброс с инициализацией не поддерживается активным профилем ЭБУ');
     return;
   }
   const elm = host.getElm();
@@ -488,11 +757,11 @@ export async function resetWithInitAction(host: ActuatorsHost): Promise<void> {
     if (host.isOperationAborted(startTab)) return;
 
     host.setResettingEcu(true);
-    const m73 = host.getM73Protocol();
-    if (!m73?.resetWithInit) {
+    const proto = resolveActuatorProto(host, 'resetWithInit');
+    if (!proto?.resetWithInit) {
       throw new Error('Протокол не поддерживает сброс с инициализацией');
     }
-    const resetStatus = await m73.resetWithInit();
+    const resetStatus = await proto.resetWithInit();
     if (resetStatus === 'ok') {
       sessionEnded = true;
       pendingAlert =
@@ -530,6 +799,8 @@ export function resetActuatorsFeatureState(): void {
     regulatorValues.value = { ...DEFAULT_REGULATOR_VALUES };
     activeRegulatorKey.value = null;
     runningActuatorTest.value = null;
+    cylinderBalanceMode.value = false;
+    cylinderBalanceResults.value = {};
   });
 }
 
@@ -537,15 +808,20 @@ export const actuatorsStore = {
   regulatorValues,
   activeRegulatorKey,
   runningActuatorTest,
+  cylinderBalanceMode,
+  cylinderBalanceResults,
   supportsRegulators,
   supportsActuators,
   supportsResetWithInit,
   supportsAnyActuatorFeature,
   syncActiveRegulatorKey,
+  toggleCylinderBalanceModeAction,
+  clearCylinderBalanceResultsAction,
   adjustRegulatorAction,
   applyRegulatorAction,
   releaseRegulatorAction,
   testActuatorAction,
+  resetControllerAction,
   resetWithInitAction,
   resetActuatorsFeatureState
 };

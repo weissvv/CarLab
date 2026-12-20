@@ -22,6 +22,7 @@ import {
 import {
   BackgroundKeeper,
   handleNativeScanResult,
+  initElmConnectionOptions,
   initPwaUpdater,
   pickNativeBleDevice,
   type RegisterSwFn,
@@ -53,6 +54,7 @@ import {
   setActiveTransport,
   setConnectionState,
   setIsPolling,
+  setLinkHealth,
   setPlatformContext,
   setPollHz,
   setStatusBanner
@@ -121,6 +123,7 @@ function syncLoggerExtraColumns(
 }
 
 export function createCarLabRuntime(): CarLabRuntime {
+  initElmConnectionOptions();
   const isNative = M73Native.isNative();
   const nativePlatform = M73Native.getPlatform();
   const elm = (isNative ? new NativeElm327BLE() : new Elm327BLE()) as StreamableElmTransport;
@@ -167,6 +170,7 @@ export function createCarLabRuntime(): CarLabRuntime {
         }
         syncLoggerUiFromLogger(logger, session.currentTab);
       },
+      onLinkHealthChanged: (health) => setLinkHealth(health),
       onStatusBanner: (text, level) => setStatusBanner(text, level),
       onPollingChanged: (polling) => setIsPolling(polling),
       onPollHz: (hz) => setPollHz(hz),
@@ -191,11 +195,17 @@ export function createCarLabRuntime(): CarLabRuntime {
       },
       onAdcFrame: (data) => {
         if (!data.adc) return;
+        const activeProto = session.getActiveProtocol();
+        const adcProfile =
+          typeof activeProto?.getAdcProfile === 'function'
+            ? activeProto.getAdcProfile()
+            : 'm73_hfm5';
         evaluateAndStoreAdcHealth(
           { adc: data.adc },
           {
-            latestData: m73.latestData,
-            lastFrame2101At: m73._lastFrame2101At
+            latestData: activeProto?.latestData ?? m73.latestData,
+            lastFrame2101At: activeProto?._lastFrame2101At ?? m73._lastFrame2101At,
+            adcProfile
           }
         );
       },

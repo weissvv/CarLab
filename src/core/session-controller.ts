@@ -6,6 +6,7 @@
 
 import type { RawCommandLogger } from '../storage/raw-logger';
 import type { TripLogger, TripMeta } from '../storage/trip-logger';
+import { getActiveElmOptions, subscribeElmOptions } from './elm-options';
 import type { ItelmaM73Protocol } from './protocols/m73';
 import { Obd2Protocol } from './protocols/obd2';
 import { handleDisconnectedStateImpl, toggleConnectionImpl } from './session-connect';
@@ -46,6 +47,7 @@ import {
   type SessionBannerLevel,
   type SessionControllerDeps,
   type SessionInternalContext,
+  type SessionLinkHealth,
   type SessionProtocolLike,
   type SessionTabId,
   type SessionUiCallbacks,
@@ -134,6 +136,7 @@ export class SessionController implements SessionInternalContext {
   private _getVisibilityState: () => 'visible' | 'hidden';
   private _delayFn: (ms: number) => Promise<void>;
   private _tripFuelTracker: GenericTripFuelTracker = { lastTs: 0, distKm: 0, liters: 0 };
+  private _linkHealth: SessionLinkHealth = 'ok';
 
   constructor(deps: SessionControllerDeps) {
     this.elm = deps.elm;
@@ -175,6 +178,13 @@ export class SessionController implements SessionInternalContext {
       this._nativeBgAudioEnabled = true;
     }
 
+    this.elm.interCommandDelayMs = getActiveElmOptions().interCommandDelayMs;
+    subscribeElmOptions((opts) => {
+      if (this.elm) {
+        this.elm.interCommandDelayMs = opts.interCommandDelayMs;
+      }
+    });
+
     this.elm.onLog = (type, msg, meta) => this.appendTerminal(type, msg, meta);
     this.elm.onDisconnect = () => {
       void this.handleUnexpectedDisconnect();
@@ -194,13 +204,16 @@ export class SessionController implements SessionInternalContext {
       return this.m73 as unknown as SessionProtocolLike;
     }
     const elmLike = this.elm as unknown as import('./types').ElmTransportLike;
-    if (this.profileManager) {
-      return this.profileManager.createProtocolInstance(
-        elmLike,
-        profile
-      ) as unknown as SessionProtocolLike;
+    const proto = this.profileManager
+      ? (this.profileManager.createProtocolInstance(
+          elmLike,
+          profile
+        ) as unknown as SessionProtocolLike)
+      : (new Obd2Protocol(elmLike, profile) as unknown as SessionProtocolLike);
+    if (proto && '_sharedM73' in proto) {
+      proto._sharedM73 = this.m73;
     }
-    return new Obd2Protocol(elmLike, profile) as unknown as SessionProtocolLike;
+    return proto;
   }
 
   getActiveProtocol(): SessionProtocolLike {
@@ -212,7 +225,7 @@ export class SessionController implements SessionInternalContext {
 
   isObd2Mode(): boolean {
     const p = this.getActiveProtocol();
-    return Boolean(p && p !== (this.m73 as unknown) && p.capabilities?.obd2);
+    return Boolean(p && p !== (this.m73 as unknown) && !p._m73Delegate && p.capabilities?.obd2);
   }
 
   isEcuChannelReady(): boolean {
@@ -228,6 +241,12 @@ export class SessionController implements SessionInternalContext {
 
   setConnectionStatus(text: string, level: SessionBannerLevel = 'normal'): void {
     this.callbacks.onStatusBanner?.(text, level);
+  }
+
+  setLinkHealth(health: SessionLinkHealth): void {
+    if (this._linkHealth === health) return;
+    this._linkHealth = health;
+    this.callbacks.onLinkHealthChanged?.(health);
   }
 
   logSys(type: string, msg: string, meta: Record<string, unknown> | null = null): void {
@@ -258,7 +277,7 @@ export class SessionController implements SessionInternalContext {
       activeTab: this.currentTab,
       connectedAt: this._connectedAt || null,
       tripStartedAt,
-      stateSummary: `conn=${this.elm?.isConnected ? 1 : 0} init=${this.m73?.isInitialized ? 1 : 0} poll=${this.isPolling ? 1 : 0} busy=${this.isActuatorBusy ? 1 : 0} reconn=${this.isReconnecting ? 1 : 0} rec=${this.logger?.isRecording ? 1 : 0} reg=${regStr} vis=${this.getVisibilityState()}`
+      stateSummary: `conn=${this.elm?.isConnected ? 1 : 0} init=${this.getActiveProtocol()?.isInitialized ? 1 : 0} poll=${this.isPolling ? 1 : 0} busy=${this.isActuatorBusy ? 1 : 0} reconn=${this.isReconnecting ? 1 : 0} rec=${this.logger?.isRecording ? 1 : 0} reg=${regStr} vis=${this.getVisibilityState()}`
     };
   }
 
@@ -441,6 +460,10 @@ export class SessionController implements SessionInternalContext {
     if (resetCancelFlags) {
       this._cancelRegulatorRequested = false;
       if (this.m73) this.m73._abortActuatorTest = false;
+      if (this.protocol) {
+        this.protocol._abortActuatorTest = false;
+        if (this.protocol._canDelegate) this.protocol._canDelegate._abortActuatorTest = false;
+      }
     }
   }
 
@@ -457,6 +480,10 @@ export class SessionController implements SessionInternalContext {
       else if (this.isActuatorBusy) {
         this._cancelRegulatorRequested = true;
         if (this.m73) this.m73._abortActuatorTest = true;
+        if (this.protocol) {
+          this.protocol._abortActuatorTest = true;
+          if (this.protocol._canDelegate) this.protocol._canDelegate._abortActuatorTest = true;
+        }
       }
     }
     if (
