@@ -15,6 +15,16 @@
       "category": "utilities",
       "versions": [
         {
+          "version": "61.2",
+          "buildVersion": "4",
+          "date": "2026-12-20T14:10:16.085Z",
+          "localizedDescription": "Выпуск v61.2 (сборка 4) для iOS SideStore",
+          "downloadURL": "https://github.com/weissvv/CarLab/releases/download/v61.2/CarLab-v61.2-unsigned.ipa",
+          "size": 3869221,
+          "sha256": "df1098091fc367cfb5ddd4d7037db451bef9f97d5d8699fa87fd0b9dcce07f32",
+          "minOSVersion": "14.0"
+        },
+        {
           "version": "61.1",
           "buildVersion": "3",
           "date": "2026-12-20T13:37:00.236Z",
