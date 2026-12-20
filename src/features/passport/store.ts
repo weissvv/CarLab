@@ -1,0 +1,297 @@
+/**
+ * Реактивный стор и диагностические операции модального окна «Паспорт ЭБУ»:
+ *  - Паспорт ЭБУ и регистратор М73 (кадр 21 05)
+ *  - Сканер кузовных блоков ВАЗ (K-Line) и сброс их DTC
+ *  - Мониторы готовности OBD-II (01 01), бортовые тесты (Mode 06), стоп-кадр (Mode 02)
+ *  - Сканер CAN / UDS блоков (7E0–7E7)
+ */
+
+import { batch, signal } from '@preact/signals';
+import { VazBodyScanner } from '../../core/protocols/vaz';
+import type {
+  DiscoveredEcu,
+  EcuInfo,
+  ElmTransportLike,
+  FreezeFrameResult,
+  Mode06TestResult,
+  ReadinessResult
+} from '../../core/types';
+import { type ConfirmOptions, closeModal, openModal } from '../../state/modals';
+import {
+  buildCanScanSections,
+  buildEcuInfoSections,
+  buildFreezeFrameSections,
+  buildMode06Sections,
+  buildReadinessSections,
+  buildVazBodySections,
+  type PassportClearAction,
+  type PassportRow,
+  type PassportSection
+} from './sections';
+
+export type { PassportClearAction, PassportRow, PassportSection };
+
+export interface PassportProtocolLike {
+  initEcu?(options?: unknown): Promise<unknown>;
+  readEcuInfo?(): Promise<EcuInfo>;
+  readReadinessMonitors?(): Promise<ReadinessResult>;
+  readMode06Tests?(): Promise<Mode06TestResult[]>;
+  readFreezeFrame?(): Promise<FreezeFrameResult>;
+  scanSupportedEcus?(): Promise<DiscoveredEcu[]>;
+}
+
+export interface PassportHost {
+  getElm(): ElmTransportLike | null | undefined;
+  getActiveProtocol(): PassportProtocolLike | null | undefined;
+  isObd2Mode(): boolean;
+  isEcuChannelReady(): boolean;
+  isActuatorBusy(): boolean;
+  isDisconnectingOrReconnecting(): boolean;
+  isPollingOrShouldBeConnected(): boolean;
+  beginBusyOperation(): void;
+  stopPolling(): Promise<void>;
+  finishBusy(prevPolling: boolean): Promise<void>;
+  showToast(message: string, durationMs?: number): void;
+  showConfirm(message: string, options?: ConfirmOptions): Promise<boolean>;
+}
+
+export type PassportViewMode = 'idle' | 'loading' | 'sections';
+
+export const passportViewMode = signal<PassportViewMode>('idle');
+export const passportMessage = signal<string>('Нажмите «Обновить» для чтения данных автомобиля');
+export const passportSections = signal<PassportSection[]>([]);
+
+function setLoading(message: string): void {
+  batch(() => {
+    passportMessage.value = message;
+    passportSections.value = [];
+    passportViewMode.value = 'loading';
+  });
+}
+
+function setSections(sections: PassportSection[]): void {
+  batch(() => {
+    passportSections.value = sections;
+    passportViewMode.value = 'sections';
+  });
+}
+
+export function openEcuPassportModalAction(host: PassportHost): void {
+  openModal('ecuPassport');
+  if (host.isEcuChannelReady()) {
+    void refreshEcuPassportAction(host);
+  } else {
+    batch(() => {
+      passportMessage.value = 'Подключитесь к адаптеру для чтения паспорта ЭБУ';
+      passportSections.value = [];
+      passportViewMode.value = 'idle';
+    });
+  }
+}
+
+export function closeEcuPassportModalAction(): void {
+  closeModal('ecuPassport');
+}
+
+export async function refreshEcuPassportAction(host: PassportHost): Promise<void> {
+  if (!host.isEcuChannelReady()) {
+    host.showToast('Сначала подключитесь к ЭБУ');
+    return;
+  }
+  if (host.isActuatorBusy()) {
+    host.showToast('Шина занята другой операцией, подождите');
+    return;
+  }
+
+  host.beginBusyOperation();
+  setLoading('Чтение данных паспорта ЭБУ...');
+  const prevPolling = host.isPollingOrShouldBeConnected();
+  await host.stopPolling();
+
+  try {
+    const proto = host.getActiveProtocol();
+    if (!proto?.readEcuInfo) {
+      throw new Error('Активный протокол не поддерживает чтение паспорта');
+    }
+    const info = await proto.readEcuInfo();
+    setSections(buildEcuInfoSections(info));
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : String(err);
+    batch(() => {
+      passportMessage.value = `Ошибка чтения паспорта: ${msg}`;
+      passportSections.value = [];
+      passportViewMode.value = 'idle';
+    });
+  } finally {
+    await host.finishBusy(prevPolling);
+  }
+}
+
+export async function runVazBodyScanAction(host: PassportHost): Promise<void> {
+  const elm = host.getElm();
+  if (!elm || !host.isEcuChannelReady() || host.isActuatorBusy()) return;
+
+  host.beginBusyOperation();
+  setLoading('Поиск кузовных блоков ВАЗ (ЭУР, АБС, подушки, блок комфорта)...');
+  const prevPolling = host.isPollingOrShouldBeConnected();
+  await host.stopPolling();
+
+  try {
+    const results = await VazBodyScanner.scanAllBodyModules(elm);
+    setSections(buildVazBodySections(results));
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : String(err);
+    host.showToast(`Ошибка сканера кузова ВАЗ: ${msg}`);
+    setSections([{ title: 'Сканер кузова ВАЗ', rows: [['Ошибка', msg]] }]);
+  } finally {
+    if (elm.isConnected && !host.isDisconnectingOrReconnecting()) {
+      await host
+        .getActiveProtocol()
+        ?.initEcu?.()
+        .catch(() => {});
+    }
+    await host.finishBusy(prevPolling);
+  }
+}
+
+export async function clearVazBodyModuleAction(
+  host: PassportHost,
+  moduleId: string,
+  moduleName: string
+): Promise<void> {
+  const elm = host.getElm();
+  if (!elm || !host.isEcuChannelReady() || host.isActuatorBusy()) return;
+
+  const confirmed = await host.showConfirm(`Сбросить ошибки в блоке «${moduleName}»?`, {
+    title: 'Сброс ошибок кузовного блока',
+    confirmText: 'Сбросить',
+    danger: true
+  });
+  if (!confirmed) return;
+
+  host.beginBusyOperation();
+  const prevPolling = host.isPollingOrShouldBeConnected();
+  await host.stopPolling();
+
+  try {
+    const ok = await VazBodyScanner.clearBodyModuleDtc(elm, moduleId);
+    host.showToast(
+      ok ? `Ошибки «${moduleName}» сброшены` : `Блок «${moduleName}» не подтвердил сброс`
+    );
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : String(err);
+    host.showToast(`Ошибка сброса DTC блока: ${msg}`);
+  } finally {
+    if (elm.isConnected && !host.isDisconnectingOrReconnecting()) {
+      await host
+        .getActiveProtocol()
+        ?.initEcu?.()
+        .catch(() => {});
+    }
+    await host.finishBusy(prevPolling);
+  }
+}
+
+export async function runReadinessAction(host: PassportHost): Promise<void> {
+  if (!host.isObd2Mode() || !host.isEcuChannelReady() || host.isActuatorBusy()) return;
+  const proto = host.getActiveProtocol();
+  if (!proto?.readReadinessMonitors) {
+    host.showToast('Мониторы готовности 01 01 не поддерживаются активным профилем');
+    return;
+  }
+
+  host.beginBusyOperation();
+  setLoading('Проверка готовности систем автомобиля...');
+  const prevPolling = host.isPollingOrShouldBeConnected();
+  await host.stopPolling();
+
+  try {
+    setSections(buildReadinessSections(await proto.readReadinessMonitors()));
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : String(err);
+    host.showToast(`Ошибка готовности 01 01: ${msg}`);
+    setSections([{ title: 'Мониторы готовности (01 01)', rows: [['Ошибка', msg]] }]);
+  } finally {
+    await host.finishBusy(prevPolling);
+  }
+}
+
+export async function runMode06Action(host: PassportHost): Promise<void> {
+  if (!host.isObd2Mode() || !host.isEcuChannelReady() || host.isActuatorBusy()) return;
+  const proto = host.getActiveProtocol();
+  if (!proto?.readMode06Tests) {
+    host.showToast('Бортовые тесты не поддерживаются этим профилем');
+    return;
+  }
+
+  host.beginBusyOperation();
+  setLoading('Чтение бортовых тестов (пропуски, катализатор, датчики кислорода)...');
+  const prevPolling = host.isPollingOrShouldBeConnected();
+  await host.stopPolling();
+
+  try {
+    setSections(buildMode06Sections(await proto.readMode06Tests()));
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : String(err);
+    host.showToast(`Ошибка Mode 06: ${msg}`);
+    setSections([{ title: 'Бортовые тесты (Mode 06)', rows: [['Ошибка', msg]] }]);
+  } finally {
+    await host.finishBusy(prevPolling);
+  }
+}
+
+export async function runFreezeFrameAction(host: PassportHost): Promise<void> {
+  if (!host.isObd2Mode() || !host.isEcuChannelReady() || host.isActuatorBusy()) return;
+  const proto = host.getActiveProtocol();
+  if (!proto?.readFreezeFrame) {
+    host.showToast('Стоп-кадр ошибки не поддерживается этим профилем');
+    return;
+  }
+
+  host.beginBusyOperation();
+  setLoading('Чтение стоп-кадра ошибки...');
+  const prevPolling = host.isPollingOrShouldBeConnected();
+  await host.stopPolling();
+
+  try {
+    setSections(buildFreezeFrameSections(await proto.readFreezeFrame()));
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : String(err);
+    host.showToast(`Ошибка стоп-кадра: ${msg}`);
+    setSections([{ title: 'Стоп-кадр (Mode 02)', rows: [['Ошибка', msg]] }]);
+  } finally {
+    await host.finishBusy(prevPolling);
+  }
+}
+
+export async function runCanEcuScanAction(host: PassportHost): Promise<void> {
+  if (!host.isObd2Mode() || !host.isEcuChannelReady() || host.isActuatorBusy()) return;
+  const proto = host.getActiveProtocol();
+  if (!proto?.scanSupportedEcus) {
+    host.showToast('Сканер CAN-блоков не поддерживается активным профилем');
+    return;
+  }
+
+  host.beginBusyOperation();
+  setLoading('Сканирование CAN-блоков (7E0–7E7)...');
+  const prevPolling = host.isPollingOrShouldBeConnected();
+  await host.stopPolling();
+
+  try {
+    setSections(buildCanScanSections(await proto.scanSupportedEcus()));
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : String(err);
+    host.showToast(`Ошибка сканера CAN: ${msg}`);
+    setSections([{ title: 'Сканер CAN / UDS', rows: [['Ошибка', msg]] }]);
+  } finally {
+    await host.finishBusy(prevPolling);
+  }
+}
+
+export function resetPassportFeatureState(): void {
+  batch(() => {
+    passportViewMode.value = 'idle';
+    passportMessage.value = 'Нажмите «Обновить» для чтения данных автомобиля';
+    passportSections.value = [];
+  });
+}

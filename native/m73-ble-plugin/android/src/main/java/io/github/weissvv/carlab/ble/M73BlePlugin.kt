@@ -5,7 +5,6 @@ import android.content.pm.PackageManager
 import android.os.Build
 import android.view.WindowManager
 import androidx.activity.OnBackPressedCallback
-import androidx.core.app.ActivityCompat
 import androidx.core.content.ContextCompat
 import androidx.core.content.pm.PackageInfoCompat
 import com.getcapacitor.JSArray
@@ -16,10 +15,19 @@ import com.getcapacitor.PluginMethod
 import com.getcapacitor.annotation.CapacitorPlugin
 import com.getcapacitor.annotation.Permission
 import com.getcapacitor.annotation.PermissionCallback
-import java.util.concurrent.CountDownLatch
-import java.util.concurrent.Executors
-import java.util.concurrent.RejectedExecutionException
-import java.util.concurrent.TimeUnit
+import java.util.Locale
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withTimeoutOrNull
 
 @CapacitorPlugin(
     name = "M73Ble",
@@ -53,60 +61,86 @@ class M73BlePlugin : Plugin() {
     @Volatile
     private var activeTransportKind: String = "ble" // "ble" | "spp" | "wifi"
 
-    // Последовательная очередь для операций управления сессией (FIFO без гонок disconnect/stopBackgroundPolling)
-    private val sessionExecutor = Executors.newSingleThreadExecutor { r ->
-        Thread(r, "M73PluginSession").apply { isDaemon = true }
-    }
-    // Отдельная очередь для файлового экспорта (не блокирует сессионные команды)
-    private val ioExecutor = Executors.newSingleThreadExecutor { r ->
-        Thread(r, "M73PluginIO").apply { isDaemon = true }
-    }
+    private val pluginScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    // Последовательная сериализация операций управления сессией (FIFO без гонок disconnect/stopBackgroundPolling)
+    private val sessionDispatcher = Dispatchers.IO.limitedParallelism(1)
+    private val sessionMutex = Mutex()
+    // Отдельная сериализация для файлового экспорта (не блокирует сессионные команды)
+    private val ioDispatcher = Dispatchers.IO.limitedParallelism(1)
+    private val ioMutex = Mutex()
+    @Volatile
+    private var isDestroyed = false
     private val audioLock = Any()
     private var _audioEnabled = true
     private var backPressedCallback: OnBackPressedCallback? = null
     @Volatile
     private var notificationsRequestedOnce = false
 
-    private fun runOnSessionExecutor(call: PluginCall? = null, block: () -> Unit) {
-        if (sessionExecutor.isShutdown) {
+    private fun launchSession(call: PluginCall? = null, block: suspend () -> Unit) {
+        if (isDestroyed || !pluginScope.isActive) {
             call?.reject("Плагин остановлен")
             return
         }
-        try {
-            sessionExecutor.execute(block)
-        } catch (_: RejectedExecutionException) {
-            call?.reject("Плагин остановлен")
+        pluginScope.launch(sessionDispatcher) {
+            sessionMutex.withLock {
+                try {
+                    block()
+                } catch (ce: CancellationException) {
+                    throw ce
+                } catch (e: Exception) {
+                    call?.reject(e.message ?: "Внутренняя ошибка плагина", e)
+                }
+            }
         }
     }
 
-    private fun runOnIoExecutor(call: PluginCall? = null, block: () -> Unit) {
-        if (ioExecutor.isShutdown) {
+    private fun launchIo(call: PluginCall? = null, block: suspend () -> Unit) {
+        if (isDestroyed || !pluginScope.isActive) {
             call?.reject("Плагин остановлен")
             return
         }
-        try {
-            ioExecutor.execute(block)
-        } catch (_: RejectedExecutionException) {
-            call?.reject("Плагин остановлен")
+        pluginScope.launch(ioDispatcher) {
+            ioMutex.withLock {
+                try {
+                    block()
+                } catch (ce: CancellationException) {
+                    throw ce
+                } catch (e: Exception) {
+                    call?.reject(e.message ?: "Внутренняя ошибка экспорта", e)
+                }
+            }
         }
     }
 
-    private fun requestPostNotificationsIfNeeded() {
+    private inline fun runCleanupSafely(action: () -> Unit) {
+        try {
+            action()
+        } catch (ce: CancellationException) {
+            throw ce
+        } catch (_: Exception) {
+        }
+    }
+
+    private fun requestPostNotificationsIfNeeded(call: PluginCall) {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU || notificationsRequestedOnce) return
         val act = activity ?: return
+        if (act.isFinishing || act.isDestroyed) return
         if (ContextCompat.checkSelfPermission(act, Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED) {
             notificationsRequestedOnce = true
             return
         }
         notificationsRequestedOnce = true
-        act.runOnUiThread {
-            if (!act.isFinishing && !act.isDestroyed) {
-                try {
-                    ActivityCompat.requestPermissions(act, arrayOf(Manifest.permission.POST_NOTIFICATIONS), 7309)
-                } catch (_: Exception) {
-                }
-            }
+        try {
+            requestPermissionForAlias("notifications", call, "notificationsPermissionCallback")
+        } catch (_: Exception) {
         }
+    }
+
+    @PermissionCallback
+    private fun notificationsPermissionCallback(call: PluginCall) {
+        // Разрешение POST_NOTIFICATIONS запрашивается best-effort для видимости уведомления FGS на Android 13+;
+        // configureBackgroundPolling уже сохранён и разрешён без блокировки.
+        bridge?.let { call.release(it) }
     }
 
     private var audioEnabled: Boolean
@@ -120,7 +154,7 @@ class M73BlePlugin : Plugin() {
         sppTransport = BluetoothSppTransportManager(appCtx)
         wifiTransport = WifiTcpTransportManager(appCtx)
         logStore = BackgroundLogStore(appCtx)
-        bgPoller = BackgroundPoller(appCtx, transport, logStore)
+        bgPoller = BackgroundPoller(appCtx, activeTransport(), logStore, activeTransportKind)
 
         val emitLog: (String, String) -> Unit = { level, message ->
             val data = JSObject().apply {
@@ -238,6 +272,41 @@ class M73BlePlugin : Plugin() {
         }
     }
 
+    private fun getStringListCompat(call: PluginCall, key: String): List<String> {
+        val arr = call.getArray(key) ?: return emptyList()
+        val out = ArrayList<String>(arr.length())
+        for (i in 0 until arr.length()) {
+            val item = arr.opt(i)
+            if (item is String) {
+                val trimmed = item.trim()
+                if (trimmed.isNotEmpty()) {
+                    out.add(trimmed)
+                }
+            }
+        }
+        return out
+    }
+
+    private fun transportForKind(kind: String): ElmTransport {
+        return when (kind) {
+            "spp" -> sppTransport
+            "wifi" -> wifiTransport
+            else -> transport
+        }
+    }
+
+    private fun activeTransport(): ElmTransport = transportForKind(activeTransportKind)
+
+    private suspend fun prepareTransportSwitchOnSession(kind: String) {
+        val next = transportForKind(kind)
+        if (activeTransportKind == kind) {
+            bgPoller.stopWithoutCollect()
+        } else {
+            bgPoller.setActiveTransport(next, kind)
+            activeTransportKind = kind
+        }
+    }
+
     override fun handleOnStop() {
         super.handleOnStop()
         bgPoller.startIfArmed("didEnterBackground")
@@ -249,47 +318,53 @@ class M73BlePlugin : Plugin() {
 
     override fun handleOnStart() {
         super.handleOnStart()
+        val kind = activeTransportKind
         val data = JSObject().apply {
             put("bgPollerRunning", bgPoller.isRunning)
-            put("connected", isAnyTransportConnected())
-            put("transport", activeTransportKind)
+            put("connected", transportForKind(kind).isConnected)
+            put("transport", kind)
         }
         notifyListeners("appForeground", data)
     }
 
-    private fun isAnyTransportConnected(): Boolean {
-        return when (activeTransportKind) {
-            "spp" -> sppTransport.isConnected
-            "wifi" -> wifiTransport.isConnected
-            else -> transport.isConnected
-        }
-    }
+    private fun isAnyTransportConnected(): Boolean = activeTransport().isConnected
 
     override fun handleOnDestroy() {
+        isDestroyed = true
         backPressedCallback?.remove()
         backPressedCallback = null
         val appCtx = context?.applicationContext
-        try {
-            bgPoller.configure(BackgroundConfig())
-        } catch (_: Exception) {
+        if (::bgPoller.isInitialized) {
+            runCleanupSafely { bgPoller.configure(BackgroundConfig()) }
         }
-        try {
+        runCleanupSafely {
             appCtx?.let { M73ForegroundService.stop(it) }
-        } catch (_: Exception) {
         }
-        sessionExecutor.shutdownNow()
-        ioExecutor.shutdownNow()
-        // Освобождение нативных транспортов, сокетов и fsync логов выполняем на daemon-потоке,
+        pluginScope.cancel()
+        // Освобождение нативных транспортов, сокетов и fsync логов выполняем на Dispatchers.IO,
         // чтобы гарантированно избежать ANR на Main Thread при закрытии Activity.
-        Thread({
-            try { bgPoller.shutdown() } catch (_: Exception) {}
-            try { logStore.shutdown() } catch (_: Exception) {}
-            try { transport.destroy() } catch (_: Exception) {}
-            try { sppTransport.destroy() } catch (_: Exception) {}
-            try { wifiTransport.destroy() } catch (_: Exception) {}
-        }, "M73PluginDestroy").apply {
-            isDaemon = true
-            start()
+        val cleanupScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+        cleanupScope.launch {
+            try {
+                runCleanupSafely { FileShareHelper.abortAllExports() }
+                if (::bgPoller.isInitialized) {
+                    runCleanupSafely { bgPoller.shutdown() }
+                }
+                if (::logStore.isInitialized) {
+                    runCleanupSafely { logStore.shutdown() }
+                }
+                if (::transport.isInitialized) {
+                    runCleanupSafely { transport.destroy() }
+                }
+                if (::sppTransport.isInitialized) {
+                    runCleanupSafely { sppTransport.destroy() }
+                }
+                if (::wifiTransport.isInitialized) {
+                    runCleanupSafely { wifiTransport.destroy() }
+                }
+            } finally {
+                cleanupScope.cancel()
+            }
         }
         super.handleOnDestroy()
     }
@@ -412,26 +487,26 @@ class M73BlePlugin : Plugin() {
         executeConnect(call)
     }
 
-    private fun disconnectAllTransportsSync() {
-        val latch = CountDownLatch(3)
+    private suspend fun disconnectAllTransports() {
         transport.stopPollingStream(null)
-        sppTransport.disconnect { latch.countDown() }
-        wifiTransport.disconnect { latch.countDown() }
-        transport.disconnect { latch.countDown() }
-        try {
-            latch.await(1500L, TimeUnit.MILLISECONDS)
-        } catch (_: InterruptedException) {
-            Thread.currentThread().interrupt()
+        val sppDone = CompletableDeferred<Unit>()
+        val wifiDone = CompletableDeferred<Unit>()
+        val bleDone = CompletableDeferred<Unit>()
+        sppTransport.disconnect { sppDone.complete(Unit) }
+        wifiTransport.disconnect { wifiDone.complete(Unit) }
+        transport.disconnect { bleDone.complete(Unit) }
+        withTimeoutOrNull(1500L) {
+            listOf(sppDone, wifiDone, bleDone).awaitAll()
         }
     }
 
     private fun executeConnect(call: PluginCall) {
         val deviceId = call.getString("deviceId") ?: ""
         val timeoutMs = call.getInt("timeoutMs", 12000) ?: 12000
-        runOnSessionExecutor(call) {
+        launchSession(call) {
+            prepareTransportSwitchOnSession("ble")
             sppTransport.disconnect(null)
             wifiTransport.disconnect(null)
-            activeTransportKind = "ble"
             transport.connect(deviceId, timeoutMs) { res ->
                 res.fold(
                     onSuccess = { info ->
@@ -510,11 +585,11 @@ class M73BlePlugin : Plugin() {
     private fun executeConnectSpp(call: PluginCall) {
         val address = call.getString("address") ?: call.getString("deviceId") ?: ""
         val timeoutMs = call.getInt("timeoutMs", 12000) ?: 12000
-        runOnSessionExecutor(call) {
+        launchSession(call) {
+            prepareTransportSwitchOnSession("spp")
             transport.stopPollingStream(null)
             transport.disconnect(null)
             wifiTransport.disconnect(null)
-            activeTransportKind = "spp"
             sppTransport.connect(address, timeoutMs) { res ->
                 res.fold(
                     onSuccess = { info ->
@@ -538,11 +613,11 @@ class M73BlePlugin : Plugin() {
         val host = call.getString("host", "192.168.0.10") ?: "192.168.0.10"
         val port = call.getInt("port", 35000) ?: 35000
         val timeoutMs = call.getInt("timeoutMs", 8000) ?: 8000
-        runOnSessionExecutor(call) {
+        launchSession(call) {
+            prepareTransportSwitchOnSession("wifi")
             transport.stopPollingStream(null)
             transport.disconnect(null)
             sppTransport.disconnect(null)
-            activeTransportKind = "wifi"
             wifiTransport.connect(host, port, timeoutMs) { res ->
                 res.fold(
                     onSuccess = { info ->
@@ -566,11 +641,11 @@ class M73BlePlugin : Plugin() {
     @PluginMethod
     fun disconnect(call: PluginCall) {
         val appCtx = context.applicationContext
-        runOnSessionExecutor(call) {
+        launchSession(call) {
             bgPoller.configure(BackgroundConfig())
             bgPoller.stopWithoutCollect()
             M73ForegroundService.stop(appCtx)
-            disconnectAllTransportsSync()
+            disconnectAllTransports()
             call.resolve()
         }
     }
@@ -652,8 +727,8 @@ class M73BlePlugin : Plugin() {
             )
         }
         when (activeTransportKind) {
-            "spp" -> sppTransport.send(cmd, timeoutMs, handleSendResult)
-            "wifi" -> wifiTransport.send(cmd, timeoutMs, handleSendResult)
+            "spp" -> sppTransport.send(cmd, timeoutMs, fromBackground = false, handleSendResult)
+            "wifi" -> wifiTransport.send(cmd, timeoutMs, fromBackground = false, handleSendResult)
             else -> transport.send(cmd, timeoutMs, fromBackground = false, handleSendResult)
         }
     }
@@ -727,26 +802,49 @@ class M73BlePlugin : Plugin() {
         val armed = call.getBoolean("armed", false) ?: false
         val tripId = getLongCompat(call, "tripId", 0L)
         val tripStartedAt = getLongCompat(call, "tripStartedAt", 0L)
+        val pollCmd = call.getString("pollCmd")
+            ?.trim()
+            ?.takeIf { it.isNotEmpty() }
+            ?: BackgroundConfig.DEFAULT_POLL_CMD
+        val expectedHeader = call.getString("expectedHeader")
+            ?.trim()
+            ?.uppercase(Locale.US)
+            ?.takeIf { it.isNotEmpty() }
+            ?: BackgroundConfig.DEFAULT_EXPECTED_HEADER
+        val rawMinHexLen = call.getInt("minHexLen", BackgroundConfig.DEFAULT_MIN_HEX_LEN)
+            ?: BackgroundConfig.DEFAULT_MIN_HEX_LEN
+        val minHexLen = maxOf(
+            if (rawMinHexLen > 0) rawMinHexLen else BackgroundConfig.DEFAULT_MIN_HEX_LEN,
+            expectedHeader.length
+        )
         val cfg = BackgroundConfig(
             armed = armed,
-            pollCmd = call.getString("pollCmd", "21011") ?: "21011",
-            activeRegulatorId = call.getString("activeRegulatorId")?.takeIf { it.isNotEmpty() },
+            pollCmd = pollCmd,
+            expectedHeader = expectedHeader,
+            minHexLen = minHexLen,
+            activeRegulatorId = call.getString("activeRegulatorId")?.trim()?.takeIf { it.isNotEmpty() },
             tripId = tripId,
             tripStartedAt = tripStartedAt,
             audioKeepAlive = call.getBoolean("audioKeepAlive", audioEnabled) ?: audioEnabled,
-            useStableSuffixTiming = call.getBoolean("useStableSuffixTiming", false) ?: false
+            useStableSuffixTiming = call.getBoolean("useStableSuffixTiming", false) ?: false,
+            releaseCommands = getStringListCompat(call, "releaseCommands"),
+            reinitCommands = getStringListCompat(call, "reinitCommands"),
+            restoreBusCommands = getStringListCompat(call, "restoreBusCommands")
         )
         bgPoller.configure(cfg)
         // Запускаем Foreground Service заранее, пока приложение на переднем плане (до onStop и сна экрана)
         val appCtx = context.applicationContext
         val kind = activeTransportKind
-        if (armed && isAnyTransportConnected()) {
-            requestPostNotificationsIfNeeded()
+        val shouldRequestNotifications = armed && transportForKind(kind).isConnected
+        if (shouldRequestNotifications) {
             M73ForegroundService.start(appCtx, tripId > 0L, kind)
         } else if (!armed && !bgPoller.isRunning) {
             M73ForegroundService.stop(appCtx)
         }
         call.resolve()
+        if (shouldRequestNotifications) {
+            requestPostNotificationsIfNeeded(call)
+        }
     }
 
     @PluginMethod
@@ -757,10 +855,10 @@ class M73BlePlugin : Plugin() {
 
     @PluginMethod
     fun stopBackgroundPolling(call: PluginCall) {
-        runOnSessionExecutor(call) {
+        launchSession(call) {
             val result = bgPoller.stopAndCollect()
-            val connectedNow = isAnyTransportConnected()
             val kind = activeTransportKind
+            val connectedNow = transportForKind(kind).isConnected
             result.put("transport", kind)
             result.put("transportConnected", connectedNow)
             // Для SPP/Wi-Fi не подменяем статус живого транспорта значением BLE=false
@@ -773,11 +871,11 @@ class M73BlePlugin : Plugin() {
 
     @PluginMethod
     fun getPendingBackgroundLog(call: PluginCall) {
-        runOnSessionExecutor(call) {
+        launchSession(call) {
             val payload = logStore.findPendingSession()
             if (payload == null || payload.frames.isEmpty()) {
                 call.resolve(JSObject().put("hasPending", false))
-                return@runOnSessionExecutor
+                return@launchSession
             }
             val framesArr = JSArray()
             payload.frames.forEach { framesArr.put(it.toJSObject()) }
@@ -800,8 +898,85 @@ class M73BlePlugin : Plugin() {
     @PluginMethod
     fun clearPendingBackgroundLog(call: PluginCall) {
         val sessionFile = call.getString("sessionFile")
-        runOnSessionExecutor(call) {
+        launchSession(call) {
             logStore.deleteSession(sessionFile)
+            call.resolve()
+        }
+    }
+
+    @PluginMethod
+    fun beginFileExport(call: PluginCall) {
+        val fileName = call.getString("fileName")
+        if (fileName.isNullOrBlank()) {
+            call.reject("Не передан fileName")
+            return
+        }
+        val mimeType = call.getString("mimeType")
+        launchIo(call) {
+            FileShareHelper.beginExport(
+                context = context.applicationContext,
+                fileName = fileName,
+                mimeType = mimeType
+            ).fold(
+                onSuccess = { handle -> call.resolve(JSObject().put("handle", handle)) },
+                onFailure = { err -> call.reject(err.message ?: "Ошибка инициализации экспорта") }
+            )
+        }
+    }
+
+    @PluginMethod
+    fun appendFileChunk(call: PluginCall) {
+        val handle = call.getString("handle")
+        val base64Chunk = call.getString("base64Chunk")
+        if (handle.isNullOrBlank() || base64Chunk == null) {
+            call.reject("Не переданы handle или base64Chunk")
+            return
+        }
+        launchIo(call) {
+            FileShareHelper.appendChunk(handle, base64Chunk).fold(
+                onSuccess = { call.resolve() },
+                onFailure = { err -> call.reject(err.message ?: "Ошибка записи чанка экспорта") }
+            )
+        }
+    }
+
+    @PluginMethod
+    fun finishFileExport(call: PluginCall) {
+        val handle = call.getString("handle")
+        if (handle.isNullOrBlank()) {
+            call.reject("Не передан handle")
+            return
+        }
+        launchIo(call) {
+            FileShareHelper.finishExport(
+                context = context.applicationContext,
+                activity = activity,
+                handle = handle
+            ) { res ->
+                res.fold(
+                    onSuccess = { info ->
+                        val out = JSObject().apply {
+                            put("path", info.privatePath)
+                            put("publicPath", info.publicPath ?: "")
+                            put("savedToDownloads", info.savedToDownloads)
+                        }
+                        call.resolve(out)
+                    },
+                    onFailure = { err -> call.reject(err.message ?: "Ошибка завершения экспорта") }
+                )
+            }
+        }
+    }
+
+    @PluginMethod
+    fun abortFileExport(call: PluginCall) {
+        val handle = call.getString("handle")
+        if (handle.isNullOrBlank()) {
+            call.resolve()
+            return
+        }
+        launchIo(call) {
+            FileShareHelper.abortExport(handle)
             call.resolve()
         }
     }
@@ -815,7 +990,7 @@ class M73BlePlugin : Plugin() {
             return
         }
         val mimeType = call.getString("mimeType")
-        runOnIoExecutor(call) {
+        launchIo(call) {
             FileShareHelper.saveAndShare(
                 context = context.applicationContext,
                 activity = activity,
@@ -841,7 +1016,7 @@ class M73BlePlugin : Plugin() {
     @PluginMethod
     fun getAppInfo(call: PluginCall) {
         val ctx = context
-        var version = "60.2.0"
+        var version = "0.0.0"
         var build = "1"
         val bundleId = ctx?.packageName ?: "io.github.weissvv.carlab"
         try {

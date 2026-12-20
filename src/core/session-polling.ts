@@ -1,0 +1,516 @@
+/**
+ * Основной цикл опроса ЭБУ (`runPollLoop`) + оценка передачи КПП и расхода топлива.
+ */
+
+import { canUseNativeStream } from './session-native-stream';
+import {
+  handlePollLoopError,
+  type PollError,
+  type PollLoopMutableState
+} from './session-poll-recovery';
+import type { SessionInternalContext } from './session-types';
+import type { TelemetryData } from './types';
+
+export function estimateGear(rpm: number, speed: number): string {
+  if (speed < 5 || rpm < 700) return 'нейтраль';
+  const ratio = rpm / speed;
+  if (ratio > 175 || ratio < 21) return 'нейтраль';
+  if (ratio > 95) return '1';
+  if (ratio > 58) return '2';
+  if (ratio > 40) return '3';
+  if (ratio > 28.5) return '4';
+  return '5';
+}
+
+export interface GenericTripFuelTracker {
+  lastTs: number;
+  distKm: number;
+  liters: number;
+}
+
+export function updateGenericTripFuel(tracker: GenericTripFuelTracker, data: TelemetryData): void {
+  const nowMs = Date.now();
+  const fuelLph =
+    Number.isFinite(Number(data.fuelRate)) && Number(data.fuelRate) >= 0
+      ? Number(data.fuelRate)
+      : 0;
+  const spd =
+    Number.isFinite(Number(data.speed)) && Number(data.speed) >= 0 ? Number(data.speed) : 0;
+  data.fuelInst100 =
+    spd >= 3 && fuelLph > 0 ? Math.round(Math.min(99.9, (fuelLph / spd) * 100) * 10) / 10 : 0;
+  if (tracker.lastTs > 0) {
+    const dtSec = (nowMs - tracker.lastTs) / 1000;
+    if (dtSec > 0 && dtSec <= 5.0) {
+      tracker.distKm += (spd / 3600) * dtSec;
+      tracker.liters += (fuelLph / 3600) * dtSec;
+    }
+  }
+  tracker.lastTs = nowMs;
+  data.tripDistanceKm = tracker.distKm;
+  data.tripFuelLiters = tracker.liters;
+  data.fuelAvg100 =
+    tracker.distKm >= 0.05
+      ? Math.round(Math.min(99.9, (tracker.liters / tracker.distKm) * 100) * 10) / 10
+      : 0;
+}
+
+export async function runPollLoop(ctx: SessionInternalContext): Promise<void> {
+  const pollConnectSeq = ctx._connectSeq;
+  const state: PollLoopMutableState = {
+    failures: 0,
+    recoveryAttempts: 0,
+    nextRecoveryAt: 0,
+    lastTesterPresent: Date.now(),
+    bgPaused: false,
+    healthyBeforeBg: false,
+    zombieReconnectNeeded: false
+  };
+  let adcTick = 0;
+  let prefetched: { target: '2101' | '2103'; promise: Promise<string> } | null = null;
+
+  const drainPrefetched = async (): Promise<void> => {
+    if (!prefetched) return;
+    const pending = prefetched.promise;
+    prefetched = null;
+    try {
+      await pending;
+    } catch {
+      // ignore drained prefetch rejection
+    }
+  };
+
+  const syncSuffixIfReady = (): void => {
+    if (
+      ctx.isNativeApp &&
+      !ctx.isObd2Mode() &&
+      ctx.m73 &&
+      ctx.m73.singleFrameSuffixSupported !== null &&
+      ctx._lastSyncedNativeSuffix !== ctx.m73.singleFrameSuffixSupported
+    ) {
+      ctx._lastSyncedNativeSuffix = ctx.m73.singleFrameSuffixSupported;
+      ctx._nativeSuffixSynced = true;
+      ctx.syncNativeBgConfig();
+    }
+  };
+
+  const markRecoveredIfNeeded = (via?: string): void => {
+    if (state.failures >= 3) {
+      ctx.logSys(
+        'sys',
+        `POLL_RECOVERED after=${state.failures} tab=${ctx.currentTab}${via ? ` via=${via}` : ''}`
+      );
+      ctx.setConnectionStatus(
+        ctx.isObd2Mode()
+          ? `Подключено (${ctx.activeProfile.shortBadge || 'OBD-II'})`
+          : 'Подключено к ЭБУ',
+        'normal'
+      );
+      ctx.callbacks.onConnectionPhase?.('connected', ctx.elm.transportType);
+    }
+  };
+
+  const resetHealthyCounters = (): void => {
+    state.failures = 0;
+    state.recoveryAttempts = 0;
+    state.nextRecoveryAt = 0;
+    ctx._resumeBgRecoveryPending = false;
+    state.healthyBeforeBg = false;
+    state.lastTesterPresent = Date.now();
+  };
+
+  try {
+    while (ctx.isPolling && ctx.elm.isConnected) {
+      if (ctx._nativeResumePromise) {
+        try {
+          await ctx._nativeResumePromise;
+        } catch {
+          // ignore resume error
+        }
+        if (!ctx.isPolling || !ctx.elm.isConnected) break;
+      } else if (
+        ctx.isNativeApp &&
+        ctx.nativeBridge &&
+        ctx._nativeBgPendingResume &&
+        ctx.getVisibilityState() === 'visible'
+      ) {
+        try {
+          await ctx.triggerNativeForegroundResume();
+        } catch {
+          // ignore resume error
+        }
+        if (!ctx.isPolling || !ctx.elm.isConnected) break;
+      }
+
+      if (ctx.getVisibilityState() === 'hidden' || ctx._nativeBgActive) {
+        if (!state.bgPaused) {
+          state.bgPaused = true;
+          state.healthyBeforeBg = state.failures === 0;
+          if (!ctx._hiddenAt) ctx._hiddenAt = Date.now();
+          ctx.logSys(
+            'sys',
+            `POLL_PAUSED_BG tab=${ctx.currentTab} failures=${state.failures} nativeBg=${ctx._nativeBgActive ? 1 : 0}`
+          );
+          if (prefetched) await drainPrefetched();
+          if (typeof ctx.logger?.resetCadence === 'function') ctx.logger.resetCadence();
+        }
+        if (ctx._nativeBgActive) ctx._pollWasInNativeBg = true;
+        await ctx.waitWhileHidden();
+        continue;
+      }
+
+      if (state.bgPaused) {
+        state.bgPaused = false;
+        const wasNativeBg = Boolean(ctx._pollWasInNativeBg || ctx._nativeBgActive);
+        ctx._pollWasInNativeBg = false;
+        if (
+          !ctx._resumeBgRecoveryPending &&
+          !wasNativeBg &&
+          ctx.shouldBeConnected &&
+          ctx._hiddenAt &&
+          Date.now() - ctx._hiddenAt >= 3500
+        ) {
+          ctx._resumeBgRecoveryPending = true;
+        }
+        ctx.logSys(
+          'sys',
+          `POLL_RESUMED_BG tab=${ctx.currentTab} fastCheck=${ctx._resumeBgRecoveryPending && state.failures === 0 ? 1 : 0} nativeBg=${wasNativeBg ? 1 : 0}`
+        );
+        if (
+          ctx.m73 &&
+          (ctx.m73._busConfigDirty || ctx.m73._regulatorBusActive) &&
+          !ctx.activeRegulator
+        ) {
+          await ctx.m73.restoreBusConfig();
+        }
+      }
+
+      if (ctx._needsAtSt10Restore && ctx.getVisibilityState() !== 'hidden') {
+        if (ctx.m73) {
+          ctx.m73._busConfigDirty = true;
+          if (await ctx.m73.restoreBusConfig()) {
+            ctx._needsAtSt10Restore = false;
+          }
+        } else {
+          ctx._needsAtSt10Restore = false;
+        }
+      }
+
+      try {
+        if (ctx.currentTab !== 'tab-adc') adcTick = 0;
+
+        if (
+          ctx.currentTab === 'tab-dtc' ||
+          ctx.currentTab === 'tab-actuators' ||
+          ctx.currentTab === 'tab-terminal'
+        ) {
+          if (prefetched) await drainPrefetched();
+          if (ctx.currentTab === 'tab-actuators' && ctx.activeRegulator) {
+            if (ctx._forceRegulatorSend || Date.now() - state.lastTesterPresent > 650) {
+              ctx._forceRegulatorSend = false;
+              if (ctx.activeRegulator) {
+                try {
+                  const sent = await ctx.m73.setActuatorSetpoint(
+                    ctx.activeRegulator.idHex,
+                    ctx.activeRegulator.rawByte,
+                    {
+                      keepBusConfig: true,
+                      isCancelled: () =>
+                        !ctx.activeRegulator ||
+                        ctx._cancelRegulatorRequested ||
+                        !ctx.isPolling ||
+                        !ctx.elm.isConnected
+                    }
+                  );
+                  if (sent === false) {
+                    await ctx.delay(120);
+                    continue;
+                  }
+                  ctx._regHoldFailCount = 0;
+                  markRecoveredIfNeeded();
+                  resetHealthyCounters();
+                } catch (e) {
+                  state.lastTesterPresent = Date.now();
+                  const msg = e instanceof Error ? e.message : String(e || '');
+                  const isExplicitReject = /7F/i.test(msg);
+                  ctx._regHoldFailCount = (ctx._regHoldFailCount || 0) + 1;
+                  if (ctx.activeRegulator && (isExplicitReject || ctx._regHoldFailCount >= 2)) {
+                    const failedReg = ctx.activeRegulator;
+                    ctx._regHoldFailCount = 0;
+                    ctx.activeRegulator = null;
+                    ctx.callbacks.onActiveRegulatorSync?.(null);
+                    try {
+                      await ctx.m73.releaseActuatorControl(failedReg.idHex);
+                    } catch {
+                      // ignore release error
+                    }
+                    ctx.elm.log('warn', `ЭБУ прекратил удержание регулятора: ${msg}`);
+                    void ctx.saveRawLogSnapshot('reg_hold_fail', { minIntervalMs: 20000 });
+                  } else if (ctx.activeRegulator) {
+                    ctx.elm.log(
+                      'warn',
+                      `Краткий сбой удержания регулятора, повтор на следующем такте: ${msg}`
+                    );
+                  }
+                }
+              }
+            }
+          } else if (
+            !(
+              ctx.currentTab === 'tab-terminal' &&
+              (ctx._terminalDirtySession || ctx._terminalNeedsFullReinit)
+            ) &&
+            Date.now() -
+              (ctx.currentTab === 'tab-terminal'
+                ? Math.max(state.lastTesterPresent, ctx._lastManualTerminalAt || 0)
+                : state.lastTesterPresent) >
+              1800
+          ) {
+            let alive = false;
+            try {
+              alive = await ctx.getActiveProtocol().checkEcuAlive();
+            } catch {
+              alive = false;
+            }
+            if (!alive) {
+              state.lastTesterPresent = Date.now() - 1100;
+              throw new Error(
+                ctx.isObd2Mode()
+                  ? 'Нет ответа ЭБУ на OBD-II keep-alive (01 00)'
+                  : 'Нет ответа ЭБУ на TesterPresent (3E)'
+              );
+            }
+            markRecoveredIfNeeded();
+            const curProto = ctx.getActiveProtocol();
+            if (curProto && !ctx.connecting && !ctx.isReconnecting) curProto.isInitialized = true;
+            syncSuffixIfReady();
+            resetHealthyCounters();
+          }
+          await ctx.delay(120);
+          continue;
+        }
+
+        if (canUseNativeStream(ctx)) {
+          await drainPrefetched();
+          const streamRes = await ctx.runNativeStreamSession(ctx.currentTab, () => {
+            markRecoveredIfNeeded();
+            if (ctx.m73 && !ctx.connecting && !ctx.isReconnecting) ctx.m73.isInitialized = true;
+            syncSuffixIfReady();
+            resetHealthyCounters();
+          });
+          if (streamRes?.error) {
+            const ev = streamRes.error;
+            const streamErr: PollError = new Error(
+              typeof ev.message === 'string' ? ev.message : 'Ошибка потокового опроса'
+            );
+            const rawStr = String(ev.rawResponse || '');
+            if (ev.code === 'BG_HANDOFF') streamErr.isBgHandoff = true;
+            if (/BUS\s*INIT/i.test(rawStr)) streamErr.isBusInitFail = true;
+            if (/NO\s*DATA/i.test(rawStr)) streamErr.isNoDataFail = true;
+            throw streamErr;
+          }
+          continue;
+        }
+
+        if (ctx.isObd2Mode()) {
+          await drainPrefetched();
+          if (ctx.currentTab === 'tab-dashboard') {
+            const activeSensorIds = ctx.getActiveObdSensorIds();
+            const data = ctx.protocol.pollCycle
+              ? await ctx.protocol.pollCycle(activeSensorIds)
+              : null;
+            if (data) {
+              try {
+                ctx.dispatchDashboardFrame(data);
+              } catch (uiErr) {
+                const msg = uiErr instanceof Error ? uiErr.message : String(uiErr);
+                ctx.logSys('err', `UI_DASHBOARD_ERROR: ${msg}`);
+              }
+              try {
+                ctx.logger.addPoint(
+                  data as unknown as import('../storage/trip-logger').TripTelemetryParams
+                );
+              } catch (logErr) {
+                const msg = logErr instanceof Error ? logErr.message : String(logErr);
+                ctx.logSys('err', `LOGGER_ADD_POINT_ERROR: ${msg}`);
+              }
+            } else {
+              const emptyErr: PollError = new Error('Пустой цикл опроса OBD-II');
+              emptyErr.isNoDataFail = true;
+              throw emptyErr;
+            }
+          } else {
+            if (Date.now() - state.lastTesterPresent > 1800) {
+              const alive = await ctx.protocol.checkEcuAlive().catch(() => false);
+              if (!alive) throw new Error('Нет ответа ЭБУ OBD-II');
+              state.lastTesterPresent = Date.now();
+            }
+            await ctx.delay(150);
+            continue;
+          }
+        } else if (ctx.currentTab === 'tab-dashboard') {
+          let raw1: string;
+          if (prefetched && prefetched.target === '2101') {
+            const p = prefetched.promise;
+            prefetched = null;
+            raw1 = await p;
+          } else {
+            await drainPrefetched();
+            raw1 = await ctx.m73.sendRawFrame('2101');
+          }
+
+          const clean1 = ctx.m73.cleanRawHex(raw1);
+          if (
+            ctx.isPolling &&
+            ctx.elm.isConnected &&
+            !ctx.isActuatorBusy &&
+            ctx.getVisibilityState() !== 'hidden' &&
+            ctx.currentTab === 'tab-dashboard' &&
+            ctx.m73.isRawFrameValidForPipeline('2101', clean1, true)
+          ) {
+            const nextPromise = ctx.m73.sendRawFrame('2101');
+            nextPromise.catch(() => {});
+            prefetched = { target: '2101', promise: nextPromise };
+          }
+
+          const data = await ctx.m73.commitRawFrame('2101', raw1, clean1);
+          if (data) {
+            try {
+              ctx.dispatchDashboardFrame(data);
+            } catch (uiErr) {
+              const msg = uiErr instanceof Error ? uiErr.message : String(uiErr);
+              ctx.logSys('err', `UI_DASHBOARD_ERROR: ${msg}`);
+            }
+            try {
+              ctx.logger.addPoint(
+                data as unknown as import('../storage/trip-logger').TripTelemetryParams
+              );
+            } catch (logErr) {
+              const msg = logErr instanceof Error ? logErr.message : String(logErr);
+              ctx.logSys('err', `LOGGER_ADD_POINT_ERROR: ${msg}`);
+            }
+          } else {
+            await drainPrefetched();
+            const emptyErr: PollError = new Error('Пустой кадр 21 01');
+            if (/BUS\s*INIT/i.test(raw1 || '')) emptyErr.isBusInitFail = true;
+            if (/NO\s*DATA/i.test(raw1 || '')) emptyErr.isNoDataFail = true;
+            throw emptyErr;
+          }
+        } else if (ctx.currentTab === 'tab-adc') {
+          let wantTarget: '2101' | '2103';
+          let rawFrame: string;
+          if (prefetched && (prefetched.target === '2103' || prefetched.target === '2101')) {
+            wantTarget = prefetched.target;
+            const p = prefetched.promise;
+            prefetched = null;
+            rawFrame = await p;
+          } else {
+            const since2101 = ctx.m73._lastFrame2101At
+              ? Date.now() - ctx.m73._lastFrame2101At
+              : Number.POSITIVE_INFINITY;
+            wantTarget = adcTick > 0 && since2101 >= 2800 ? '2101' : '2103';
+            await drainPrefetched();
+            rawFrame = await ctx.m73.sendRawFrame(wantTarget);
+          }
+
+          const cleanFrame = ctx.m73.cleanRawHex(rawFrame);
+          const nextSince2101 = ctx.m73._lastFrame2101At
+            ? Date.now() - ctx.m73._lastFrame2101At
+            : Number.POSITIVE_INFINITY;
+          const nextAdcTick: number = wantTarget === '2101' ? 0 : adcTick + 1;
+          const nextTarget: '2101' | '2103' =
+            wantTarget === '2101'
+              ? '2103'
+              : nextAdcTick > 0 && nextSince2101 >= 2600
+                ? '2101'
+                : '2103';
+
+          if (
+            ctx.isPolling &&
+            ctx.elm.isConnected &&
+            !ctx.isActuatorBusy &&
+            ctx.getVisibilityState() !== 'hidden' &&
+            ctx.currentTab === 'tab-adc' &&
+            ctx.m73.isRawFrameValidForPipeline(wantTarget, cleanFrame, true)
+          ) {
+            const nextPromise = ctx.m73.sendRawFrame(nextTarget);
+            nextPromise.catch(() => {});
+            prefetched = { target: nextTarget, promise: nextPromise };
+          }
+
+          const parsedData = await ctx.m73.commitRawFrame(wantTarget, rawFrame, cleanFrame);
+          if (parsedData) {
+            adcTick = nextAdcTick;
+            if (wantTarget === '2103') {
+              try {
+                ctx.dispatchAdcFrame(parsedData);
+              } catch (uiErr) {
+                const msg = uiErr instanceof Error ? uiErr.message : String(uiErr);
+                ctx.logSys('err', `UI_ADC_ERROR: ${msg}`);
+              }
+            }
+            try {
+              ctx.logger.updateCadenceOnly();
+            } catch (logErr) {
+              const msg = logErr instanceof Error ? logErr.message : String(logErr);
+              ctx.logSys('err', `LOGGER_CADENCE_ERROR: ${msg}`);
+            }
+          } else {
+            await drainPrefetched();
+            const emptyErr: PollError = new Error(
+              wantTarget === '2103' ? 'Пустой кадр АЦП 21 03' : 'Пустой синхро-кадр 21 01'
+            );
+            if (/BUS\s*INIT/i.test(rawFrame || '')) emptyErr.isBusInitFail = true;
+            if (/NO\s*DATA/i.test(rawFrame || '')) emptyErr.isNoDataFail = true;
+            throw emptyErr;
+          }
+        }
+
+        markRecoveredIfNeeded();
+        const activeProtoAfterPoll = ctx.getActiveProtocol();
+        if (activeProtoAfterPoll && !ctx.connecting && !ctx.isReconnecting) {
+          activeProtoAfterPoll.isInitialized = true;
+        }
+        syncSuffixIfReady();
+        resetHealthyCounters();
+      } catch (rawErr) {
+        await drainPrefetched();
+        const outcome = await handlePollLoopError(
+          ctx,
+          rawErr as PollError,
+          state,
+          markRecoveredIfNeeded
+        );
+        if (outcome === 'break') break;
+      }
+    }
+  } finally {
+    await drainPrefetched();
+    ctx.isPolling = false;
+    if (
+      state.zombieReconnectNeeded &&
+      ctx._connectSeq === pollConnectSeq &&
+      ctx.shouldBeConnected &&
+      !ctx.userExplicitDisconnect &&
+      !ctx._disconnecting &&
+      !ctx.isReconnecting
+    ) {
+      setTimeout(() => {
+        if (
+          ctx._connectSeq === pollConnectSeq &&
+          ctx.shouldBeConnected &&
+          !ctx.userExplicitDisconnect &&
+          !ctx._disconnecting &&
+          !ctx.isReconnecting
+        ) {
+          if (ctx.getVisibilityState() === 'hidden') {
+            ctx.needsReconnectOnVisible = true;
+            ctx.callbacks.onConnectionPhase?.('paused_bg', ctx.elm.transportType);
+            ctx.setConnectionStatus('Связь приостановлена (в фоне)', 'warn');
+          } else {
+            void ctx.performSilentReconnect();
+          }
+        }
+      }, 0);
+    }
+  }
+}

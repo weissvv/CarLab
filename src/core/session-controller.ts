@@ -1,0 +1,701 @@
+/**
+ * Главный платформо-независимый контроллер диагностической сессии CarLab.
+ * Управляет подключением, циклом опроса, переключением профилей и вкладок,
+ * мьютексом шины и записью поездок без прямой зависимости от DOM/Preact/Capacitor.
+ */
+
+import type { RawCommandLogger } from '../storage/raw-logger';
+import type { TripLogger, TripMeta } from '../storage/trip-logger';
+import type { ItelmaM73Protocol } from './protocols/m73';
+import { Obd2Protocol } from './protocols/obd2';
+import { handleDisconnectedStateImpl, toggleConnectionImpl } from './session-connect';
+import {
+  finishBusyOperation,
+  getCoreBusRestoreCmds,
+  readFresh2101ForSafety,
+  reinitAfterTerminal,
+  restoreTerminalBusConfig,
+  tryFastKlineReinit,
+  verifyBleChipAlive
+} from './session-kline-recovery';
+import {
+  resumeFromNativeBackground,
+  shouldArmNativeBg,
+  syncNativeBgConfig
+} from './session-native-bg';
+import { checkPendingNativeBackgroundLogs } from './session-native-recovery';
+import { runNativeStreamSession } from './session-native-stream';
+import {
+  estimateGear,
+  type GenericTripFuelTracker,
+  runPollLoop,
+  updateGenericTripFuel
+} from './session-polling';
+import {
+  handleUnexpectedDisconnectImpl,
+  handleVisibilityChangeImpl,
+  handleWindowFocusImpl,
+  performSilentReconnectImpl
+} from './session-reconnect';
+import {
+  type ActiveRegulatorState,
+  APP_VERSION,
+  type BgKeeperAdapter,
+  type EngineParams,
+  type NativeBridgeAdapter,
+  type SessionBannerLevel,
+  type SessionControllerDeps,
+  type SessionInternalContext,
+  type SessionProtocolLike,
+  type SessionTabId,
+  type SessionUiCallbacks,
+  type StreamableElmTransport,
+  type WakeLockAdapter
+} from './session-types';
+import type { TelemetryData, VehicleProfile } from './types';
+import type { VehicleProfileManager } from './vehicle-profiles';
+
+const ENGINE_PARAMS_STORAGE_KEY = 'carlab_engine_params_v1';
+const NATIVE_BG_AUDIO_KEY = 'm73_native_bg_audio';
+
+const DEFAULT_FALLBACK_PROFILE: VehicleProfile = {
+  id: 'vaz_m73',
+  name: 'ВАЗ / LADA — Итэлма / Автэл М73',
+  shortBadge: 'М73',
+  protocolType: 'm73'
+};
+
+export class SessionController implements SessionInternalContext {
+  elm: StreamableElmTransport;
+  m73: ItelmaM73Protocol;
+  protocol: SessionProtocolLike;
+  profileManager: VehicleProfileManager | null;
+  activeProfile: VehicleProfile;
+  logger: TripLogger;
+  rawLogger: RawCommandLogger;
+  wakeLockMgr: WakeLockAdapter;
+  bgKeeper: BgKeeperAdapter;
+  nativeBridge: NativeBridgeAdapter | null;
+  isNativeApp: boolean;
+  nativePlatform: string;
+  callbacks: SessionUiCallbacks;
+  engineParams: EngineParams;
+
+  currentTab: SessionTabId = 'tab-dashboard';
+  peakRpm = 0;
+  isPolling = false;
+  connecting = false;
+  _cancellingConnect = false;
+  _disconnecting = false;
+  _resettingEcu = false;
+  _connectSeq = 0;
+  _hadConnectedSession = false;
+  _connectedAt = 0;
+  pollPromise: Promise<void> | null = null;
+
+  userExplicitDisconnect = false;
+  isReconnecting = false;
+  shouldBeConnected = false;
+  needsReconnectOnVisible = false;
+  _hiddenAt = 0;
+  _resumeBgRecoveryPending = false;
+  _needsAtSt10Restore = false;
+
+  _nativeBgActive = false;
+  _nativeBgPendingResume = false;
+  _nativeBgAudioEnabled = true;
+  _nativeSuffixSynced = false;
+  _lastSyncedNativeSuffix: boolean | null = null;
+  _nativeResumePromise: Promise<void> | null = null;
+  _pollWasInNativeBg = false;
+  _bgPauseWaitResolve: (() => void) | null = null;
+  _nativeStreamWake: ((payload?: unknown) => void) | null = null;
+
+  isActuatorBusy = false;
+  _cancelRegulatorRequested = false;
+  _forceRegulatorSend = false;
+  _regHoldFailCount = 0;
+  _pendingReleases = new Set<string>();
+  activeRegulator: ActiveRegulatorState | null = null;
+
+  _lastManualTerminalAt = 0;
+  _terminalDirtySession = false;
+  _terminalNeedsFullReinit = false;
+  _deferredTerminalReinit = false;
+  _deferredTerminalRestore = false;
+  _lastTerminalHeaderCmd: string | null = null;
+
+  _stoppingLog = false;
+  _retryingUnsavedTrip = false;
+  lastAutoSavedTrip: TripMeta | null = null;
+  onReleaseRegulatorRequest: ((key: ActiveRegulatorState['key']) => void) | null = null;
+
+  private _storage: Pick<Storage, 'getItem' | 'setItem'> | null;
+  private _getVisibilityState: () => 'visible' | 'hidden';
+  private _delayFn: (ms: number) => Promise<void>;
+  private _tripFuelTracker: GenericTripFuelTracker = { lastTs: 0, distKm: 0, liters: 0 };
+
+  constructor(deps: SessionControllerDeps) {
+    this.elm = deps.elm;
+    this.m73 = deps.m73;
+    this.profileManager = deps.profileManager;
+    this.logger = deps.logger;
+    this.rawLogger = deps.rawLogger;
+    this.wakeLockMgr = deps.wakeLockMgr;
+    this.bgKeeper = deps.bgKeeper;
+    this.nativeBridge = deps.nativeBridge ?? null;
+    this.isNativeApp = Boolean(deps.isNativeApp);
+    this.nativePlatform = deps.nativePlatform || (this.isNativeApp ? 'ios' : 'web');
+    this.callbacks = deps.callbacks ?? {};
+    this._storage =
+      deps.storage !== undefined
+        ? deps.storage
+        : typeof localStorage !== 'undefined'
+          ? localStorage
+          : null;
+    this._getVisibilityState =
+      deps.getVisibilityState ??
+      (() =>
+        typeof document !== 'undefined' && document.visibilityState === 'hidden'
+          ? 'hidden'
+          : 'visible');
+    this._delayFn = deps.delay ?? ((ms) => new Promise((res) => setTimeout(res, ms)));
+
+    this.rawLogger.appVersion = APP_VERSION;
+    this.activeProfile = this.profileManager
+      ? this.profileManager.getActiveProfile()
+      : { ...DEFAULT_FALLBACK_PROFILE };
+    this.protocol = this._createProtocolForProfile(this.activeProfile);
+    this.engineParams = this._loadEngineParams();
+    this.protocol.setEngineParams?.(this.engineParams);
+
+    try {
+      this._nativeBgAudioEnabled = this._storage?.getItem(NATIVE_BG_AUDIO_KEY) !== 'false';
+    } catch {
+      this._nativeBgAudioEnabled = true;
+    }
+
+    this.elm.onLog = (type, msg, meta) => this.appendTerminal(type, msg, meta);
+    this.elm.onDisconnect = () => {
+      void this.handleUnexpectedDisconnect();
+    };
+  }
+
+  getVisibilityState(): 'visible' | 'hidden' {
+    return this._getVisibilityState();
+  }
+
+  delay(ms: number): Promise<void> {
+    return this._delayFn(ms);
+  }
+
+  private _createProtocolForProfile(profile: VehicleProfile): SessionProtocolLike {
+    if (!profile || profile.protocolType === 'm73') {
+      return this.m73 as unknown as SessionProtocolLike;
+    }
+    const elmLike = this.elm as unknown as import('./types').ElmTransportLike;
+    if (this.profileManager) {
+      return this.profileManager.createProtocolInstance(
+        elmLike,
+        profile
+      ) as unknown as SessionProtocolLike;
+    }
+    return new Obd2Protocol(elmLike, profile) as unknown as SessionProtocolLike;
+  }
+
+  getActiveProtocol(): SessionProtocolLike {
+    if (!this.activeProfile || this.activeProfile.protocolType === 'm73') {
+      return this.m73 as unknown as SessionProtocolLike;
+    }
+    return this.protocol || (this.m73 as unknown as SessionProtocolLike);
+  }
+
+  isObd2Mode(): boolean {
+    const p = this.getActiveProtocol();
+    return Boolean(p && p !== (this.m73 as unknown) && p.capabilities?.obd2);
+  }
+
+  isEcuChannelReady(): boolean {
+    const proto = this.getActiveProtocol();
+    return Boolean(
+      this.elm?.isConnected &&
+        proto?.isInitialized &&
+        !this.connecting &&
+        !this.isReconnecting &&
+        !this._disconnecting
+    );
+  }
+
+  setConnectionStatus(text: string, level: SessionBannerLevel = 'normal'): void {
+    this.callbacks.onStatusBanner?.(text, level);
+  }
+
+  logSys(type: string, msg: string, meta: Record<string, unknown> | null = null): void {
+    this.appendTerminal(type, msg, meta);
+  }
+
+  appendTerminal(type: string, msg: string, meta: Record<string, unknown> | null = null): void {
+    if (this.callbacks.onTerminalEntry) {
+      this.callbacks.onTerminalEntry(type, msg, this.currentTab, meta);
+      return;
+    }
+    this.rawLogger.record(type, msg, this.currentTab, meta);
+  }
+
+  getRawLogContext(): Record<string, unknown> {
+    const devName = this.elm?.device?.name ? this.elm.device.name : '—';
+    const regStr = this.activeRegulator
+      ? `${this.activeRegulator.key}(${this.activeRegulator.idHex}=${this.activeRegulator.rawByte})`
+      : 'none';
+    const rawTripStart = this.logger?.startWallTime || null;
+    const tripStartedAt =
+      rawTripStart && this.rawLogger && rawTripStart >= this.rawLogger.startedAt
+        ? rawTripStart
+        : null;
+    return {
+      deviceName: devName,
+      suffixSupported: this.m73 ? this.m73.singleFrameSuffixSupported : null,
+      activeTab: this.currentTab,
+      connectedAt: this._connectedAt || null,
+      tripStartedAt,
+      stateSummary: `conn=${this.elm?.isConnected ? 1 : 0} init=${this.m73?.isInitialized ? 1 : 0} poll=${this.isPolling ? 1 : 0} busy=${this.isActuatorBusy ? 1 : 0} reconn=${this.isReconnecting ? 1 : 0} rec=${this.logger?.isRecording ? 1 : 0} reg=${regStr} vis=${this.getVisibilityState()}`
+    };
+  }
+
+  async saveRawLogSnapshot(
+    reason = 'auto',
+    options: Record<string, unknown> = {}
+  ): Promise<unknown> {
+    if (!this.rawLogger) return null;
+    try {
+      const saved = await this.rawLogger.persistSnapshot(this.getRawLogContext(), reason, options);
+      if (saved) this.callbacks.onRefreshRawLogHistoryCount?.();
+      return saved;
+    } catch {
+      return null;
+    }
+  }
+
+  clearActiveRegulatorLocal(): void {
+    this._cancelRegulatorRequested = true;
+    this._forceRegulatorSend = false;
+    this._regHoldFailCount = 0;
+    this._pendingReleases.clear();
+    this.activeRegulator = null;
+    this.callbacks.onActiveRegulatorSync?.(null);
+  }
+
+  releaseRegulatorByKey(key: ActiveRegulatorState['key']): void {
+    if (this.onReleaseRegulatorRequest) {
+      this.onReleaseRegulatorRequest(key);
+    } else {
+      this.clearActiveRegulatorLocal();
+    }
+  }
+
+  dispatchDashboardFrame(data: TelemetryData, options?: { skipOscFeed?: boolean }): void {
+    if (!data) return;
+    if (data.rpm > this.peakRpm) {
+      this.peakRpm = data.rpm;
+      this.callbacks.onPeakRpmChanged?.(this.peakRpm);
+    }
+    const activeProto = this.getActiveProtocol();
+    const hasNativeObdFuel = Boolean(
+      activeProto && (activeProto instanceof Obd2Protocol || activeProto._canDelegate)
+    );
+    if (!hasNativeObdFuel) {
+      updateGenericTripFuel(this._tripFuelTracker, data);
+    }
+    if (data.dtcCount !== undefined) {
+      this.callbacks.onDtcBadgeCount?.(data.dtcCount);
+    }
+    this.callbacks.onTelemetryFrame?.(data, options);
+  }
+
+  dispatchAdcFrame(data: TelemetryData): void {
+    if (data) this.callbacks.onAdcFrame?.(data);
+  }
+
+  applyProtocolCapabilities(): void {
+    this.callbacks.onProfileApplied?.(this.activeProfile, this.getActiveProtocol());
+  }
+
+  getActiveObdSensorIds(): string[] | null {
+    if (this.logger?.isRecording) return null;
+    return this.callbacks.getActiveObdSensorIds ? this.callbacks.getActiveObdSensorIds() : null;
+  }
+
+  toggleConnection = (): Promise<void> => toggleConnectionImpl(this);
+  handleUnexpectedDisconnect = (): Promise<void> => handleUnexpectedDisconnectImpl(this);
+  handleVisibilityChange = (): Promise<void> => handleVisibilityChangeImpl(this);
+  handleWindowFocus = (): Promise<void> => handleWindowFocusImpl(this);
+  performSilentReconnect = (maxRetries = 3): Promise<void> =>
+    performSilentReconnectImpl(this, maxRetries);
+  handleDisconnectedState = (): Promise<void> => handleDisconnectedStateImpl(this);
+
+  startContinuousPolling(): Promise<void> | null {
+    if (this.isPolling || this.pollPromise) return this.pollPromise;
+    this.isPolling = true;
+    this.callbacks.onPollingChanged?.(true);
+    this.pollPromise = runPollLoop(this).finally(() => {
+      this.pollPromise = null;
+      this.callbacks.onPollingChanged?.(false);
+    });
+    return this.pollPromise;
+  }
+
+  async stopPolling(): Promise<void> {
+    this.isPolling = false;
+    this.callbacks.onPollingChanged?.(false);
+    this.wakeBgPause();
+    this.wakeNativeStream();
+    if (this.pollPromise) {
+      await this.pollPromise.catch(() => {});
+    }
+  }
+
+  wakeNativeStream(payload: unknown = null): void {
+    const resolve = this._nativeStreamWake;
+    this._nativeStreamWake = null;
+    if (resolve) resolve(payload);
+  }
+
+  wakeBgPause(): void {
+    const resolve = this._bgPauseWaitResolve;
+    this._bgPauseWaitResolve = null;
+    if (resolve) resolve();
+  }
+
+  waitWhileHidden(): Promise<void> {
+    if (
+      (this.getVisibilityState() !== 'hidden' && !this._nativeBgActive) ||
+      !this.isPolling ||
+      !this.elm.isConnected
+    ) {
+      return Promise.resolve();
+    }
+    return new Promise((resolve) => {
+      let done = false;
+      const finish = (): void => {
+        if (done) return;
+        done = true;
+        clearTimeout(timer);
+        if (this._bgPauseWaitResolve === finish) this._bgPauseWaitResolve = null;
+        resolve();
+      };
+      const timer = setTimeout(finish, 500);
+      this._bgPauseWaitResolve = finish;
+    });
+  }
+
+  shouldArmNativeBg = (): boolean => shouldArmNativeBg(this);
+  syncNativeBgConfig = (): void => syncNativeBgConfig(this);
+  resumeFromNativeBackground = (): Promise<void> => resumeFromNativeBackground(this);
+  checkPendingNativeBackgroundLogs = (): Promise<void> => checkPendingNativeBackgroundLogs(this);
+  runNativeStreamSession = (
+    tabId: SessionTabId,
+    onGoodFrame: () => void
+  ): Promise<{ unsupported?: boolean; error?: Record<string, unknown> } | null> =>
+    runNativeStreamSession(this, tabId, onGoodFrame);
+
+  handleNativeAppBackground(): void {
+    this.wakeNativeStream();
+    if (this.shouldArmNativeBg()) {
+      this._nativeBgActive = true;
+      this._nativeBgPendingResume = true;
+      if (!this._hiddenAt) this._hiddenAt = Date.now();
+    } else if (this.logger?.isRecording) {
+      this._nativeBgPendingResume = true;
+    }
+  }
+
+  triggerNativeForegroundResume(): Promise<void> {
+    if (!this.isNativeApp || !this.nativeBridge) return Promise.resolve();
+    if (this._nativeResumePromise) return this._nativeResumePromise;
+    const p = this.resumeFromNativeBackground().finally(() => {
+      if (this._nativeResumePromise === p) this._nativeResumePromise = null;
+    });
+    this._nativeResumePromise = p;
+    return p;
+  }
+
+  getCoreBusRestoreCmds = (): string[] => getCoreBusRestoreCmds(this);
+  verifyBleChipAlive = (): Promise<boolean> => verifyBleChipAlive(this);
+  tryFastKlineReinit = (
+    attemptLabel = '#1',
+    options?: { requirePolling?: boolean } | null
+  ): Promise<{ fastOk: boolean; fiResp: string; data: TelemetryData | null; bleDead: boolean }> =>
+    tryFastKlineReinit(this, attemptLabel, options);
+  readFresh2101ForSafety = (opts?: { checkRegCancel?: boolean }): Promise<TelemetryData | null> =>
+    readFresh2101ForSafety(this, opts);
+  finishBusy = (
+    prevPolling: boolean,
+    options?: { forceRestartPolling?: boolean } | null
+  ): Promise<void> => finishBusyOperation(this, prevPolling, options);
+  reinitAfterTerminal = (): Promise<void> => reinitAfterTerminal(this);
+  restoreTerminalBusConfig = (): Promise<void> => restoreTerminalBusConfig(this);
+
+  beginBusyOperation(resetCancelFlags = false): void {
+    this.isActuatorBusy = true;
+    if (this.isNativeApp) this.syncNativeBgConfig();
+    if (resetCancelFlags) {
+      this._cancelRegulatorRequested = false;
+      if (this.m73) this.m73._abortActuatorTest = false;
+    }
+  }
+
+  switchTab(tabId: SessionTabId): void {
+    const prevTab = this.currentTab;
+    if (prevTab !== tabId) {
+      this.logSys(
+        'sys',
+        `TAB_SWITCH ${prevTab} -> ${tabId} conn=${this.elm.isConnected ? 1 : 0} poll=${this.isPolling ? 1 : 0} busy=${this.isActuatorBusy ? 1 : 0} reg=${this.activeRegulator ? this.activeRegulator.key : 'none'}`
+      );
+    }
+    if (prevTab === 'tab-actuators' && tabId !== 'tab-actuators') {
+      if (this.activeRegulator) this.releaseRegulatorByKey(this.activeRegulator.key);
+      else if (this.isActuatorBusy) {
+        this._cancelRegulatorRequested = true;
+        if (this.m73) this.m73._abortActuatorTest = true;
+      }
+    }
+    if (
+      prevTab === 'tab-terminal' &&
+      tabId !== 'tab-terminal' &&
+      this._terminalDirtySession &&
+      this.elm.isConnected
+    ) {
+      if (this._terminalNeedsFullReinit) {
+        if (this.isActuatorBusy) this._deferredTerminalReinit = true;
+        else {
+          this._terminalDirtySession = false;
+          this._terminalNeedsFullReinit = false;
+          this._lastTerminalHeaderCmd = null;
+          void this.reinitAfterTerminal();
+        }
+      } else if (this.isActuatorBusy) {
+        this._deferredTerminalRestore = true;
+      } else if (!this._disconnecting && !this.isReconnecting && !this.connecting) {
+        this._terminalDirtySession = false;
+        this._lastTerminalHeaderCmd = null;
+        if (this.m73) this.m73._busConfigDirty = true;
+        void this.restoreTerminalBusConfig();
+      }
+    }
+
+    this.currentTab = tabId;
+    if (prevTab !== tabId) this.wakeNativeStream();
+    if (tabId === 'tab-adc') this.callbacks.onResetAdcWindow?.();
+    const isTelemetryTab = tabId === 'tab-dashboard' || tabId === 'tab-adc';
+    if (prevTab !== tabId && this.logger) {
+      if (!isTelemetryTab) {
+        this.logger.resetCadence();
+        this.callbacks.onPollHz?.(0);
+      } else if (prevTab !== 'tab-dashboard' && prevTab !== 'tab-adc') {
+        this.logger.resetCadence();
+      }
+    }
+    this.callbacks.onTabChanged?.(tabId, prevTab);
+    if (tabId === 'tab-terminal') this.callbacks.onSyncTerminal?.();
+    if (this.isNativeApp) this.syncNativeBgConfig();
+  }
+
+  startLogging(): void {
+    this.peakRpm = 0;
+    this.callbacks.onPeakRpmChanged?.(0);
+    this.logger.start();
+    this.logSys('sys', `TRIP_REC_START tripId=${this.logger.currentTripId}`);
+    this.callbacks.onTripBannerHidden?.();
+    this.callbacks.onLoggerStateChanged?.();
+    if (this.isNativeApp) this.syncNativeBgConfig();
+  }
+
+  async stopLogging(): Promise<TripMeta | null> {
+    if (this._stoppingLog) return null;
+    this._stoppingLog = true;
+    try {
+      const saved = await this.logger.stop(this.peakRpm || 0);
+      if (this.isNativeApp) this.syncNativeBgConfig();
+      this.logSys(
+        'sys',
+        `TRIP_REC_STOP points=${this.logger.records.length} saved=${saved ? 1 : 0}`
+      );
+      if (saved) {
+        this.lastAutoSavedTrip = saved;
+        this.callbacks.onTripSavedBanner?.(saved);
+        this.callbacks.onRefreshHistoryCount?.();
+      }
+      this.callbacks.onLoggerStateChanged?.();
+      return saved;
+    } finally {
+      this._stoppingLog = false;
+    }
+  }
+
+  async toggleLogging(): Promise<void> {
+    if (this._stoppingLog) return;
+    if (!this.logger.isRecording) {
+      if (!this.elm.isConnected || this.isReconnecting || this.needsReconnectOnVisible) {
+        this.callbacks.showToast?.('Сначала подключитесь к адаптеру');
+        return;
+      }
+      if (this.logger.records.length > 0) {
+        const unsavedWarn = this.logger.hasUnsavedTrip
+          ? `ВНИМАНИЕ! Предыдущая поездка (${this.logger.records.length} точек) НЕ сохранена в память устройства и хранится только в ОЗУ.\n\nЕсли начать новую запись сейчас, старые данные будут безвозвратно удалены. Продолжить?`
+          : `Предыдущая сессия содержит ${this.logger.records.length} точек. Начать новую запись? Предыдущий буфер будет очищен.`;
+        const confirmed = this.callbacks.showConfirm
+          ? await this.callbacks.showConfirm(unsavedWarn, {
+              title: this.logger.hasUnsavedTrip ? 'Несохранённая поездка' : 'Новая запись поездки',
+              confirmText: this.logger.hasUnsavedTrip ? 'Удалить и начать' : 'Начать заново',
+              danger: true
+            })
+          : true;
+        if (!confirmed) return;
+        if (
+          this.logger.isRecording ||
+          !this.elm.isConnected ||
+          this.isReconnecting ||
+          this.needsReconnectOnVisible
+        ) {
+          return;
+        }
+      }
+      this.startLogging();
+    } else {
+      await this.stopLogging();
+    }
+  }
+
+  async retrySaveUnsavedTrip(): Promise<void> {
+    if (this._retryingUnsavedTrip) return;
+    this._retryingUnsavedTrip = true;
+    try {
+      const saved = await this.logger.retrySaveUnsaved(this.peakRpm || 0);
+      if (saved) {
+        this.lastAutoSavedTrip = saved;
+        this.callbacks.onTripSavedBanner?.(saved);
+        this.callbacks.onRefreshHistoryCount?.();
+      }
+    } catch (e) {
+      const msg = e instanceof Error ? e.message : String(e);
+      this.callbacks.showAlert?.(
+        `Повторное сохранение не удалось: ${msg}\n\nВы можете выгрузить поездку из ОЗУ кнопкой CSV.`,
+        { title: 'Ошибка памяти' }
+      );
+    } finally {
+      this._retryingUnsavedTrip = false;
+    }
+  }
+
+  async exportLastAutoSavedTrip(): Promise<void> {
+    try {
+      const meta = this.lastAutoSavedTrip;
+      if (meta?.id && !this.logger.hasUnsavedTrip) {
+        const sameLive =
+          this.logger.currentTripId === meta.id &&
+          this.logger.records.length >= (meta.pointCount || 0) &&
+          this.logger.records.length > 0;
+        if (!sameLive) {
+          const trip = await this.logger.storage.getTrip(meta.id);
+          if (!trip?.records || trip.records.length === 0) {
+            this.callbacks.showAlert?.(
+              'Поездка не найдена в памяти устройства (возможно, была удалена из истории).',
+              { title: 'Экспорт лога' }
+            );
+            return;
+          }
+          await this.logger.exportToCsv(trip.records, trip.fileName, trip.columns, trip.flagRange);
+          return;
+        }
+      }
+      await this.logger.exportToCsv();
+    } catch (e) {
+      const msg = e instanceof Error ? e.message : String(e);
+      this.callbacks.showAlert?.(`Ошибка экспорта поездки: ${msg}`, { title: 'Экспорт лога' });
+    }
+  }
+
+  async selectVehicleProfile(profileId: string): Promise<VehicleProfile | null> {
+    if (!this.profileManager) return null;
+    const prevId = this.activeProfile?.id;
+    const nextProf = this.profileManager.setActiveProfileId(profileId);
+    if (!nextProf) return null;
+    if (prevId === nextProf.id) return nextProf;
+    if (this.elm?.isConnected) await this.toggleConnection();
+    this.activeProfile = nextProf;
+    this.protocol = this._createProtocolForProfile(nextProf);
+    this.protocol.setEngineParams?.(this.engineParams);
+    this.applyProtocolCapabilities();
+    this.callbacks.showToast?.(`Активный профиль: ${nextProf.name}`);
+    return nextProf;
+  }
+
+  private _loadEngineParams(): EngineParams {
+    try {
+      const raw = this._storage?.getItem(ENGINE_PARAMS_STORAGE_KEY);
+      if (raw) {
+        const p = JSON.parse(raw) as Partial<EngineParams>;
+        return {
+          displacementL: Number(p.displacementL) > 0 ? Number(p.displacementL) : 1.6,
+          volumetricEfficiency:
+            Number(p.volumetricEfficiency) > 0 ? Number(p.volumetricEfficiency) : 0.85
+        };
+      }
+    } catch {
+      // ignore invalid JSON
+    }
+    return { displacementL: 1.6, volumetricEfficiency: 0.85 };
+  }
+
+  setEngineParams({
+    displacementL,
+    volumetricEfficiency
+  }: Partial<EngineParams> = {}): EngineParams {
+    const d = Math.max(0.4, Math.min(12.0, Number(displacementL) || 1.6));
+    const v = Math.max(0.3, Math.min(1.5, Number(volumetricEfficiency) || 0.85));
+    this.engineParams = { displacementL: d, volumetricEfficiency: v };
+    try {
+      this._storage?.setItem(ENGINE_PARAMS_STORAGE_KEY, JSON.stringify(this.engineParams));
+    } catch {
+      // ignore storage error
+    }
+    this.protocol.setEngineParams?.(this.engineParams);
+    return this.engineParams;
+  }
+
+  setNativeBgAudioEnabled(enabled: boolean): void {
+    this._nativeBgAudioEnabled = Boolean(enabled);
+    try {
+      this._storage?.setItem(NATIVE_BG_AUDIO_KEY, String(this._nativeBgAudioEnabled));
+    } catch {
+      // ignore storage error
+    }
+    if (this.isNativeApp && this.nativeBridge && this.elm.isConnected && !this._disconnecting) {
+      void this.nativeBridge.setAudioKeepAlive(this._nativeBgAudioEnabled);
+      this.syncNativeBgConfig();
+    }
+  }
+
+  handlePageHide(): void {
+    this.logSys(
+      'sys',
+      `PAGEHIDE conn=${this.elm.isConnected ? 1 : 0} rec=${this.logger?.isRecording ? 1 : 0} reg=${this.activeRegulator ? this.activeRegulator.key : 'none'}`
+    );
+    if (this.activeRegulator) this.releaseRegulatorByKey(this.activeRegulator.key);
+    else if (this.isActuatorBusy) {
+      this._cancelRegulatorRequested = true;
+      if (this.m73) this.m73._abortActuatorTest = true;
+    }
+    if (this.logger?.isRecording) {
+      this.logger.saveCheckpoint(this.peakRpm || 0).catch(() => {});
+    }
+    const pagehideMax = Math.max(3000, this.rawLogger._lastSavedEntryCount || 0);
+    void this.saveRawLogSnapshot('pagehide', {
+      maxEntries: pagehideMax,
+      strictMaxEntries: true
+    });
+  }
+}
+
+export type * from './session-types';
+export { APP_VERSION, estimateGear, updateGenericTripFuel };

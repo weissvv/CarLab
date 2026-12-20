@@ -1,0 +1,311 @@
+/**
+ * Фабрика типизированных Host-адаптеров для всех вертикальных срезов CarLab.
+ */
+
+import type { SessionController } from './core/session-controller';
+import type { SessionBannerLevel, SessionTabId } from './core/session-types';
+import type { ElmStateSummary, ElmTransportLike, UnitPreferences } from './core/types';
+import type { ActuatorsHost, ActuatorsProtocolLike } from './features/actuators/index';
+import type { AdcHost } from './features/adc/index';
+import { type ConnectionHost, setDockDtcBadgeCount } from './features/connection/index';
+import {
+  type DashboardLoggerHost,
+  isEditMode,
+  oscEngine,
+  refreshDashboardUnits,
+  toggleEditMode
+} from './features/dashboard/index';
+import type { DtcHost, DtcProtocolLike } from './features/dtc/index';
+import {
+  openEcuPassportModalAction,
+  type PassportHost,
+  type PassportProtocolLike
+} from './features/passport/index';
+import { openVehicleProfileModal, type ProfilesHost } from './features/profiles/index';
+import { openSpeedTestModal } from './features/speed-test/index';
+import type { TerminalHost, TerminalProtocolLike } from './features/terminal/index';
+import { openAlert, openConfirm, showToast } from './state/modals';
+import { setPeakRpm } from './state/telemetry';
+import { M73Native } from './transports/native-bridge';
+
+export interface CarLabHosts {
+  connection: ConnectionHost;
+  logger: DashboardLoggerHost;
+  dtc: DtcHost;
+  adc: AdcHost;
+  actuators: ActuatorsHost;
+  terminal: TerminalHost;
+  profiles: ProfilesHost;
+  passport: PassportHost;
+}
+
+export function createCarLabHosts(session: SessionController): CarLabHosts {
+  const showConfirmBool = (msg: string, opts?: Parameters<typeof openConfirm>[1]) =>
+    openConfirm(msg, { ...(opts || {}), returnDetail: false });
+
+  const passport: PassportHost = {
+    getElm: () => session.elm as unknown as ElmTransportLike,
+    getActiveProtocol: () => session.getActiveProtocol() as unknown as PassportProtocolLike,
+    isObd2Mode: () => session.isObd2Mode(),
+    isEcuChannelReady: () => session.isEcuChannelReady(),
+    isActuatorBusy: () => session.isActuatorBusy,
+    isDisconnectingOrReconnecting: () => session._disconnecting || session.isReconnecting,
+    isPollingOrShouldBeConnected: () => session.isPolling || session.shouldBeConnected,
+    beginBusyOperation: () => session.beginBusyOperation(false),
+    stopPolling: () => session.stopPolling(),
+    finishBusy: (prevPolling) => session.finishBusy(prevPolling),
+    showToast: (msg, durationMs) => showToast(msg, durationMs),
+    showConfirm: showConfirmBool
+  };
+
+  const openPassport = (): void => {
+    openEcuPassportModalAction(passport);
+  };
+
+  const connection: ConnectionHost = {
+    isNativeApp: () => session.isNativeApp,
+    getNativePlatform: () => session.nativePlatform,
+    isNativeBgAudioEnabled: () => session._nativeBgAudioEnabled,
+    isConnected: () => Boolean(session.elm.isConnected),
+    isConnectingOrTransitioning: () =>
+      session.connecting || session._disconnecting || session.isReconnecting,
+    isRecordingOrUnsaved: () =>
+      Boolean(session.logger.isRecording || session.logger.hasUnsavedTrip),
+    isObd2Mode: () => session.isObd2Mode(),
+    getActiveProfileName: () => session.activeProfile?.name || 'М73',
+    getActiveProfileBadge: () => session.activeProfile?.shortBadge || 'М73',
+    getTransportLabel: () => {
+      const t = session.elm.transportType || session.elm.device?.transport || '';
+      if (t === 'wifi') return 'Wi-Fi TCP';
+      if (t === 'spp') return 'Bluetooth Classic SPP';
+      if (session.isNativeApp) return 'Native BLE';
+      return 'Web Bluetooth';
+    },
+    getObdBusSummary: () => {
+      const proto = session.getActiveProtocol();
+      const obdSrc = proto._canDelegate || proto;
+      return {
+        bus: obdSrc.detectedBus || proto.detectedProtocolName || 'OBD-II',
+        pidCount: obdSrc.supportedMode01Pids ? obdSrc.supportedMode01Pids.size : 0
+      };
+    },
+    getM73SuffixSupported: () => session.m73.singleFrameSuffixSupported,
+    toggleConnection: () => session.toggleConnection(),
+    switchTab: (tabId) => session.switchTab(tabId as SessionTabId),
+    openVehicleProfileModal: () => openVehicleProfileModal(),
+    openSpeedTestModal: () => openSpeedTestModal(),
+    toggleDashboardEditMode: () => toggleEditMode(),
+    isDashboardEditMode: () => isEditMode.value
+  };
+
+  const logger: DashboardLoggerHost = {
+    getLogger: () => session.logger,
+    isConnected: () => Boolean(session.elm.isConnected),
+    isReconnectingOrPaused: () => session.isReconnecting || session.needsReconnectOnVisible,
+    getCurrentTab: () => session.currentTab,
+    getPeakRpm: () => session.peakRpm,
+    resetPeakRpm: () => {
+      session.peakRpm = 0;
+      setPeakRpm(0);
+    },
+    isNativeApp: () => session.isNativeApp,
+    getNativePlatform: () => session.nativePlatform,
+    setNativeAudioKeepAlive: async (enabled) => {
+      session.setNativeBgAudioEnabled(enabled);
+      if (session.isNativeApp) {
+        await M73Native.setAudioKeepAlive(enabled);
+      }
+    },
+    syncNativeBgConfig: () => session.syncNativeBgConfig(),
+    logSys: (type, msg) => session.logSys(type, msg),
+    showToast: (msg, durationMs) => showToast(msg, durationMs),
+    showConfirm: showConfirmBool,
+    showAlert: (msg, opts) => openAlert(msg, opts)
+  };
+
+  const dtc: DtcHost = {
+    getElm: () => session.elm as unknown as ElmTransportLike,
+    getActiveProtocol: () => session.getActiveProtocol() as unknown as DtcProtocolLike,
+    isEcuChannelReady: () => session.isEcuChannelReady(),
+    isActuatorBusy: () => session.isActuatorBusy,
+    isPollingOrShouldBeConnected: () => session.isPolling || session.shouldBeConnected,
+    beginBusyOperation: () => session.beginBusyOperation(false),
+    stopPolling: () => session.stopPolling(),
+    finishBusy: (prevPolling) => session.finishBusy(prevPolling),
+    updateDockDtcBadge: (count) => setDockDtcBadgeCount(count),
+    openEcuPassportModal: openPassport,
+    logSys: (type, msg) => session.logSys(type, msg),
+    showToast: (msg, durationMs) => showToast(msg, durationMs),
+    showConfirm: showConfirmBool,
+    showAlert: (msg, opts) => openAlert(msg, opts)
+  };
+
+  const adc: AdcHost = {
+    getLatestFrame2101: () => ({
+      latestData: session.m73.latestData,
+      lastFrame2101At: session.m73._lastFrame2101At,
+      latestAdc: session.m73.latestData?.adc ?? null
+    }),
+    openEcuPassportModal: openPassport,
+    openVehicleProfileModal: () => openVehicleProfileModal()
+  };
+
+  const actuators: ActuatorsHost = {
+    getElm: () => session.elm as unknown as ElmTransportLike & { disconnect?: () => Promise<void> },
+    getActiveProtocol: () => session.getActiveProtocol() as unknown as ActuatorsProtocolLike,
+    getM73Protocol: () => session.m73 as unknown as ActuatorsProtocolLike,
+    getCurrentTab: () => session.currentTab,
+    isEcuChannelReady: () => session.isEcuChannelReady(),
+    isActuatorBusy: () => session.isActuatorBusy,
+    isPollingOrShouldBeConnected: () => session.isPolling || session.shouldBeConnected,
+    isOperationAborted: (startTab) =>
+      session.currentTab !== startTab ||
+      !session.elm.isConnected ||
+      session._disconnecting ||
+      session.isReconnecting ||
+      session.needsReconnectOnVisible ||
+      session._cancelRegulatorRequested,
+    getActiveRegulator: () =>
+      session.activeRegulator as import('./features/actuators/index').ActiveRegulatorState | null,
+    setActiveRegulator: (reg) => {
+      session.activeRegulator = reg;
+    },
+    setForceRegulatorSend: (flag) => {
+      session._forceRegulatorSend = flag;
+    },
+    setCancelRegulatorRequested: (flag) => {
+      session._cancelRegulatorRequested = flag;
+    },
+    resetRegHoldFailCount: () => {
+      session._regHoldFailCount = 0;
+    },
+    addPendingRelease: (idHex) => {
+      session._pendingReleases.add(idHex);
+    },
+    clearPendingReleases: () => {
+      session._pendingReleases.clear();
+    },
+    beginBusyOperation: (resetCancelAndAbort) =>
+      session.beginBusyOperation(Boolean(resetCancelAndAbort)),
+    endBusyAfterDisconnect: () => {
+      session.isActuatorBusy = false;
+      session._pendingReleases.clear();
+      session.clearActiveRegulatorLocal();
+    },
+    setResettingEcu: (flag) => {
+      session._resettingEcu = flag;
+    },
+    disconnectAfterEcuReset: async () => {
+      session.shouldBeConnected = false;
+      session.userExplicitDisconnect = true;
+      session._disconnecting = true;
+      session.needsReconnectOnVisible = false;
+      try {
+        await session.elm.disconnect();
+      } catch {
+        // ignore disconnect errors during reset
+      } finally {
+        session._disconnecting = false;
+      }
+      await session.handleDisconnectedState();
+    },
+    stopPolling: () => session.stopPolling(),
+    finishBusy: (prevPolling) => session.finishBusy(prevPolling),
+    readFresh2101ForSafety: (opts) => session.readFresh2101ForSafety(opts),
+    delay: (ms) => session.delay(ms),
+    syncNativeBgConfig: () => session.syncNativeBgConfig(),
+    setConnectionStatus: (text, level) =>
+      session.setConnectionStatus(text, (level as SessionBannerLevel) || 'normal'),
+    restoreConnectedStatusIfReady: () => {
+      if (session.elm.isConnected && !session.isReconnecting && !session._disconnecting) {
+        const suffix = session.activeProfile?.shortBadge
+          ? ` (${session.activeProfile.shortBadge})`
+          : '';
+        session.setConnectionStatus(`Подключено${suffix}`, 'normal');
+      }
+    },
+    saveRawLogSnapshot: (reason, opts) => {
+      void session.saveRawLogSnapshot(reason, opts);
+    },
+    logSys: (type, msg) => session.logSys(type, msg),
+    showToast: (msg, durationMs) => showToast(msg, durationMs),
+    showConfirm: showConfirmBool,
+    showAlert: (msg, opts) => openAlert(msg, opts),
+    openEcuPassportModal: openPassport,
+    openVehicleProfileModal: () => openVehicleProfileModal()
+  };
+
+  const terminal: TerminalHost = {
+    getRawLogger: () => session.rawLogger,
+    getElm: () => session.elm as unknown as ElmTransportLike,
+    getActiveProtocol: () => session.getActiveProtocol() as unknown as TerminalProtocolLike,
+    getCurrentTab: () => session.currentTab,
+    isBusyOrTransitioning: () =>
+      session.isActuatorBusy ||
+      session.connecting ||
+      session._disconnecting ||
+      session.isReconnecting ||
+      session.needsReconnectOnVisible,
+    isManualCommandAborted: () =>
+      !session.elm.isConnected ||
+      session._disconnecting ||
+      session.isReconnecting ||
+      session.needsReconnectOnVisible,
+    isPollingOrShouldBeConnected: () => session.isPolling || session.shouldBeConnected,
+    isTerminalDirty: () => session._terminalDirtySession,
+    useStableSuffixTiming: () => session.m73.singleFrameSuffixSupported !== false,
+    getLastTerminalHeaderCmd: () => session._lastTerminalHeaderCmd,
+    markTerminalCommandSent: ({ needsReinitAfter, isSetHeaderCmd, cmd }) => {
+      session._lastManualTerminalAt = Date.now();
+      session._terminalDirtySession = true;
+      if (needsReinitAfter) session._terminalNeedsFullReinit = true;
+      if (isSetHeaderCmd) session._lastTerminalHeaderCmd = cmd;
+      if (session.m73) session.m73._busConfigDirty = true;
+    },
+    beginBusyOperation: (resetCancelFlags) => session.beginBusyOperation(Boolean(resetCancelFlags)),
+    stopPolling: () => session.stopPolling(),
+    finishBusy: (prevPolling) => session.finishBusy(prevPolling),
+    readFresh2101ForSafety: (opts) => session.readFresh2101ForSafety(opts),
+    getRawLogContext: () => session.getRawLogContext(),
+    onClearTerminal: () => {
+      session.rawLogger.clear();
+    },
+    showConfirm: showConfirmBool,
+    showAlert: (msg, opts) => openAlert(msg, opts)
+  };
+
+  const profiles: ProfilesHost = {
+    getProfileManager: () => session.profileManager,
+    isConnected: () => Boolean(session.elm.isConnected),
+    getAdapterSummary: () => {
+      const st = session.elm.state as { getSummary?: () => ElmStateSummary } | null;
+      return typeof st?.getSummary === 'function' ? st.getSummary() : null;
+    },
+    selectProfile: async (profileId) => {
+      await session.selectVehicleProfile(profileId);
+    },
+    onUnitsChanged: (prefs: UnitPreferences) => {
+      refreshDashboardUnits(prefs);
+      oscEngine.syncChannelsForProfile(
+        session.activeProfile,
+        session.getActiveProtocol() as unknown as import('./features/dashboard/index').OscProtocolHint
+      );
+    },
+    onEngineParamsChanged: (params) => {
+      session.setEngineParams(params);
+    },
+    showToast: (msg, durationMs) => showToast(msg, durationMs),
+    showAlert: (msg, opts) => openAlert(msg, opts)
+  };
+
+  return {
+    connection,
+    logger,
+    dtc,
+    adc,
+    actuators,
+    terminal,
+    profiles,
+    passport
+  };
+}

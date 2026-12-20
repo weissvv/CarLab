@@ -10,8 +10,15 @@
   },
   "android": {
     "backgroundColor": "#000000",
-    "allowMixedContent": false,
-    "adjustMarginsForEdgeToEdge": "force"
+    "allowMixedContent": false
+  },
+  "plugins": {
+    "SystemBars": {
+      "insetsHandling": "css",
+      "style": "DARK",
+      "hidden": false,
+      "initialViewportFitValueHint": "cover"
+    }
   },
   "server": {
     "iosScheme": "capacitor",

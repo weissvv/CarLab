@@ -11,7 +11,9 @@ import android.provider.MediaStore
 import android.util.Base64
 import androidx.core.content.FileProvider
 import java.io.File
+import java.io.FileInputStream
 import java.io.FileOutputStream
+import java.util.UUID
 
 class M73FileProvider : FileProvider()
 
@@ -25,7 +27,54 @@ object FileShareHelper {
 
     private const val PUBLIC_SUBDIR = "CarLab"
     private const val MAX_CACHED_SHARE_FILES = 12
+    private const val STREAM_BUFFER_SIZE = 64 * 1024
     private val INVALID_FILENAME_CHARS = Regex("[/\\\\:?*\"<>|\\u0000-\\u001F]")
+
+    private class ExportSession(
+        val handle: String,
+        val exportDir: File,
+        val tempFile: File,
+        val targetFile: File,
+        val safeName: String,
+        val resolvedMime: String,
+        var outputStream: FileOutputStream?
+    ) {
+        fun closeQuietly() {
+            val fos = outputStream
+            outputStream = null
+            if (fos != null) {
+                try {
+                    fos.close()
+                } catch (_: Exception) {
+                }
+            }
+        }
+
+        fun closeAndDeleteTemp() {
+            closeQuietly()
+            try {
+                if (tempFile.exists()) {
+                    tempFile.delete()
+                }
+            } catch (_: Exception) {
+            }
+        }
+    }
+
+    private val sessionsLock = Any()
+    private val activeExports = HashMap<String, ExportSession>()
+
+    private fun hasPathTraversal(raw: String): Boolean {
+        if (raw.isBlank()) return true
+        return raw.contains("..") || raw.contains('/') || raw.contains('\\') || raw.contains('\u0000')
+    }
+
+    private fun resolveMimeType(safeName: String, mimeType: String?): String = when {
+        !mimeType.isNullOrBlank() -> mimeType
+        safeName.endsWith(".csv", ignoreCase = true) -> "text/csv"
+        safeName.endsWith(".txt", ignoreCase = true) -> "text/plain"
+        else -> "application/octet-stream"
+    }
 
     private fun sanitizeFileName(raw: String): String {
         val base = File(raw).name
@@ -39,13 +88,154 @@ object FileShareHelper {
 
     private fun pruneOldShareCache(exportDir: File, keepFileName: String) {
         try {
-            val files = exportDir.listFiles { f -> f.isFile && f.name != keepFileName } ?: return
+            val files = exportDir.listFiles { f ->
+                f.isFile && f.name != keepFileName && !f.name.endsWith(".part")
+            } ?: return
             if (files.size < MAX_CACHED_SHARE_FILES) return
             files.sortedByDescending { it.lastModified() }
                 .drop(MAX_CACHED_SHARE_FILES - 1)
                 .forEach { it.delete() }
         } catch (_: Exception) {
         }
+    }
+
+    fun beginExport(
+        context: Context,
+        fileName: String,
+        mimeType: String?
+    ): Result<String> {
+        if (hasPathTraversal(fileName)) {
+            return Result.failure(IllegalArgumentException("Недопустимое имя файла для экспорта"))
+        }
+        var tempFile: File? = null
+        var fos: FileOutputStream? = null
+        return try {
+            val exportDir = File(context.cacheDir, "CarLab_Exports")
+            if (!exportDir.exists()) {
+                exportDir.mkdirs()
+            }
+            val safeName = sanitizeFileName(fileName)
+            val targetFile = File(exportDir, safeName)
+            val exportCanonicalPrefix = exportDir.canonicalPath + File.separator
+            if (!targetFile.canonicalPath.startsWith(exportCanonicalPrefix)) {
+                return Result.failure(IllegalArgumentException("Недопустимое имя файла для экспорта"))
+            }
+            val handle = UUID.randomUUID().toString()
+            tempFile = File(exportDir, ".export_${handle}.part")
+            if (!tempFile.canonicalPath.startsWith(exportCanonicalPrefix)) {
+                return Result.failure(IllegalArgumentException("Недопустимое имя файла для экспорта"))
+            }
+            fos = FileOutputStream(tempFile, false)
+            val resolvedMime = resolveMimeType(safeName, mimeType)
+            val session = ExportSession(
+                handle = handle,
+                exportDir = exportDir,
+                tempFile = tempFile,
+                targetFile = targetFile,
+                safeName = safeName,
+                resolvedMime = resolvedMime,
+                outputStream = fos
+            )
+            synchronized(sessionsLock) {
+                activeExports[handle] = session
+            }
+            Result.success(handle)
+        } catch (e: Exception) {
+            try { fos?.close() } catch (_: Exception) {}
+            try { tempFile?.delete() } catch (_: Exception) {}
+            Result.failure(e)
+        }
+    }
+
+    fun appendChunk(handle: String, base64Chunk: String): Result<Unit> {
+        val session = synchronized(sessionsLock) { activeExports[handle] }
+            ?: return Result.failure(IllegalArgumentException("Неизвестный или уже закрытый handle экспорта"))
+
+        if (base64Chunk.isEmpty()) {
+            return Result.success(Unit)
+        }
+
+        val rawBytes = try {
+            Base64.decode(base64Chunk, Base64.DEFAULT)
+        } catch (_: IllegalArgumentException) {
+            synchronized(sessionsLock) { activeExports.remove(handle) }
+            session.closeAndDeleteTemp()
+            return Result.failure(IllegalArgumentException("Некорректные данные чанка (base64)"))
+        }
+
+        return try {
+            val fos = session.outputStream
+                ?: throw IllegalStateException("Поток экспорта уже закрыт")
+            fos.write(rawBytes)
+            Result.success(Unit)
+        } catch (e: Exception) {
+            synchronized(sessionsLock) { activeExports.remove(handle) }
+            session.closeAndDeleteTemp()
+            Result.failure(e)
+        }
+    }
+
+    fun finishExport(
+        context: Context,
+        activity: Activity?,
+        handle: String,
+        completion: (Result<SaveAndShareResult>) -> Unit
+    ) {
+        val session = synchronized(sessionsLock) { activeExports.remove(handle) }
+        if (session == null) {
+            completion(Result.failure(IllegalArgumentException("Неизвестный или уже закрытый handle экспорта")))
+            return
+        }
+
+        try {
+            val fos = session.outputStream
+            session.outputStream = null
+            if (fos != null) {
+                fos.use { out ->
+                    out.flush()
+                }
+            }
+
+            if (session.targetFile.exists()) {
+                session.targetFile.delete()
+            }
+            if (!session.tempFile.renameTo(session.targetFile)) {
+                FileInputStream(session.tempFile).use { input ->
+                    FileOutputStream(session.targetFile, false).use { output ->
+                        input.copyTo(output, STREAM_BUFFER_SIZE)
+                        output.flush()
+                    }
+                }
+                session.tempFile.delete()
+            }
+
+            pruneOldShareCache(session.exportDir, session.safeName)
+            finalizeAndShare(
+                context = context,
+                activity = activity,
+                targetFile = session.targetFile,
+                safeName = session.safeName,
+                resolvedMime = session.resolvedMime,
+                completion = completion
+            )
+        } catch (e: Exception) {
+            session.closeAndDeleteTemp()
+            completion(Result.failure(e))
+        }
+    }
+
+    fun abortExport(handle: String) {
+        val session = synchronized(sessionsLock) { activeExports.remove(handle) }
+        session?.closeAndDeleteTemp()
+    }
+
+    fun abortAllExports() {
+        val sessions = synchronized(sessionsLock) {
+            val copy = activeExports.values.toList()
+            activeExports.clear()
+            copy
+        }
+        sessions.forEach { it.closeAndDeleteTemp() }
     }
 
     fun saveAndShare(
@@ -80,15 +270,31 @@ object FileShareHelper {
             }
             pruneOldShareCache(exportDir, safeName)
 
-            val resolvedMime = when {
-                !mimeType.isNullOrBlank() -> mimeType
-                safeName.endsWith(".csv", ignoreCase = true) -> "text/csv"
-                safeName.endsWith(".txt", ignoreCase = true) -> "text/plain"
-                else -> "application/octet-stream"
-            }
+            val resolvedMime = resolveMimeType(safeName, mimeType)
+            finalizeAndShare(
+                context = context,
+                activity = activity,
+                targetFile = targetFile,
+                safeName = safeName,
+                resolvedMime = resolvedMime,
+                completion = completion
+            )
+        } catch (e: Exception) {
+            completion(Result.failure(e))
+        }
+    }
 
+    private fun finalizeAndShare(
+        context: Context,
+        activity: Activity?,
+        targetFile: File,
+        safeName: String,
+        resolvedMime: String,
+        completion: (Result<SaveAndShareResult>) -> Unit
+    ) {
+        try {
             // Сохраняем публичную копию в Загрузки/CarLab/, чтобы файл сразу был виден в «Файлах» телефона
-            val publicPath = saveToPublicDownloads(context, safeName, resolvedMime, rawBytes)
+            val publicPath = saveToPublicDownloads(context, safeName, resolvedMime, targetFile)
             val result = SaveAndShareResult(
                 privatePath = targetFile.absolutePath,
                 publicPath = publicPath,
@@ -147,12 +353,12 @@ object FileShareHelper {
         context: Context,
         safeName: String,
         resolvedMime: String,
-        rawBytes: ByteArray
+        sourceFile: File
     ): String? {
         return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-            saveViaMediaStoreDownloads(context, safeName, resolvedMime, rawBytes)
+            saveViaMediaStoreDownloads(context, safeName, resolvedMime, sourceFile)
         } else {
-            saveViaLegacyDownloads(safeName, rawBytes)
+            saveViaLegacyDownloads(safeName, sourceFile)
         }
     }
 
@@ -160,7 +366,7 @@ object FileShareHelper {
         context: Context,
         safeName: String,
         resolvedMime: String,
-        rawBytes: ByteArray
+        sourceFile: File
     ): String? {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) return null
         val resolver = context.contentResolver
@@ -192,7 +398,9 @@ object FileShareHelper {
             val os = resolver.openOutputStream(itemUri)
                 ?: throw IllegalStateException("openOutputStream returned null")
             os.use { out ->
-                out.write(rawBytes)
+                FileInputStream(sourceFile).use { input ->
+                    input.copyTo(out, STREAM_BUFFER_SIZE)
+                }
                 out.flush()
             }
             val ready = ContentValues().apply {
@@ -217,7 +425,7 @@ object FileShareHelper {
     }
 
     @Suppress("DEPRECATION")
-    private fun saveViaLegacyDownloads(safeName: String, rawBytes: ByteArray): String? {
+    private fun saveViaLegacyDownloads(safeName: String, sourceFile: File): String? {
         return try {
             val root = Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS)
                 ?: return null
@@ -227,7 +435,9 @@ object FileShareHelper {
             }
             val outFile = File(dir, safeName)
             FileOutputStream(outFile).use { fos ->
-                fos.write(rawBytes)
+                FileInputStream(sourceFile).use { input ->
+                    input.copyTo(fos, STREAM_BUFFER_SIZE)
+                }
                 fos.flush()
             }
             "Загрузки/$PUBLIC_SUBDIR/$safeName"

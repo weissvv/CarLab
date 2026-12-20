@@ -1,0 +1,214 @@
+/**
+ * Пресеты раскладок приборной панели по группам профилей, каталог флагов ЭБУ
+ * и маппинг видимых виджетов в список активных OBD-II датчиков.
+ */
+
+import type { EcuFlags, ProfileGroup } from '../../core/types';
+import type { DashboardLayoutEntry } from './catalog';
+
+export interface EcuFlagMeta {
+  id: string;
+  flagKey: keyof EcuFlags | 'ac';
+  label: string;
+  alert?: boolean;
+  groups: readonly ProfileGroup[];
+}
+
+export interface FlagLayoutEntry {
+  id: string;
+  enabled: boolean;
+}
+
+export const DEFAULT_GROUP_LAYOUTS: Readonly<
+  Record<ProfileGroup, readonly DashboardLayoutEntry[]>
+> = Object.freeze({
+  m73: [
+    { id: 'hero-gauges', size: 'wide' },
+    { id: 'misfires', size: 'wide' },
+    { id: 'maf', size: 'compact' },
+    { id: 'cycle-air', size: 'compact' },
+    { id: 'inj-time', size: 'compact' },
+    { id: 'duty', size: 'compact' },
+    { id: 'mult-adapt', size: 'compact' },
+    { id: 'add-adapt', size: 'compact' },
+    { id: 'spark', size: 'compact' },
+    { id: 'throttle', size: 'compact' },
+    { id: 'temp', size: 'compact' },
+    { id: 'intake-temp', size: 'compact' },
+    { id: 'voltage', size: 'compact' },
+    { id: 'rough-road', size: 'compact' },
+    { id: 'fuel-rate', size: 'compact' },
+    { id: 'iac', size: 'compact' },
+    { id: 'frl-load', size: 'compact' },
+    { id: 'calc-load', size: 'compact' },
+    { id: 'o2-volt', size: 'compact' },
+    { id: 'o2-volt2', size: 'compact' },
+    { id: 'lambda-corr', size: 'compact' },
+    { id: 'target-lambda', size: 'compact' },
+    { id: 'purge-rate', size: 'compact' },
+    { id: 'altitude', size: 'compact' },
+    { id: 'ecu-flags', size: 'wide' },
+    { id: 'logger-card', size: 'wide' }
+  ],
+  vaz_kline: [
+    { id: 'hero-gauges', size: 'wide' },
+    { id: 'maf', size: 'compact' },
+    { id: 'cycle-air', size: 'compact' },
+    { id: 'inj-time', size: 'compact' },
+    { id: 'duty', size: 'compact' },
+    { id: 'spark', size: 'compact' },
+    { id: 'throttle', size: 'compact' },
+    { id: 'temp', size: 'compact' },
+    { id: 'intake-temp', size: 'compact' },
+    { id: 'voltage', size: 'compact' },
+    { id: 'fuel-rate', size: 'compact' },
+    { id: 'iac', size: 'compact' },
+    { id: 'o2-volt', size: 'compact' },
+    { id: 'ecu-flags', size: 'wide' },
+    { id: 'logger-card', size: 'wide' }
+  ],
+  vag: [
+    { id: 'hero-gauges', size: 'wide' },
+    { id: 'temp', size: 'compact' },
+    { id: 'intake-temp', size: 'compact' },
+    { id: 'maf', size: 'compact' },
+    { id: 'inj-time', size: 'compact' },
+    { id: 'spark', size: 'compact' },
+    { id: 'throttle', size: 'compact' },
+    { id: 'voltage', size: 'compact' },
+    { id: 'calc-load', size: 'compact' },
+    { id: 'extra-stft', size: 'compact' },
+    { id: 'fuel-rate', size: 'compact' },
+    { id: 'extra-fuel-inst', size: 'compact' },
+    { id: 'o2-volt', size: 'wide' },
+    { id: 'logger-card', size: 'wide' }
+  ],
+  obd2: [
+    { id: 'hero-gauges', size: 'wide' },
+    { id: 'temp', size: 'compact' },
+    { id: 'intake-temp', size: 'compact' },
+    { id: 'maf', size: 'compact' },
+    { id: 'throttle', size: 'compact' },
+    { id: 'voltage', size: 'compact' },
+    { id: 'spark', size: 'compact' },
+    { id: 'calc-load', size: 'compact' },
+    { id: 'fuel-rate', size: 'compact' },
+    { id: 'extra-fuel-inst', size: 'compact' },
+    { id: 'extra-fuel-avg', size: 'compact' },
+    { id: 'extra-map', size: 'compact' },
+    { id: 'extra-boost', size: 'compact' },
+    { id: 'extra-stft', size: 'compact' },
+    { id: 'extra-ltft', size: 'compact' },
+    { id: 'extra-fuel-level', size: 'compact' },
+    { id: 'extra-oil-temp', size: 'compact' },
+    { id: 'extra-cat-temp', size: 'compact' },
+    { id: 'extra-ambient-temp', size: 'compact' },
+    { id: 'extra-fuel-pressure', size: 'compact' },
+    { id: 'extra-baro', size: 'compact' },
+    { id: 'o2-volt', size: 'wide' },
+    { id: 'logger-card', size: 'wide' }
+  ]
+});
+
+export const FLAGS_CATALOG: readonly EcuFlagMeta[] = Object.freeze([
+  { id: 'flagIdle', flagKey: 'idle', label: 'Холостой ход', groups: ['m73', 'vaz_kline'] },
+  { id: 'flagLambda', flagKey: 'lambda', label: 'Контроль смеси', groups: ['m73', 'vaz_kline'] },
+  { id: 'flagKnock', flagKey: 'knock', label: 'Датчик детонации', groups: ['m73', 'vaz_kline'] },
+  { id: 'flagFuelCut', flagKey: 'fuelCut', label: 'Отсечка топлива', groups: ['m73', 'vaz_kline'] },
+  { id: 'flagPump', flagKey: 'fuelPump', label: 'Бензонасос', groups: ['m73', 'vaz_kline'] },
+  { id: 'flagFan1', flagKey: 'fan1', label: 'Вентилятор 1', groups: ['m73', 'vaz_kline'] },
+  { id: 'flagFan2', flagKey: 'fan2', label: 'Вентилятор 2', groups: ['m73', 'vaz_kline'] },
+  {
+    id: 'flagMil',
+    flagKey: 'mil',
+    label: 'Check Engine',
+    alert: true,
+    groups: ['m73', 'vaz_kline']
+  },
+  { id: 'flagO2Ready', flagKey: 'o2Ready', label: 'Лямбда 1 готова', groups: ['m73'] },
+  { id: 'flagAc', flagKey: 'ac', label: 'Кондиционер', groups: ['m73'] },
+  {
+    id: 'flagFullLoad',
+    flagKey: 'fullLoad',
+    label: 'Полная нагрузка',
+    groups: ['m73', 'vaz_kline']
+  },
+  { id: 'flagPurgeActive', flagKey: 'purgeActive', label: 'Продувка бака', groups: ['m73'] },
+  { id: 'flagRoughRoad', flagKey: 'roughRoadFlag', label: 'Неровная дорога', groups: ['m73'] },
+  { id: 'flagO2Loop2', flagKey: 'o2_2_loop', label: 'Контроль ката', groups: ['m73'] }
+]);
+
+const WIDGET_TO_OBD_SENSORS: Readonly<Record<string, readonly string[]>> = {
+  'hero-gauges': ['rpm', 'speed', 'throttle'],
+  maf: ['maf'],
+  'cycle-air': ['cycleAir'],
+  'inj-time': ['rpm', 'maf'],
+  duty: ['duty'],
+  'mult-adapt': ['ltft'],
+  'add-adapt': ['stft'],
+  spark: ['spark'],
+  throttle: ['throttle'],
+  temp: ['temp'],
+  'intake-temp': ['intakeTemp'],
+  voltage: ['voltage'],
+  'fuel-rate': ['fuelRate'],
+  'frl-load': ['frlLoad'],
+  'calc-load': ['calcLoad'],
+  'o2-volt2': ['o2Volt2'],
+  'lambda-corr': ['stft'],
+  'target-lambda': ['targetLambda'],
+  'purge-rate': ['purgeRate'],
+  altitude: ['baroKpa'],
+  'extra-fuel-inst': ['fuelInst100'],
+  'extra-fuel-avg': ['fuelAvg100'],
+  'extra-map': ['mapKpa'],
+  'extra-boost': ['boostKpa'],
+  'extra-stft': ['stft'],
+  'extra-ltft': ['ltft'],
+  'extra-oil-temp': ['oilTemp'],
+  'extra-fuel-level': ['fuelLevel'],
+  'extra-cat-temp': ['catTemp1'],
+  'extra-ambient-temp': ['ambientTemp'],
+  'extra-fuel-pressure': ['fuelPressureKpa'],
+  'extra-baro': ['baroKpa'],
+  'extra-run-time': ['runTimeSec'],
+  'extra-power': ['enginePower'],
+  'extra-torque': ['engineTorque']
+};
+
+export function collectActiveObdSensorIds(params: {
+  visibleWidgetIds: readonly string[];
+  oscChannelId: string;
+  isOscModalOpen: boolean;
+  isSpeedTestActiveOrOpen: boolean;
+}): string[] | null {
+  const ids = new Set<string>();
+  const addOscChannel = (chId: string): void => {
+    if (!chId) return;
+    ids.add(chId.startsWith('custom:') ? chId.slice(7) : chId);
+  };
+
+  for (const wid of params.visibleWidgetIds) {
+    if (!wid) continue;
+    if (wid === 'o2-volt') {
+      addOscChannel(params.oscChannelId);
+    }
+    if (wid.startsWith('custom:')) {
+      const cid = wid.slice(7);
+      if (cid) ids.add(cid);
+      continue;
+    }
+    const mapped = WIDGET_TO_OBD_SENSORS[wid];
+    if (mapped) {
+      for (const s of mapped) ids.add(s);
+    }
+  }
+
+  if (params.isOscModalOpen) addOscChannel(params.oscChannelId);
+  if (params.isSpeedTestActiveOrOpen) {
+    ids.add('speed');
+    ids.add('rpm');
+  }
+
+  return ids.size > 0 ? Array.from(ids) : null;
+}

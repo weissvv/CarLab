@@ -1,0 +1,74 @@
+vars:
+  APP_VERSION:
+    description: Версия приложения (например 60.2)
+    type: string
+    default: '60.2'
+  BUILD_NUMBER:
+    description: Номер сборки (versionCode / CFBundleVersion)
+    type: number
+    default: 1
+  KOTLIN_VERSION:
+    description: Версия Kotlin Gradle Plugin для Android
+    type: string
+    default: '2.2.20'
+
+platforms:
+  ios:
+    targets:
+      App:
+        version: $APP_VERSION
+        buildNumber: $BUILD_NUMBER
+        displayName: CarLab
+        plist:
+          replace: false
+          entries:
+            - UIBackgroundModes:
+                - bluetooth-central
+                - audio
+            - NSBluetoothAlwaysUsageDescription: Приложению требуется доступ к Bluetooth для связи с диагностическим адаптером ELM327 BLE в реальном времени и записи логов в фоне.
+            - NSBluetoothPeripheralUsageDescription: Приложению требуется доступ к Bluetooth для связи с диагностическим адаптером ELM327 BLE в реальном времени и записи логов в фоне.
+            - NSLocalNetworkUsageDescription: Приложению требуется доступ к локальной Wi-Fi сети для подключения к диагностическому адаптеру Wi-Fi ELM327 (TCP).
+            - UIFileSharingEnabled: true
+            - LSSupportsOpeningDocumentsInPlace: true
+            - CFBundleDisplayName: CarLab
+            - CFBundleName: CarLab
+
+  android:
+    appName: CarLab
+    versionName: $APP_VERSION
+    versionCode: $BUILD_NUMBER
+    gradle:
+      - file: build.gradle
+        target:
+          buildscript: {}
+        insert: |
+          ext.kotlin_version = '$KOTLIN_VERSION'
+      - file: build.gradle
+        target:
+          buildscript:
+            dependencies: {}
+        insert: |
+          classpath "org.jetbrains.kotlin:kotlin-gradle-plugin:$KOTLIN_VERSION"
+    manifest:
+      - file: AndroidManifest.xml
+        target: manifest/application
+        attrs:
+          android:allowBackup: 'false'
+      - file: AndroidManifest.xml
+        target: manifest/application/activity[@android:name=".MainActivity"]
+        attrs:
+          android:configChanges: orientation|keyboardHidden|keyboard|screenSize|locale|smallestScreenSize|screenLayout|uiMode|navigation|density|fontScale|layoutDirection
+    xml:
+      - resFile: values/strings.xml
+        target: resources
+        merge: |
+          <resources>
+            <string name="app_name">CarLab</string>
+            <string name="title_activity_main">CarLab</string>
+          </resources>
+      - resFile: values/styles.xml
+        target: resources/style[@name="AppTheme.NoActionBar"]
+        merge: |
+          <style name="AppTheme.NoActionBar">
+            <item name="android:windowBackground">#000000</item>
+          </style>

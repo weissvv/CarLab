@@ -4,17 +4,35 @@
   "private": true,
   "description": "CarLab — PWA and native iOS/Android multi-protocol automotive diagnostic scanner (VAZ M73/Bosch/M74/M86, OBD-II/UDS, VAG TP 2.0, OBDb/Torque profiles) via ELM327 BLE, Bluetooth Classic SPP, and Wi-Fi TCP",
   "scripts": {
-    "test": "node tests/smoke.test.js",
+    "dev": "vite",
+    "build": "vite build",
+    "build:native": "node -e \"process.env.CAPACITOR_BUILD='1'; import('vite').then(({ build }) => build())\"",
+    "typecheck": "tsc --noEmit",
+    "lint": "biome check .",
+    "arch:check": "depcruise src --config .dependency-cruiser.cjs",
+    "test": "vitest run",
+    "check": "npm run typecheck && npm run lint && npm run arch:check && npm test",
     "prepare:ios": "node scripts/prepare-ios.mjs",
     "prepare:android": "node scripts/prepare-android.mjs"
   },
   "dependencies": {
-    "@capacitor/android": "^7.0.0",
-    "@capacitor/core": "^7.0.0",
-    "@capacitor/ios": "^7.0.0",
-    "m73-ble-plugin": "file:./native/m73-ble-plugin"
+    "@capacitor/android": "^8.7.1",
+    "@capacitor/core": "^8.7.1",
+    "@capacitor/ios": "^8.7.1",
+    "@preact/signals": "^2.12.0",
+    "m73-ble-plugin": "file:./native/m73-ble-plugin",
+    "preact": "^11.3.0"
   },
   "devDependencies": {
-    "@capacitor/cli": "^7.0.0"
+    "@biomejs/biome": "^2.6.11",
+    "@capacitor/assets": "^4.0.0",
+    "@capacitor/cli": "^8.7.1",
+    "@preact/preset-vite": "^2.10.6",
+    "@trapezedev/configure": "^7.1.13",
+    "dependency-cruiser": "^18.9.1",
+    "typescript": "^7.1.2",
+    "vite": "^8.4.4",
+    "vite-plugin-pwa": "^2.0.0",
+    "vitest": "^5.1.2"
   }
 }

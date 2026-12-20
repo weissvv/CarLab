@@ -1,0 +1,101 @@
+{
+  "$schema": "./node_modules/@biomejs/biome/configuration_schema.json",
+  "vcs": {
+    "enabled": true,
+    "clientKind": "git",
+    "useIgnoreFile": true
+  },
+  "files": {
+    "includes": [
+      "**",
+      "!**/node_modules",
+      "!www",
+      "!ios",
+      "!android",
+      "!native",
+      "!docs",
+      "!scratch",
+      "!package-lock.json",
+      "!**/*.md",
+      "!**/*.html",
+      "!**/*.yml",
+      "!**/*.yaml"
+    ]
+  },
+  "formatter": {
+    "enabled": true,
+    "indentStyle": "space",
+    "indentWidth": 2,
+    "lineWidth": 100
+  },
+  "javascript": {
+    "formatter": {
+      "quoteStyle": "single",
+      "trailingCommas": "none"
+    }
+  },
+  "assist": {
+    "enabled": true,
+    "actions": {
+      "source": {
+        "organizeImports": "on"
+      }
+    }
+  },
+  "linter": {
+    "enabled": true,
+    "rules": {
+      "preset": "recommended"
+    }
+  },
+  "overrides": [
+    {
+      "includes": [
+        "src/*.js",
+        "src/styles.css",
+        "vite.config.js",
+        "scripts/*.mjs",
+        "tests/**/*.js"
+      ],
+      "formatter": {
+        "enabled": false
+      },
+      "assist": {
+        "enabled": false
+      },
+      "linter": {
+        "rules": {
+          "correctness": {
+            "noUnsafeFinally": "off",
+            "noUnusedFunctionParameters": "off",
+            "noUnusedVariables": "off"
+          },
+          "suspicious": {
+            "noAssignInExpressions": "off",
+            "noControlCharactersInRegex": "off",
+            "noDuplicateProperties": "off",
+            "noPrototypeBuiltins": "off",
+            "noRedundantUseStrict": "off",
+            "noTemplateCurlyInString": "off",
+            "useIterableCallbackReturn": "off"
+          },
+          "complexity": {
+            "noImportantStyles": "off",
+            "noUselessContinue": "off",
+            "useArrowFunction": "off",
+            "useLiteralKeys": "off",
+            "useOptionalChain": "off",
+            "useSimpleNumberKeys": "off"
+          },
+          "style": {
+            "noDescendingSpecificity": "off",
+            "useConst": "off",
+            "useExponentiationOperator": "off",
+            "useNodejsImportProtocol": "off",
+            "useTemplate": "off"
+          }
+        }
+      }
+    }
+  ]
+}

@@ -14,6 +14,7 @@ import java.io.OutputStream
 import java.nio.charset.StandardCharsets
 import java.util.Locale
 import java.util.UUID
+import java.util.concurrent.CountDownLatch
 import java.util.concurrent.Executors
 import java.util.concurrent.RejectedExecutionException
 import java.util.concurrent.TimeUnit
@@ -33,7 +34,7 @@ data class SppDeviceInfo(
  * Использует выделенный блокирующий reader-поток для мгновенной детекции EOF / обрыва RFCOMM
  * без холостого polling через available() + Thread.sleep().
  */
-class BluetoothSppTransportManager(private val appContext: Context) {
+class BluetoothSppTransportManager(private val appContext: Context) : ElmTransport {
 
     companion object {
         val SPP_UUID: UUID = UUID.fromString("00001101-0000-1000-8000-00805F9B34FB")
@@ -66,19 +67,23 @@ class BluetoothSppTransportManager(private val appContext: Context) {
     private val rxLock = Object()
     private val rxRing = ArrayDeque<Byte>(512)
     private var rxEof = false
+    private var backgroundSessionActive = false
+    private var inFlightFromBackground: Boolean? = null
+    private var handoffGen = 0L
+    private var drainUntilMonoMs = 0L
 
     private val connectedFlag = AtomicBoolean(false)
     private val destroyedFlag = AtomicBoolean(false)
     private val zeroRxCounter = AtomicInteger(0)
     private val connGen = AtomicLong(0L)
 
-    val isConnected: Boolean
+    override val isConnected: Boolean
         get() = connectedFlag.get()
 
     val connectedDeviceInfo: SppDeviceInfo?
         get() = synchronized(stateLock) { connectedInfo }
 
-    val consecutiveZeroRxTimeouts: Int
+    override val consecutiveZeroRxTimeouts: Int
         get() = zeroRxCounter.get()
 
     private fun getBluetoothAdapter(): BluetoothAdapter? {
@@ -331,8 +336,85 @@ class BluetoothSppTransportManager(private val appContext: Context) {
         }
     }
 
-    fun send(command: String, timeoutMs: Int, completion: (Result<CommandResponse>) -> Unit) {
+    override fun setBackgroundSessionActive(active: Boolean) {
+        synchronized(rxLock) {
+            val wasActive = backgroundSessionActive
+            backgroundSessionActive = active
+            if (!active && wasActive) {
+                drainUntilMonoMs = 0L
+                rxRing.clear()
+            }
+            rxLock.notifyAll()
+        }
+    }
+
+    override fun interruptForegroundPendingForBackground(needsDrainDelay: Boolean) {
+        synchronized(rxLock) {
+            backgroundSessionActive = true
+            handoffGen += 1L
+            if (inFlightFromBackground == false && needsDrainDelay) {
+                drainUntilMonoMs = SystemClock.elapsedRealtime() + 450L
+            }
+            rxLock.notifyAll()
+        }
+    }
+
+    override fun interruptBackgroundPendingForForeground() {
+        synchronized(rxLock) {
+            backgroundSessionActive = false
+            handoffGen += 1L
+            if (inFlightFromBackground == true) {
+                drainUntilMonoMs = SystemClock.elapsedRealtime() + 450L
+            }
+            rxLock.notifyAll()
+        }
+    }
+
+    override fun sendSync(
+        command: String,
+        timeoutMs: Int,
+        fromBackground: Boolean
+    ): Result<CommandResponse> {
+        val latch = CountDownLatch(1)
+        var out: Result<CommandResponse> = Result.failure(M73BleError.NotConnected())
+        send(command, timeoutMs, fromBackground) { res ->
+            out = res
+            latch.countDown()
+        }
+        val waitMs = maxOf(2000, timeoutMs + 2500).toLong()
+        val ok = try {
+            latch.await(waitMs, TimeUnit.MILLISECONDS)
+        } catch (_: InterruptedException) {
+            Thread.currentThread().interrupt()
+            false
+        }
+        if (!ok) {
+            return Result.failure(M73BleError.Timeout(command))
+        }
+        return out
+    }
+
+    fun send(
+        command: String,
+        timeoutMs: Int,
+        fromBackground: Boolean = false,
+        completion: (Result<CommandResponse>) -> Unit
+    ) {
         val scheduled = safeExecuteIo {
+            var handoffRejected = false
+            var myHandoffGen = 0L
+            synchronized(rxLock) {
+                if (fromBackground != backgroundSessionActive) {
+                    handoffRejected = true
+                } else {
+                    myHandoffGen = handoffGen
+                }
+            }
+            if (handoffRejected) {
+                dispatchResult(completion, Result.failure(M73BleError.BgHandoff()))
+                return@safeExecuteIo
+            }
+
             val outSt: OutputStream?
             synchronized(stateLock) {
                 outSt = outputStream
@@ -342,18 +424,64 @@ class BluetoothSppTransportManager(private val appContext: Context) {
                 return@safeExecuteIo
             }
 
-            val startMono = SystemClock.elapsedRealtime()
-            val deadline = startMono + timeoutMs.coerceIn(200, 15000).toLong()
             val payload = (command + "\r").toByteArray(StandardCharsets.UTF_8)
+            var markedInFlight = false
 
             try {
-                // Очищаем остаточный мусор из RX-буфера перед новой командой
+                // Ожидание дренажа при смене FG↔BG и очистка остаточного мусора из RX-буфера
+                var handoffCancelled = false
                 synchronized(rxLock) {
-                    if (rxEof) {
-                        throw IOException("BT Classic SPP поток закрыт адаптером")
+                    if (fromBackground != backgroundSessionActive || handoffGen != myHandoffGen) {
+                        handoffCancelled = true
+                    } else if (drainUntilMonoMs > 0L) {
+                        while (true) {
+                            var sawPrompt = false
+                            while (rxRing.isNotEmpty()) {
+                                if (rxRing.removeFirst() == 0x3E.toByte()) {
+                                    sawPrompt = true
+                                }
+                            }
+                            if (sawPrompt) {
+                                drainUntilMonoMs = 0L
+                                break
+                            }
+                            if (fromBackground != backgroundSessionActive || handoffGen != myHandoffGen) {
+                                handoffCancelled = true
+                                break
+                            }
+                            if (rxEof || !connectedFlag.get()) {
+                                throw IOException("BT Classic SPP поток закрыт адаптером")
+                            }
+                            val remainDrain = drainUntilMonoMs - SystemClock.elapsedRealtime()
+                            if (remainDrain <= 0L) {
+                                drainUntilMonoMs = 0L
+                                break
+                            }
+                            try {
+                                rxLock.wait(remainDrain.coerceAtMost(100L))
+                            } catch (_: InterruptedException) {
+                                Thread.currentThread().interrupt()
+                                handoffCancelled = true
+                                break
+                            }
+                        }
                     }
-                    rxRing.clear()
+                    if (!handoffCancelled) {
+                        if (rxEof) {
+                            throw IOException("BT Classic SPP поток закрыт адаптером")
+                        }
+                        rxRing.clear()
+                        inFlightFromBackground = fromBackground
+                        markedInFlight = true
+                    }
                 }
+                if (handoffCancelled) {
+                    dispatchResult(completion, Result.failure(M73BleError.BgHandoff()))
+                    return@safeExecuteIo
+                }
+
+                val startMono = SystemClock.elapsedRealtime()
+                val deadline = startMono + timeoutMs.coerceIn(200, 15000).toLong()
 
                 outSt.write(payload)
                 outSt.flush()
@@ -364,6 +492,11 @@ class BluetoothSppTransportManager(private val appContext: Context) {
 
                 synchronized(rxLock) {
                     while (true) {
+                        if (fromBackground != backgroundSessionActive || handoffGen != myHandoffGen) {
+                            rxRing.clear()
+                            handoffCancelled = true
+                            break
+                        }
                         while (rxRing.isNotEmpty()) {
                             val b = rxRing.removeFirst()
                             receivedAny = true
@@ -382,12 +515,17 @@ class BluetoothSppTransportManager(private val appContext: Context) {
                         val remain = deadline - SystemClock.elapsedRealtime()
                         if (remain <= 0L) break
                         try {
-                            rxLock.wait(remain.coerceAtMost(200L))
+                            rxLock.wait(remain.coerceAtMost(100L))
                         } catch (_: InterruptedException) {
                             Thread.currentThread().interrupt()
                             break
                         }
                     }
+                }
+
+                if (handoffCancelled) {
+                    dispatchResult(completion, Result.failure(M73BleError.BgHandoff()))
+                    return@safeExecuteIo
                 }
 
                 val rtt = (SystemClock.elapsedRealtime() - startMono).toInt().coerceAtLeast(1)
@@ -410,6 +548,14 @@ class BluetoothSppTransportManager(private val appContext: Context) {
                 dispatchResult(completion, Result.failure(M73BleError.Disconnected()))
             } catch (e: Exception) {
                 dispatchResult(completion, Result.failure(M73BleError.PortDiscoveryFailed("Ошибка обмена BT Classic SPP: ${e.message ?: e}")))
+            } finally {
+                if (markedInFlight) {
+                    synchronized(rxLock) {
+                        if (inFlightFromBackground == fromBackground) {
+                            inFlightFromBackground = null
+                        }
+                    }
+                }
             }
         }
         if (!scheduled) {
@@ -459,6 +605,10 @@ class BluetoothSppTransportManager(private val appContext: Context) {
         synchronized(rxLock) {
             rxEof = true
             rxRing.clear()
+            backgroundSessionActive = false
+            inFlightFromBackground = null
+            drainUntilMonoMs = 0L
+            handoffGen += 1L
             rxLock.notifyAll()
         }
         try { oldReader?.interrupt() } catch (_: Exception) {}

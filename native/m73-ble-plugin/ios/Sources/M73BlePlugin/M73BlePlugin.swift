@@ -1,6 +1,65 @@
 import Foundation
 import UIKit
-import Capacitor
+@preconcurrency import Capacitor
+
+/// Изолированное состояние плагина (замена `NSLock` для `activeTransportKind` и `audioEnabled`).
+private actor PluginState {
+    private(set) var activeTransportKind: String = "ble" // "ble" | "wifi"
+    private(set) var audioEnabled: Bool = true
+
+    func setActiveTransportKind(_ kind: String) {
+        activeTransportKind = (kind == "wifi") ? "wifi" : "ble"
+    }
+
+    func setAudioEnabled(_ enabled: Bool) {
+        audioEnabled = enabled
+    }
+}
+
+/// Строгий FIFO-сериализатор асинхронных операций сессии без `DispatchQueue` и без actor reentrancy.
+/// `enqueue` является синхронным и потокобезопасным (`AsyncStream.Continuation.yield`),
+/// поэтому порядок вызовов из `@objc`-методов Capacitor сохраняется детерминированно.
+private final class SerialTaskExecutor: Sendable {
+    private let continuation: AsyncStream<@Sendable () async -> Void>.Continuation
+    private let workerTask: Task<Void, Never>
+
+    init() {
+        var capturedContinuation: AsyncStream<@Sendable () async -> Void>.Continuation!
+        let stream = AsyncStream<@Sendable () async -> Void>(bufferingPolicy: .unbounded) { cont in
+            capturedContinuation = cont
+        }
+        self.continuation = capturedContinuation
+        self.workerTask = Task(priority: .userInitiated) {
+            for await work in stream {
+                await work()
+            }
+        }
+    }
+
+    deinit {
+        continuation.finish()
+        workerTask.cancel()
+    }
+
+    func enqueue(_ operation: @escaping @Sendable () async -> Void) {
+        continuation.yield(operation)
+    }
+
+    func run<T: Sendable>(_ operation: @escaping @Sendable () async -> T) async -> T {
+        await withCheckedContinuation { resultContinuation in
+            let yieldResult = continuation.yield {
+                let value = await operation()
+                resultContinuation.resume(returning: value)
+            }
+            if case .terminated = yieldResult {
+                Task(priority: .userInitiated) {
+                    let value = await operation()
+                    resultContinuation.resume(returning: value)
+                }
+            }
+        }
+    }
+}
 
 @objc(M73BlePlugin)
 public class M73BlePlugin: CAPPlugin, CAPBridgedPlugin {
@@ -26,6 +85,10 @@ public class M73BlePlugin: CAPPlugin, CAPBridgedPlugin {
         CAPPluginMethod(name: "stopBackgroundPolling", returnType: CAPPluginReturnPromise),
         CAPPluginMethod(name: "getPendingBackgroundLog", returnType: CAPPluginReturnPromise),
         CAPPluginMethod(name: "clearPendingBackgroundLog", returnType: CAPPluginReturnPromise),
+        CAPPluginMethod(name: "beginFileExport", returnType: CAPPluginReturnPromise),
+        CAPPluginMethod(name: "appendFileChunk", returnType: CAPPluginReturnPromise),
+        CAPPluginMethod(name: "finishFileExport", returnType: CAPPluginReturnPromise),
+        CAPPluginMethod(name: "abortFileExport", returnType: CAPPluginReturnPromise),
         CAPPluginMethod(name: "saveAndShareFile", returnType: CAPPluginReturnPromise),
         CAPPluginMethod(name: "getAppInfo", returnType: CAPPluginReturnPromise)
     ]
@@ -45,7 +108,11 @@ public class M73BlePlugin: CAPPlugin, CAPBridgedPlugin {
             self.wifiTransport = wifiTransport
             self.logStore = logStore
             self.audioKeeper = SilentAudioKeeper()
-            self.bgPoller = BackgroundPoller(transport: transport, logStore: logStore)
+            self.bgPoller = BackgroundPoller(
+                transportBox: SendableBox<ElmTransport>(transport),
+                logStoreBox: SendableBox(logStore),
+                initialTransportKind: "ble"
+            )
         }
     }
 
@@ -56,91 +123,147 @@ public class M73BlePlugin: CAPPlugin, CAPBridgedPlugin {
     private var audioKeeper: SilentAudioKeeper { core.audioKeeper }
     private var bgPoller: BackgroundPoller { core.bgPoller }
 
-    private let sessionQueue = DispatchQueue(label: "io.github.weissvv.carlab.plugin.session", qos: .userInitiated)
-    private let transportKindLock = NSLock()
-    private var _activeTransportKind = "ble" // "ble" | "wifi"
-    private var activeTransportKind: String {
-        get {
-            transportKindLock.lock()
-            let v = _activeTransportKind
-            transportKindLock.unlock()
-            return v
-        }
-        set {
-            transportKindLock.lock()
-            _activeTransportKind = newValue
-            transportKindLock.unlock()
-        }
-    }
+    private let state = PluginState()
+    private let sessionExecutor = SerialTaskExecutor()
 
-    private let audioLock = NSLock()
-    private var _audioEnabled = true
-
-    private var audioEnabled: Bool {
-        get {
-            audioLock.lock()
-            let v = _audioEnabled
-            audioLock.unlock()
-            return v
-        }
-        set {
-            audioLock.lock()
-            _audioEnabled = newValue
-            audioLock.unlock()
-        }
-    }
-
-    private func emitEventOnMain(_ eventName: String, data: [String: Any]) {
-        if Thread.isMainThread {
-            notifyListeners(eventName, data: data)
+    private static func prepareTransportSwitch(
+        kind: String,
+        state: PluginState,
+        poller: BackgroundPoller,
+        bleBox: SendableBox<BleTransportManager>,
+        wifiBox: SendableBox<WifiTcpTransportManager>
+    ) async {
+        let currentKind = await state.activeTransportKind
+        if currentKind == kind {
+            await poller.stopWithoutCollect()
         } else {
-            DispatchQueue.main.async { [weak self] in
-                self?.notifyListeners(eventName, data: data)
+            let nextBox: SendableBox<ElmTransport> = (kind == "wifi")
+                ? SendableBox<ElmTransport>(wifiBox.value)
+                : SendableBox<ElmTransport>(bleBox.value)
+            await poller.setActiveTransport(nextBox, transportKind: kind)
+            await state.setActiveTransportKind(kind)
+        }
+    }
+
+    private static func disconnectWifiAsync(_ wifiBox: SendableBox<WifiTcpTransportManager>) async {
+        await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
+            wifiBox.value.disconnect {
+                continuation.resume()
             }
         }
+    }
+
+    private static func disconnectBleAsync(_ bleBox: SendableBox<BleTransportManager>) async {
+        await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
+            bleBox.value.disconnect {
+                continuation.resume()
+            }
+        }
+    }
+
+    private func getInt64Compat(_ call: CAPPluginCall, key: String, defaultValue: Int64 = 0) -> Int64 {
+        if let num = call.getDouble(key), num.isFinite {
+            return Int64(num)
+        }
+        if let intVal = call.getInt(key) {
+            return Int64(intVal)
+        }
+        if let str = call.getString(key)?.trimmingCharacters(in: .whitespacesAndNewlines), !str.isEmpty {
+            if let parsed = Int64(str) {
+                return parsed
+            }
+            if let parsedDouble = Double(str), parsedDouble.isFinite {
+                return Int64(parsedDouble)
+            }
+        }
+        return defaultValue
+    }
+
+    private func getStringListCompat(_ call: CAPPluginCall, key: String) -> [String] {
+        guard let rawArray = call.getArray(key) else {
+            return []
+        }
+        return rawArray.compactMap { item -> String? in
+            guard let s = item as? String else { return nil }
+            let trimmed = s.trimmingCharacters(in: .whitespacesAndNewlines)
+            return trimmed.isEmpty ? nil : trimmed
+        }
+    }
+
+    @MainActor
+    private func notifyListenersOnMain(_ eventName: String, data: [String: Any]) {
+        notifyListeners(eventName, data: data)
+    }
+
+    private static func emitEventOnMain(
+        to weakPlugin: WeakSendableBox<M73BlePlugin>,
+        eventName: String,
+        data: SendableBox<[String: Any]>
+    ) {
+        Task { @MainActor in
+            weakPlugin.value?.notifyListenersOnMain(eventName, data: data.value)
+        }
+    }
+
+    @MainActor
+    private static func emitEventOnMainAsync(
+        to weakPlugin: WeakSendableBox<M73BlePlugin>,
+        eventName: String,
+        data: SendableBox<[String: Any]>
+    ) {
+        weakPlugin.value?.notifyListenersOnMain(eventName, data: data.value)
     }
 
     public override func load() {
         super.load()
 
+        let weakSelf = WeakSendableBox(self)
+        let state = self.state
+        let audioBox = SendableBox(audioKeeper)
+
         transport.configureCallbacks(
-            onDeviceFound: { [weak self] id, name, rssi, matchedService in
-                self?.emitEventOnMain("scanResult", data: [
+            onDeviceFound: { id, name, rssi, matchedService in
+                let data = SendableBox<[String: Any]>([
                     "id": id,
                     "name": name,
                     "rssi": rssi,
                     "matchedService": matchedService
                 ])
+                Self.emitEventOnMain(to: weakSelf, eventName: "scanResult", data: data)
             },
-            onLog: { [weak self] level, message in
-                self?.emitEventOnMain("log", data: [
+            onLog: { level, message in
+                let data = SendableBox<[String: Any]>([
                     "type": level,
                     "msg": message
                 ])
+                Self.emitEventOnMain(to: weakSelf, eventName: "log", data: data)
             },
-            onDisconnect: { [weak self] explicit in
-                guard let self = self else { return }
-                guard self.activeTransportKind == "ble" else { return }
-                // Останавливаем фоновый аудио-keepalive при разрыве BLE (в том числе в фоне, когда WebView приостановлен)
-                self.audioKeeper.stop()
-                self.emitEventOnMain("disconnected", data: [
-                    "explicit": explicit,
-                    "transport": "ble"
-                ])
+            onDisconnect: { explicit in
+                Task {
+                    let activeKind = await state.activeTransportKind
+                    guard activeKind == "ble" else { return }
+                    // Останавливаем фоновый аудио-keepalive при разрыве BLE (в том числе в фоне, когда WebView приостановлен)
+                    audioBox.value.stop()
+                    let data = SendableBox<[String: Any]>([
+                        "explicit": explicit,
+                        "transport": "ble"
+                    ])
+                    await Self.emitEventOnMainAsync(to: weakSelf, eventName: "disconnected", data: data)
+                }
             },
-            onStreamFrame: { [weak self] target, response, rttMs, timestampMs in
-                let payload: [String: Any] = [
+            onStreamFrame: { target, response, rttMs, timestampMs in
+                let data = SendableBox<[String: Any]>([
                     "target": target,
                     "response": response,
                     "rttMs": rttMs,
                     "timestampMs": Double(timestampMs)
-                ]
-                DispatchQueue.main.async {
-                    self?.notifyListeners("pollFrame", data: payload)
+                ])
+                Task { @MainActor in
+                    weakSelf.value?.notifyListeners("pollFrame", data: data.value)
                 }
             },
-            onStreamError: { [weak self] target, message, code, rawResponse, rttMs, zeroRxTimeouts in
-                self?.emitEventOnMain("pollError", data: [
+            onStreamError: { target, message, code, rawResponse, rttMs, zeroRxTimeouts in
+                let data = SendableBox<[String: Any]>([
                     "target": target,
                     "message": message,
                     "code": code,
@@ -148,24 +271,29 @@ public class M73BlePlugin: CAPPlugin, CAPBridgedPlugin {
                     "rttMs": rttMs,
                     "zeroRxTimeouts": zeroRxTimeouts
                 ])
+                Self.emitEventOnMain(to: weakSelf, eventName: "pollError", data: data)
             }
         )
 
         wifiTransport.configureCallbacks(
-            onLog: { [weak self] level, message in
-                self?.emitEventOnMain("log", data: [
+            onLog: { level, message in
+                let data = SendableBox<[String: Any]>([
                     "type": level,
                     "msg": message
                 ])
+                Self.emitEventOnMain(to: weakSelf, eventName: "log", data: data)
             },
-            onDisconnect: { [weak self] explicit in
-                guard let self = self else { return }
-                guard self.activeTransportKind == "wifi" else { return }
-                self.audioKeeper.stop()
-                self.emitEventOnMain("disconnected", data: [
-                    "explicit": explicit,
-                    "transport": "wifi"
-                ])
+            onDisconnect: { explicit in
+                Task {
+                    let activeKind = await state.activeTransportKind
+                    guard activeKind == "wifi" else { return }
+                    audioBox.value.stop()
+                    let data = SendableBox<[String: Any]>([
+                        "explicit": explicit,
+                        "transport": "wifi"
+                    ])
+                    await Self.emitEventOnMainAsync(to: weakSelf, eventName: "disconnected", data: data)
+                }
             }
         )
 
@@ -186,32 +314,50 @@ public class M73BlePlugin: CAPPlugin, CAPBridgedPlugin {
 
     deinit {
         NotificationCenter.default.removeObserver(self)
+        FileShareHelper.abortAllExports()
     }
 
     @objc private func handleDidEnterBackground() {
-        bgPoller.startIfArmed(reason: "didEnterBackground")
-        notifyListeners("appBackground", data: [
-            "bgPollerRunning": bgPoller.isRunning
-        ])
+        let weakSelf = WeakSendableBox(self)
+        let poller = bgPoller
+        let executor = sessionExecutor
+        Task { @MainActor in
+            let running = await executor.run {
+                await poller.startIfArmed(reason: "didEnterBackground")
+            }
+            weakSelf.value?.notifyListenersOnMain("appBackground", data: [
+                "bgPollerRunning": running
+            ])
+        }
     }
 
     @objc private func handleWillEnterForeground() {
-        let isConn = activeTransportKind == "wifi" ? wifiTransport.isConnected : transport.isConnected
-        notifyListeners("appForeground", data: [
-            "bgPollerRunning": bgPoller.isRunning,
-            "connected": isConn,
-            "transport": activeTransportKind
-        ])
+        let weakSelf = WeakSendableBox(self)
+        let poller = bgPoller
+        let state = self.state
+        let bleBox = SendableBox(transport)
+        let wifiBox = SendableBox(wifiTransport)
+        Task { @MainActor in
+            let kind = await state.activeTransportKind
+            let isConn = kind == "wifi" ? wifiBox.value.isConnected : bleBox.value.isConnected
+            let running = await poller.isRunning
+            weakSelf.value?.notifyListenersOnMain("appForeground", data: [
+                "bgPollerRunning": running,
+                "connected": isConn,
+                "transport": kind
+            ])
+        }
     }
 
     @objc func startScan(_ call: CAPPluginCall) {
         let showAll = call.getBool("showAll") ?? false
+        let callBox = SendableBox(call)
         transport.startScan(showAll: showAll) { result in
             switch result {
             case .success:
-                call.resolve()
+                callBox.value.resolve()
             case .failure(let err):
-                call.reject(err.localizedDescription)
+                callBox.value.reject(err.localizedDescription)
             }
         }
     }
@@ -227,23 +373,36 @@ public class M73BlePlugin: CAPPlugin, CAPBridgedPlugin {
             return
         }
         let timeoutMs = call.getInt("timeoutMs") ?? 12000
-        sessionQueue.async { [weak self] in
-            guard let self = self else {
-                call.reject("Плагин недоступен")
+        let callBox = SendableBox(call)
+        let weakSelf = WeakSendableBox(self)
+        let state = self.state
+        let poller = bgPoller
+        let bleBox = SendableBox(transport)
+        let wifiBox = SendableBox(wifiTransport)
+
+        sessionExecutor.enqueue {
+            guard weakSelf.value != nil else {
+                callBox.value.reject("Плагин недоступен")
                 return
             }
-            self.wifiTransport.disconnect(completion: nil)
-            self.activeTransportKind = "ble"
-            self.transport.connect(deviceId: deviceId, timeoutMs: timeoutMs) { result in
+            await Self.prepareTransportSwitch(
+                kind: "ble",
+                state: state,
+                poller: poller,
+                bleBox: bleBox,
+                wifiBox: wifiBox
+            )
+            wifiBox.value.disconnect(completion: nil)
+            bleBox.value.connect(deviceId: deviceId, timeoutMs: timeoutMs) { result in
                 switch result {
                 case .success(let info):
-                    call.resolve([
+                    callBox.value.resolve([
                         "id": info.id,
                         "name": info.name,
                         "transport": "ble"
                     ])
                 case .failure(let err):
-                    call.reject(err.localizedDescription)
+                    callBox.value.reject(err.localizedDescription)
                 }
             }
         }
@@ -264,18 +423,31 @@ public class M73BlePlugin: CAPPlugin, CAPBridgedPlugin {
         let host = call.getString("host") ?? "192.168.0.10"
         let port = call.getInt("port") ?? 35000
         let timeoutMs = call.getInt("timeoutMs") ?? 8000
-        sessionQueue.async { [weak self] in
-            guard let self = self else {
-                call.reject("Плагин недоступен")
+        let callBox = SendableBox(call)
+        let weakSelf = WeakSendableBox(self)
+        let state = self.state
+        let poller = bgPoller
+        let bleBox = SendableBox(transport)
+        let wifiBox = SendableBox(wifiTransport)
+
+        sessionExecutor.enqueue {
+            guard weakSelf.value != nil else {
+                callBox.value.reject("Плагин недоступен")
                 return
             }
-            self.transport.stopPollingStream(completion: nil)
-            self.transport.disconnect(completion: nil)
-            self.activeTransportKind = "wifi"
-            self.wifiTransport.connect(host: host, port: port, timeoutMs: timeoutMs) { result in
+            await Self.prepareTransportSwitch(
+                kind: "wifi",
+                state: state,
+                poller: poller,
+                bleBox: bleBox,
+                wifiBox: wifiBox
+            )
+            bleBox.value.stopPollingStream(completion: nil)
+            bleBox.value.disconnect(completion: nil)
+            wifiBox.value.connect(host: host, port: port, timeoutMs: timeoutMs) { result in
                 switch result {
                 case .success(let info):
-                    call.resolve([
+                    callBox.value.resolve([
                         "id": info.id,
                         "name": info.name,
                         "host": info.host,
@@ -283,42 +455,39 @@ public class M73BlePlugin: CAPPlugin, CAPBridgedPlugin {
                         "transport": "wifi"
                     ])
                 case .failure(let err):
-                    call.reject(err.localizedDescription)
+                    callBox.value.reject(err.localizedDescription)
                 }
             }
         }
     }
 
     @objc func disconnect(_ call: CAPPluginCall) {
-        let resetConfig = BackgroundConfig()
-        bgPoller.configure(resetConfig)
-        audioKeeper.stop()
-        sessionQueue.async { [weak self] in
-            guard let self = self else {
-                call.resolve()
+        self.audioKeeper.stop()
+        let callBox = SendableBox(call)
+        let weakSelf = WeakSendableBox(self)
+        let poller = bgPoller
+        let bleBox = SendableBox(transport)
+        let wifiBox = SendableBox(wifiTransport)
+
+        sessionExecutor.enqueue {
+            await poller.configure(BackgroundConfig())
+            guard weakSelf.value != nil else {
+                callBox.value.resolve()
                 return
             }
-            self.bgPoller.stopWithoutCollect()
-            self.transport.stopPollingStream(completion: nil)
-            let group = DispatchGroup()
-            group.enter()
-            self.wifiTransport.disconnect {
-                group.leave()
+            await poller.stopWithoutCollect()
+            bleBox.value.stopPollingStream(completion: nil)
+            let disconnectTask = Task {
+                async let wifiDone: Void = Self.disconnectWifiAsync(wifiBox)
+                async let bleDone: Void = Self.disconnectBleAsync(bleBox)
+                _ = await (wifiDone, bleDone)
             }
-            group.enter()
-            self.transport.disconnect {
-                group.leave()
-            }
-            _ = group.wait(timeout: .now() + .milliseconds(1500))
-            call.resolve()
+            await BackgroundPoller.waitForTask(disconnectTask, timeoutMs: 1500)
+            callBox.value.resolve()
         }
     }
 
     @objc func startPollingStream(_ call: CAPPluginCall) {
-        guard activeTransportKind == "ble" else {
-            call.resolve()
-            return
-        }
         let primaryCmd = call.getString("primaryCmd") ?? "21011"
         let primaryTarget = call.getString("primaryTarget") ?? "2101"
         let expectedHeader = call.getString("expectedHeader") ?? (primaryTarget == "2103" ? "6103" : "6101")
@@ -346,13 +515,27 @@ public class M73BlePlugin: CAPPlugin, CAPBridgedPlugin {
             timeoutMs: timeoutMs,
             allowCrRepeat: allowCrRepeat
         )
-        transport.startPollingStream(config: cfg)
-        call.resolve()
+
+        let cfgBox = SendableBox(cfg)
+        let callBox = SendableBox(call)
+        let state = self.state
+        let bleBox = SendableBox(transport)
+
+        Task(priority: .userInitiated) {
+            let kind = await state.activeTransportKind
+            guard kind == "ble" else {
+                callBox.value.resolve()
+                return
+            }
+            bleBox.value.startPollingStream(config: cfgBox.value)
+            callBox.value.resolve()
+        }
     }
 
     @objc func stopPollingStream(_ call: CAPPluginCall) {
+        let callBox = SendableBox(call)
         transport.stopPollingStream {
-            call.resolve()
+            callBox.value.resolve()
         }
     }
 
@@ -362,10 +545,15 @@ public class M73BlePlugin: CAPPlugin, CAPBridgedPlugin {
             return
         }
         let timeoutMs = call.getInt("timeoutMs") ?? 1200
-        let handleSend: (Result<(response: String, rttMs: Int, zeroRxTimeouts: Int), Error>) -> Void = { result in
+        let callBox = SendableBox(call)
+        let state = self.state
+        let bleBox = SendableBox(transport)
+        let wifiBox = SendableBox(wifiTransport)
+
+        let handleSend: @Sendable (ElmCommandResult) -> Void = { result in
             switch result {
             case .success(let value):
-                call.resolve([
+                callBox.value.resolve([
                     "response": value.response,
                     "rttMs": value.rttMs,
                     "zeroRxTimeouts": value.zeroRxTimeouts
@@ -373,115 +561,182 @@ public class M73BlePlugin: CAPPlugin, CAPBridgedPlugin {
             case .failure(let err):
                 if let bleErr = err as? M73BleError {
                     if bleErr.isBgHandoff {
-                        call.reject("BG_HANDOFF", "BG_HANDOFF")
+                        callBox.value.reject("BG_HANDOFF", "BG_HANDOFF")
                     } else if let zeroRx = bleErr.timeoutZeroRxCount {
-                        call.reject(err.localizedDescription, "TIMEOUT_\(zeroRx)", err)
+                        callBox.value.reject(err.localizedDescription, "TIMEOUT_\(zeroRx)", err)
                     } else {
-                        call.reject(err.localizedDescription, nil, err)
+                        callBox.value.reject(err.localizedDescription, nil, err)
                     }
                 } else {
-                    call.reject(err.localizedDescription, nil, err)
+                    callBox.value.reject(err.localizedDescription, nil, err)
                 }
             }
         }
-        if activeTransportKind == "wifi" {
-            wifiTransport.send(command: cmd, timeoutMs: timeoutMs, completion: handleSend)
-        } else {
-            transport.send(command: cmd, timeoutMs: timeoutMs, fromBackground: false, completion: handleSend)
+
+        Task(priority: .userInitiated) {
+            let kind = await state.activeTransportKind
+            if kind == "wifi" {
+                wifiBox.value.send(command: cmd, timeoutMs: timeoutMs, fromBackground: false, completion: handleSend)
+            } else {
+                bleBox.value.send(command: cmd, timeoutMs: timeoutMs, fromBackground: false, completion: handleSend)
+            }
         }
     }
 
     @objc func isConnected(_ call: CAPPluginCall) {
-        if activeTransportKind == "wifi" {
-            let info = wifiTransport.connectedDeviceInfo
-            call.resolve([
-                "connected": wifiTransport.isConnected,
-                "id": info?.id ?? "",
-                "name": info?.name ?? "",
-                "transport": "wifi",
-                "zeroRxTimeouts": wifiTransport.consecutiveZeroRxTimeouts
-            ])
-        } else {
-            let info = transport.connectedDeviceInfo
-            call.resolve([
-                "connected": transport.isConnected,
-                "id": info?.id ?? "",
-                "name": info?.name ?? "",
-                "transport": "ble",
-                "zeroRxTimeouts": transport.consecutiveZeroRxTimeouts
-            ])
+        let callBox = SendableBox(call)
+        let state = self.state
+        let bleBox = SendableBox(transport)
+        let wifiBox = SendableBox(wifiTransport)
+
+        Task(priority: .userInitiated) {
+            let kind = await state.activeTransportKind
+            if kind == "wifi" {
+                let info = wifiBox.value.connectedDeviceInfo
+                callBox.value.resolve([
+                    "connected": wifiBox.value.isConnected,
+                    "id": info?.id ?? "",
+                    "name": info?.name ?? "",
+                    "transport": "wifi",
+                    "zeroRxTimeouts": wifiBox.value.consecutiveZeroRxTimeouts
+                ])
+            } else {
+                let info = bleBox.value.connectedDeviceInfo
+                callBox.value.resolve([
+                    "connected": bleBox.value.isConnected,
+                    "id": info?.id ?? "",
+                    "name": info?.name ?? "",
+                    "transport": "ble",
+                    "zeroRxTimeouts": bleBox.value.consecutiveZeroRxTimeouts
+                ])
+            }
         }
     }
 
     @objc func setKeepScreenOn(_ call: CAPPluginCall) {
         let enabled = call.getBool("enabled") ?? false
-        DispatchQueue.main.async {
+        let callBox = SendableBox(call)
+        Task { @MainActor in
             UIApplication.shared.isIdleTimerDisabled = enabled
-            call.resolve(["enabled": enabled])
+            callBox.value.resolve(["enabled": enabled])
         }
     }
 
     @objc func setAudioKeepAlive(_ call: CAPPluginCall) {
         let enabled = call.getBool("enabled") ?? false
-        audioEnabled = enabled
-        if enabled {
-            audioKeeper.start()
-        } else {
-            audioKeeper.stop()
+        let callBox = SendableBox(call)
+        let state = self.state
+        let audioBox = SendableBox(audioKeeper)
+
+        sessionExecutor.enqueue {
+            await state.setAudioEnabled(enabled)
+            if enabled {
+                audioBox.value.start()
+            } else {
+                audioBox.value.stop()
+            }
+            callBox.value.resolve(["enabled": enabled])
         }
-        call.resolve(["enabled": enabled])
     }
 
     @objc func configureBackgroundPolling(_ call: CAPPluginCall) {
-        var cfg = BackgroundConfig()
-        cfg.armed = call.getBool("armed") ?? false
-        cfg.pollCmd = call.getString("pollCmd") ?? "21011"
-        if let regId = call.getString("activeRegulatorId"), !regId.isEmpty {
-            cfg.activeRegulatorId = regId
+        let armed = call.getBool("armed") ?? false
+        let tripId = getInt64Compat(call, key: "tripId", defaultValue: 0)
+        let tripStartedAt = getInt64Compat(call, key: "tripStartedAt", defaultValue: 0)
+        let rawPollCmd = call.getString("pollCmd")?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        let pollCmd = rawPollCmd.isEmpty ? BackgroundConfig.defaultPollCmd : rawPollCmd
+        let rawExpectedHeader = call.getString("expectedHeader")?.trimmingCharacters(in: .whitespacesAndNewlines).uppercased() ?? ""
+        let expectedHeader = rawExpectedHeader.isEmpty ? BackgroundConfig.defaultExpectedHeader : rawExpectedHeader
+        let rawMinHexLen = call.getInt("minHexLen") ?? BackgroundConfig.defaultMinHexLen
+        let minHexLen = max(rawMinHexLen > 0 ? rawMinHexLen : BackgroundConfig.defaultMinHexLen, expectedHeader.count)
+        let rawRegId = call.getString("activeRegulatorId")?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        let explicitAudioKeepAlive = call.getBool("audioKeepAlive")
+        let useStableSuffixTiming = call.getBool("useStableSuffixTiming") ?? false
+        let releaseCommands = getStringListCompat(call, key: "releaseCommands")
+        let reinitCommands = getStringListCompat(call, key: "reinitCommands")
+        let restoreBusCommands = getStringListCompat(call, key: "restoreBusCommands")
+
+        let callBox = SendableBox(call)
+        let state = self.state
+        let poller = bgPoller
+
+        sessionExecutor.enqueue {
+            let resolvedAudioKeepAlive: Bool
+            if let explicit = explicitAudioKeepAlive {
+                resolvedAudioKeepAlive = explicit
+            } else {
+                resolvedAudioKeepAlive = await state.audioEnabled
+            }
+            let cfg = BackgroundConfig(
+                armed: armed,
+                pollCmd: pollCmd,
+                expectedHeader: expectedHeader,
+                minHexLen: minHexLen,
+                activeRegulatorId: rawRegId.isEmpty ? nil : rawRegId,
+                tripId: tripId,
+                tripStartedAt: tripStartedAt,
+                audioKeepAlive: resolvedAudioKeepAlive,
+                useStableSuffixTiming: useStableSuffixTiming,
+                releaseCommands: releaseCommands,
+                reinitCommands: reinitCommands,
+                restoreBusCommands: restoreBusCommands
+            )
+            await poller.configure(cfg)
+            callBox.value.resolve()
         }
-        if let tid = call.getDouble("tripId") {
-            cfg.tripId = Int64(tid)
-        }
-        if let tStart = call.getDouble("tripStartedAt") {
-            cfg.tripStartedAt = Int64(tStart)
-        }
-        cfg.audioKeepAlive = call.getBool("audioKeepAlive") ?? audioEnabled
-        cfg.useStableSuffixTiming = call.getBool("useStableSuffixTiming") ?? false
-        bgPoller.configure(cfg)
-        call.resolve()
     }
 
     @objc func startBackgroundPolling(_ call: CAPPluginCall) {
-        bgPoller.startIfArmed(reason: "jsVisibilityHidden")
-        call.resolve()
+        let callBox = SendableBox(call)
+        let poller = bgPoller
+        sessionExecutor.enqueue {
+            _ = await poller.startIfArmed(reason: "jsVisibilityHidden")
+            callBox.value.resolve()
+        }
     }
 
     @objc func stopBackgroundPolling(_ call: CAPPluginCall) {
-        sessionQueue.async { [weak self] in
-            guard let self = self else {
-                call.resolve([:])
+        let callBox = SendableBox(call)
+        let weakSelf = WeakSendableBox(self)
+        let state = self.state
+        let poller = bgPoller
+        let bleBox = SendableBox(transport)
+        let wifiBox = SendableBox(wifiTransport)
+
+        sessionExecutor.enqueue {
+            guard weakSelf.value != nil else {
+                callBox.value.resolve([:])
                 return
             }
-            var result = self.bgPoller.stopAndCollect()
-            let kind = self.activeTransportKind
-            let isConn = kind == "wifi" ? self.wifiTransport.isConnected : self.transport.isConnected
+            let stopResult = await poller.stopAndCollect()
+            var result = stopResult.toDictionary()
+            let kind = await state.activeTransportKind
+            let isConn = kind == "wifi" ? wifiBox.value.isConnected : bleBox.value.isConnected
             result["transport"] = kind
             result["transportConnected"] = isConn
             // Для Wi-Fi TCP не отдаём bleConnected = false, чтобы JS не разрывал живое соединение
             if kind != "ble" {
                 result["bleConnected"] = isConn
             }
-            call.resolve(result)
+            callBox.value.resolve(result)
         }
     }
 
     @objc func getPendingBackgroundLog(_ call: CAPPluginCall) {
-        DispatchQueue.global(qos: .utility).async {
-            guard let payload = self.logStore.findPendingSession(), !payload.frames.isEmpty else {
-                call.resolve(["hasPending": false])
+        let callBox = SendableBox(call)
+        let weakSelf = WeakSendableBox(self)
+        let logStoreBox = SendableBox(logStore)
+
+        sessionExecutor.enqueue {
+            guard weakSelf.value != nil else {
+                callBox.value.resolve(["hasPending": false])
                 return
             }
-            call.resolve([
+            guard let payload = logStoreBox.value.findPendingSession(), !payload.frames.isEmpty else {
+                callBox.value.resolve(["hasPending": false])
+                return
+            }
+            callBox.value.resolve([
                 "hasPending": true,
                 "sessionFile": payload.sessionFile,
                 "tripId": Double(payload.tripId),
@@ -495,9 +750,85 @@ public class M73BlePlugin: CAPPlugin, CAPBridgedPlugin {
 
     @objc func clearPendingBackgroundLog(_ call: CAPPluginCall) {
         let sessionFile = call.getString("sessionFile")
-        DispatchQueue.global(qos: .utility).async {
-            self.logStore.deleteSession(fileName: sessionFile)
+        let callBox = SendableBox(call)
+        let weakSelf = WeakSendableBox(self)
+        let logStoreBox = SendableBox(logStore)
+
+        sessionExecutor.enqueue {
+            guard weakSelf.value != nil else {
+                callBox.value.resolve()
+                return
+            }
+            logStoreBox.value.deleteSession(fileName: sessionFile)
+            callBox.value.resolve()
+        }
+    }
+
+    @objc func beginFileExport(_ call: CAPPluginCall) {
+        guard let fileName = call.getString("fileName"),
+              !fileName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+            call.reject("Не передан fileName")
+            return
+        }
+        let mimeType = call.getString("mimeType")
+        let callBox = SendableBox(call)
+        FileShareHelper.beginExport(fileName: fileName, mimeType: mimeType) { result in
+            switch result {
+            case .success(let handle):
+                callBox.value.resolve(["handle": handle])
+            case .failure(let err):
+                callBox.value.reject(err.localizedDescription)
+            }
+        }
+    }
+
+    @objc func appendFileChunk(_ call: CAPPluginCall) {
+        guard let handle = call.getString("handle"),
+              !handle.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+              let base64Chunk = call.getString("base64Chunk") else {
+            call.reject("Не переданы handle или base64Chunk")
+            return
+        }
+        let callBox = SendableBox(call)
+        FileShareHelper.appendChunk(handle: handle, base64Chunk: base64Chunk) { result in
+            switch result {
+            case .success:
+                callBox.value.resolve()
+            case .failure(let err):
+                callBox.value.reject(err.localizedDescription)
+            }
+        }
+    }
+
+    @objc func finishFileExport(_ call: CAPPluginCall) {
+        guard let handle = call.getString("handle"),
+              !handle.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+            call.reject("Не передан handle")
+            return
+        }
+        let callBox = SendableBox(call)
+        FileShareHelper.finishExport(
+            handle: handle,
+            viewControllerProvider: { [weak self] in self?.bridge?.viewController }
+        ) { result in
+            switch result {
+            case .success(let path):
+                callBox.value.resolve(["path": path])
+            case .failure(let err):
+                callBox.value.reject(err.localizedDescription)
+            }
+        }
+    }
+
+    @objc func abortFileExport(_ call: CAPPluginCall) {
+        guard let handle = call.getString("handle"),
+              !handle.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
             call.resolve()
+            return
+        }
+        let callBox = SendableBox(call)
+        FileShareHelper.abortExport(handle: handle) {
+            callBox.value.resolve()
         }
     }
 
@@ -507,6 +838,7 @@ public class M73BlePlugin: CAPPlugin, CAPBridgedPlugin {
             call.reject("Не переданы fileName или base64Data")
             return
         }
+        let callBox = SendableBox(call)
         FileShareHelper.saveAndShare(
             fileName: fileName,
             base64Data: base64Data,
@@ -514,24 +846,30 @@ public class M73BlePlugin: CAPPlugin, CAPBridgedPlugin {
         ) { result in
             switch result {
             case .success(let path):
-                call.resolve(["path": path])
+                callBox.value.resolve(["path": path])
             case .failure(let err):
-                call.reject(err.localizedDescription)
+                callBox.value.reject(err.localizedDescription)
             }
         }
     }
 
     @objc func getAppInfo(_ call: CAPPluginCall) {
         let info = Bundle.main.infoDictionary ?? [:]
-        let version = (info["CFBundleShortVersionString"] as? String) ?? "60.2.0"
+        let version = (info["CFBundleShortVersionString"] as? String) ?? "0.0.0"
         let build = (info["CFBundleVersion"] as? String) ?? "1"
         let bundleId = Bundle.main.bundleIdentifier ?? "io.github.weissvv.carlab"
-        call.resolve([
-            "platform": "ios",
-            "version": version,
-            "build": build,
-            "bundleId": bundleId,
-            "audioKeepAlive": audioEnabled
-        ])
+        let callBox = SendableBox(call)
+        let state = self.state
+
+        Task(priority: .userInitiated) {
+            let audio = await state.audioEnabled
+            callBox.value.resolve([
+                "platform": "ios",
+                "version": version,
+                "build": build,
+                "bundleId": bundleId,
+                "audioKeepAlive": audio
+            ])
+        }
     }
 }

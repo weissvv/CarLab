@@ -1,0 +1,154 @@
+/**
+ * Вкладка «Панель» (DashboardTab):
+ *  - Плавающая панель Jiggle Mode (Добавить / Сброс / Готово)
+ *  - Адаптивная сетка виджетов `#dashboardGrid` с Pointer Events Drag & Drop
+ *  - Кнопки изменения ширины (compact ↔ wide) и удаления (кроме системного `logger-card`)
+ */
+
+import { useEffect, useRef } from 'preact/hooks';
+import { activeTab } from '../../state/session';
+import type { DashboardLoggerHost } from './logger-store';
+import { attachPointerDnd, type PointerDndController } from './pointer-dnd';
+import {
+  dashboardLayout,
+  enterEditMode,
+  exitEditMode,
+  getWidgetMeta,
+  isEditMode,
+  openWidgetGallery,
+  removeWidget,
+  resetDashboardLayout,
+  swapWidgets,
+  toggleWidgetSize
+} from './store';
+import { DashboardWidgetContent } from './widgets';
+
+export interface DashboardTabProps {
+  loggerHost: DashboardLoggerHost;
+}
+
+export function DashboardTab({ loggerHost }: DashboardTabProps) {
+  const isActive = activeTab.value === 'tab-dashboard';
+  const editMode = isEditMode.value;
+  const layout = dashboardLayout.value;
+  const gridRef = useRef<HTMLDivElement | null>(null);
+  const dndRef = useRef<PointerDndController | null>(null);
+
+  useEffect(() => {
+    const container = gridRef.current;
+    if (!container) return;
+    const ctrl = attachPointerDnd({
+      container,
+      isEditMode: () => isEditMode.value,
+      isDashboardActive: () => activeTab.value === 'tab-dashboard',
+      onEnterEditMode: () => enterEditMode(),
+      onSwap: (fromId, toId) => swapWidgets(fromId, toId)
+    });
+    dndRef.current = ctrl;
+    return () => {
+      ctrl.destroy();
+      dndRef.current = null;
+    };
+  }, []);
+
+  useEffect(() => {
+    if (!editMode) {
+      dndRef.current?.cleanup();
+    }
+  }, [editMode]);
+
+  return (
+    <section id="tab-dashboard" class={isActive ? 'tab-pane active' : 'tab-pane'}>
+      <div
+        id="dashboardEditBar"
+        class="dashboard-edit-floating-bar"
+        style={{ display: editMode ? 'flex' : 'none' }}
+      >
+        <button
+          id="btnAddWidget"
+          class="glass-btn btn-compact btn-primary-glass"
+          type="button"
+          onClick={() => openWidgetGallery()}
+        >
+          <span>＋ Добавить</span>
+        </button>
+        <button
+          id="btnResetDashboard"
+          class="glass-btn btn-compact btn-glass-secondary"
+          type="button"
+          onClick={() => resetDashboardLayout()}
+        >
+          <span>↺ Сброс</span>
+        </button>
+        <button
+          id="btnDoneDashboard"
+          class="glass-btn btn-compact btn-done"
+          type="button"
+          onClick={() => exitEditMode()}
+        >
+          <span>Готово</span>
+        </button>
+      </div>
+
+      <div
+        ref={gridRef}
+        id="dashboardGrid"
+        class={editMode ? 'dashboard-grid edit-mode' : 'dashboard-grid'}
+      >
+        {layout.map((entry) => {
+          const meta = getWidgetMeta(entry.id);
+          const title = meta?.title || entry.id;
+          const isSystem = entry.id === 'logger-card';
+          return (
+            <div
+              key={entry.id}
+              class={`dashboard-widget ${entry.size === 'wide' ? 'widget-wide' : 'widget-compact'}`}
+              data-widget-id={entry.id}
+              data-title={title}
+            >
+              <DashboardWidgetContent widgetId={entry.id} loggerHost={loggerHost} />
+
+              {!isSystem && (
+                <button
+                  class="widget-action-btn widget-btn-remove"
+                  type="button"
+                  aria-label="Скрыть виджет"
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    removeWidget(entry.id);
+                  }}
+                >
+                  ✕
+                </button>
+              )}
+
+              <button
+                class="widget-action-btn widget-btn-resize"
+                type="button"
+                aria-label="Изменить размер"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  toggleWidgetSize(entry.id);
+                }}
+              >
+                <svg
+                  width="11"
+                  height="11"
+                  viewBox="0 0 24 24"
+                  fill="none"
+                  stroke="currentColor"
+                  strokeWidth="2.6"
+                  strokeLinecap="round"
+                  strokeLinejoin="round"
+                  aria-hidden="true"
+                >
+                  <path d="M15 3h6v6M9 21H3v-6M21 3l-7 7M3 21l7-7" />
+                </svg>
+              </button>
+            </div>
+          );
+        })}
+      </div>
+    </section>
+  );
+}

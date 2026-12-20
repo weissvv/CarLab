@@ -9,7 +9,7 @@ struct WifiDeviceInfo {
 }
 
 /// Нативный транспорт Wi-Fi ELM327 (TCP, по умолчанию 192.168.0.10:35000) для iOS на базе Apple Network.framework.
-final class WifiTcpTransportManager {
+public final class WifiTcpTransportManager: ElmTransport {
 
     private static let maxRxBufferBytes = 65536
     private static let timeoutResyncDelayMs = 200
@@ -35,18 +35,29 @@ final class WifiTcpTransportManager {
     private var commandQueue: [PendingWifiCommand] = []
     private var resyncWorkItem: DispatchWorkItem?
     private var needsResync = false
+    private var backgroundSessionActive = false
+    private var drainingBgTransition = false
+    private var bgDrainWorkItem: DispatchWorkItem?
 
     private final class PendingWifiCommand {
         let command: String
         let timeoutMs: Int
+        let fromBackground: Bool
         var startTime: DispatchTime = .now()
-        let completion: (Result<(response: String, rttMs: Int, zeroRxTimeouts: Int), Error>) -> Void
+        let completion: (ElmCommandResult) -> Void
         var timeoutWorkItem: DispatchWorkItem?
         var receivedAnyBytes = false
+        var settled = false
 
-        init(command: String, timeoutMs: Int, completion: @escaping (Result<(response: String, rttMs: Int, zeroRxTimeouts: Int), Error>) -> Void) {
+        init(
+            command: String,
+            timeoutMs: Int,
+            fromBackground: Bool,
+            completion: @escaping (ElmCommandResult) -> Void
+        ) {
             self.command = command
             self.timeoutMs = timeoutMs
+            self.fromBackground = fromBackground
             self.completion = completion
         }
     }
@@ -55,7 +66,7 @@ final class WifiTcpTransportManager {
         teardownConnection(explicit: true, notify: false)
     }
 
-    var isConnected: Bool {
+    public var isConnected: Bool {
         stateLock.lock()
         let v = _connected
         stateLock.unlock()
@@ -69,7 +80,7 @@ final class WifiTcpTransportManager {
         return v
     }
 
-    var consecutiveZeroRxTimeouts: Int {
+    public var consecutiveZeroRxTimeouts: Int {
         stateLock.lock()
         let v = _zeroRxTimeouts
         stateLock.unlock()
@@ -209,7 +220,16 @@ final class WifiTcpTransportManager {
         for byte in chunk {
             if byte == 0x00 { continue }
             if byte == 0x3E { // '>' prompt
-                if let active = pendingCommand {
+                if drainingBgTransition {
+                    bgDrainWorkItem?.cancel()
+                    bgDrainWorkItem = nil
+                    drainingBgTransition = false
+                    rxBuffer.removeAll(keepingCapacity: true)
+                    shouldDrainAfterLoop = true
+                    break
+                }
+                if let active = pendingCommand, !active.settled {
+                    active.settled = true
                     active.timeoutWorkItem?.cancel()
                     active.timeoutWorkItem = nil
                     pendingCommand = nil
@@ -233,7 +253,7 @@ final class WifiTcpTransportManager {
                 } else {
                     rxBuffer.removeAll(keepingCapacity: true)
                 }
-            } else if pendingCommand != nil && rxBuffer.count < Self.maxRxBufferBytes {
+            } else if pendingCommand != nil && !drainingBgTransition && rxBuffer.count < Self.maxRxBufferBytes {
                 rxBuffer.append(byte)
             }
         }
@@ -242,17 +262,165 @@ final class WifiTcpTransportManager {
         }
     }
 
-    func send(command: String, timeoutMs: Int, completion: @escaping (Result<(response: String, rttMs: Int, zeroRxTimeouts: Int), Error>) -> Void) {
+    func send(
+        command: String,
+        timeoutMs: Int,
+        fromBackground: Bool = false,
+        completion: @escaping (ElmCommandResult) -> Void
+    ) {
         queue.async {
+            if !fromBackground && self.backgroundSessionActive {
+                self.callbackQueue.async {
+                    completion(.failure(M73BleError.bgHandoff))
+                }
+                return
+            }
+            if fromBackground && !self.backgroundSessionActive {
+                self.callbackQueue.async {
+                    completion(.failure(M73BleError.bgHandoff))
+                }
+                return
+            }
             guard self.isConnected, self.connection != nil else {
                 self.callbackQueue.async {
                     completion(.failure(M73BleError.notConnected))
                 }
                 return
             }
-            let item = PendingWifiCommand(command: command, timeoutMs: max(200, min(15000, timeoutMs)), completion: completion)
+            let item = PendingWifiCommand(
+                command: command,
+                timeoutMs: max(200, min(15000, timeoutMs)),
+                fromBackground: fromBackground,
+                completion: completion
+            )
             self.commandQueue.append(item)
-            if self.pendingCommand == nil && self.resyncWorkItem == nil {
+            if self.pendingCommand == nil && self.resyncWorkItem == nil && !self.drainingBgTransition {
+                self.drainNextCommand()
+            }
+        }
+    }
+
+    public func sendSync(
+        command: String,
+        timeoutMs: Int = 1200,
+        fromBackground: Bool = true
+    ) -> ElmCommandResult {
+        let sem = DispatchSemaphore(value: 0)
+        var out: ElmCommandResult = .failure(M73BleError.notConnected)
+        send(command: command, timeoutMs: timeoutMs, fromBackground: fromBackground) { res in
+            out = res
+            sem.signal()
+        }
+        let waitResult = sem.wait(timeout: .now() + .milliseconds(max(2000, timeoutMs + 2500)))
+        if waitResult == .timedOut {
+            return .failure(M73BleError.timeout(command))
+        }
+        return out
+    }
+
+    public func setBackgroundSessionActive(_ active: Bool) {
+        queue.sync {
+            let wasActive = self.backgroundSessionActive
+            self.backgroundSessionActive = active
+            if !active && wasActive {
+                self.drainingBgTransition = false
+                self.bgDrainWorkItem?.cancel()
+                self.bgDrainWorkItem = nil
+                self.rxBuffer.removeAll(keepingCapacity: true)
+                self.drainNextCommand()
+            }
+        }
+    }
+
+    private func startTransitionDrainLocked(timeoutMs: Int) {
+        bgDrainWorkItem?.cancel()
+        bgDrainWorkItem = nil
+        drainingBgTransition = true
+        rxBuffer.removeAll(keepingCapacity: true)
+        let work = DispatchWorkItem { [weak self] in
+            guard let self = self, self.drainingBgTransition else { return }
+            self.drainingBgTransition = false
+            self.bgDrainWorkItem = nil
+            self.rxBuffer.removeAll(keepingCapacity: true)
+            self.drainNextCommand()
+        }
+        bgDrainWorkItem = work
+        queue.asyncAfter(deadline: .now() + .milliseconds(max(150, timeoutMs)), execute: work)
+    }
+
+    public func interruptForegroundPendingForBackground(needsDrainDelay: Bool = true) {
+        queue.sync {
+            self.backgroundSessionActive = true
+            var interruptedInFlight = false
+            if let active = self.pendingCommand, !active.fromBackground, !active.settled {
+                interruptedInFlight = true
+                active.settled = true
+                active.timeoutWorkItem?.cancel()
+                active.timeoutWorkItem = nil
+                self.pendingCommand = nil
+                self.rxBuffer.removeAll(keepingCapacity: true)
+                self.callbackQueue.async {
+                    active.completion(.failure(M73BleError.bgHandoff))
+                }
+            }
+            if !self.commandQueue.isEmpty {
+                var remaining: [PendingWifiCommand] = []
+                for item in self.commandQueue {
+                    if !item.fromBackground && !item.settled {
+                        item.settled = true
+                        self.callbackQueue.async {
+                            item.completion(.failure(M73BleError.bgHandoff))
+                        }
+                    } else {
+                        remaining.append(item)
+                    }
+                }
+                self.commandQueue = remaining
+            }
+            if interruptedInFlight && needsDrainDelay {
+                self.resyncWorkItem?.cancel()
+                self.resyncWorkItem = nil
+                self.needsResync = false
+                self.startTransitionDrainLocked(timeoutMs: 450)
+            }
+        }
+    }
+
+    public func interruptBackgroundPendingForForeground() {
+        queue.sync {
+            self.backgroundSessionActive = false
+            var interruptedBg = false
+            if let active = self.pendingCommand, active.fromBackground, !active.settled {
+                interruptedBg = true
+                active.settled = true
+                active.timeoutWorkItem?.cancel()
+                active.timeoutWorkItem = nil
+                self.pendingCommand = nil
+                self.rxBuffer.removeAll(keepingCapacity: true)
+                self.callbackQueue.async {
+                    active.completion(.failure(M73BleError.bgHandoff))
+                }
+            }
+            if !self.commandQueue.isEmpty {
+                var remaining: [PendingWifiCommand] = []
+                for item in self.commandQueue {
+                    if item.fromBackground && !item.settled {
+                        item.settled = true
+                        self.callbackQueue.async {
+                            item.completion(.failure(M73BleError.bgHandoff))
+                        }
+                    } else {
+                        remaining.append(item)
+                    }
+                }
+                self.commandQueue = remaining
+            }
+            if interruptedBg {
+                self.needsResync = false
+                self.resyncWorkItem?.cancel()
+                self.resyncWorkItem = nil
+                self.startTransitionDrainLocked(timeoutMs: 450)
+            } else if !self.drainingBgTransition {
                 self.drainNextCommand()
             }
         }
@@ -272,18 +440,27 @@ final class WifiTcpTransportManager {
     }
 
     private func drainNextCommand() {
-        guard pendingCommand == nil, resyncWorkItem == nil, !commandQueue.isEmpty, let conn = connection, isConnected else { return }
+        guard pendingCommand == nil, resyncWorkItem == nil, !drainingBgTransition, !commandQueue.isEmpty, let conn = connection, isConnected else { return }
         if needsResync {
             scheduleResyncDrain()
             return
         }
         let next = commandQueue.removeFirst()
+        if next.fromBackground != backgroundSessionActive {
+            if !next.settled {
+                next.settled = true
+                callbackQueue.async { next.completion(.failure(M73BleError.bgHandoff)) }
+            }
+            drainNextCommand()
+            return
+        }
         next.startTime = .now()
         pendingCommand = next
         rxBuffer.removeAll(keepingCapacity: true)
 
         let timer = DispatchWorkItem { [weak self] in
-            guard let self = self, self.pendingCommand === next else { return }
+            guard let self = self, self.pendingCommand === next, !next.settled else { return }
+            next.settled = true
             self.pendingCommand = nil
             self.rxBuffer.removeAll(keepingCapacity: true)
             self.needsResync = true
@@ -331,6 +508,10 @@ final class WifiTcpTransportManager {
         resyncWorkItem?.cancel()
         resyncWorkItem = nil
         needsResync = false
+        bgDrainWorkItem?.cancel()
+        bgDrainWorkItem = nil
+        drainingBgTransition = false
+        backgroundSessionActive = false
 
         stateLock.lock()
         _connected = false
@@ -349,6 +530,7 @@ final class WifiTcpTransportManager {
 
         let err = M73BleError.notConnected
         if let active = pendingCommand {
+            active.settled = true
             active.timeoutWorkItem?.cancel()
             active.timeoutWorkItem = nil
             pendingCommand = nil
@@ -358,7 +540,10 @@ final class WifiTcpTransportManager {
             let dropped = commandQueue
             commandQueue.removeAll()
             for item in dropped {
-                callbackQueue.async { item.completion(.failure(err)) }
+                if !item.settled {
+                    item.settled = true
+                    callbackQueue.async { item.completion(.failure(err)) }
+                }
             }
         }
         rxBuffer.removeAll(keepingCapacity: false)

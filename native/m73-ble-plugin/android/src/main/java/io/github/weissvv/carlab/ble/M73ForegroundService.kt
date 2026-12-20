@@ -104,7 +104,9 @@ class M73ForegroundService : Service() {
                 ContextCompat.startForegroundService(context, intent)
             } catch (e: Exception) {
                 synchronized(stateLock) {
-                    startRequested = false
+                    if (!isServiceRunning) {
+                        startRequested = false
+                    }
                 }
                 lastStartError = "${e.javaClass.simpleName}:${e.message ?: "startFailed"}"
             }
@@ -218,6 +220,7 @@ class M73ForegroundService : Service() {
                 activeInstance = null
                 isServiceRunning = false
                 currentRecordingState = null
+                startRequested = false
             }
         }
         releaseWakeLock()

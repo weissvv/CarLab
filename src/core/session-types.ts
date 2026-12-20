@@ -1,0 +1,282 @@
+/**
+ * Типы и контракты платформо-независимого контроллера диагностической сессии CarLab.
+ * Не зависит от DOM, Preact, `src/state/` и `@capacitor/*`.
+ */
+
+import type { RawCommandLogger } from '../storage/raw-logger';
+import type { TripLogger, TripMeta } from '../storage/trip-logger';
+import type { ElmTransport } from '../transports/types';
+import type { ItelmaM73Protocol } from './protocols/m73';
+import type { ProtocolCapabilities, TelemetryData, VehicleProfile } from './types';
+import type { VehicleProfileManager } from './vehicle-profiles';
+
+export const APP_VERSION = 'v60.2';
+
+export type SessionTabId =
+  'tab-dashboard' | 'tab-dtc' | 'tab-adc' | 'tab-actuators' | 'tab-terminal';
+
+export type SessionConnectionPhase =
+  'disconnected' | 'connecting' | 'connected' | 'reconnecting' | 'paused_bg';
+
+export type SessionBannerLevel = 'normal' | 'info' | 'warn' | 'danger';
+
+export interface ActiveRegulatorState {
+  key: 'idleRpm' | 'rxx' | 'purge';
+  idHex: string;
+  rawByte: number;
+}
+
+export interface EngineParams {
+  displacementL: number;
+  volumetricEfficiency: number;
+}
+
+export interface SessionConfirmOptions {
+  title?: string;
+  confirmText?: string;
+  cancelText?: string;
+  danger?: boolean;
+  returnDetail?: boolean;
+  deferIfAlertOpen?: boolean;
+}
+
+export interface SessionConfirmDetail {
+  confirmed: boolean;
+  explicitCancel: boolean;
+  busy: boolean;
+}
+
+export interface SessionAlertOptions {
+  title?: string;
+  confirmText?: string;
+  danger?: boolean;
+  monoText?: string;
+}
+
+export interface WakeLockAdapter {
+  isEnabled?: boolean;
+  request(): Promise<void> | void;
+  release(): Promise<void> | void;
+  reapplyIfNeeded(): Promise<void> | void;
+}
+
+export interface BgKeeperAdapter {
+  isActive?: boolean;
+  start(): void;
+  stop(): void;
+  resumeIfNeeded(): void;
+}
+
+export interface NativeBgFrame {
+  hex?: string;
+  timestampMs?: number;
+  rttMs?: number;
+}
+
+export interface NativeBgEvent {
+  level?: string;
+  msg?: string;
+  timestampMs?: number;
+}
+
+export interface NativeBgStopResult {
+  sessionFile?: string;
+  tripId?: number;
+  tripStartedAt?: number;
+  pollCmd?: string;
+  frames?: NativeBgFrame[];
+  events?: NativeBgEvent[];
+  releasedRegulatorId?: string;
+  busDirty?: boolean;
+  bleConnected?: boolean;
+  transportConnected?: boolean;
+  hasPending?: boolean;
+}
+
+export interface NativeBridgeAdapter {
+  isNative(): boolean;
+  getPlatform(): string;
+  setAudioKeepAlive(enabled: boolean): Promise<void>;
+  configureBackgroundPolling(config: Record<string, unknown>): Promise<void>;
+  startBackgroundPolling(): Promise<void>;
+  stopBackgroundPolling(): Promise<unknown>;
+  getPendingBackgroundLog(): Promise<unknown>;
+  clearPendingBackgroundLog(sessionFile?: string | null): Promise<void>;
+}
+
+export interface StreamableElmTransport extends ElmTransport {
+  onStreamFrame?: ((ev: Record<string, unknown>) => void) | null;
+  onStreamError?: ((ev: Record<string, unknown>) => void) | null;
+  supportsPollingStream?(): boolean;
+  startPollingStream?(config: Record<string, unknown>): Promise<boolean>;
+  stopPollingStream?(): Promise<void>;
+}
+
+export interface SessionProtocolLike {
+  elm: ElmTransport;
+  isInitialized: boolean;
+  capabilities: ProtocolCapabilities;
+  latestData: TelemetryData;
+  detectedBus?: string;
+  detectedProtocolName?: string;
+  detectedFamily?: { id?: string } | null;
+  supportedMode01Pids?: Set<string>;
+  customPids?: unknown[];
+  _canDelegate?: SessionProtocolLike | null;
+  _lastFrame2101At?: number;
+  initEcu(options?: unknown): Promise<unknown>;
+  stopSession(): Promise<void>;
+  checkEcuAlive(): Promise<boolean>;
+  restoreBusConfig?(): Promise<unknown>;
+  pollCycle?(activeSensorIds?: string[] | null): Promise<TelemetryData | null>;
+  setEngineParams?(params: EngineParams): void;
+  readDtcCodes?(): Promise<unknown[]>;
+  clearDtcCodes?(): Promise<boolean>;
+  readEcuInfo?(): Promise<unknown>;
+  readReadinessMonitors?(): Promise<unknown>;
+  readMode06Tests?(): Promise<unknown>;
+  readFreezeFrame?(): Promise<unknown>;
+  scanSupportedEcus?(): Promise<unknown[]>;
+}
+
+export interface SessionUiCallbacks {
+  onConnectionPhase?: (phase: SessionConnectionPhase, transport?: string | null) => void;
+  onStatusBanner?: (text: string, level: SessionBannerLevel) => void;
+  onPollingChanged?: (polling: boolean) => void;
+  onPollHz?: (hz: number) => void;
+  onTabChanged?: (tabId: SessionTabId, prevTab: SessionTabId) => void;
+  onProfileApplied?: (profile: VehicleProfile, protocol: SessionProtocolLike) => void;
+  onTelemetryFrame?: (data: TelemetryData, options?: { skipOscFeed?: boolean }) => void;
+  onAdcFrame?: (data: TelemetryData) => void;
+  onPeakRpmChanged?: (peakRpm: number) => void;
+  onDtcBadgeCount?: (count: number) => void;
+  onActiveRegulatorSync?: (key: ActiveRegulatorState['key'] | null) => void;
+  onTerminalEntry?: (
+    type: string,
+    msg: string,
+    tab: SessionTabId,
+    meta?: Record<string, unknown> | null
+  ) => void;
+  onSyncTerminal?: () => void;
+  onResetAdcPending?: () => void;
+  onResetAdcWindow?: () => void;
+  onResetDtcErrorToIdle?: () => void;
+  onStopOscLoop?: () => void;
+  onLoggerStateChanged?: () => void;
+  onTripSavedBanner?: (trip: TripMeta) => void;
+  onTripUnsavedBanner?: (count: number, errMsg: string) => void;
+  onTripBannerHidden?: () => void;
+  onRefreshHistoryCount?: () => void;
+  onRefreshRawLogHistoryCount?: () => void;
+  getActiveObdSensorIds?: () => string[] | null;
+  isAutoRecordEnabled?: () => boolean;
+  showConfirm?: (
+    message: string,
+    options?: SessionConfirmOptions
+  ) => Promise<boolean | SessionConfirmDetail>;
+  showAlert?: (message: string, options?: SessionAlertOptions) => Promise<void> | void;
+  showToast?: (message: string, durationMs?: number) => void;
+  cancelPendingConfirm?: () => void;
+}
+
+export interface SessionControllerDeps {
+  elm: StreamableElmTransport;
+  m73: ItelmaM73Protocol;
+  profileManager: VehicleProfileManager | null;
+  logger: TripLogger;
+  rawLogger: RawCommandLogger;
+  wakeLockMgr: WakeLockAdapter;
+  bgKeeper: BgKeeperAdapter;
+  nativeBridge?: NativeBridgeAdapter | null;
+  isNativeApp?: boolean;
+  nativePlatform?: string;
+  storage?: Pick<Storage, 'getItem' | 'setItem'> | null;
+  getVisibilityState?: () => 'visible' | 'hidden';
+  callbacks?: SessionUiCallbacks;
+  delay?: (ms: number) => Promise<void>;
+}
+
+export interface SessionInternalContext {
+  elm: StreamableElmTransport;
+  m73: ItelmaM73Protocol;
+  protocol: SessionProtocolLike;
+  activeProfile: VehicleProfile;
+  logger: TripLogger;
+  rawLogger: RawCommandLogger;
+  nativeBridge: NativeBridgeAdapter | null;
+  isNativeApp: boolean;
+  nativePlatform: string;
+  currentTab: SessionTabId;
+  peakRpm: number;
+  isPolling: boolean;
+  connecting: boolean;
+  isReconnecting: boolean;
+  shouldBeConnected: boolean;
+  needsReconnectOnVisible: boolean;
+  userExplicitDisconnect: boolean;
+  _disconnecting: boolean;
+  _resettingEcu: boolean;
+  _connectSeq: number;
+  _hiddenAt: number;
+  _resumeBgRecoveryPending: boolean;
+  _needsAtSt10Restore: boolean;
+  _nativeBgActive: boolean;
+  _nativeBgPendingResume: boolean;
+  _nativeBgAudioEnabled: boolean;
+  _nativeSuffixSynced: boolean;
+  _lastSyncedNativeSuffix: boolean | null;
+  _nativeResumePromise: Promise<void> | null;
+  _pollWasInNativeBg: boolean;
+  _bgPauseWaitResolve: (() => void) | null;
+  _nativeStreamWake: ((payload?: unknown) => void) | null;
+  isActuatorBusy: boolean;
+  _cancelRegulatorRequested: boolean;
+  _forceRegulatorSend: boolean;
+  _regHoldFailCount: number;
+  _pendingReleases: Set<string>;
+  activeRegulator: ActiveRegulatorState | null;
+  _lastManualTerminalAt: number;
+  _terminalDirtySession: boolean;
+  _terminalNeedsFullReinit: boolean;
+  _deferredTerminalReinit: boolean;
+  _deferredTerminalRestore: boolean;
+  _lastTerminalHeaderCmd: string | null;
+  lastAutoSavedTrip: TripMeta | null;
+  callbacks: SessionUiCallbacks;
+  getVisibilityState(): 'visible' | 'hidden';
+  delay(ms: number): Promise<void>;
+  getActiveProtocol(): SessionProtocolLike;
+  isObd2Mode(): boolean;
+  logSys(type: string, msg: string, meta?: Record<string, unknown> | null): void;
+  setConnectionStatus(text: string, level?: SessionBannerLevel): void;
+  clearActiveRegulatorLocal(): void;
+  saveRawLogSnapshot(reason: string, options?: Record<string, unknown>): Promise<unknown>;
+  startContinuousPolling(): Promise<void> | null;
+  stopPolling(): Promise<void>;
+  performSilentReconnect(maxRetries?: number): Promise<void>;
+  applyProtocolCapabilities(): void;
+  dispatchDashboardFrame(data: TelemetryData, options?: { skipOscFeed?: boolean }): void;
+  dispatchAdcFrame(data: TelemetryData): void;
+  wakeBgPause(): void;
+  wakeNativeStream(payload?: unknown): void;
+  waitWhileHidden(): Promise<void>;
+  shouldArmNativeBg(): boolean;
+  syncNativeBgConfig(): void;
+  triggerNativeForegroundResume(): Promise<void>;
+  runNativeStreamSession(
+    tabId: SessionTabId,
+    onGoodFrame: () => void
+  ): Promise<{ unsupported?: boolean; error?: Record<string, unknown> } | null>;
+  tryFastKlineReinit(
+    attemptLabel?: string,
+    options?: { requirePolling?: boolean } | null
+  ): Promise<{ fastOk: boolean; fiResp: string; data: TelemetryData | null; bleDead: boolean }>;
+  verifyBleChipAlive(): Promise<boolean>;
+  finishBusy(
+    prevPolling: boolean,
+    options?: { forceRestartPolling?: boolean } | null
+  ): Promise<void>;
+  reinitAfterTerminal(): Promise<void>;
+  restoreTerminalBusConfig(): Promise<void>;
+  getActiveObdSensorIds(): string[] | null;
+}

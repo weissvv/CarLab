@@ -634,11 +634,6 @@ html.native-android-app body {
   flex: 1.25 1 0;
 }
 
-.control-buttons #btnExportXlsx {
-  flex: 0.9 1 0;
-  min-width: 0;
-}
-
 .btn-rec {
   background: rgba(255, 255, 255, 0.06);
   border: 1px solid var(--glass-border);
@@ -1259,7 +1254,6 @@ html.native-android-app body {
   font-size: 0.66rem;
   font-weight: 600;
   line-height: 1.2;
-  white-space: nowrap;
   letter-spacing: -0.01em;
   border: 1px solid transparent;
   transition: background-color 0.2s ease, border-color 0.2s ease, color 0.2s ease;
@@ -2852,10 +2846,6 @@ body.keyboard-open .dock-peek-handle {
   width: 100%;
 }
 
-.widget-compact .control-buttons #btnExportXlsx {
-  flex: 1 1 auto;
-}
-
 .widget-compact .auto-rec-row {
   flex-direction: column;
   align-items: stretch;
@@ -3911,50 +3901,17 @@ body.keyboard-open .dock-peek-handle {
   }
 }
 
-/* В нативном Android-приложении отступы статус-бара и системной навигации держит
-   CapacitorWebView (adjustMarginsForEdgeToEdge: "force"), поэтому WebView уже ограничен
-   безопасной зоной — обнуляем дублирующий CSS env(safe-area-inset-*) на Android */
+/* В нативном Android-приложении снижаем радиус backdrop-filter для плавности WebView;
+   отступы статус-бара и системной навигации обеспечиваются через env(safe-area-inset-*)
+   и core-плагин Capacitor 8 SystemBars (edge-to-edge на Android 15/16) */
 html.native-android-app .glass-navbar {
-  padding: 6px 14px;
-  min-height: 44px;
-}
-
-@media (max-width: 400px) {
-  html.native-android-app .glass-navbar {
-    padding: 5px 10px;
-  }
-}
-
-html.native-android-app .main-content,
-html.native-android-app .app-scroll-view {
-  padding: 8px 12px 84px 12px;
-}
-
-html.native-android-app .terminal-panel,
-html.native-android-app .terminal-card-glass {
-  height: calc(100dvh - 170px);
+  backdrop-filter: blur(16px) saturate(190%);
+  -webkit-backdrop-filter: blur(16px) saturate(190%);
 }
 
 html.native-android-app .liquid-dock {
-  bottom: 10px;
-}
-
-html.native-android-app .liquid-dock.dock-hidden {
-  transform: translate3d(0, calc(100% + 28px), 0) scale(0.92);
-}
-
-html.native-android-app .dock-reveal-handle,
-html.native-android-app .dock-peek-handle {
-  height: 28px;
-  padding-bottom: 6px;
-}
-
-html.native-android-app .modal-backdrop {
-  padding: 16px;
-}
-
-html.native-android-app .app-toast {
-  top: 64px;
+  backdrop-filter: blur(16px) saturate(200%);
+  -webkit-backdrop-filter: blur(16px) saturate(200%);
 }
 
 /* Доступность: видимый фокус клавиатуры и поддержка уменьшения анимации */

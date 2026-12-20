@@ -87,7 +87,7 @@ public struct PollingStreamConfig {
     }
 }
 
-public final class BleTransportManager: NSObject, CBCentralManagerDelegate, CBPeripheralDelegate {
+public final class BleTransportManager: NSObject, CBCentralManagerDelegate, CBPeripheralDelegate, ElmTransport {
 
     public static let candidateProfiles: [M73BleProfile] = [
         M73BleProfile(

@@ -15,8 +15,10 @@ import java.net.InetSocketAddress
 import java.net.Socket
 import java.net.SocketTimeoutException
 import java.nio.charset.StandardCharsets
+import java.util.concurrent.CountDownLatch
 import java.util.concurrent.Executors
 import java.util.concurrent.RejectedExecutionException
+import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicLong
@@ -33,7 +35,7 @@ data class WifiDeviceInfo(
  * Привязывает TCP-сокет к активной Wi-Fi сети (ConnectivityManager), чтобы обойти
  * маршрутизацию через сотовую сеть (LTE/5G) при подключении к Wi-Fi ELM327 без интернета.
  */
-class WifiTcpTransportManager(private val appContext: Context) {
+class WifiTcpTransportManager(private val appContext: Context) : ElmTransport {
 
     companion object {
         private const val MAX_RX_BUFFER_BYTES = 65536
@@ -55,6 +57,7 @@ class WifiTcpTransportManager(private val appContext: Context) {
     }
 
     private val stateLock = Any()
+    private val handoffLock = Any()
     private var socket: Socket? = null
     private var connectingSocket: Socket? = null
     private var inputStream: InputStream? = null
@@ -62,19 +65,23 @@ class WifiTcpTransportManager(private val appContext: Context) {
     private var connectedInfo: WifiDeviceInfo? = null
     private var boundWifiNetwork: Network? = null
     private var networkCallback: ConnectivityManager.NetworkCallback? = null
+    private var backgroundSessionActive = false
+    private var inFlightFromBackground: Boolean? = null
+    private var handoffGen = 0L
+    private var drainUntilMonoMs = 0L
 
     private val connectedFlag = AtomicBoolean(false)
     private val destroyedFlag = AtomicBoolean(false)
     private val zeroRxCounter = AtomicInteger(0)
     private val connGen = AtomicLong(0L)
 
-    val isConnected: Boolean
+    override val isConnected: Boolean
         get() = connectedFlag.get()
 
     val connectedDeviceInfo: WifiDeviceInfo?
         get() = synchronized(stateLock) { connectedInfo }
 
-    val consecutiveZeroRxTimeouts: Int
+    override val consecutiveZeroRxTimeouts: Int
         get() = zeroRxCounter.get()
 
     private fun safeExecuteIo(block: () -> Unit): Boolean {
@@ -261,8 +268,86 @@ class WifiTcpTransportManager(private val appContext: Context) {
         }
     }
 
-    fun send(command: String, timeoutMs: Int, completion: (Result<CommandResponse>) -> Unit) {
+    override fun setBackgroundSessionActive(active: Boolean) {
+        synchronized(handoffLock) {
+            val wasActive = backgroundSessionActive
+            backgroundSessionActive = active
+            if (!active && wasActive) {
+                drainUntilMonoMs = 0L
+            }
+        }
+    }
+
+    override fun interruptForegroundPendingForBackground(needsDrainDelay: Boolean) {
+        synchronized(handoffLock) {
+            backgroundSessionActive = true
+            handoffGen += 1L
+            if (inFlightFromBackground == false && needsDrainDelay) {
+                drainUntilMonoMs = SystemClock.elapsedRealtime() + 450L
+            }
+        }
+    }
+
+    override fun interruptBackgroundPendingForForeground() {
+        synchronized(handoffLock) {
+            backgroundSessionActive = false
+            handoffGen += 1L
+            if (inFlightFromBackground == true) {
+                drainUntilMonoMs = SystemClock.elapsedRealtime() + 450L
+            }
+        }
+    }
+
+    private fun isHandoffCancelled(fromBackground: Boolean, expectedGen: Long): Boolean =
+        synchronized(handoffLock) {
+            fromBackground != backgroundSessionActive || handoffGen != expectedGen
+        }
+
+    override fun sendSync(
+        command: String,
+        timeoutMs: Int,
+        fromBackground: Boolean
+    ): Result<CommandResponse> {
+        val latch = CountDownLatch(1)
+        var out: Result<CommandResponse> = Result.failure(M73BleError.NotConnected())
+        send(command, timeoutMs, fromBackground) { res ->
+            out = res
+            latch.countDown()
+        }
+        val waitMs = maxOf(2000, timeoutMs + 2500).toLong()
+        val ok = try {
+            latch.await(waitMs, TimeUnit.MILLISECONDS)
+        } catch (_: InterruptedException) {
+            Thread.currentThread().interrupt()
+            false
+        }
+        if (!ok) {
+            return Result.failure(M73BleError.Timeout(command))
+        }
+        return out
+    }
+
+    fun send(
+        command: String,
+        timeoutMs: Int,
+        fromBackground: Boolean = false,
+        completion: (Result<CommandResponse>) -> Unit
+    ) {
         val scheduled = safeExecuteIo {
+            var handoffRejected = false
+            var myHandoffGen = 0L
+            synchronized(handoffLock) {
+                if (fromBackground != backgroundSessionActive) {
+                    handoffRejected = true
+                } else {
+                    myHandoffGen = handoffGen
+                }
+            }
+            if (handoffRejected) {
+                dispatchResult(completion, Result.failure(M73BleError.BgHandoff()))
+                return@safeExecuteIo
+            }
+
             val sock: Socket?
             val inSt: InputStream?
             val outSt: OutputStream?
@@ -276,11 +361,52 @@ class WifiTcpTransportManager(private val appContext: Context) {
                 return@safeExecuteIo
             }
 
-            val startMono = SystemClock.elapsedRealtime()
-            val deadline = startMono + timeoutMs.coerceIn(200, 15000).toLong()
             val payload = (command + "\r").toByteArray(StandardCharsets.UTF_8)
+            var markedInFlight = false
 
             try {
+                // Ожидание дренажа при смене FG↔BG до промпта '>' или таймаута
+                val targetDrainUntil = synchronized(handoffLock) { drainUntilMonoMs }
+                if (targetDrainUntil > 0L) {
+                    val trashBuf = ByteArray(256)
+                    var sawPrompt = false
+                    while (SystemClock.elapsedRealtime() < targetDrainUntil) {
+                        if (isHandoffCancelled(fromBackground, myHandoffGen)) {
+                            dispatchResult(completion, Result.failure(M73BleError.BgHandoff()))
+                            return@safeExecuteIo
+                        }
+                        if (!connectedFlag.get()) {
+                            throw IOException("Wi-Fi TCP соединение закрыто адаптером")
+                        }
+                        val remainDrain = (targetDrainUntil - SystemClock.elapsedRealtime()).toInt().coerceIn(20, 80)
+                        sock.soTimeout = remainDrain
+                        try {
+                            val r = inSt.read(trashBuf)
+                            if (r < 0) {
+                                throw IOException("Wi-Fi TCP соединение закрыто адаптером")
+                            }
+                            for (i in 0 until r) {
+                                if (trashBuf[i] == 0x3E.toByte()) {
+                                    sawPrompt = true
+                                    break
+                                }
+                            }
+                            if (sawPrompt) break
+                        } catch (_: SocketTimeoutException) {
+                        }
+                    }
+                    synchronized(handoffLock) {
+                        if (drainUntilMonoMs == targetDrainUntil) {
+                            drainUntilMonoMs = 0L
+                        }
+                    }
+                }
+
+                if (isHandoffCancelled(fromBackground, myHandoffGen)) {
+                    dispatchResult(completion, Result.failure(M73BleError.BgHandoff()))
+                    return@safeExecuteIo
+                }
+
                 // Ограниченный сброс непрочитанного остатка перед новой командой
                 val drainDeadline = SystemClock.elapsedRealtime() + MAX_DRAIN_MS
                 var drained = 0
@@ -292,6 +418,23 @@ class WifiTcpTransportManager(private val appContext: Context) {
                     drained += r
                 }
 
+                var cancelledBeforeWrite = false
+                synchronized(handoffLock) {
+                    if (fromBackground != backgroundSessionActive || handoffGen != myHandoffGen) {
+                        cancelledBeforeWrite = true
+                    } else {
+                        inFlightFromBackground = fromBackground
+                        markedInFlight = true
+                    }
+                }
+                if (cancelledBeforeWrite) {
+                    dispatchResult(completion, Result.failure(M73BleError.BgHandoff()))
+                    return@safeExecuteIo
+                }
+
+                val startMono = SystemClock.elapsedRealtime()
+                val deadline = startMono + timeoutMs.coerceIn(200, 15000).toLong()
+
                 outSt.write(payload)
                 outSt.flush()
 
@@ -301,12 +444,20 @@ class WifiTcpTransportManager(private val appContext: Context) {
                 var receivedAny = false
 
                 while (SystemClock.elapsedRealtime() < deadline) {
-                    val remain = (deadline - SystemClock.elapsedRealtime()).toInt().coerceIn(20, 150)
+                    if (isHandoffCancelled(fromBackground, myHandoffGen)) {
+                        dispatchResult(completion, Result.failure(M73BleError.BgHandoff()))
+                        return@safeExecuteIo
+                    }
+                    val remain = (deadline - SystemClock.elapsedRealtime()).toInt().coerceIn(20, 80)
                     sock.soTimeout = remain
                     try {
                         val n = inSt.read(buf)
                         if (n < 0) {
                             throw IOException("Wi-Fi TCP соединение закрыто адаптером")
+                        }
+                        if (isHandoffCancelled(fromBackground, myHandoffGen)) {
+                            dispatchResult(completion, Result.failure(M73BleError.BgHandoff()))
+                            return@safeExecuteIo
                         }
                         if (n > 0) {
                             receivedAny = true
@@ -323,8 +474,17 @@ class WifiTcpTransportManager(private val appContext: Context) {
                             if (gotPrompt) break
                         }
                     } catch (_: SocketTimeoutException) {
+                        if (isHandoffCancelled(fromBackground, myHandoffGen)) {
+                            dispatchResult(completion, Result.failure(M73BleError.BgHandoff()))
+                            return@safeExecuteIo
+                        }
                         // Проверяем deadline и продолжаем ожидание промпта '>'
                     }
+                }
+
+                if (isHandoffCancelled(fromBackground, myHandoffGen)) {
+                    dispatchResult(completion, Result.failure(M73BleError.BgHandoff()))
+                    return@safeExecuteIo
                 }
 
                 val rtt = (SystemClock.elapsedRealtime() - startMono).toInt().coerceAtLeast(1)
@@ -347,6 +507,14 @@ class WifiTcpTransportManager(private val appContext: Context) {
                 dispatchResult(completion, Result.failure(M73BleError.Disconnected()))
             } catch (e: Exception) {
                 dispatchResult(completion, Result.failure(M73BleError.PortDiscoveryFailed("Ошибка Wi-Fi TCP: ${e.message ?: e}")))
+            } finally {
+                if (markedInFlight) {
+                    synchronized(handoffLock) {
+                        if (inFlightFromBackground == fromBackground) {
+                            inFlightFromBackground = null
+                        }
+                    }
+                }
             }
         }
         if (!scheduled) {
@@ -391,6 +559,12 @@ class WifiTcpTransportManager(private val appContext: Context) {
             outputStream = null
             socket = null
             connectedInfo = null
+        }
+        synchronized(handoffLock) {
+            backgroundSessionActive = false
+            inFlightFromBackground = null
+            drainUntilMonoMs = 0L
+            handoffGen += 1L
         }
         try { oldIn?.close() } catch (_: Exception) {}
         try { oldOut?.close() } catch (_: Exception) {}

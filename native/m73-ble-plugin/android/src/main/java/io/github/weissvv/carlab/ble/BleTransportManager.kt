@@ -65,7 +65,7 @@ data class ConnectedDeviceInfo(
     val name: String
 )
 
-class BleTransportManager(private val context: Context) {
+class BleTransportManager(private val context: Context) : ElmTransport {
 
     companion object {
         private val CCCD_UUID: UUID = UUID.fromString("00002902-0000-1000-8000-00805F9B34FB")
@@ -273,10 +273,10 @@ class BleTransportManager(private val context: Context) {
         registerBluetoothStateReceiver()
     }
 
-    val consecutiveZeroRxTimeouts: Int
+    override val consecutiveZeroRxTimeouts: Int
         get() = synchronized(stateSnapshotLock) { _zeroRxSnapshot }
 
-    val isConnected: Boolean
+    override val isConnected: Boolean
         get() = synchronized(stateSnapshotLock) { _isConnectedSnapshot }
 
     val connectedDeviceInfo: ConnectedDeviceInfo?
@@ -646,10 +646,10 @@ class BleTransportManager(private val context: Context) {
         }
     }
 
-    fun sendSync(
+    override fun sendSync(
         command: String,
-        timeoutMs: Int = 1200,
-        fromBackground: Boolean = true
+        timeoutMs: Int,
+        fromBackground: Boolean
     ): Result<CommandResponse> {
         val latch = CountDownLatch(1)
         var out: Result<CommandResponse> = Result.failure(M73BleError.NotConnected())
@@ -714,7 +714,7 @@ class BleTransportManager(private val context: Context) {
         }
     }
 
-    fun setBackgroundSessionActive(active: Boolean) {
+    override fun setBackgroundSessionActive(active: Boolean) {
         runOnBleSync {
             val wasActive = backgroundSessionActive
             backgroundSessionActive = active
@@ -744,7 +744,7 @@ class BleTransportManager(private val context: Context) {
         bleHandler.postDelayed(run, maxOf(150, timeoutMs).toLong())
     }
 
-    fun interruptBackgroundPendingForForeground() {
+    override fun interruptBackgroundPendingForForeground() {
         runOnBleSync {
             backgroundSessionActive = false
             lastSentWireCmd = null
@@ -791,7 +791,7 @@ class BleTransportManager(private val context: Context) {
         }
     }
 
-    fun interruptForegroundPendingForBackground(needsDrainDelay: Boolean = true) {
+    override fun interruptForegroundPendingForBackground(needsDrainDelay: Boolean) {
         runOnBleSync {
             backgroundSessionActive = true
             streamActive = false

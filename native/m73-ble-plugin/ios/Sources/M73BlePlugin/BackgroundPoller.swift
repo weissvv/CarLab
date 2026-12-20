@@ -1,22 +1,275 @@
 import Foundation
 import UIKit
 
-public struct BackgroundConfig {
+/// Внутренняя `@unchecked Sendable`-обёртка для потокобезопасных legacy-типов
+/// (`ElmTransport`, `BackgroundLogStore`, `SilentAudioKeeper`, `CAPPluginCall` и т.п.),
+/// не помеченных `Sendable` в исходных файлах, при пересечении границ actor / Task в Swift 6.
+struct SendableBox<Value>: @unchecked Sendable {
+    let value: Value
+
+    init(_ value: Value) {
+        self.value = value
+    }
+}
+
+/// Слабая `@unchecked Sendable`-обёртка для ссылочных типов (например, `M73BlePlugin`),
+/// сохраняющая `weak`-семантику в `@Sendable`-замыканиях без циклов удержания.
+final class WeakSendableBox<Value: AnyObject>: @unchecked Sendable {
+    weak var value: Value?
+
+    init(_ value: Value?) {
+        self.value = value
+    }
+}
+
+public struct BackgroundConfig: Sendable {
+    public static let defaultPollCmd = "21011"
+    public static let defaultExpectedHeader = "6101"
+    public static let defaultMinHexLen = 148
+    public static let defaultReinitFastInitCmd = "ATFI"
+
     public var armed: Bool = false
-    public var pollCmd: String = "21011"
+    public var pollCmd: String = BackgroundConfig.defaultPollCmd
+    public var expectedHeader: String = BackgroundConfig.defaultExpectedHeader
+    public var minHexLen: Int = BackgroundConfig.defaultMinHexLen
     public var activeRegulatorId: String? = nil
     public var tripId: Int64 = 0
     public var tripStartedAt: Int64 = 0
     public var audioKeepAlive: Bool = true
     public var useStableSuffixTiming: Bool = false
+    public var releaseCommands: [String] = []
+    public var reinitCommands: [String] = []
+    public var restoreBusCommands: [String] = []
+
+    public init(
+        armed: Bool = false,
+        pollCmd: String = BackgroundConfig.defaultPollCmd,
+        expectedHeader: String = BackgroundConfig.defaultExpectedHeader,
+        minHexLen: Int = BackgroundConfig.defaultMinHexLen,
+        activeRegulatorId: String? = nil,
+        tripId: Int64 = 0,
+        tripStartedAt: Int64 = 0,
+        audioKeepAlive: Bool = true,
+        useStableSuffixTiming: Bool = false,
+        releaseCommands: [String] = [],
+        reinitCommands: [String] = [],
+        restoreBusCommands: [String] = []
+    ) {
+        self.armed = armed
+        self.pollCmd = pollCmd
+        self.expectedHeader = expectedHeader
+        self.minHexLen = minHexLen
+        self.activeRegulatorId = activeRegulatorId
+        self.tripId = tripId
+        self.tripStartedAt = tripStartedAt
+        self.audioKeepAlive = audioKeepAlive
+        self.useStableSuffixTiming = useStableSuffixTiming
+        self.releaseCommands = releaseCommands
+        self.reinitCommands = reinitCommands
+        self.restoreBusCommands = restoreBusCommands
+    }
+
+    public static func defaultRestoreBusCommands(useStableSuffixTiming: Bool) -> [String] {
+        let atCmd = useStableSuffixTiming ? "AT AT 0" : "AT AT 2"
+        let stCmd = useStableSuffixTiming ? "AT ST 19" : "AT ST 10"
+        return ["AT SH 81 10 F1", atCmd, stCmd]
+    }
+
+    public static func defaultReleasePreCommands() -> [String] {
+        return ["AT AT 0", "AT ST 40", "AT SH 83 10 F1"]
+    }
+
+    public static func defaultReleasePrimaryCommand(idUpper: String) -> String {
+        return "30\(idUpper)00"
+    }
+
+    public static func defaultReleaseFallbackHeaderCommand() -> String {
+        return "AT SH 84 10 F1"
+    }
+
+    public static func defaultReleaseFallbackCommand(idUpper: String) -> String {
+        return "30\(idUpper)0000"
+    }
+
+    public static func defaultReinitPreCommands() -> [String] {
+        return ["AT AT 0", "AT ST 40", "AT SH 81 10 F1"]
+    }
+
+    public static func defaultReinitRetryCommands() -> [String] {
+        return ["AT SP 5", "AT IIA 10", "AT SH 81 10 F1"]
+    }
+
+    public static func defaultReinitPostCommands(useStableSuffixTiming: Bool) -> [String] {
+        let atCmd = useStableSuffixTiming ? "AT AT 0" : "AT AT 2"
+        let stCmd = useStableSuffixTiming ? "AT ST 19" : "AT ST 10"
+        return ["AT E0", "AT L0", "AT AL", atCmd, "AT S0", "AT SW 00", stCmd, "AT H0", "AT SH 81 10 F1"]
+    }
+
+    public func resolvedPollCmd() -> String {
+        let trimmed = pollCmd.trimmingCharacters(in: .whitespacesAndNewlines)
+        return trimmed.isEmpty ? Self.defaultPollCmd : trimmed
+    }
+
+    public func resolvedExpectedHeader() -> String {
+        let trimmed = expectedHeader.trimmingCharacters(in: .whitespacesAndNewlines).uppercased()
+        return trimmed.isEmpty ? Self.defaultExpectedHeader : trimmed
+    }
+
+    public func resolvedMinHexLen() -> Int {
+        let header = resolvedExpectedHeader()
+        let base = minHexLen > 0 ? minHexLen : Self.defaultMinHexLen
+        return max(base, header.count)
+    }
+
+    public func resolvedRestoreBusCommands() -> [String] {
+        return restoreBusCommands.isEmpty ? Self.defaultRestoreBusCommands(useStableSuffixTiming: useStableSuffixTiming) : restoreBusCommands
+    }
 }
 
-public final class BackgroundPoller {
+public struct BackgroundFrameSnapshot: Sendable {
+    public let timestampMs: Int64
+    public let rttMs: Int
+    public let hex: String
 
-    private let transport: BleTransportManager
-    private let logStore: BackgroundLogStore
-    private let pollerQueue = DispatchQueue(label: "io.github.weissvv.carlab.bgpoller", qos: .userInitiated)
-    private let stateLock = NSLock()
+    public init(timestampMs: Int64, rttMs: Int, hex: String) {
+        self.timestampMs = timestampMs
+        self.rttMs = rttMs
+        self.hex = hex
+    }
+
+    public func toDictionary() -> [String: Any] {
+        return [
+            "timestampMs": Double(timestampMs),
+            "rttMs": rttMs,
+            "hex": hex
+        ]
+    }
+}
+
+public struct BackgroundEventSnapshot: Sendable {
+    public let timestampMs: Int64
+    public let level: String
+    public let message: String
+
+    public init(timestampMs: Int64, level: String, message: String) {
+        self.timestampMs = timestampMs
+        self.level = level
+        self.message = message
+    }
+
+    public func toDictionary() -> [String: Any] {
+        return [
+            "timestampMs": Double(timestampMs),
+            "level": level,
+            "msg": message
+        ]
+    }
+}
+
+public struct BackgroundStopResult: Sendable {
+    public let sessionFile: String
+    public let tripId: Double
+    public let tripStartedAt: Double
+    public let pollCmd: String
+    public let frames: [BackgroundFrameSnapshot]
+    public let events: [BackgroundEventSnapshot]
+    public let releasedRegulatorId: String
+    public let busDirty: Bool
+    public let bleConnected: Bool
+
+    public func toDictionary() -> [String: Any] {
+        return [
+            "sessionFile": sessionFile,
+            "tripId": tripId,
+            "tripStartedAt": tripStartedAt,
+            "pollCmd": pollCmd,
+            "frames": frames.map { $0.toDictionary() },
+            "events": events.map { $0.toDictionary() },
+            "releasedRegulatorId": releasedRegulatorId,
+            "busDirty": busDirty,
+            "bleConnected": bleConnected
+        ]
+    }
+}
+
+/// Изолированный на `@MainActor` владелец `UIBackgroundTaskIdentifier`.
+/// Привязывает задачу к монотонно растущему `ownerToken`, чтобы запоздавшее завершение
+/// старой сессии не могло закрыть `UIBackgroundTask`, открытый более новой сессией.
+@MainActor
+private final class BackgroundTaskKeeper {
+    private var bgTaskId: UIBackgroundTaskIdentifier = .invalid
+    private var ownerToken: UInt64 = 0
+
+    init() {}
+
+    func begin(for token: UInt64) {
+        if bgTaskId != .invalid {
+            if token >= ownerToken {
+                ownerToken = token
+            }
+            return
+        }
+        ownerToken = token
+        bgTaskId = UIApplication.shared.beginBackgroundTask(withName: "M73BleBackgroundHandoff") { [weak self] in
+            if Thread.isMainThread {
+                MainActor.assumeIsolated {
+                    self?.endAny()
+                }
+            } else {
+                Task { @MainActor [weak self] in
+                    self?.endAny()
+                }
+            }
+        }
+    }
+
+    func end(for token: UInt64) {
+        guard bgTaskId != .invalid, ownerToken <= token else { return }
+        endAny()
+    }
+
+    func endAny() {
+        guard bgTaskId != .invalid else { return }
+        let id = bgTaskId
+        bgTaskId = .invalid
+        ownerToken = 0
+        UIApplication.shared.endBackgroundTask(id)
+    }
+}
+
+/// Одноразовый координатор ожидания завершения `Task` с ограничением по времени,
+/// без блокирования потоков cooperative pool и без `DispatchGroup.wait` / `NSLock`.
+private actor BoundedTaskWaiter {
+    private var continuation: CheckedContinuation<Void, Never>?
+    private var resolved = false
+
+    func install(_ continuation: CheckedContinuation<Void, Never>) {
+        if resolved {
+            continuation.resume()
+        } else {
+            self.continuation = continuation
+        }
+    }
+
+    func resolve() {
+        guard !resolved else { return }
+        resolved = true
+        let cont = continuation
+        continuation = nil
+        cont?.resume()
+    }
+}
+
+public actor BackgroundPoller {
+
+    private var activeTransportBox: SendableBox<ElmTransport>
+    private var activeTransportKind: String
+    private var sessionTransportBox: SendableBox<ElmTransport>?
+    private var transportSwitchCount = 0
+    private var transportSwitchGeneration: UInt64 = 0
+    private var stopCount = 0
+
+    private let logStoreBox: SendableBox<BackgroundLogStore>
 
     private var config = BackgroundConfig()
     private var running = false
@@ -25,235 +278,390 @@ public final class BackgroundPoller {
     private var releasedRegulatorId: String?
     private var busDirty = false
     private var sessionFileName: String?
-    private var lastMonitorFrame: BackgroundFrameRecord?
-    private var inMemoryEvents: [BackgroundEventRecord] = []
-    private var stopGroup: DispatchGroup?
-    private var bgTaskId: UIBackgroundTaskIdentifier = .invalid
+    private var lastMonitorFrame: BackgroundFrameSnapshot?
+    private var inMemoryEvents: [BackgroundEventSnapshot] = []
+    private var pollTask: Task<Void, Never>?
+    private var bgTaskKeeper: BackgroundTaskKeeper?
 
-    public init(transport: BleTransportManager, logStore: BackgroundLogStore) {
-        self.transport = transport
-        self.logStore = logStore
+    init(
+        transportBox: SendableBox<ElmTransport>,
+        logStoreBox: SendableBox<BackgroundLogStore>,
+        initialTransportKind: String = "ble"
+    ) {
+        self.activeTransportBox = transportBox
+        self.activeTransportKind = Self.normalizeTransportKind(initialTransportKind)
+        self.logStoreBox = logStoreBox
+    }
+
+    deinit {
+        pollTask?.cancel()
+        if let keeper = bgTaskKeeper {
+            Task { @MainActor in
+                keeper.endAny()
+            }
+        }
+    }
+
+    static func waitForTask(_ target: Task<Void, Never>, timeoutMs: UInt64) async {
+        let waiter = BoundedTaskWaiter()
+        let joinTask = Task {
+            await target.value
+            await waiter.resolve()
+        }
+        let timerTask = Task {
+            try? await Task.sleep(nanoseconds: timeoutMs * 1_000_000)
+            await waiter.resolve()
+        }
+        await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
+            Task {
+                await waiter.install(continuation)
+            }
+        }
+        joinTask.cancel()
+        timerTask.cancel()
+    }
+
+    private static func normalizeTransportKind(_ kind: String) -> String {
+        switch kind {
+        case "wifi":
+            return "wifi"
+        default:
+            return "ble"
+        }
+    }
+
+    func setActiveTransport(_ transportBox: SendableBox<ElmTransport>, transportKind: String) async {
+        let cleanKind = Self.normalizeTransportKind(transportKind)
+        if transportSwitchCount == 0,
+           activeTransportBox.value === transportBox.value,
+           activeTransportKind == cleanKind {
+            return
+        }
+
+        transportSwitchCount += 1
+        transportSwitchGeneration &+= 1
+        let mySwitchGen = transportSwitchGeneration
+        defer {
+            transportSwitchCount -= 1
+        }
+
+        let needsStop = running || sessionTransportBox != nil || pollTask != nil
+        let previousTransportBox = activeTransportBox
+
+        if needsStop {
+            await stopWithoutCollect()
+        } else {
+            previousTransportBox.value.setBackgroundSessionActive(false)
+        }
+
+        // Проверка reentrancy после await: применяем только самый свежий запрос переключения
+        guard mySwitchGen == transportSwitchGeneration else { return }
+        activeTransportBox = transportBox
+        activeTransportKind = cleanKind
+        busDirty = false
     }
 
     public func configure(_ newConfig: BackgroundConfig) {
-        stateLock.lock()
         config = newConfig
-        stateLock.unlock()
     }
 
     public var isRunning: Bool {
-        stateLock.lock()
-        let v = running
-        stateLock.unlock()
-        return v
+        running
     }
 
-    public func startIfArmed(reason: String) {
-        stateLock.lock()
-        guard config.armed, !running, transport.isConnected else {
-            stateLock.unlock()
-            return
+    @discardableResult
+    public func startIfArmed(reason: String) async -> Bool {
+        guard transportSwitchCount == 0,
+              stopCount == 0,
+              config.armed,
+              !running,
+              activeTransportBox.value.isConnected else {
+            return running
         }
+
         running = true
         stopRequested = false
         sessionToken &+= 1
         let myToken = sessionToken
+        let boundTransportBox = activeTransportBox
+        let boundTransportKind = activeTransportKind
+        sessionTransportBox = boundTransportBox
         releasedRegulatorId = nil
         lastMonitorFrame = nil
         inMemoryEvents.removeAll()
         let cfg = config
         let persistTrip = cfg.tripId > 0
-        let group = DispatchGroup()
-        group.enter()
-        stopGroup = group
-        stateLock.unlock()
+        let resolvedCmd = cfg.resolvedPollCmd()
 
-        beginBackgroundTaskIfNeeded()
-
-        // Все переходы (interruptForegroundPendingForBackground, openOrAppendSession, runLoop) сериализованы
-        // на pollerQueue с проверкой stopRequested и sessionToken, что исключает гонку с stopAndCollect()
-        pollerQueue.async { [weak self] in
-            defer {
-                if let self = self {
-                    var isCurrentSession = false
-                    self.stateLock.lock()
-                    if myToken == self.sessionToken {
-                        self.running = false
-                        isCurrentSession = true
-                    }
-                    self.stateLock.unlock()
-                    if isCurrentSession {
-                        self.endBackgroundTaskIfNeeded()
-                    }
-                }
-                group.leave()
-            }
-
-            guard let self = self, !self.shouldStop(), self.isCurrentToken(myToken), self.transport.isConnected else {
-                return
-            }
-
-            self.transport.interruptForegroundPendingForBackground(needsDrainDelay: true)
-
-            guard !self.shouldStop(), self.isCurrentToken(myToken), self.transport.isConnected else {
-                self.transport.setBackgroundSessionActive(false)
-                return
-            }
-
-            if persistTrip {
-                let openedFile = self.logStore.openOrAppendSession(
-                    tripId: cfg.tripId,
-                    tripStartedAt: cfg.tripStartedAt,
-                    pollCmd: cfg.pollCmd
-                )
-                self.stateLock.lock()
-                if myToken == self.sessionToken {
-                    self.sessionFileName = openedFile
-                }
-                self.stateLock.unlock()
-            } else {
-                self.stateLock.lock()
-                if myToken == self.sessionToken {
-                    self.sessionFileName = nil
-                }
-                self.stateLock.unlock()
-            }
-
-            self.recordEvent(
-                level: "sys",
-                msg: "NATIVE_BG_POLL_START reason=\(reason) cmd=\(cfg.pollCmd) reg=\(cfg.activeRegulatorId ?? "none")"
+        let task = Task(priority: .userInitiated) { [weak self] in
+            guard let self = self else { return }
+            await self.executeSession(
+                transportBox: boundTransportBox,
+                transportKind: boundTransportKind,
+                cfg: cfg,
+                persistTrip: persistTrip,
+                resolvedCmd: resolvedCmd,
+                reason: reason,
+                token: myToken
             )
-
-            self.runLoop(initialCfg: cfg, token: myToken)
         }
+        pollTask = task
+
+        await beginBackgroundTaskIfNeeded(for: myToken)
+
+        // Проверка reentrancy после await: если сессию успели остановить/отменить,
+        // пока открывался UIBackgroundTask, немедленно освобождаем его.
+        if Task.isCancelled || stopRequested || myToken != sessionToken || !running {
+            await endBackgroundTaskIfNeeded(for: myToken)
+            return running
+        }
+
+        return true
     }
 
-    public func stopWithoutCollect() {
-        stateLock.lock()
+    public func stopWithoutCollect() async {
+        stopCount += 1
+        defer {
+            stopCount -= 1
+        }
+
         let wasRunning = running
         stopRequested = true
         let stoppedToken = sessionToken
-        let group = stopGroup
-        stateLock.unlock()
+        let taskToAwait = pollTask
+        let targetTransportBox = sessionTransportBox ?? activeTransportBox
 
-        transport.interruptBackgroundPendingForForeground()
+        taskToAwait?.cancel()
+        targetTransportBox.value.interruptBackgroundPendingForForeground()
 
-        if wasRunning, let g = group {
-            _ = g.wait(timeout: .now() + .milliseconds(2500))
+        if wasRunning, let task = taskToAwait {
+            await Self.waitForTask(task, timeoutMs: 2500)
         }
 
-        stateLock.lock()
         let isStillSameSession = (sessionToken == stoppedToken)
         if isStillSameSession {
+            sessionToken &+= 1
             running = false
-            stopGroup = nil
+            pollTask = nil
+            sessionTransportBox = nil
             releasedRegulatorId = nil
             busDirty = false
             sessionFileName = nil
             lastMonitorFrame = nil
             inMemoryEvents.removeAll()
-        }
-        stateLock.unlock()
 
-        if isStillSameSession {
-            transport.setBackgroundSessionActive(false)
-            _ = logStore.closeActiveSession()
-            endBackgroundTaskIfNeeded()
+            targetTransportBox.value.setBackgroundSessionActive(false)
+            _ = logStoreBox.value.closeActiveSession()
+            await endBackgroundTaskIfNeeded(for: stoppedToken)
         }
     }
 
-    public func stopAndCollect() -> [String: Any] {
-        stateLock.lock()
+    public func stopAndCollect() async -> BackgroundStopResult {
+        stopCount += 1
+        defer {
+            stopCount -= 1
+        }
+
         let wasRunning = running
         stopRequested = true
         let stoppedToken = sessionToken
-        let group = stopGroup
-        stateLock.unlock()
+        let taskToAwait = pollTask
+        let targetTransportBox = sessionTransportBox ?? activeTransportBox
 
-        // Прерываем активные фоновые команды в BleTransportManager ДО ожидания stopGroup,
+        taskToAwait?.cancel()
+
+        // Прерываем активные фоновые команды в активном транспорте ДО ожидания taskToAwait,
         // чтобы runLoop вышел за миллисекунды и не пересекался с возобновлённым foreground-опросом.
-        transport.interruptBackgroundPendingForForeground()
+        targetTransportBox.value.interruptBackgroundPendingForForeground()
 
-        if wasRunning, let g = group {
-            _ = g.wait(timeout: .now() + .milliseconds(2500))
+        if wasRunning, let task = taskToAwait {
+            await Self.waitForTask(task, timeoutMs: 2500)
         }
 
-        stateLock.lock()
         let isStillSameSession = (sessionToken == stoppedToken)
         let fallbackFile = isStillSameSession ? sessionFileName : nil
         let relReg = isStillSameSession ? releasedRegulatorId : nil
         let dirty = isStillSameSession ? busDirty : false
         let monitorFrame = isStillSameSession ? lastMonitorFrame : nil
         let memEvents = isStillSameSession ? inMemoryEvents : []
+        let fallbackPollCmd = config.resolvedPollCmd()
+
         if isStillSameSession {
+            sessionToken &+= 1
             running = false
-            stopGroup = nil
+            pollTask = nil
+            sessionTransportBox = nil
             releasedRegulatorId = nil
             busDirty = false
             sessionFileName = nil
             lastMonitorFrame = nil
             inMemoryEvents.removeAll()
         }
-        stateLock.unlock()
 
         var closedName: String? = fallbackFile
         if isStillSameSession {
-            transport.setBackgroundSessionActive(false)
-            closedName = logStore.closeActiveSession() ?? fallbackFile
-            endBackgroundTaskIfNeeded()
+            targetTransportBox.value.setBackgroundSessionActive(false)
+            closedName = logStoreBox.value.closeActiveSession() ?? fallbackFile
         }
 
         var payload: BackgroundSessionPayload?
         if let name = closedName, !name.isEmpty {
-            payload = logStore.readSession(fileName: name)
+            payload = logStoreBox.value.readSession(fileName: name)
         }
 
-        let framesDicts: [[String: Any]]
+        if isStillSameSession {
+            await endBackgroundTaskIfNeeded(for: stoppedToken)
+        }
+
+        let frames: [BackgroundFrameSnapshot]
         if let p = payload {
-            framesDicts = p.frames.map { $0.toDictionary() }
-        } else if let mf = monitorFrame {
-            framesDicts = [mf.toDictionary()]
-        } else {
-            framesDicts = []
-        }
-        let eventsDicts: [[String: Any]]
-        if let p = payload, !p.events.isEmpty {
-            eventsDicts = p.events.map { $0.toDictionary() }
-        } else {
-            eventsDicts = memEvents.map { $0.toDictionary() }
-        }
-
-        return [
-            "sessionFile": closedName ?? "",
-            "tripId": Double(payload?.tripId ?? 0),
-            "tripStartedAt": Double(payload?.tripStartedAt ?? 0),
-            "pollCmd": payload?.pollCmd ?? "21011",
-            "frames": framesDicts,
-            "events": eventsDicts,
-            "releasedRegulatorId": relReg ?? "",
-            "busDirty": dirty,
-            "bleConnected": transport.isConnected
-        ]
-    }
-
-    private func isCurrentToken(_ token: UInt64) -> Bool {
-        stateLock.lock()
-        let ok = (token == sessionToken)
-        stateLock.unlock()
-        return ok
-    }
-
-    private func runLoop(initialCfg: BackgroundConfig, token: UInt64) {
-        // 1. Если перед уходом в фон был активен регулятор ИМ — немедленно возвращаем управление ЭБУ
-        if let regId = initialCfg.activeRegulatorId, !regId.isEmpty {
-            releaseRegulatorInBackground(regId)
-        } else if initialCfg.activeRegulatorId == nil {
-            stateLock.lock()
-            let dirty = busDirty
-            stateLock.unlock()
-            if dirty {
-                restoreStandardBus()
+            frames = p.frames.map {
+                BackgroundFrameSnapshot(timestampMs: $0.timestampMs, rttMs: $0.rttMs, hex: $0.hex)
             }
+        } else if let mf = monitorFrame {
+            frames = [mf]
+        } else {
+            frames = []
+        }
+
+        let events: [BackgroundEventSnapshot]
+        if let p = payload, !p.events.isEmpty {
+            events = p.events.map {
+                BackgroundEventSnapshot(timestampMs: $0.timestampMs, level: $0.level, message: $0.message)
+            }
+        } else {
+            events = memEvents
+        }
+
+        let connectedNow = activeTransportBox.value.isConnected
+
+        return BackgroundStopResult(
+            sessionFile: closedName ?? "",
+            tripId: Double(payload?.tripId ?? 0),
+            tripStartedAt: Double(payload?.tripStartedAt ?? 0),
+            pollCmd: payload?.pollCmd ?? fallbackPollCmd,
+            frames: frames,
+            events: events,
+            releasedRegulatorId: relReg ?? "",
+            busDirty: dirty,
+            bleConnected: connectedNow
+        )
+    }
+
+    private func executeSession(
+        transportBox: SendableBox<ElmTransport>,
+        transportKind: String,
+        cfg: BackgroundConfig,
+        persistTrip: Bool,
+        resolvedCmd: String,
+        reason: String,
+        token: UInt64
+    ) async {
+        await runSessionBody(
+            transportBox: transportBox,
+            transportKind: transportKind,
+            cfg: cfg,
+            persistTrip: persistTrip,
+            resolvedCmd: resolvedCmd,
+            reason: reason,
+            token: token
+        )
+        await finishSessionIfCurrent(token: token, transportBox: transportBox)
+    }
+
+    private func runSessionBody(
+        transportBox: SendableBox<ElmTransport>,
+        transportKind: String,
+        cfg: BackgroundConfig,
+        persistTrip: Bool,
+        resolvedCmd: String,
+        reason: String,
+        token: UInt64
+    ) async {
+        guard canContinue(token: token, transport: transportBox.value) else {
+            return
+        }
+
+        transportBox.value.interruptForegroundPendingForBackground(needsDrainDelay: true)
+
+        guard canContinue(token: token, transport: transportBox.value) else {
+            transportBox.value.setBackgroundSessionActive(false)
+            return
+        }
+
+        if persistTrip {
+            let openedFile = logStoreBox.value.openOrAppendSession(
+                tripId: cfg.tripId,
+                tripStartedAt: cfg.tripStartedAt,
+                pollCmd: resolvedCmd
+            )
+            if token == sessionToken {
+                sessionFileName = openedFile
+            }
+        } else {
+            if token == sessionToken {
+                sessionFileName = nil
+            }
+        }
+
+        recordEvent(
+            level: "sys",
+            msg: "NATIVE_BG_POLL_START reason=\(reason) transport=\(transportKind) cmd=\(resolvedCmd) tripId=\(cfg.tripId) persist=\(persistTrip ? 1 : 0) reg=\(cfg.activeRegulatorId ?? "none")",
+            token: token
+        )
+
+        await runLoop(transportBox: transportBox, initialCfg: cfg, token: token)
+    }
+
+    private func finishSessionIfCurrent(token: UInt64, transportBox: SendableBox<ElmTransport>) async {
+        guard token == sessionToken else { return }
+        running = false
+        pollTask = nil
+        sessionTransportBox = nil
+        transportBox.value.setBackgroundSessionActive(false)
+        await endBackgroundTaskIfNeeded(for: token)
+    }
+
+    private func isSessionAlive(token: UInt64) -> Bool {
+        return !Task.isCancelled && !stopRequested && token == sessionToken
+    }
+
+    private func canContinue(token: UInt64, transport: ElmTransport) -> Bool {
+        return isSessionAlive(token: token) && transport.isConnected
+    }
+
+    private nonisolated func sendAsync(
+        transportBox: SendableBox<ElmTransport>,
+        command: String,
+        timeoutMs: Int,
+        fromBackground: Bool
+    ) async -> ElmCommandResult {
+        let transport = transportBox.value
+        if let ble = transport as? BleTransportManager {
+            return await withCheckedContinuation { continuation in
+                ble.send(command: command, timeoutMs: timeoutMs, fromBackground: fromBackground) { result in
+                    continuation.resume(returning: result)
+                }
+            }
+        }
+        if let wifi = transport as? WifiTcpTransportManager {
+            return await withCheckedContinuation { continuation in
+                wifi.send(command: command, timeoutMs: timeoutMs, fromBackground: fromBackground) { result in
+                    continuation.resume(returning: result)
+                }
+            }
+        }
+        return await Task.detached(priority: .userInitiated) {
+            transportBox.value.sendSync(command: command, timeoutMs: timeoutMs, fromBackground: fromBackground)
+        }.value
+    }
+
+    private func runLoop(transportBox: SendableBox<ElmTransport>, initialCfg: BackgroundConfig, token: UInt64) async {
+        let regId = initialCfg.activeRegulatorId
+        if (regId != nil && !regId!.isEmpty) || !initialCfg.releaseCommands.isEmpty {
+            await releaseRegulatorInBackground(transportBox: transportBox, cfg: initialCfg, idHex: regId, token: token)
+        } else if busDirty {
+            await restoreStandardBus(transportBox: transportBox, cfg: config, token: token)
         }
 
         var failures = 0
@@ -261,62 +669,88 @@ public final class BackgroundPoller {
         var nextRecoveryAt = Date.distantPast
         let backoffSchedule: [TimeInterval] = [2.0, 5.0, 10.0, 15.0]
 
-        while !shouldStop() && transport.isConnected {
-            let pollCmd = currentPollCmd()
-            let res = transport.sendSync(command: pollCmd, timeoutMs: 1200, fromBackground: true)
+        while canContinue(token: token, transport: transportBox.value) {
+            let liveCfg = config
+            let pollCmd = liveCfg.resolvedPollCmd()
+            let expectedHeader = liveCfg.resolvedExpectedHeader()
+            let minHexLen = liveCfg.resolvedMinHexLen()
 
-            if shouldStop() { break }
+            let res = await sendAsync(transportBox: transportBox, command: pollCmd, timeoutMs: 1200, fromBackground: true)
+
+            guard isSessionAlive(token: token) else { break }
 
             switch res {
             case .success(let value):
-                if let cleanFrame = extractCleanFrameHex(value.response, expectedHeader: "6101", minHexLen: 148) {
+                if let cleanFrame = extractCleanFrameHex(value.response, expectedHeader: expectedHeader, minHexLen: minHexLen) {
                     if failures > 0 {
-                        recordEvent(level: "sys", msg: "NATIVE_BG_RECOVERED after=\(failures)")
+                        recordEvent(level: "sys", msg: "NATIVE_BG_RECOVERED after=\(failures)", token: token)
                     }
                     failures = 0
                     recoveryAttempts = 0
                     nextRecoveryAt = Date.distantPast
                     let ts = nowMs()
                     if initialCfg.tripId > 0 {
-                        logStore.appendFrame(timestampMs: ts, rttMs: value.rttMs, hex: cleanFrame)
+                        logStoreBox.value.appendFrame(timestampMs: ts, rttMs: value.rttMs, hex: cleanFrame)
                     } else {
-                        stateLock.lock()
-                        lastMonitorFrame = BackgroundFrameRecord(timestampMs: ts, rttMs: value.rttMs, hex: cleanFrame)
-                        stateLock.unlock()
+                        lastMonitorFrame = BackgroundFrameSnapshot(timestampMs: ts, rttMs: value.rttMs, hex: cleanFrame)
                     }
                 } else {
                     failures += 1
                     let snippet = sanitizeSnippet(value.response, maxLen: 32)
-                    recordEvent(level: "warn", msg: "NATIVE_BG_BAD_FRAME #\(failures) len=\(value.response.count) raw=\(snippet)")
-                    handleFailure(&failures, &recoveryAttempts, &nextRecoveryAt, backoffSchedule, persistTrip: initialCfg.tripId > 0)
+                    recordEvent(level: "warn", msg: "NATIVE_BG_BAD_FRAME #\(failures) len=\(value.response.count) raw=\(snippet)", token: token)
+                    await handleFailure(
+                        transportBox: transportBox,
+                        &failures,
+                        &recoveryAttempts,
+                        &nextRecoveryAt,
+                        backoffSchedule,
+                        persistTrip: initialCfg.tripId > 0,
+                        token: token
+                    )
                 }
             case .failure(let err):
                 if let bleErr = err as? M73BleError, bleErr.isBgHandoff {
                     return
                 }
                 failures += 1
-                recordEvent(level: "warn", msg: "NATIVE_BG_POLL_FAIL #\(failures) err=\(err.localizedDescription)")
-                if !transport.isConnected {
-                    recordEvent(level: "err", msg: "NATIVE_BG_BLE_DISCONNECTED")
+                recordEvent(level: "warn", msg: "NATIVE_BG_POLL_FAIL #\(failures) err=\(err.localizedDescription)", token: token)
+                if !transportBox.value.isConnected {
+                    recordEvent(level: "err", msg: "NATIVE_BG_BLE_DISCONNECTED", token: token)
                     return
                 }
-                handleFailure(&failures, &recoveryAttempts, &nextRecoveryAt, backoffSchedule, persistTrip: initialCfg.tripId > 0)
+                await handleFailure(
+                    transportBox: transportBox,
+                    &failures,
+                    &recoveryAttempts,
+                    &nextRecoveryAt,
+                    backoffSchedule,
+                    persistTrip: initialCfg.tripId > 0,
+                    token: token
+                )
             }
         }
     }
 
     private func handleFailure(
+        transportBox: SendableBox<ElmTransport>,
         _ failures: inout Int,
         _ recoveryAttempts: inout Int,
         _ nextRecoveryAt: inout Date,
         _ backoffSchedule: [TimeInterval],
-        persistTrip: Bool
-    ) {
-        if failures >= 3 && Date() >= nextRecoveryAt && !shouldStop() && transport.isConnected {
+        persistTrip: Bool,
+        token: UInt64
+    ) async {
+        if failures >= 3 && Date() >= nextRecoveryAt && canContinue(token: token, transport: transportBox.value) {
             let backoffSec = backoffSchedule[min(recoveryAttempts, backoffSchedule.count - 1)]
-            let recovered = tryFastKlineReinit(attemptNumber: recoveryAttempts + 1, persistTrip: persistTrip)
+            let recovered = await tryFastKlineReinit(
+                transportBox: transportBox,
+                attemptNumber: recoveryAttempts + 1,
+                persistTrip: persistTrip,
+                token: token
+            )
+            guard isSessionAlive(token: token) else { return }
             if recovered {
-                recordEvent(level: "sys", msg: "NATIVE_BG_KLINE_REINIT_OK attempt=\(recoveryAttempts + 1)")
+                recordEvent(level: "sys", msg: "NATIVE_BG_KLINE_REINIT_OK attempt=\(recoveryAttempts + 1)", token: token)
                 failures = 0
                 recoveryAttempts = 0
                 nextRecoveryAt = Date.distantPast
@@ -327,39 +761,84 @@ public final class BackgroundPoller {
             }
         }
 
+        guard canContinue(token: token, transport: transportBox.value) else { return }
         let sleepMs: Int = failures < 3 ? 120 : 500
-        sleepInterruptible(sleepMs)
+        await sleepInterruptible(transportBox: transportBox, totalMs: sleepMs, token: token)
     }
 
-    private func releaseRegulatorInBackground(_ idHex: String) {
-        stateLock.lock()
+    private func releaseRegulatorInBackground(
+        transportBox: SendableBox<ElmTransport>,
+        cfg: BackgroundConfig,
+        idHex: String?,
+        token: UInt64
+    ) async {
+        guard canContinue(token: token, transport: transportBox.value) else { return }
         busDirty = true
-        stateLock.unlock()
 
-        guard !shouldStop(), transport.isConnected else { return }
-        _ = transport.sendSync(command: "AT AT 0", timeoutMs: 500, fromBackground: true)
-        guard !shouldStop(), transport.isConnected else { return }
-        _ = transport.sendSync(command: "AT ST 40", timeoutMs: 500, fromBackground: true)
-        guard !shouldStop(), transport.isConnected else { return }
-        _ = transport.sendSync(command: "AT SH 83 10 F1", timeoutMs: 800, fromBackground: true)
-        guard !shouldStop(), transport.isConnected else { return }
-
-        let idUpper = idHex.uppercased()
+        let idUpper = idHex?.trimmingCharacters(in: .whitespacesAndNewlines).uppercased() ?? ""
         var confirmedReleased = false
-        let res3 = transport.sendSync(command: "30\(idUpper)00", timeoutMs: 1200, fromBackground: true)
-        if case .success(let val) = res3 {
-            let stripped = stripPending78(cleanHex(val.response), serviceHex: "30")
-            if stripped.hasPrefix("70") || stripped.contains("70\(idUpper)") {
+
+        if !cfg.releaseCommands.isEmpty {
+            var sawEcuCmd = false
+            var allAtOk = true
+            for rawCmd in cfg.releaseCommands {
+                guard canContinue(token: token, transport: transportBox.value) else { return }
+                let cmd = idUpper.isEmpty ? rawCmd : rawCmd.replacingOccurrences(of: "{id}", with: idUpper)
+                let isAt = isAtCommand(cmd)
+                let timeoutMs = isAt ? 800 : 1200
+                let res = await sendAsync(transportBox: transportBox, command: cmd, timeoutMs: timeoutMs, fromBackground: true)
+                guard isSessionAlive(token: token) else { return }
+                if isAt {
+                    if !isAtOk(res) {
+                        allAtOk = false
+                    }
+                } else {
+                    sawEcuCmd = true
+                    if case .success(let val) = res, isPositiveReleaseResponse(cmd: cmd, rawResponse: val.response, idUpper: idUpper) {
+                        confirmedReleased = true
+                    }
+                }
+            }
+            if !sawEcuCmd && allAtOk {
                 confirmedReleased = true
-            } else if stripped.hasPrefix("7F") || stripped.contains("7F30") {
-                if !shouldStop(), transport.isConnected {
-                    _ = transport.sendSync(command: "AT SH 84 10 F1", timeoutMs: 800, fromBackground: true)
-                    if !shouldStop(), transport.isConnected {
-                        let res4 = transport.sendSync(command: "30\(idUpper)0000", timeoutMs: 1200, fromBackground: true)
-                        if case .success(let val4) = res4 {
-                            let stripped4 = stripPending78(cleanHex(val4.response), serviceHex: "30")
-                            if stripped4.hasPrefix("70") || stripped4.contains("70\(idUpper)") {
-                                confirmedReleased = true
+            }
+        } else if !idUpper.isEmpty {
+            for preCmd in BackgroundConfig.defaultReleasePreCommands() {
+                guard canContinue(token: token, transport: transportBox.value) else { return }
+                let preTimeout = preCmd.uppercased().hasPrefix("AT SH") ? 800 : 500
+                _ = await sendAsync(transportBox: transportBox, command: preCmd, timeoutMs: preTimeout, fromBackground: true)
+                guard isSessionAlive(token: token) else { return }
+            }
+            guard canContinue(token: token, transport: transportBox.value) else { return }
+
+            let primaryCmd = BackgroundConfig.defaultReleasePrimaryCommand(idUpper: idUpper)
+            let res3 = await sendAsync(transportBox: transportBox, command: primaryCmd, timeoutMs: 1200, fromBackground: true)
+            guard isSessionAlive(token: token) else { return }
+            if case .success(let val) = res3 {
+                let stripped = stripPending78(cleanHex(val.response), serviceHex: "30")
+                if stripped.hasPrefix("70") || stripped.contains("70\(idUpper)") {
+                    confirmedReleased = true
+                } else if stripped.hasPrefix("7F") || stripped.contains("7F30") {
+                    if canContinue(token: token, transport: transportBox.value) {
+                        _ = await sendAsync(
+                            transportBox: transportBox,
+                            command: BackgroundConfig.defaultReleaseFallbackHeaderCommand(),
+                            timeoutMs: 800,
+                            fromBackground: true
+                        )
+                        if canContinue(token: token, transport: transportBox.value) {
+                            let res4 = await sendAsync(
+                                transportBox: transportBox,
+                                command: BackgroundConfig.defaultReleaseFallbackCommand(idUpper: idUpper),
+                                timeoutMs: 1200,
+                                fromBackground: true
+                            )
+                            guard isSessionAlive(token: token) else { return }
+                            if case .success(let val4) = res4 {
+                                let stripped4 = stripPending78(cleanHex(val4.response), serviceHex: "30")
+                                if stripped4.hasPrefix("70") || stripped4.contains("70\(idUpper)") {
+                                    confirmedReleased = true
+                                }
                             }
                         }
                     }
@@ -367,161 +846,284 @@ public final class BackgroundPoller {
             }
         }
 
+        guard isSessionAlive(token: token) else { return }
+
+        let logId = idUpper.isEmpty ? "custom" : idUpper
         if confirmedReleased {
-            stateLock.lock()
-            releasedRegulatorId = idUpper
-            stateLock.unlock()
-            recordEvent(level: "info", msg: "NATIVE_BG_REG_RELEASED id=\(idUpper)")
+            if !idUpper.isEmpty {
+                releasedRegulatorId = idUpper
+            }
+            recordEvent(level: "info", msg: "NATIVE_BG_REG_RELEASED id=\(logId)", token: token)
         } else {
-            recordEvent(level: "warn", msg: "NATIVE_BG_REG_RELEASE_UNCONFIRMED id=\(idUpper)")
+            recordEvent(level: "warn", msg: "NATIVE_BG_REG_RELEASE_UNCONFIRMED id=\(logId)", token: token)
         }
-        restoreStandardBus()
+        await restoreStandardBus(transportBox: transportBox, cfg: config, token: token)
     }
 
-    private func restoreStandardBus() {
-        guard !shouldStop(), transport.isConnected else { return }
-        let useStable = isStableSuffixTimingEnabled()
-        let atCmd = useStable ? "AT AT 0" : "AT AT 2"
-        let stCmd = useStable ? "AT ST 19" : "AT ST 10"
-        let sh = transport.sendSync(command: "AT SH 81 10 F1", timeoutMs: 800, fromBackground: true)
-        guard !shouldStop(), transport.isConnected else { return }
-        let atRes = transport.sendSync(command: atCmd, timeoutMs: 500, fromBackground: true)
-        guard !shouldStop(), transport.isConnected else { return }
-        let st = transport.sendSync(command: stCmd, timeoutMs: 500, fromBackground: true)
-        if isAtOk(sh) && isAtOk(atRes) && isAtOk(st) {
-            stateLock.lock()
-            busDirty = false
-            stateLock.unlock()
-        }
-    }
-
-    private func tryFastKlineReinit(attemptNumber: Int, persistTrip: Bool) -> Bool {
-        if transport.consecutiveZeroRxTimeouts >= 3 {
-            recordEvent(level: "warn", msg: "NATIVE_BG_SKIP_REINIT_BLE_SILENT zeroRx=\(transport.consecutiveZeroRxTimeouts)")
-            return false
-        }
-        stateLock.lock()
-        busDirty = true
-        stateLock.unlock()
-
-        recordEvent(level: "info", msg: "NATIVE_BG_ATFI attempt=\(attemptNumber)")
-
-        guard !shouldStop(), transport.isConnected else { return false }
-        _ = transport.sendSync(command: "AT AT 0", timeoutMs: 500, fromBackground: true)
-        if transport.consecutiveZeroRxTimeouts >= 3 { return false }
-        guard !shouldStop(), transport.isConnected else { return false }
-        _ = transport.sendSync(command: "AT ST 40", timeoutMs: 500, fromBackground: true)
-        if transport.consecutiveZeroRxTimeouts >= 3 { return false }
-        guard !shouldStop(), transport.isConnected else { return false }
-        _ = transport.sendSync(command: "AT SH 81 10 F1", timeoutMs: 500, fromBackground: true)
-        if transport.consecutiveZeroRxTimeouts >= 3 { return false }
-        sleepInterruptible(220)
-
-        var fiOk = false
-        for fiTry in 1...2 {
-            if shouldStop() || !transport.isConnected || transport.consecutiveZeroRxTimeouts >= 3 { break }
-            let resp = transport.sendSync(command: "ATFI", timeoutMs: 2200, fromBackground: true)
-            if case .success(let val) = resp, isFastInitOk(val.response) {
-                fiOk = true
-                break
+    private func restoreStandardBus(
+        transportBox: SendableBox<ElmTransport>,
+        cfg: BackgroundConfig,
+        token: UInt64
+    ) async {
+        let cmds = cfg.resolvedRestoreBusCommands()
+        if cmds.isEmpty {
+            if isSessionAlive(token: token) {
+                busDirty = false
             }
-            if fiTry == 1 && !shouldStop() && transport.isConnected && transport.consecutiveZeroRxTimeouts < 3 {
-                _ = transport.sendSync(command: "AT SP 5", timeoutMs: 500, fromBackground: true)
-                if shouldStop() || !transport.isConnected || transport.consecutiveZeroRxTimeouts >= 3 { break }
-                _ = transport.sendSync(command: "AT IIA 10", timeoutMs: 500, fromBackground: true)
-                if shouldStop() || !transport.isConnected || transport.consecutiveZeroRxTimeouts >= 3 { break }
-                _ = transport.sendSync(command: "AT SH 81 10 F1", timeoutMs: 500, fromBackground: true)
-                sleepInterruptible(300)
-            }
+            return
         }
-
-        guard fiOk else {
-            restoreStandardBus()
-            return false
-        }
-
-        let useStable = isStableSuffixTimingEnabled()
-        let atCmd = useStable ? "AT AT 0" : "AT AT 2"
-        let stCmd = useStable ? "AT ST 19" : "AT ST 10"
-        let coreCmds = ["AT E0", "AT L0", "AT AL", atCmd, "AT S0", "AT SW 00", stCmd, "AT H0", "AT SH 81 10 F1"]
         var allOk = true
-        for cmd in coreCmds {
-            if shouldStop() || !transport.isConnected || transport.consecutiveZeroRxTimeouts >= 3 { return false }
-            let r = transport.sendSync(command: cmd, timeoutMs: 800, fromBackground: true)
-            if !isAtOk(r) {
+        for cmd in cmds {
+            guard canContinue(token: token, transport: transportBox.value) else { return }
+            let isAt = isAtCommand(cmd)
+            let upper = cmd.trimmingCharacters(in: .whitespacesAndNewlines).uppercased()
+            let timeoutMs = upper.hasPrefix("AT SH") ? 800 : (isAt ? 500 : 1200)
+            let res = await sendAsync(transportBox: transportBox, command: cmd, timeoutMs: timeoutMs, fromBackground: true)
+            guard isSessionAlive(token: token) else { return }
+            let ok: Bool
+            if isAt {
+                ok = isAtOk(res)
+            } else if case .success = res {
+                ok = true
+            } else {
+                ok = false
+            }
+            if !ok {
                 allOk = false
             }
         }
-        if allOk {
-            stateLock.lock()
+        if allOk && isSessionAlive(token: token) {
             busDirty = false
-            stateLock.unlock()
         }
-        guard allOk, !shouldStop(), transport.isConnected else {
+    }
+
+    private func tryFastKlineReinit(
+        transportBox: SendableBox<ElmTransport>,
+        attemptNumber: Int,
+        persistTrip: Bool,
+        token: UInt64
+    ) async -> Bool {
+        guard canContinue(token: token, transport: transportBox.value) else { return false }
+        if transportBox.value.consecutiveZeroRxTimeouts >= 3 {
+            recordEvent(level: "warn", msg: "NATIVE_BG_SKIP_REINIT_BLE_SILENT zeroRx=\(transportBox.value.consecutiveZeroRxTimeouts)", token: token)
+            return false
+        }
+        busDirty = true
+
+        let cfg = config
+        let reinitOk: Bool
+        if !cfg.reinitCommands.isEmpty {
+            reinitOk = await runCustomReinitSequence(
+                transportBox: transportBox,
+                attemptNumber: attemptNumber,
+                commands: cfg.reinitCommands,
+                token: token
+            )
+        } else {
+            reinitOk = await runDefaultM73ReinitSequence(
+                transportBox: transportBox,
+                attemptNumber: attemptNumber,
+                cfg: cfg,
+                token: token
+            )
+        }
+        guard reinitOk, canContinue(token: token, transport: transportBox.value) else {
             return false
         }
 
-        // Контрольный кадр 21011/2101: подтверждаем живой ответ ЭБУ до сброса backoff (как в JS _tryFastKlineReinit)
-        let verifyCmd = currentPollCmd()
-        let verifyRes = transport.sendSync(command: verifyCmd, timeoutMs: 1200, fromBackground: true)
-        guard !shouldStop() else { return false }
+        // Контрольный кадр: подтверждаем живой ответ ЭБУ до сброса backoff
+        let verifyCfg = config
+        let verifyCmd = verifyCfg.resolvedPollCmd()
+        let verifyHeader = verifyCfg.resolvedExpectedHeader()
+        let verifyMinHexLen = verifyCfg.resolvedMinHexLen()
+        let verifyRes = await sendAsync(transportBox: transportBox, command: verifyCmd, timeoutMs: 1200, fromBackground: true)
+        guard isSessionAlive(token: token) else { return false }
         switch verifyRes {
         case .success(let val):
-            if let cleanFrame = extractCleanFrameHex(val.response, expectedHeader: "6101", minHexLen: 148) {
+            if let cleanFrame = extractCleanFrameHex(val.response, expectedHeader: verifyHeader, minHexLen: verifyMinHexLen) {
                 let ts = nowMs()
                 if persistTrip {
-                    logStore.appendFrame(timestampMs: ts, rttMs: val.rttMs, hex: cleanFrame)
+                    logStoreBox.value.appendFrame(timestampMs: ts, rttMs: val.rttMs, hex: cleanFrame)
                 } else {
-                    stateLock.lock()
-                    lastMonitorFrame = BackgroundFrameRecord(timestampMs: ts, rttMs: val.rttMs, hex: cleanFrame)
-                    stateLock.unlock()
+                    lastMonitorFrame = BackgroundFrameSnapshot(timestampMs: ts, rttMs: val.rttMs, hex: cleanFrame)
                 }
                 return true
             } else {
                 let snippet = sanitizeSnippet(val.response, maxLen: 32)
-                recordEvent(level: "warn", msg: "NATIVE_BG_REINIT_VERIFY_FAIL attempt=\(attemptNumber) len=\(val.response.count) raw=\(snippet)")
+                recordEvent(level: "warn", msg: "NATIVE_BG_REINIT_VERIFY_FAIL attempt=\(attemptNumber) len=\(val.response.count) raw=\(snippet)", token: token)
                 return false
             }
         case .failure(let err):
             if let bleErr = err as? M73BleError, bleErr.isBgHandoff {
                 return false
             }
-            recordEvent(level: "warn", msg: "NATIVE_BG_REINIT_VERIFY_FAIL attempt=\(attemptNumber) err=\(err.localizedDescription)")
+            recordEvent(level: "warn", msg: "NATIVE_BG_REINIT_VERIFY_FAIL attempt=\(attemptNumber) err=\(err.localizedDescription)", token: token)
             return false
         }
     }
 
+    private func runCustomReinitSequence(
+        transportBox: SendableBox<ElmTransport>,
+        attemptNumber: Int,
+        commands: [String],
+        token: UInt64
+    ) async -> Bool {
+        recordEvent(level: "info", msg: "NATIVE_BG_REINIT attempt=\(attemptNumber) cmds=\(commands.count)", token: token)
+        var allOk = true
+        for cmd in commands {
+            if !canContinue(token: token, transport: transportBox.value) || transportBox.value.consecutiveZeroRxTimeouts >= 3 {
+                return false
+            }
+            let compact = compactUpper(cmd)
+            let isFastInit = (compact == "ATFI" || compact == "ATSI")
+            let isReset = (compact == "ATZ" || compact == "ATWS")
+            let isAt = isAtCommand(cmd)
+            let timeoutMs: Int
+            if isFastInit || isReset {
+                timeoutMs = 2200
+            } else if isAt {
+                timeoutMs = 800
+            } else {
+                timeoutMs = 1500
+            }
+            let r = await sendAsync(transportBox: transportBox, command: cmd, timeoutMs: timeoutMs, fromBackground: true)
+            guard isSessionAlive(token: token) else { return false }
+            if isFastInit {
+                if case .success(let val) = r, isFastInitOk(val.response) {
+                    continue
+                }
+                await restoreStandardBus(transportBox: transportBox, cfg: config, token: token)
+                return false
+            } else if isReset {
+                if case .success(let val) = r, !val.response.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                    continue
+                }
+                allOk = false
+            } else if isAt {
+                if !isAtOk(r) {
+                    allOk = false
+                }
+            } else {
+                if case .failure = r {
+                    allOk = false
+                }
+            }
+        }
+        if allOk && isSessionAlive(token: token) {
+            busDirty = false
+        }
+        return allOk
+    }
+
+    private func runDefaultM73ReinitSequence(
+        transportBox: SendableBox<ElmTransport>,
+        attemptNumber: Int,
+        cfg: BackgroundConfig,
+        token: UInt64
+    ) async -> Bool {
+        recordEvent(level: "info", msg: "NATIVE_BG_ATFI attempt=\(attemptNumber)", token: token)
+
+        for cmd in BackgroundConfig.defaultReinitPreCommands() {
+            if !canContinue(token: token, transport: transportBox.value) || transportBox.value.consecutiveZeroRxTimeouts >= 3 { return false }
+            _ = await sendAsync(transportBox: transportBox, command: cmd, timeoutMs: 500, fromBackground: true)
+            if !isSessionAlive(token: token) || transportBox.value.consecutiveZeroRxTimeouts >= 3 { return false }
+        }
+        await sleepInterruptible(transportBox: transportBox, totalMs: 220, token: token)
+        guard canContinue(token: token, transport: transportBox.value), transportBox.value.consecutiveZeroRxTimeouts < 3 else {
+            return false
+        }
+
+        var fiOk = false
+        for fiTry in 1...2 {
+            if !canContinue(token: token, transport: transportBox.value) || transportBox.value.consecutiveZeroRxTimeouts >= 3 { break }
+            let resp = await sendAsync(
+                transportBox: transportBox,
+                command: BackgroundConfig.defaultReinitFastInitCmd,
+                timeoutMs: 2200,
+                fromBackground: true
+            )
+            guard isSessionAlive(token: token) else { return false }
+            if case .success(let val) = resp, isFastInitOk(val.response) {
+                fiOk = true
+                break
+            }
+            if fiTry == 1 && canContinue(token: token, transport: transportBox.value) && transportBox.value.consecutiveZeroRxTimeouts < 3 {
+                for retryCmd in BackgroundConfig.defaultReinitRetryCommands() {
+                    if !canContinue(token: token, transport: transportBox.value) || transportBox.value.consecutiveZeroRxTimeouts >= 3 { break }
+                    _ = await sendAsync(transportBox: transportBox, command: retryCmd, timeoutMs: 500, fromBackground: true)
+                    guard isSessionAlive(token: token) else { return false }
+                }
+                await sleepInterruptible(transportBox: transportBox, totalMs: 300, token: token)
+                guard isSessionAlive(token: token) else { return false }
+            }
+        }
+
+        guard fiOk else {
+            await restoreStandardBus(transportBox: transportBox, cfg: config, token: token)
+            return false
+        }
+
+        let coreCmds = BackgroundConfig.defaultReinitPostCommands(useStableSuffixTiming: cfg.useStableSuffixTiming)
+        var allOk = true
+        for cmd in coreCmds {
+            if !canContinue(token: token, transport: transportBox.value) || transportBox.value.consecutiveZeroRxTimeouts >= 3 { return false }
+            let r = await sendAsync(transportBox: transportBox, command: cmd, timeoutMs: 800, fromBackground: true)
+            guard isSessionAlive(token: token) else { return false }
+            if !isAtOk(r) {
+                allOk = false
+            }
+        }
+        if allOk && isSessionAlive(token: token) {
+            busDirty = false
+        }
+        return allOk
+    }
+
     private func sanitizeSnippet(_ raw: String, maxLen: Int = 32) -> String {
-        let compact = raw
-            .replacingOccurrences(of: "[\\r\\n]+", with: " ", options: .regularExpression)
-            .replacingOccurrences(of: "\\s+", with: " ", options: .regularExpression)
-            .trimmingCharacters(in: .whitespacesAndNewlines)
+        var out = ""
+        out.reserveCapacity(min(raw.count, maxLen + 4))
+        var prevSpace = true
+        for ch in raw {
+            let isWs = ch == " " || ch == "\t" || ch == "\r" || ch == "\n"
+            if isWs {
+                if !prevSpace {
+                    out.append(" ")
+                    prevSpace = true
+                }
+            } else {
+                out.append(ch)
+                prevSpace = false
+            }
+            if out.count > maxLen + 1 { break }
+        }
+        let compact = out.trimmingCharacters(in: .whitespacesAndNewlines)
         if compact.isEmpty { return "<empty>" }
         if compact.count <= maxLen { return compact }
         return String(compact.prefix(maxLen)) + "..."
     }
 
-    private func recordEvent(level: String, msg: String) {
+    private func recordEvent(level: String, msg: String, token: UInt64) {
+        guard isSessionAlive(token: token) else { return }
         let ts = nowMs()
-        stateLock.lock()
-        let hasFile = (sessionFileName != nil)
-        if !hasFile {
-            inMemoryEvents.append(BackgroundEventRecord(timestampMs: ts, level: level, message: msg))
+        if sessionFileName == nil {
+            inMemoryEvents.append(BackgroundEventSnapshot(timestampMs: ts, level: level, message: msg))
             if inMemoryEvents.count > 200 {
                 inMemoryEvents.removeFirst(inMemoryEvents.count - 200)
             }
-        }
-        stateLock.unlock()
-        if hasFile {
-            logStore.appendEvent(timestampMs: ts, level: level, msg: msg)
+        } else {
+            logStoreBox.value.appendEvent(timestampMs: ts, level: level, msg: msg)
         }
     }
 
-    private func sleepInterruptible(_ totalMs: Int) {
+    private func sleepInterruptible(transportBox: SendableBox<ElmTransport>, totalMs: Int, token: UInt64) async {
         var remaining = totalMs
-        while remaining > 0 && !shouldStop() && transport.isConnected {
-            let step = min(25, remaining)
-            usleep(useconds_t(step * 1000))
+        while remaining > 0 && canContinue(token: token, transport: transportBox.value) {
+            let step = min(50, remaining)
+            do {
+                try await Task.sleep(nanoseconds: UInt64(step) * 1_000_000)
+            } catch {
+                return
+            }
             remaining -= step
         }
     }
@@ -535,11 +1137,28 @@ public final class BackgroundPoller {
         return out
     }
 
-    /// Извлекает строго непрерывный hex-кадр начиная с expectedHeader (6101), останавливаясь на первом не-hex символе,
+    private func isAtCommand(_ cmd: String) -> Bool {
+        return cmd.trimmingCharacters(in: .whitespacesAndNewlines).uppercased().hasPrefix("AT")
+    }
+
+    private func isPositiveReleaseResponse(cmd: String, rawResponse: String?, idUpper: String) -> Bool {
+        guard let raw = rawResponse, !raw.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return false }
+        let cmdHex = cleanHex(cmd)
+        guard cmdHex.count >= 2 else { return false }
+        let svcHex = String(cmdHex.prefix(2))
+        guard let svcByte = Int(svcHex, radix: 16) else { return false }
+        let posHex = String(format: "%02X", (svcByte + 0x40) & 0xFF)
+        let stripped = stripPending78(cleanHex(raw), serviceHex: svcHex)
+        if stripped.hasPrefix("7F") { return false }
+        if stripped.hasPrefix(posHex) { return true }
+        return !idUpper.isEmpty && stripped.contains("\(posHex)\(idUpper)")
+    }
+
+    /// Извлекает строго непрерывный hex-кадр начиная с expectedHeader, останавливаясь на первом не-hex символе,
     /// чтобы буквы A-F из текстовых ошибок адаптера (DATA ERROR / STOPPED / SEARCHING...) не вклеивались в полезную нагрузку.
     /// Однопроходный UTF-8 разбор без аллокации NSRegularExpression на каждом кадре.
     private func extractCleanFrameHex(_ raw: String, expectedHeader: String, minHexLen: Int) -> String? {
-        let headerBytes = Array(expectedHeader.utf8)
+        let headerBytes = Array(expectedHeader.uppercased().utf8)
         guard !headerBytes.isEmpty else { return nil }
         var clean: [UInt8] = []
         clean.reserveCapacity(raw.utf8.count)
@@ -589,35 +1208,18 @@ public final class BackgroundPoller {
         return String(decoding: outBytes, as: UTF8.self)
     }
 
-    private func currentPollCmd() -> String {
-        stateLock.lock()
-        let cmd = config.pollCmd.isEmpty ? "21011" : config.pollCmd
-        stateLock.unlock()
-        return cmd
+    private func compactUpper(_ raw: String) -> String {
+        return String(raw.unicodeScalars.filter { !CharacterSet.whitespacesAndNewlines.contains($0) }).uppercased()
     }
 
-    private func isStableSuffixTimingEnabled() -> Bool {
-        stateLock.lock()
-        let v = config.useStableSuffixTiming
-        stateLock.unlock()
-        return v
-    }
-
-    private func shouldStop() -> Bool {
-        stateLock.lock()
-        let v = stopRequested
-        stateLock.unlock()
-        return v
-    }
-
-    private func isAtOk(_ res: Result<(response: String, rttMs: Int, zeroRxTimeouts: Int), Error>) -> Bool {
+    private func isAtOk(_ res: ElmCommandResult) -> Bool {
         guard case .success(let val) = res else { return false }
-        let clean = val.response.replacingOccurrences(of: "\\s+", with: "", options: .regularExpression).uppercased()
+        let clean = compactUpper(val.response)
         return clean.contains("OK") && !clean.contains("ERROR") && !clean.contains("?")
     }
 
     private func isFastInitOk(_ raw: String) -> Bool {
-        let clean = raw.replacingOccurrences(of: "\\s+", with: "", options: .regularExpression).uppercased()
+        let clean = compactUpper(raw)
         if clean.isEmpty { return false }
         if clean.contains("ERROR") || clean.contains("NODATA") || clean.contains("UNABLE") ||
            clean.contains("FAILED") || clean.contains("?") || clean.contains("CANBUS") ||
@@ -635,42 +1237,24 @@ public final class BackgroundPoller {
         return Int64(Date().timeIntervalSince1970 * 1000.0)
     }
 
-    private func beginBackgroundTaskIfNeeded() {
-        let startBlock = {
-            guard self.bgTaskId == .invalid else { return }
-            self.bgTaskId = UIApplication.shared.beginBackgroundTask(withName: "M73BleBackgroundHandoff") { [weak self] in
-                self?.endBackgroundTaskOnMainSync()
+    private func beginBackgroundTaskIfNeeded(for token: UInt64) async {
+        let keeper: BackgroundTaskKeeper
+        if let existing = bgTaskKeeper {
+            keeper = existing
+        } else {
+            let created = await MainActor.run { BackgroundTaskKeeper() }
+            if let existing = bgTaskKeeper {
+                keeper = existing
+            } else {
+                bgTaskKeeper = created
+                keeper = created
             }
         }
-        if Thread.isMainThread {
-            startBlock()
-        } else {
-            DispatchQueue.main.async(execute: startBlock)
-        }
+        await keeper.begin(for: token)
     }
 
-    private func endBackgroundTaskOnMainSync() {
-        if Thread.isMainThread {
-            if self.bgTaskId != .invalid {
-                UIApplication.shared.endBackgroundTask(self.bgTaskId)
-                self.bgTaskId = .invalid
-            }
-        } else {
-            DispatchQueue.main.sync {
-                if self.bgTaskId != .invalid {
-                    UIApplication.shared.endBackgroundTask(self.bgTaskId)
-                    self.bgTaskId = .invalid
-                }
-            }
-        }
-    }
-
-    private func endBackgroundTaskIfNeeded() {
-        DispatchQueue.main.async {
-            if self.bgTaskId != .invalid {
-                UIApplication.shared.endBackgroundTask(self.bgTaskId)
-                self.bgTaskId = .invalid
-            }
-        }
+    private func endBackgroundTaskIfNeeded(for token: UInt64) async {
+        guard let keeper = bgTaskKeeper else { return }
+        await keeper.end(for: token)
     }
 }
