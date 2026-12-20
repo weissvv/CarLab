@@ -13,8 +13,8 @@ import vm from 'node:vm';
 import { test } from 'vitest';
 import { ROOT, loadAppContext, makeTestApp, buildSample6101Hex, makeMockCapacitor } from './helpers/test-env.js';
 
-// 16. Синхронность версии v61.0 и бренда CarLab во всех файлах + 45k RawLogger, src/, без XLSX и UI без msValue
-test('Version 61.0, CarLab branding, src/ layout, CSV-only logger, and UI fixes are consistent across files', () => {
+// 16. Синхронность версии v61.1 и бренда CarLab во всех файлах + 45k RawLogger, src/, без XLSX и UI без msValue
+test('Version 61.1, CarLab branding, src/ layout, CSV-only logger, and UI fixes are consistent across files', () => {
   const htmlSrc = fs.readFileSync(path.join(ROOT, 'index.html'), 'utf8');
   const cssSrc = fs.readFileSync(path.join(ROOT, 'src', 'styles.css'), 'utf8');
   const sessionTypesSrc = fs.readFileSync(path.join(ROOT, 'src', 'core', 'session-types.ts'), 'utf8');
@@ -36,7 +36,7 @@ test('Version 61.0, CarLab branding, src/ layout, CSV-only logger, and UI fixes 
   assert.ok(
     htmlSrc.includes('<div id="app"></div>') &&
     htmlSrc.includes('<script type="module" src="/src/main.tsx"></script>') &&
-    !htmlSrc.includes('?v=61.0') &&
+    !htmlSrc.includes('?v=61.1') &&
     navbarSrc.includes('CarLab') &&
     navbarSrc.includes('APP_VERSION'),
     'index.html must mount Preact root #app via /src/main.tsx and NavbarHeader must render CarLab + APP_VERSION'
@@ -77,11 +77,11 @@ test('Version 61.0, CarLab branding, src/ layout, CSV-only logger, and UI fixes 
   assert.ok(!htmlSrc.includes('58.0') && !htmlSrc.includes('58.1') && !htmlSrc.includes('59.0') && !htmlSrc.includes('60.0') && !htmlSrc.includes('60.1') && !htmlSrc.includes('btnExportXlsx') && !/приор/i.test(htmlSrc), 'index.html must not contain stale versions, Priora, or XLSX references');
   assert.ok(!htmlSrc.includes('msValue') && !navbarSrc.includes('msValue'), 'Navbar must omit msValue from cadence pill');
   assert.ok(/\.adc-row-muted\s*\{\s*display:\s*none\s*!important;/m.test(cssSrc), 'styles.css must hide .adc-row-muted rows');
-  assert.ok(sessionTypesSrc.includes("APP_VERSION = 'v61.0'"), 'session-types.ts APP_VERSION must be v61.0');
-  assert.ok(rawLogSrc.includes("'v61.0'") && !rawLogSrc.includes("'v60.2'") && !rawLogSrc.includes("'v60.1'") && !rawLogSrc.includes("'v60.0'"), 'raw-logger.ts fallback version must be v61.0');
+  assert.ok(sessionTypesSrc.includes("APP_VERSION = 'v61.1'"), 'session-types.ts APP_VERSION must be v61.1');
+  assert.ok(rawLogSrc.includes("'v61.1'") && !rawLogSrc.includes("'v61.0'") && !rawLogSrc.includes("'v60.2'") && !rawLogSrc.includes("'v60.1'") && !rawLogSrc.includes("'v60.0'"), 'raw-logger.ts fallback version must be v61.1');
   assert.ok(logSrc.includes('CarLab_Trip_') && rawLogSrc.includes('CarLab_RawLog_'), 'loggers must export CarLab_*.csv and CarLab_*.txt');
   assert.strictEqual(pkgJson.name, 'carlab', 'package.json name must be carlab');
-  assert.strictEqual(pkgJson.version, '61.0.0', 'package.json version must be 61.0.0');
+  assert.strictEqual(pkgJson.version, '61.1.0', 'package.json version must be 61.1.0');
   assert.strictEqual(manifestJson.name, 'CarLab', 'manifest.json name must be CarLab');
   assert.strictEqual(manifestJson.short_name, 'CarLab', 'manifest.json short_name must be CarLab');
   assert.strictEqual(
@@ -900,12 +900,37 @@ test('Android Capacitor support: prepare-android.mjs, Android platform UI, and K
       '<resources><style name="AppTheme.NoActionBar" parent="Theme.AppCompat.DayNight.NoActionBar"><item name="windowNoTitle">true</item></style></resources>',
       'utf8'
     );
+    const anydpiDir = path.join(fakeAndroid, 'app', 'src', 'main', 'res', 'mipmap-anydpi-v26');
+    fs.mkdirSync(anydpiDir, { recursive: true });
+    const rawAdaptiveXml = `<?xml version="1.0" encoding="utf-8"?>
+<adaptive-icon xmlns:android="http://schemas.android.com/apk/res/android">
+    <background>
+        <inset android:drawable="@mipmap/ic_launcher_background" android:inset="16.7%" />
+    </background>
+    <foreground>
+        <inset android:drawable="@mipmap/ic_launcher_foreground" android:inset="16.7%" />
+    </foreground>
+</adaptive-icon>`;
+    fs.writeFileSync(path.join(anydpiDir, 'ic_launcher.xml'), rawAdaptiveXml, 'utf8');
+    fs.writeFileSync(path.join(anydpiDir, 'ic_launcher_round.xml'), rawAdaptiveXml, 'utf8');
 
     execFileSync(
       process.execPath,
       [path.join(ROOT, 'scripts', 'prepare-android.mjs'), '--post-sync', '--android-dir', fakeAndroid],
       { stdio: 'pipe' }
     );
+
+    for (const xmlName of ['ic_launcher.xml', 'ic_launcher_round.xml']) {
+      const patchedXml = fs.readFileSync(path.join(anydpiDir, xmlName), 'utf8');
+      assert.ok(
+        patchedXml.includes('<background android:drawable="@mipmap/ic_launcher_background" />'),
+        `prepare-android.mjs --post-sync must remove 16.7% inset from <background> in ${xmlName}`
+      );
+      assert.ok(
+        patchedXml.includes('<inset android:drawable="@mipmap/ic_launcher_foreground" android:inset="16.7%" />'),
+        `prepare-android.mjs --post-sync must preserve <foreground> inset in ${xmlName}`
+      );
+    }
 
     const trapezeYaml = fs.readFileSync(path.join(ROOT, 'scripts', 'trapeze.yaml'), 'utf8');
     assert.ok(trapezeYaml.includes('kotlin-gradle-plugin'), 'trapeze.yaml must wire kotlin-gradle-plugin');
@@ -971,6 +996,9 @@ test('Android Capacitor support: prepare-android.mjs, Android platform UI, and K
   assert.strictEqual(capCfg.plugins && capCfg.plugins.SystemBars && capCfg.plugins.SystemBars.style, 'DARK', 'capacitor.config.json must configure SystemBars style=DARK');
   const stylesCss = fs.readFileSync(path.join(ROOT, 'src', 'styles.css'), 'utf8');
   assert.ok(!stylesCss.includes('html.native-android-app .app-scroll-view') && !stylesCss.includes('adjustMarginsForEdgeToEdge'), 'styles.css must not zero out safe-area-inset-* on native Android under Capacitor 8 SystemBars');
+  assert.ok(/#app\s*\{[^}]*height:\s*100%/.test(stylesCss), 'styles.css must give #app height: 100% so .app-scroll-view can scroll inside body overflow:hidden');
+  assert.ok(/\.app-scroll-view\s*\{[^}]*min-height:\s*0/.test(stylesCss), 'styles.css must set min-height: 0 on .app-scroll-view flex scroll container');
+  assert.ok(!stylesCss.includes('.app-version-badge:not(.has-update)'), 'styles.css must keep .app-version-badge visible on compact mobile screens for manual PWA refresh');
   assert.ok(manifestXml.includes('neverForLocation') && manifestXml.includes('foregroundServiceType="connectedDevice"') && manifestXml.includes('M73FileProvider'), 'AndroidManifest.xml must declare neverForLocation, connectedDevice FGS, and isolated M73FileProvider');
   assert.ok(androidCi.includes('prepare-android.mjs') && androidCi.includes('apksigner') && androidCi.includes('verify --verbose') && androidCi.includes('GITHUB_REPOSITORY'), 'release.yml must run prepare-android.mjs, verify signed APK, and reference GITHUB_REPOSITORY');
 });
@@ -1247,6 +1275,71 @@ test('PWA virtual:pwa-register integration updates badge on prompt, calls update
   modals.resolveDialog(true);
   await pIdleClick;
   assert.deepStrictEqual(updateCalls, [true], 'Badge click must invoke updateSW(true) when idle and confirmed');
+
+  // 1b) Когда обновление не обнаружено автоматически, в idle доступен принудительный сброс кэша PWA:
+  // в оффлайне кэш сохраняется, а в онлайне очищаются caches + unregister() + reload()
+  let reloaded = 0;
+  let unregistered = 0;
+  const deletedCaches = [];
+  const prevCaches = globalThis.caches;
+  const prevFetch = globalThis.fetch;
+  try {
+    globalThis.caches = {
+      async keys() { return ['carlab-cache-v60.2', 'workbox-precache-v2']; },
+      async delete(k) { deletedCaches.push(k); return true; }
+    };
+    const forceEnv = loadAppContext({
+      navigator: {
+        bluetooth: {},
+        userAgent: 'NodeTest',
+        onLine: false,
+        serviceWorker: {
+          controller: {},
+          async getRegistration() {
+            return {
+              waiting: null,
+              installing: null,
+              async update() {},
+              async unregister() {
+                unregistered++;
+                return true;
+              }
+            };
+          }
+        }
+      },
+      location: { reload() { reloaded++; } }
+    });
+    const forceApp = vm.runInContext('new M73Application()', forceEnv.ctx);
+    const forceConn = forceEnv.win.CarLabFeatures.connection;
+    const forceModals = forceEnv.win.CarLabState.modals;
+    forceConn.resetPwaUpdaterState();
+
+    const pOfflineForce = forceConn.handleVersionBadgeClick(forceApp.hosts.connection);
+    for (let i = 0; i < 20 && !forceModals.activeDialog.value; i++) await Promise.resolve();
+    assert.strictEqual(forceModals.activeDialog.value.mode, 'confirm', 'Idle badge click without pending update must offer manual cache refresh confirm');
+    forceModals.resolveDialog(true);
+    for (let i = 0; i < 20 && !forceModals.activeDialog.value; i++) await Promise.resolve();
+    assert.strictEqual(forceModals.activeDialog.value.title, 'Нет сети', 'Offline force refresh must keep offline cache and warn user');
+    forceModals.resolveDialog(true);
+    await pOfflineForce;
+    assert.strictEqual(deletedCaches.length, 0, 'Offline force refresh must not delete caches');
+    assert.strictEqual(reloaded, 0, 'Offline force refresh must not reload');
+
+    forceEnv.win.navigator.onLine = true;
+    globalThis.fetch = async () => ({ ok: true });
+    const pOnlineForce = forceConn.handleVersionBadgeClick(forceApp.hosts.connection);
+    for (let i = 0; i < 20 && !forceModals.activeDialog.value; i++) await Promise.resolve();
+    forceModals.resolveDialog(true);
+    await pOnlineForce;
+    assert.deepStrictEqual(deletedCaches, ['carlab-cache-v60.2', 'workbox-precache-v2'], 'Online force refresh must clear all caches');
+    assert.strictEqual(unregistered, 1, 'Online force refresh must unregister SW before reload');
+    assert.strictEqual(reloaded, 1, 'Online force refresh must reload the page');
+  } finally {
+    if (prevCaches === undefined) delete globalThis.caches;
+    else globalThis.caches = prevCaches;
+    globalThis.fetch = prevFetch;
+  }
 
   // 2) Нативный Capacitor-режим: registerSW никогда не вызывается
   const mockNative = makeMockCapacitor({});

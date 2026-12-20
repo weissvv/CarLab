@@ -61,6 +61,23 @@ function postSyncAndroid({ androidDir }) {
     throw new Error(`В ${capSettingsPath} не подключён локальный модуль m73-ble-plugin`);
   }
 
+  // @capacitor/assets оборачивает <background> в <inset android:inset="16.7%" />, из-за чего
+  // при параллаксе на Android-лаунчерах за пределами 72dp может появляться чёрная кайма.
+  // Делаем <background> полноразмерным (108dp), оставляя <foreground> в безопасной области 72dp.
+  const anydpiDir = path.join(androidDir, 'app', 'src', 'main', 'res', 'mipmap-anydpi-v26');
+  for (const xmlName of ['ic_launcher.xml', 'ic_launcher_round.xml']) {
+    const xmlPath = path.join(anydpiDir, xmlName);
+    if (!fs.existsSync(xmlPath)) continue;
+    const xml = fs.readFileSync(xmlPath, 'utf8');
+    const patched = xml.replace(
+      /<background>\s*<inset\s+android:drawable="@mipmap\/ic_launcher_background"\s+android:inset="[^"]+"\s*\/>\s*<\/background>/,
+      '<background android:drawable="@mipmap/ic_launcher_background" />'
+    );
+    if (patched !== xml) {
+      fs.writeFileSync(xmlPath, patched, 'utf8');
+    }
+  }
+
   console.log(`[prepare-android] Подключение плагина M73BlePlugin проверено (${androidDir})`);
 }
 

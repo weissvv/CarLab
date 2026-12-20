@@ -16,12 +16,21 @@ let swUpdateFn: ((reloadPage?: boolean) => Promise<void>) | null = null;
 let swRegistration: ServiceWorkerRegistration | null = null;
 let reloadingForSwUpdate = false;
 let checkingSwUpdate = false;
+let lastVisibilityUpdateCheckMs = 0;
+let visibilityChangeHandler: (() => void) | null = null;
+
+const SW_VISIBILITY_CHECK_COOLDOWN_MS = 60_000;
 
 export function markSwUpdateReady(): void {
   pwaUpdateReady.value = true;
 }
 
 export function resetPwaUpdaterState(): void {
+  if (visibilityChangeHandler && typeof document !== 'undefined') {
+    document.removeEventListener('visibilitychange', visibilityChangeHandler);
+  }
+  visibilityChangeHandler = null;
+  lastVisibilityUpdateCheckMs = 0;
   pwaUpdateReady.value = false;
   pwaUpdaterInitialized = false;
   swUpdateFn = null;
@@ -38,6 +47,17 @@ export function initPwaUpdater(registerSWFn?: RegisterSwFn | null): void {
 
   pwaUpdaterInitialized = true;
   const hadController = Boolean(navigator.serviceWorker.controller);
+
+  if (typeof document !== 'undefined' && typeof document.addEventListener === 'function') {
+    visibilityChangeHandler = () => {
+      if (document.visibilityState !== 'visible' || !swRegistration) return;
+      const now = Date.now();
+      if (now - lastVisibilityUpdateCheckMs < SW_VISIBILITY_CHECK_COOLDOWN_MS) return;
+      lastVisibilityUpdateCheckMs = now;
+      swRegistration.update().catch(() => {});
+    };
+    document.addEventListener('visibilitychange', visibilityChangeHandler);
+  }
 
   swUpdateFn = registerSWFn({
     immediate: true,
@@ -175,11 +195,80 @@ export async function handleVersionBadgeClick(host: ConnectionHost): Promise<voi
     pwaUpdateReady.value && !canReloadNow()
       ? 'Доступно обновление приложения: отключитесь от ЭБУ (и сохраните поездку, если есть несохранённая) и нажмите на бейдж версии ещё раз.\n\n'
       : '';
-  await openAlert(
+  const summaryText =
     `${updatePendingNote}Service Worker: ${swStatus}\n\n` +
-      `CarLab ${APP_VERSION} — мультипротокольный сканер (Preact + Signals, iOS SideStore / Android APK / PWA).`,
-    { title: `CarLab — ${APP_VERSION}` }
+    `CarLab ${APP_VERSION} — мультипротокольный сканер (Preact + Signals, iOS SideStore / Android APK / PWA).`;
+
+  if (!canReloadNow()) {
+    await openAlert(summaryText, { title: `CarLab — ${APP_VERSION}` });
+    return;
+  }
+
+  const shouldForceRefresh = await openConfirm(
+    `${summaryText}\n\nЕсли браузер держит устаревший кэш, можно принудительно обновить PWA при наличии интернета.`,
+    {
+      title: `CarLab — ${APP_VERSION}`,
+      confirmText: 'Обновить кэш',
+      cancelText: 'Закрыть'
+    }
   );
+  if (!shouldForceRefresh) return;
+  if (!canReloadNow()) {
+    await openAlert('Обновление отложено: завершите активную сессию или сохраните поездку.', {
+      title: 'Обновление отложено'
+    });
+    return;
+  }
+
+  const hasNetwork = await checkNetworkForPwaReload();
+  if (!hasNetwork) {
+    await openAlert('Нет подключения к серверу. Оффлайн-кэш сохранён без изменений.', {
+      title: 'Нет сети'
+    });
+    return;
+  }
+
+  try {
+    if (typeof caches !== 'undefined' && typeof caches.keys === 'function') {
+      const keys = await caches.keys();
+      await Promise.all(keys.map((key) => caches.delete(key).catch(() => false)));
+    }
+  } catch {
+    // ignore cache clear errors
+  }
+
+  try {
+    const reg =
+      swReg ||
+      (typeof navigator !== 'undefined' && 'serviceWorker' in navigator
+        ? await navigator.serviceWorker.getRegistration()
+        : null);
+    if (reg) {
+      await reg.unregister().catch(() => false);
+    }
+  } catch {
+    // ignore SW unregister errors
+  }
+
+  window.location.reload();
+}
+
+async function checkNetworkForPwaReload(): Promise<boolean> {
+  if (typeof navigator !== 'undefined' && navigator.onLine === false) return false;
+  if (typeof fetch !== 'function') return true;
+  const controller = typeof AbortController === 'function' ? new AbortController() : null;
+  const timer = controller ? setTimeout(() => controller.abort(), 4000) : null;
+  try {
+    const resp = await fetch(`./index.html?sw_refresh=${Date.now()}`, {
+      cache: 'no-store',
+      signal: controller?.signal
+    });
+    return Boolean(resp?.ok);
+  } catch {
+    return false;
+  } finally {
+    if (timer) clearTimeout(timer);
+  }
 }
 
 export function showCadenceInfo(host: ConnectionHost): void {
