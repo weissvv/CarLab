@@ -52,12 +52,10 @@ export function NavbarHeader({ host, isEditMode }: NavbarHeaderProps) {
         <div class="navbar-brand">
           <span class={indicatorClass} id="connIndicator" />
           <div class="brand-title-row">
-            <h1 class="brand-name">CarLab</h1>
             <button
               type="button"
-              class={hasUpdate ? 'app-version-badge has-update' : 'app-version-badge'}
+              class={hasUpdate ? 'brand-version-trigger has-update' : 'brand-version-trigger'}
               id="appVersionBadge"
-              style={{ cursor: 'pointer', border: 'none' }}
               title={
                 hasUpdate
                   ? 'Доступно обновление — нажмите для перезагрузки'
@@ -67,7 +65,10 @@ export function NavbarHeader({ host, isEditMode }: NavbarHeaderProps) {
                 void handleVersionBadgeClick(host);
               }}
             >
-              {APP_VERSION}
+              <span class="brand-name">CarLab</span>
+              <span class={hasUpdate ? 'app-version-badge has-update' : 'app-version-badge'}>
+                {APP_VERSION}
+              </span>
             </button>
             <button
               id="btnVehicleProfile"

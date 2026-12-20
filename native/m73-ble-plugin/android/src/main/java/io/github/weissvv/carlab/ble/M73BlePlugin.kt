@@ -2,11 +2,14 @@ package io.github.weissvv.carlab.ble
 
 import android.Manifest
 import android.content.pm.PackageManager
+import android.graphics.Color
 import android.os.Build
 import android.view.WindowManager
 import androidx.activity.OnBackPressedCallback
 import androidx.core.content.ContextCompat
 import androidx.core.content.pm.PackageInfoCompat
+import androidx.core.view.ViewCompat
+import androidx.core.view.WindowCompat
 import com.getcapacitor.JSArray
 import com.getcapacitor.JSObject
 import com.getcapacitor.Plugin
@@ -235,6 +238,46 @@ class M73BlePlugin : Plugin() {
         }
 
         registerBackPressHandler()
+        configureEdgeToEdgeWindow()
+    }
+
+    /**
+     * Включает edge-to-edge на Android ≤ 14 (единообразно с Android 15/16 и iOS):
+     * WebView рисуется от y=0 под прозрачным статус-баром, поэтому env(safe-area-inset-top)
+     * от Capacitor 8 SystemBars даёт ровно один отступ без пустой полосы в шапке.
+     */
+    private fun configureEdgeToEdgeWindow() {
+        val act = activity ?: return
+        act.runOnUiThread {
+            if (act.isFinishing || act.isDestroyed) return@runOnUiThread
+            val win = act.window ?: return@runOnUiThread
+            WindowCompat.setDecorFitsSystemWindows(win, false)
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                win.attributes = win.attributes.apply {
+                    layoutInDisplayCutoutMode =
+                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                            WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_ALWAYS
+                        } else {
+                            WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
+                        }
+                }
+            }
+            if (Build.VERSION.SDK_INT < Build.VERSION_CODES.VANILLA_ICE_CREAM) {
+                @Suppress("DEPRECATION")
+                run {
+                    win.statusBarColor = Color.TRANSPARENT
+                    win.navigationBarColor = Color.TRANSPARENT
+                }
+            }
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                win.isStatusBarContrastEnforced = false
+                win.isNavigationBarContrastEnforced = false
+            }
+            val controller = WindowCompat.getInsetsController(win, win.decorView)
+            controller.isAppearanceLightStatusBars = false
+            controller.isAppearanceLightNavigationBars = false
+            ViewCompat.requestApplyInsets(win.decorView)
+        }
     }
 
     private fun registerBackPressHandler() {

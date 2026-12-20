@@ -13,8 +13,8 @@ import vm from 'node:vm';
 import { test } from 'vitest';
 import { ROOT, loadAppContext, makeTestApp, buildSample6101Hex, makeMockCapacitor } from './helpers/test-env.js';
 
-// 16. Синхронность версии v61.1 и бренда CarLab во всех файлах + 45k RawLogger, src/, без XLSX и UI без msValue
-test('Version 61.1, CarLab branding, src/ layout, CSV-only logger, and UI fixes are consistent across files', () => {
+// 16. Синхронность версии v61.2 и бренда CarLab во всех файлах + 45k RawLogger, src/, без XLSX и UI без msValue
+test('Version 61.2, CarLab branding, src/ layout, CSV-only logger, and UI fixes are consistent across files', () => {
   const htmlSrc = fs.readFileSync(path.join(ROOT, 'index.html'), 'utf8');
   const cssSrc = fs.readFileSync(path.join(ROOT, 'src', 'styles.css'), 'utf8');
   const sessionTypesSrc = fs.readFileSync(path.join(ROOT, 'src', 'core', 'session-types.ts'), 'utf8');
@@ -36,7 +36,7 @@ test('Version 61.1, CarLab branding, src/ layout, CSV-only logger, and UI fixes 
   assert.ok(
     htmlSrc.includes('<div id="app"></div>') &&
     htmlSrc.includes('<script type="module" src="/src/main.tsx"></script>') &&
-    !htmlSrc.includes('?v=61.1') &&
+    !htmlSrc.includes('?v=61.2') &&
     navbarSrc.includes('CarLab') &&
     navbarSrc.includes('APP_VERSION'),
     'index.html must mount Preact root #app via /src/main.tsx and NavbarHeader must render CarLab + APP_VERSION'
@@ -80,11 +80,11 @@ test('Version 61.1, CarLab branding, src/ layout, CSV-only logger, and UI fixes 
   assert.ok(!htmlSrc.includes('58.0') && !htmlSrc.includes('58.1') && !htmlSrc.includes('59.0') && !htmlSrc.includes('60.0') && !htmlSrc.includes('60.1') && !htmlSrc.includes('btnExportXlsx') && !/приор/i.test(htmlSrc), 'index.html must not contain stale versions, Priora, or XLSX references');
   assert.ok(!htmlSrc.includes('msValue') && !navbarSrc.includes('msValue'), 'Navbar must omit msValue from cadence pill');
   assert.ok(/\.adc-row-muted\s*\{\s*display:\s*none\s*!important;/m.test(cssSrc), 'styles.css must hide .adc-row-muted rows');
-  assert.ok(sessionTypesSrc.includes("APP_VERSION = 'v61.1'"), 'session-types.ts APP_VERSION must be v61.1');
-  assert.ok(rawLogSrc.includes("'v61.1'") && !rawLogSrc.includes("'v61.0'") && !rawLogSrc.includes("'v60.2'") && !rawLogSrc.includes("'v60.1'") && !rawLogSrc.includes("'v60.0'"), 'raw-logger.ts fallback version must be v61.1');
+  assert.ok(sessionTypesSrc.includes("APP_VERSION = 'v61.2'"), 'session-types.ts APP_VERSION must be v61.2');
+  assert.ok(rawLogSrc.includes("'v61.2'") && !rawLogSrc.includes("'v61.1'") && !rawLogSrc.includes("'v61.0'") && !rawLogSrc.includes("'v60.2'") && !rawLogSrc.includes("'v60.1'") && !rawLogSrc.includes("'v60.0'"), 'raw-logger.ts fallback version must be v61.2');
   assert.ok(logSrc.includes('CarLab_Trip_') && rawLogSrc.includes('CarLab_RawLog_'), 'loggers must export CarLab_*.csv and CarLab_*.txt');
   assert.strictEqual(pkgJson.name, 'carlab', 'package.json name must be carlab');
-  assert.strictEqual(pkgJson.version, '61.1.0', 'package.json version must be 61.1.0');
+  assert.strictEqual(pkgJson.version, '61.2.0', 'package.json version must be 61.2.0');
   assert.strictEqual(manifestJson.name, 'CarLab', 'manifest.json name must be CarLab');
   assert.strictEqual(manifestJson.short_name, 'CarLab', 'manifest.json short_name must be CarLab');
   assert.strictEqual(
@@ -986,6 +986,7 @@ test('Android Capacitor support: prepare-android.mjs, Android platform UI, and K
   assert.ok(pluginKt.includes('@CapacitorPlugin(') && pluginKt.includes('name = "M73Ble"'), 'M73BlePlugin.kt must declare @CapacitorPlugin(name = "M73Ble")');
   assert.ok(!pluginKt.includes('call.getDouble("tripId")') && pluginKt.includes('getLongCompat(call, "tripId"'), 'M73BlePlugin.kt must read 64-bit tripId via Long-safe helper instead of PluginCall.getDouble');
   assert.ok(pluginKt.includes('OnBackPressedCallback') && pluginKt.includes('moveTaskToBack(true)'), 'M73BlePlugin.kt must minimize task on Back press when BLE is active');
+  assert.ok(pluginKt.includes('configureEdgeToEdgeWindow()') && pluginKt.includes('WindowCompat.setDecorFitsSystemWindows(win, false)'), 'M73BlePlugin.kt must enable edge-to-edge on Android <= 14 to avoid double status bar inset');
   assert.ok(pluginKt.includes('M73ForegroundService.start(appCtx, tripId > 0L, kind)'), 'M73BlePlugin.kt must proactively start M73ForegroundService in foreground with transport kind when armed');
   assert.ok(transportKt.includes('BluetoothDevice.TRANSPORT_LE') && transportKt.includes('CONNECTION_PRIORITY_HIGH'), 'BleTransportManager.kt must use TRANSPORT_LE and CONNECTION_PRIORITY_HIGH');
   assert.ok(transportKt.includes('0x3E.toByte()') && transportKt.includes('fun startPollingStream('), 'BleTransportManager.kt must implement binary 0x3E RX and 0-hop polling stream');
@@ -1002,6 +1003,10 @@ test('Android Capacitor support: prepare-android.mjs, Android platform UI, and K
   assert.ok(/#app\s*\{[^}]*height:\s*100%/.test(stylesCss), 'styles.css must give #app height: 100% so .app-scroll-view can scroll inside body overflow:hidden');
   assert.ok(/\.app-scroll-view\s*\{[^}]*min-height:\s*0/.test(stylesCss), 'styles.css must set min-height: 0 on .app-scroll-view flex scroll container');
   assert.ok(!stylesCss.includes('.app-version-badge:not(.has-update)'), 'styles.css must keep .app-version-badge visible on compact mobile screens for manual PWA refresh');
+  assert.ok(stylesCss.includes('.brand-version-trigger') && stylesCss.includes('flex-direction: column'), 'styles.css must stack version under CarLab on compact mobile screens to keep single-row navbar without clipping ECU badge');
+  const iconOnlyBuf = fs.readFileSync(path.join(ROOT, 'assets', 'icon-only.png'));
+  const iconFgBuf = fs.readFileSync(path.join(ROOT, 'assets', 'icon-foreground.png'));
+  assert.ok(iconOnlyBuf.equals(iconFgBuf), 'assets/icon-foreground.png must match full-size assets/icon-only.png so Android adaptive icon preserves Liquid Glass design at full 72dp scale');
   assert.ok(manifestXml.includes('neverForLocation') && manifestXml.includes('foregroundServiceType="connectedDevice"') && manifestXml.includes('M73FileProvider'), 'AndroidManifest.xml must declare neverForLocation, connectedDevice FGS, and isolated M73FileProvider');
   assert.ok(androidCi.includes('prepare-android.mjs') && androidCi.includes('apksigner') && androidCi.includes('verify --verbose') && androidCi.includes('GITHUB_REPOSITORY'), 'release.yml must run prepare-android.mjs, verify signed APK, and reference GITHUB_REPOSITORY');
 });
