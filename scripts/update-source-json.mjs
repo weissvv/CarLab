@@ -22,7 +22,7 @@ function parseArgs(argv) {
     downloadUrl: '',
     notes: '',
     date: '',
-    sourcePath: path.join(ROOT_DIR, 'source.json')
+    sourcePath: path.join(ROOT_DIR, 'public', 'source.json')
   };
 
   for (let i = 2; i < argv.length; i += 1) {

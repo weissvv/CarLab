@@ -117,10 +117,10 @@
 
   | Путь | Назначение |
   | :--- | :--- |
-  | `index.html`, `sw.js`, `manifest.json`, `source.json` | Точка входа веб-версии и источник обновлений SideStore |
+  | `index.html`, `public/` | Точка входа веб-версии, иконки PWA, `manifest.json`, `privacy.html` и источник обновлений SideStore (`source.json`) |
   | `src/` | Основной код приложения (протоколы М73 / ВАЗ / OBD-II / VAG TP 2.0, FormulaEngine, профили, SpeedTest, транспорт, логгер, виджеты, UI) |
-  | `native/m73-ble-plugin/` | Нативные модули транспорта (BLE, BT Classic SPP, Wi-Fi TCP) и фонового опроса для iOS (Swift) и Android (Kotlin) |
-  | `scripts/` | Скрипты подготовки сборок iOS и Android |
+  | `native/` | Нативные иконки (`assets/`) и модули транспорта (`m73-ble-plugin/`: BLE, BT Classic SPP, Wi-Fi TCP) для iOS (Swift) и Android (Kotlin) |
+  | `scripts/` | Скрипты и конфиги сборки iOS/Android и проверки архитектуры |
   | `tests/` | Автотесты (`npm test`) |
   | `.github/workflows/` | Автосборка Android `.apk` и iOS `.ipa` |
 

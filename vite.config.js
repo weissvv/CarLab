@@ -7,9 +7,10 @@ import { VitePWA } from 'vite-plugin-pwa';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
+const PUBLIC_DIR = path.resolve(__dirname, 'public');
 
 const manifestJson = JSON.parse(
-  fs.readFileSync(path.resolve(__dirname, 'manifest.json'), 'utf8')
+  fs.readFileSync(path.join(PUBLIC_DIR, 'manifest.json'), 'utf8')
 );
 
 const VIRTUAL_PWA_REGISTER_ID = 'virtual:pwa-register';
@@ -38,19 +39,19 @@ function capacitorPwaStubPlugin() {
 }
 
 /**
- * Копирует статические файлы из корня репозитория (иконки, privacy.html и source.json для PWA/SideStore)
+ * Копирует статические файлы из public/ (иконки, privacy.html и source.json для PWA/SideStore)
  * в выходную директорию www/ без включения ручного sw.js.
  */
-function copyRootStaticAssetsPlugin(isCapacitorBuild) {
+function copyPublicStaticAssetsPlugin(isCapacitorBuild) {
   const filesToEmit = isCapacitorBuild
     ? ['icon-192.png', 'icon-512.png', 'apple-touch-icon.png']
     : ['icon-192.png', 'icon-512.png', 'apple-touch-icon.png', 'privacy.html', 'source.json'];
 
   return {
-    name: 'carlab-copy-root-static-assets',
+    name: 'carlab-copy-public-static-assets',
     generateBundle() {
       for (const fileName of filesToEmit) {
-        const absPath = path.resolve(__dirname, fileName);
+        const absPath = path.join(PUBLIC_DIR, fileName);
         if (!fs.existsSync(absPath)) continue;
         this.emitFile({
           type: 'asset',
@@ -62,12 +63,12 @@ function copyRootStaticAssetsPlugin(isCapacitorBuild) {
   };
 }
 
-export default defineConfig(({ mode }) => {
+export default defineConfig(({ command, mode }) => {
   const isCapacitorBuild = process.env.CAPACITOR_BUILD === '1' || mode === 'native';
 
   const plugins = [
     preact(),
-    copyRootStaticAssetsPlugin(isCapacitorBuild)
+    copyPublicStaticAssetsPlugin(isCapacitorBuild)
   ];
 
   if (isCapacitorBuild) {
@@ -96,7 +97,7 @@ export default defineConfig(({ mode }) => {
 
   return {
     base: './',
-    publicDir: false,
+    publicDir: command === 'serve' ? 'public' : false,
     define: {
       __CAPACITOR_BUILD__: JSON.stringify(isCapacitorBuild)
     },

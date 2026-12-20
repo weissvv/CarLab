@@ -23,8 +23,8 @@ test('Version 61.2, CarLab branding, src/ layout, CSV-only logger, and UI fixes 
   const rawLogSrc = fs.readFileSync(path.join(ROOT, 'src', 'storage', 'raw-logger.ts'), 'utf8');
   const pkgJson = JSON.parse(fs.readFileSync(path.join(ROOT, 'package.json'), 'utf8'));
   const capJson = JSON.parse(fs.readFileSync(path.join(ROOT, 'capacitor.config.json'), 'utf8'));
-  const srcJson = JSON.parse(fs.readFileSync(path.join(ROOT, 'source.json'), 'utf8'));
-  const manifestJson = JSON.parse(fs.readFileSync(path.join(ROOT, 'manifest.json'), 'utf8'));
+  const srcJson = JSON.parse(fs.readFileSync(path.join(ROOT, 'public', 'source.json'), 'utf8'));
+  const manifestJson = JSON.parse(fs.readFileSync(path.join(ROOT, 'public', 'manifest.json'), 'utf8'));
 
   assert.ok(!fs.existsSync(path.join(ROOT, 'sw.js')), 'legacy manual sw.js must be removed (replaced by vite-plugin-pwa)');
   assert.ok(!fs.existsSync(path.join(ROOT, 'src', 'logger.js')), 'legacy src/logger.js must be removed');
@@ -247,7 +247,7 @@ test('scripts/prepare-ios.mjs and scripts/update-source-json.mjs work end-to-end
     const expectedSha = crypto.createHash('sha256').update(ipaBytes).digest('hex');
 
     const tmpSource = path.join(tmpDir, 'source.json');
-    fs.copyFileSync(path.join(ROOT, 'source.json'), tmpSource);
+    fs.copyFileSync(path.join(ROOT, 'public', 'source.json'), tmpSource);
 
     const runUpdate = () => execFileSync(
       process.execPath,
@@ -532,7 +532,7 @@ test('v57.5 widgets & iOS scripts: osc RAF stops without stream, Info.plist upse
     const fakeIpa = path.join(tmpDir, 'test.ipa');
     fs.writeFileSync(fakeIpa, Buffer.from('IPA_V1'));
     const tmpSource = path.join(tmpDir, 'source.json');
-    fs.copyFileSync(path.join(ROOT, 'source.json'), tmpSource);
+    fs.copyFileSync(path.join(ROOT, 'public', 'source.json'), tmpSource);
     updateSourceJson({ version: '57.5', build: '10', ipa: fakeIpa, downloadUrl: 'https://example.com/same.ipa', sourcePath: tmpSource });
     fs.writeFileSync(fakeIpa, Buffer.from('IPA_V2_NEW_SHA'));
     updateSourceJson({ version: '57.5', build: '11', ipa: fakeIpa, downloadUrl: 'https://example.com/same.ipa', sourcePath: tmpSource });
@@ -1004,9 +1004,9 @@ test('Android Capacitor support: prepare-android.mjs, Android platform UI, and K
   assert.ok(/\.app-scroll-view\s*\{[^}]*min-height:\s*0/.test(stylesCss), 'styles.css must set min-height: 0 on .app-scroll-view flex scroll container');
   assert.ok(!stylesCss.includes('.app-version-badge:not(.has-update)'), 'styles.css must keep .app-version-badge visible on compact mobile screens for manual PWA refresh');
   assert.ok(stylesCss.includes('.brand-version-trigger') && stylesCss.includes('flex-direction: column'), 'styles.css must stack version under CarLab on compact mobile screens to keep single-row navbar without clipping ECU badge');
-  const iconOnlyBuf = fs.readFileSync(path.join(ROOT, 'assets', 'icon-only.png'));
-  const iconFgBuf = fs.readFileSync(path.join(ROOT, 'assets', 'icon-foreground.png'));
-  assert.ok(iconOnlyBuf.equals(iconFgBuf), 'assets/icon-foreground.png must match full-size assets/icon-only.png so Android adaptive icon preserves Liquid Glass design at full 72dp scale');
+  const iconOnlyBuf = fs.readFileSync(path.join(ROOT, 'native', 'assets', 'icon-only.png'));
+  const iconFgBuf = fs.readFileSync(path.join(ROOT, 'native', 'assets', 'icon-foreground.png'));
+  assert.ok(iconOnlyBuf.equals(iconFgBuf), 'native/assets/icon-foreground.png must match full-size native/assets/icon-only.png so Android adaptive icon preserves Liquid Glass design at full 72dp scale');
   assert.ok(manifestXml.includes('neverForLocation') && manifestXml.includes('foregroundServiceType="connectedDevice"') && manifestXml.includes('M73FileProvider'), 'AndroidManifest.xml must declare neverForLocation, connectedDevice FGS, and isolated M73FileProvider');
   assert.ok(androidCi.includes('prepare-android.mjs') && androidCi.includes('apksigner') && androidCi.includes('verify --verbose') && androidCi.includes('GITHUB_REPOSITORY'), 'release.yml must run prepare-android.mjs, verify signed APK, and reference GITHUB_REPOSITORY');
 });
@@ -1133,9 +1133,9 @@ test('Audit hardening integrity: native Swift/Kotlin concurrency, path safety, F
     releaseCi.includes('assets/capacitor.plugins.json | grep -q "M73BlePlugin"'),
     'release.yml must verify built Vite bundle and M73BlePlugin inside both .apk and .ipa'
   );
-  const sourceJson = JSON.parse(fs.readFileSync(path.join(ROOT, 'source.json'), 'utf8'));
+  const sourceJson = JSON.parse(fs.readFileSync(path.join(ROOT, 'public', 'source.json'), 'utf8'));
   assert.ok(sourceJson.apps[0].appPermissions.privacy.NSLocalNetworkUsageDescription, 'source.json must declare NSLocalNetworkUsageDescription');
-  const privacyHtml = fs.readFileSync(path.join(ROOT, 'privacy.html'), 'utf8');
+  const privacyHtml = fs.readFileSync(path.join(ROOT, 'public', 'privacy.html'), 'utf8');
   assert.ok(
     privacyHtml.includes('INTERNET') && privacyHtml.includes('ACCESS_NETWORK_STATE') &&
     privacyHtml.includes('CHANGE_NETWORK_STATE') && privacyHtml.includes('NSLocalNetworkUsageDescription'),

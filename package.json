@@ -9,7 +9,7 @@
     "build:native": "node -e \"process.env.CAPACITOR_BUILD='1'; import('vite').then(({ build }) => build())\"",
     "typecheck": "tsc --noEmit",
     "lint": "biome check .",
-    "arch:check": "depcruise src --config .dependency-cruiser.cjs",
+    "arch:check": "depcruise src --config scripts/dependency-cruiser.cjs",
     "test": "vitest run",
     "check": "npm run typecheck && npm run lint && npm run arch:check && npm test",
     "prepare:ios": "node scripts/prepare-ios.mjs",

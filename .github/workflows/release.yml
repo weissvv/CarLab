@@ -179,7 +179,7 @@ jobs:
           node scripts/prepare-android.mjs
           npx cap add android
           npx cap sync android
-          npx capacitor-assets generate --android --iconBackgroundColor '#000000' --iconBackgroundColorDark '#000000'
+          npx capacitor-assets generate --android --assetPath native/assets --iconBackgroundColor '#000000' --iconBackgroundColorDark '#000000'
           npx trapeze run scripts/trapeze.yaml -y --android --android-project android
           node scripts/prepare-android.mjs --post-sync
           grep -q "M73BlePlugin" android/app/src/main/assets/capacitor.plugins.json
@@ -287,7 +287,7 @@ jobs:
           node scripts/prepare-ios.mjs
           npx cap add ios
           npx cap sync ios
-          npx capacitor-assets generate --ios --iconBackgroundColor '#000000' --iconBackgroundColorDark '#000000'
+          npx capacitor-assets generate --ios --assetPath native/assets --iconBackgroundColor '#000000' --iconBackgroundColorDark '#000000'
           npx trapeze run scripts/trapeze.yaml -y --ios --ios-project ios/App
           node scripts/prepare-ios.mjs --post-sync
           grep -q "M73BlePlugin" ios/App/CapApp-SPM/Package.swift
@@ -436,7 +436,7 @@ jobs:
             --download-url "$DOWNLOAD_URL" \
             --notes "Выпуск ${TAG_NAME} (сборка ${BUILD_NUMBER}) для iOS SideStore"
 
-          git add source.json
+          git add public/source.json
           if ! git diff --cached --quiet; then
             git commit -m "chore(ios): update source.json for ${TAG_NAME} [skip ci]"
             git push origin main
