@@ -10,7 +10,7 @@ import type { ItelmaM73Protocol } from './protocols/m73';
 import type { ProtocolCapabilities, TelemetryData, VehicleProfile } from './types';
 import type { VehicleProfileManager } from './vehicle-profiles';
 
-export const APP_VERSION = 'v61.2';
+export const APP_VERSION = 'v61.3';
 
 export type SessionTabId =
   'tab-dashboard' | 'tab-dtc' | 'tab-adc' | 'tab-actuators' | 'tab-terminal';
