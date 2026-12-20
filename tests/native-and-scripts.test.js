@@ -71,8 +71,11 @@ test('Version 61.1, CarLab branding, src/ layout, CSV-only logger, and UI fixes 
     pagesWorkflowSrc.includes('actions/deploy-pages') &&
     pagesWorkflowSrc.includes('npm run build') &&
     pagesWorkflowSrc.includes('www/source.json') &&
-    pagesWorkflowSrc.includes('www/privacy.html'),
-    'pages.yml must build PWA and deploy www/ with source.json and privacy.html to GitHub Pages'
+    pagesWorkflowSrc.includes('www/privacy.html') &&
+    pagesWorkflowSrc.includes('workflow_run:') &&
+    pagesWorkflowSrc.includes('CarLab Release (Android APK & iOS IPA)') &&
+    pagesWorkflowSrc.includes("conclusion == 'success'"),
+    'pages.yml must build PWA, deploy www/ with source.json and privacy.html to GitHub Pages, and auto-redeploy after successful CarLab Release workflow_run'
   );
   assert.ok(!htmlSrc.includes('58.0') && !htmlSrc.includes('58.1') && !htmlSrc.includes('59.0') && !htmlSrc.includes('60.0') && !htmlSrc.includes('60.1') && !htmlSrc.includes('btnExportXlsx') && !/приор/i.test(htmlSrc), 'index.html must not contain stale versions, Priora, or XLSX references');
   assert.ok(!htmlSrc.includes('msValue') && !navbarSrc.includes('msValue'), 'Navbar must omit msValue from cadence pill');
