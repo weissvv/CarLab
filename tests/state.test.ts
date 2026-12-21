@@ -295,7 +295,7 @@ describe('src/state/modals.ts', () => {
   });
 });
 
-describe('Strangler Fig bridge from src/app.js', () => {
+describe('Session facade bridge into CarLabState', () => {
   test('syncs session, telemetry, ADC and modals from M73Application into CarLabState', async () => {
     const { app } = makeTestApp();
     expect(CarLabState.session.activeTab.value).toBe('tab-dashboard');

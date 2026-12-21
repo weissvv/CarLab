@@ -286,17 +286,6 @@ export function cancelPendingConfirm(): void {
   }
 }
 
-/**
- * Мост синхронизации состояния диалогов из legacy `src/app.js` (Strangler Fig).
- * Не трогает внутренние Promise-резолверы стора, пока DOM-диалог остаётся в `app.js`.
- */
-export function syncDialogState(state: ActiveDialogState | null, queueLength = 0): void {
-  batch(() => {
-    activeDialog.value = state ? { ...state } : null;
-    queuedAlertCount.value = Math.max(0, Number(queueLength) || 0);
-  });
-}
-
 export function resetModalsState(): void {
   clearToastTimer();
   const resolver = pendingDialogResolve;
@@ -337,6 +326,5 @@ export const modalsStore = {
   openAlert,
   resolveDialog,
   cancelPendingConfirm,
-  syncDialogState,
   resetModalsState
 };

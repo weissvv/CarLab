@@ -2,7 +2,7 @@
  * Unit-тесты Этапа 5 CarLab:
  *  - Ранние ВАЗ KWP2000: Январь-5.1 / VS5.1 / Bosch M1.5.4 (R83 и E2), Январь 7.2, Bosch MP7.0 (RADR=0x11, TP=3E)
  *  - ГАЗ / УАЗ / ЗАЗ Микас KWP2000: Микас 7.6, Микас 10.3 / 11.3 / 11.4+, Микас 11 / VS8 E2, 11CR / 11MT / 11ET E3
- *  - Коррекция CO (30 61 08 с подтверждением), обработка SecurityAccessDenied (7F xx 33) и профили UI.
+ *  - Обработка SecurityAccessDenied (7F xx 33), ИМ/регуляторы и профили UI.
  */
 
 import assert from 'node:assert';
@@ -26,8 +26,7 @@ import {
   type ActuatorsHost,
   adjustRegulatorAction,
   applyRegulatorAction,
-  resetActuatorsFeatureState,
-  saveRegulatorToEepromAction
+  resetActuatorsFeatureState
 } from '../src/features/actuators/store.ts';
 import { getProfileCategory } from '../src/features/profiles/store.ts';
 import { buildM73Frame2105, MockElm327Adapter } from '../src/transports/mock-elm.ts';
@@ -168,7 +167,7 @@ describe('Этап 5: Ранние ВАЗ K-Line (Январь 5.1 / VS5.1 / M1.
     assert.strictEqual(dAdc.adc.tps, 0.469);
   });
 
-  test('Январь 5.1 R83: ИМ, регуляторы и запись коррекции CO 30 61 08 с подтверждением', async () => {
+  test('Январь 5.1 R83: ИМ, регуляторы ХХ/РХХ и сброс с инициализацией', async () => {
     const sent: string[] = [];
     const r83Frame = new Uint8Array(34);
     r83Frame[0] = 0x61;
@@ -211,10 +210,8 @@ describe('Этап 5: Ранние ВАЗ K-Line (Январь 5.1 / VS5.1 / M1.
     assert.ok(sent.includes('30090600'));
     assert.ok(sent.includes('300900'));
 
-    // Подтверждённая запись коррекции CO (30 61 08) через actuators store
+    // Управление уставкой ХХ (30 42 07) через actuators store
     resetActuatorsFeatureState();
-    let confirmTitle = '';
-    let confirmDanger = false;
     let activeReg: unknown = null;
     const host: ActuatorsHost = {
       getElm: () => elm,
@@ -249,27 +246,16 @@ describe('Этап 5: Ранние ВАЗ K-Line (Январь 5.1 / VS5.1 / M1.
       saveRawLogSnapshot: () => {},
       logSys: () => {},
       showToast: () => {},
-      showConfirm: async (_msg, opts) => {
-        confirmTitle = opts?.title || '';
-        confirmDanger = Boolean(opts?.danger);
-        return true;
-      },
+      showConfirm: async () => true,
       showAlert: () => {},
       openEcuPassportModal: () => {},
       openVehicleProfileModal: () => {}
     };
 
-    adjustRegulatorAction(host, 'coCorrection', -0.05);
-    await applyRegulatorAction(host, 'coCorrection');
-    assert.ok(confirmTitle.includes('30 61 08'), 'Должно запрашиваться подтверждение для 30 61 08');
-    assert.strictEqual(confirmDanger, true, 'Подтверждение записи CO должно иметь danger=true');
-    // -0.05 * 255 = -13 -> 0xF3
-    assert.ok(sent.includes('306108F3'), 'Ожидалась команда 30 61 08 F3 для CO = -0.05');
-    assert.strictEqual(
-      activeReg,
-      null,
-      'Запись CO 30 61 08 не должна оставлять циклическое удержание'
-    );
+    adjustRegulatorAction(host, 'idleRpm', 40);
+    await applyRegulatorAction(host, 'idleRpm');
+    // 880 + 40 = 920 -> 92 = 0x5C
+    assert.ok(sent.includes('3042075C'), 'Ожидалась команда 30 42 07 5C для ХХ = 920 об/мин');
     assert.strictEqual(await proto.resetWithInit(), 'ok');
   });
 
@@ -698,7 +684,9 @@ describe('Этап 5: ГАЗ / УАЗ / ЗАЗ Микас KWP2000 (7.6, 10.3/11.
 
     // Проверяем каталоги ИМ/регуляторов
     const j5Cat = getActuatorCatalogForFamily('vaz_j5');
-    assert.ok(j5Cat.regulators.some((r) => r.key === 'coCorrection' && r.idHex === '61'));
+    assert.strictEqual(j5Cat.regulators.length, 2);
+    assert.ok(j5Cat.regulators.some((r) => r.key === 'idleRpm' && r.idHex === '42'));
+    assert.ok(j5Cat.regulators.some((r) => r.key === 'rxx' && r.idHex === '41'));
     assert.strictEqual(j5Cat.coils.length, 2);
 
     const mpCat = getActuatorCatalogForFamily('vaz_mp70');
@@ -720,7 +708,7 @@ describe('Этап 5: ГАЗ / УАЗ / ЗАЗ Микас KWP2000 (7.6, 10.3/11.
     j72Frame01[20] = 172; // 13.8V
     const j72Frame01Hex = toHex(j72Frame01);
 
-    // Кадр 61 04 для Январь 7.2 (26 байт, Little-Endian по OpenDiag yj.java F1)
+    // Кадр 61 04 для Январь 7.2 (26 байт, Little-Endian)
     const j72Frame04 = new Uint8Array(26);
     j72Frame04[0] = 0x61;
     j72Frame04[1] = 0x04;
@@ -848,107 +836,5 @@ describe('Этап 5: ГАЗ / УАЗ / ЗАЗ Микас KWP2000 (7.6, 10.3/11.
       }
     );
     assert.strictEqual(j5.capabilities.recorder2105, false);
-  });
-
-  test('Январь 5.1 / Январь 7.2: сохранение калибровки CO в EEPROM (30 61 08) с диалогом подтверждения и safety-проверкой', async () => {
-    const sent: string[] = [];
-    let speedKmh = 0;
-    const frame01 = new Uint8Array(34);
-    frame01[0] = 0x61;
-    frame01[1] = 0x01;
-    frame01[10] = 130;
-    frame01[20] = 152;
-
-    const elm = makeFakeElm((cmd) => {
-      const up = cmd.replace(/\s+/g, '').toUpperCase();
-      sent.push(up);
-      if (up === 'ATFI') return 'BUS INIT: OK';
-      if (up === '2101') {
-        frame01[19] = speedKmh;
-        return toHex(frame01);
-      }
-      if (up.startsWith('306108')) return '706108';
-      return 'OK';
-    });
-
-    const j72 = new VazLegacyKlineProtocol(elm, { id: 'vaz_j72', ecuFamily: 'vaz_j72' });
-    j72.delay = async () => {};
-    await j72.initEcu({ skipFastInit: true });
-
-    // При движении (speed > 0) сохранение в EEPROM блокируется
-    speedKmh = 25;
-    await assert.rejects(() => j72.saveCalibrationToEeprom('61', 0x0d), /в движении/);
-
-    // На стоянке (speed === 0) отправляется команда 30 61 08 <byte>
-    speedKmh = 0;
-    assert.strictEqual(await j72.saveCalibrationToEeprom('61', 0x0d), true);
-    assert.ok(sent.includes('3061080D'));
-
-    // MP7.0 не поддерживает сохранение CO в EEPROM
-    const mp70 = new VazLegacyKlineProtocol(elm, { id: 'vaz_mp70', ecuFamily: 'vaz_mp70' });
-    await assert.rejects(
-      () => mp70.saveCalibrationToEeprom('61', 0x05),
-      /не поддерживается Bosch MP7\.0/
-    );
-
-    // Проверка каталога и action saveRegulatorToEepromAction с подтверждением
-    const catJ5 = getActuatorCatalogForFamily('vaz_j5');
-    const coReg = catJ5.regulators.find((r) => r.key === 'coCorrection');
-    assert.strictEqual(coReg?.supportsEepromSave, true);
-
-    resetActuatorsFeatureState();
-    sent.length = 0;
-    let confirmedTitle = '';
-    let confirmedDanger = false;
-    let toastText = '';
-    const host: ActuatorsHost = {
-      getElm: () => elm,
-      getActiveProtocol: () => j72,
-      getM73Protocol: () => null,
-      getActiveEcuFamily: () => 'vaz_j72',
-      getCurrentTab: () => 'tab-actuators',
-      isEcuChannelReady: () => true,
-      isActuatorBusy: () => false,
-      isPollingOrShouldBeConnected: () => false,
-      isOperationAborted: () => false,
-      getActiveRegulator: () => null,
-      setActiveRegulator: () => {},
-      setForceRegulatorSend: () => {},
-      setCancelRegulatorRequested: () => {},
-      resetRegHoldFailCount: () => {},
-      addPendingRelease: () => {},
-      clearPendingReleases: () => {},
-      beginBusyOperation: () => {},
-      endBusyAfterDisconnect: () => {},
-      setResettingEcu: () => {},
-      disconnectAfterEcuReset: async () => {},
-      stopPolling: async () => {},
-      finishBusy: async () => {},
-      readFresh2101ForSafety: async () => ({ speed: 0, rpm: 0 }),
-      delay: async () => {},
-      syncNativeBgConfig: () => {},
-      setConnectionStatus: () => {},
-      restoreConnectedStatusIfReady: () => {},
-      saveRawLogSnapshot: () => {},
-      logSys: () => {},
-      showToast: (m) => {
-        toastText = m;
-      },
-      showConfirm: async (_msg, opts) => {
-        confirmedTitle = opts?.title || '';
-        confirmedDanger = Boolean(opts?.danger);
-        return true;
-      },
-      showAlert: () => {},
-      openEcuPassportModal: () => {},
-      openVehicleProfileModal: () => {}
-    };
-
-    adjustRegulatorAction(host, 'coCorrection', 0.05);
-    await saveRegulatorToEepromAction(host, 'coCorrection');
-    assert.ok(confirmedTitle.includes('EEPROM'));
-    assert.strictEqual(confirmedDanger, true);
-    assert.ok(sent.includes('3061080D'), 'saveRegulatorToEepromAction must send 30 61 08 0D');
-    assert.ok(toastText.includes('EEPROM'));
   });
 });

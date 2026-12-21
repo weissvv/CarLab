@@ -1464,7 +1464,7 @@ test('Stage 4: VazCanUdsProtocol multi-frame ISO-TP 62 00 01/02/03/05/07, ADC ev
   assert.ok(obdData && obdData.rpm === 850 && obdData.temp === 90);
 });
 
-// 86. Этап 6: Полное покрытие бесплатных кузовных блоков K-Line (АБС / SRS / ЭУР / Климат / ЦБКЭ), парсеры и ИМ
+// 86. Этап 6: Полное покрытие кузовных блоков K-Line (АБС / SRS / ЭУР / Климат / ЦБКЭ), парсеры и ИМ
 test('Stage 6: K-Line body modules registry, ABS/EPS/Climate/BCM live param parsers, and safe actuator commands', async () => {
   // 1) Реестр групп и адресов RADR/TADR/SDS/TP
   assert.deepStrictEqual(Array.from(VAZ_BODY_GROUPS), [
@@ -1476,7 +1476,7 @@ test('Stage 6: K-Line body modules registry, ABS/EPS/Climate/BCM live param pars
   ]);
   const byGroup = VazBodyScanner.getModulesByGroup();
   assert.ok(byGroup['АБС'].length >= 4, 'Must include Bosch 8.0/Largus, 5.3, 8.1, 9.0 K-Line');
-  assert.strictEqual(byGroup['ЭУР'].length, 6, 'Must include all 6 free K-Line EPS modules');
+  assert.strictEqual(byGroup['ЭУР'].length, 6, 'Must include all 6 K-Line EPS modules');
   assert.strictEqual(byGroup['SRS'].length, 2, 'Must include Autoliv ACU3 and Largus SRS');
   assert.strictEqual(byGroup['Климат / САУО'].length, 5, 'Must include 4 VAZ + 1 UAZ K-Line climate modules');
   assert.strictEqual(byGroup['Электропакет / ЦБКЭ'].length, 2, 'Must include Priora and Kalina Norma BCM');
@@ -1534,7 +1534,7 @@ test('Stage 6: K-Line body modules registry, ABS/EPS/Climate/BCM live param pars
   assert.strictEqual(pAbs90.find((p) => p.id === 'voltage')?.numericValue, 14);
   assert.strictEqual(pAbs90.find((p) => p.id === 'brake_pedal')?.value, 'Вкл');
 
-  // 3) Парсинг параметров ЭУР: КЭМЗ (hj), Север (kj) и Mando (jj)
+  // 3) Парсинг параметров ЭУР: КЭМЗ, Север и Mando
   const epsKemz = new Uint8Array(28);
   epsKemz[0] = 0x61; epsKemz[1] = 0x01;
   epsKemz[2] = 0x03; epsKemz[3] = 0xb0; // 47200 / 945 ≈ 50 km/h
@@ -1631,7 +1631,7 @@ test('Stage 6: K-Line body modules registry, ABS/EPS/Climate/BCM live param pars
     return 'OK';
   });
 
-  const prRes = await VazBodyScanner.runBodyModuleActuator(elmAct, 'bcm_41', 'pcupr_turn_left', {
+  const prRes = await VazBodyScanner.runBodyModuleActuator(elmAct, 'bcm_41', 'bcm_priora_turn_left', {
     speed: 0,
     holdMs: 0,
     delayFn: async () => {}
@@ -1639,7 +1639,7 @@ test('Stage 6: K-Line body modules registry, ABS/EPS/Climate/BCM live param pars
   assert.strictEqual(prRes.ok, true);
   assert.deepStrictEqual(prRes.sentCommands, ['31020201', '3202']);
 
-  const knRes = await VazBodyScanner.runBodyModuleActuator(elmAct, 'bcm_kalina_norma', 'pcunm_siren', {
+  const knRes = await VazBodyScanner.runBodyModuleActuator(elmAct, 'bcm_kalina_norma', 'bcm_kalina_siren', {
     speed: 0,
     holdMs: 0,
     delayFn: async () => {}
@@ -1647,7 +1647,7 @@ test('Stage 6: K-Line body modules registry, ABS/EPS/Climate/BCM live param pars
   assert.strictEqual(knRes.ok, true);
   assert.deepStrictEqual(knRes.sentCommands, ['3E', '3B310F', '3E', '3B31F0']);
 
-  const ccsRes = await VazBodyScanner.runBodyModuleActuator(elmAct, 'ccs_kalina', 'ccs_mmp_plus', {
+  const ccsRes = await VazBodyScanner.runBodyModuleActuator(elmAct, 'ccs_kalina', 'climate_kalina_mmp_plus', {
     speed: 0,
     holdMs: 0,
     delayFn: async () => {}
@@ -1669,7 +1669,7 @@ test('Stage 6: K-Line body modules registry, ABS/EPS/Climate/BCM live param pars
 
   await assert.rejects(
     () =>
-      VazBodyScanner.runBodyModuleActuator(elmAct, 'bcm_41', 'pcupr_lock_driver', {
+      VazBodyScanner.runBodyModuleActuator(elmAct, 'bcm_41', 'bcm_priora_lock_driver', {
         speed: 15,
         holdMs: 0,
         delayFn: async () => {}
@@ -2020,7 +2020,7 @@ test('K-Line VAZ M74/M75/ME17.9.7: recorder 21 05, 7F 21 xx fallback, and period
   writeU16BE(m74Frame01, 6, 3360); // 840 RPM
   const m74Frame01Hex = toHex(m74Frame01);
 
-  // Кадр 61 02 для M74 K-Line (пропуски и неравномерность вращения по kl.java H1)
+  // Кадр 61 02 для M74 K-Line (пропуски и неравномерность вращения)
   const m74Frame02 = new Uint8Array(54);
   m74Frame02[0] = 0x61; m74Frame02[1] = 0x02;
   writeU16BE(m74Frame02, 18, 35000); // roughCyl1 ≈ 0.192
@@ -2147,7 +2147,7 @@ test('K-Line VAZ M74/M75/ME17.9.7: recorder 21 05, 7F 21 xx fallback, and period
   const count2102 = m75Sent.filter((c) => c === '2102').length;
   assert.strictEqual(count2102, 1, 'After 7F 21 12 rejection, 2102 must be disabled on subsequent cycles');
 
-  // 3) Bosch ME17.9.7 K-Line: пропуски из 61 01 (байты 66..77 по hf.java I1) + 7F 21 12 на 21 05
+  // 3) Bosch ME17.9.7 K-Line: пропуски из 61 01 (байты 66..77) + 7F 21 12 на 21 05
   const me17Frame = new Uint8Array(118);
   me17Frame[0] = 0x61; me17Frame[1] = 0x01;
   writeU16BE(me17Frame, 2, 3400); // 850 RPM
@@ -2167,9 +2167,9 @@ test('K-Line VAZ M74/M75/ME17.9.7: recorder 21 05, 7F 21 xx fallback, and period
   assert.strictEqual(parsedMe17.misfires.cycle, 4);
 });
 
-test('OpenDiag ecudb sync: M74.8/M74.9/M74M/M86 CNG/ME17.9.7/SoftwareNum/Hardware rules and smart CAN/BUS INIT skipping', async () => {
-  // 1) Проблемные прошивки из OpenDiag ecudb.sqlite
-  const ecudbCases = [
+test('Firmware registry sync: M74.8/M74.9/M74M/M86 CNG/ME17.9.7/SoftwareNum/Hardware rules and smart CAN/BUS INIT skipping', async () => {
+  // 1) Тестовые прошивки для проверки правил автоопределения
+  const firmwareSyncCases = [
     // M74.8 / M74.8+
     { sw: 'I612NA01', busHint: 'CAN', familyId: 'vaz_m74_8', brand: 'vaz' },
     { sw: 'I612TB06', busHint: 'CAN', familyId: 'vaz_m74_8', brand: 'vaz' },
@@ -2218,7 +2218,7 @@ test('OpenDiag ecudb sync: M74.8/M74.9/M74M/M86 CNG/ME17.9.7/SoftwareNum/Hardwar
     { sw: 'I233LO10', busHint: 'KLINE', familyId: 'vaz_j72', brand: 'vaz' }
   ];
 
-  for (const c of ecudbCases) {
+  for (const c of firmwareSyncCases) {
     const res = identifyEcuFirmware({ softwareId: c.sw, busHint: c.busHint });
     assert.ok(res, `Must identify ${c.sw}`);
     assert.strictEqual(res.familyId, c.familyId, `${c.sw}: familyId mismatch`);

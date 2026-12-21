@@ -35,7 +35,7 @@ function asciiToHex(str: string): string {
     .join('');
 }
 
-describe('OpenDiag ELM327 & K-Line diagnostics port', () => {
+describe('ELM327 clone handling & K-Line diagnostics', () => {
   beforeEach(() => {
     resetAllState();
   });
@@ -124,7 +124,7 @@ describe('OpenDiag ELM327 & K-Line diagnostics port', () => {
     expect(elm.sent[maIdx + 1]?.normalized).toBe('');
   });
 
-  test('Bad KWP2000 fallback (OpenDiag z2): AT H1 -> AT SH 81 10 83 -> 84 detects FF8383107F84 and reads ident', async () => {
+  test('Bad KWP2000 fallback: AT H1 -> AT SH 81 10 83 -> 84 detects FF8383107F84 and reads ident', async () => {
     const elm = createMockElm({ profile: 'm73', adapterId: 'ELM327 v1.5' });
     elm.state = new ElmState();
     await elm.requestAndConnect();

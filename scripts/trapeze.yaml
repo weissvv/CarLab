@@ -1,8 +1,8 @@
 vars:
   APP_VERSION:
-    description: Версия приложения (например 61.4)
+    description: Версия приложения (например 61.5)
     type: string
-    default: '61.4'
+    default: '61.5'
   BUILD_NUMBER:
     description: Номер сборки (versionCode / CFBundleVersion)
     type: number

@@ -3,8 +3,7 @@
  *  - K-Line KWP2000 `21 05` -> `61 05 ...` (М73, Bosch M7.9.7+, Январь 7.2, М74/М74K/М75, ME17.9.7)
  *  - CAN UDS `22 00 05` -> `62 00 05 ...` (М74 CAN, М75 CAN, М86, ME17.9.7 CAN; после снятия ведущего `62`)
  *
- * Карта смещений и порядок байт (Little-Endian для счётчиков `43..80`) сверены с эталоном OpenDiag
- * (`hk.java` M73, `kl.java` M74/M75, `yj.java` Я7.2/M7.9.7, `FragmentParams.k1`).
+ * Для счётчиков по смещениям `43..80` используется порядок байтов Little-Endian.
  */
 
 import type { ElmTransportLike, Recorder2105Data } from '../types';

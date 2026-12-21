@@ -60,7 +60,7 @@ function _varNameToByteIndex(name: string): number {
   if (/^B\d+$/.test(upper)) {
     return Number.parseInt(upper.slice(1), 10);
   }
-  // Поддержка Torque / Car Scanner буквенных индексов: A=0 .. Z=25, AA=26 .. AZ=51, BA=52 ..
+  // Поддержка стандартных буквенных индексов байтов (A=0 .. Z=25, AA=26 .. AZ=51, BA=52 ..)
   if (/^[A-Z]{1,2}$/.test(upper)) {
     if (upper.length === 1) {
       return upper.charCodeAt(0) - 65;

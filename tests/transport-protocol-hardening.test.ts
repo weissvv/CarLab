@@ -239,7 +239,7 @@ describe('2. Soft retry on NRC 0x21 (BusyRepeatRequest)', () => {
   });
 });
 
-describe('3. Fixed toLineMF protection for truncated CAN ISO-TP multi-frame', () => {
+describe('3. ISO-TP truncated multi-frame protection for truncated CAN ISO-TP responses', () => {
   test('IsoTpParser adjusts CAN_RAW multi-frame length when tail is truncated and warns', () => {
     // FF заявляет длину 0x014 (20 байт), но приходит только FF (6 байт) + CF1 (7 байт) = 13 байт
     const truncatedCanRaw = ['7E8 10 14 62 00 01 11 22 33', '7E8 21 44 55 66 77 88 99 AA'].join(
@@ -257,7 +257,7 @@ describe('3. Fixed toLineMF protection for truncated CAN ISO-TP multi-frame', ()
     expect(payload?.[0]).toBe(0x62);
     expect(payload?.[12]).toBe(0xaa);
     expect(warnings.length).toBe(1);
-    expect(warnings[0]).toContain('Fixed toLineMF');
+    expect(warnings[0]).toContain('ISO-TP truncated multi-frame');
     expect(warnings[0]).toContain('20');
     expect(warnings[0]).toContain('13');
   });
@@ -274,12 +274,12 @@ describe('3. Fixed toLineMF protection for truncated CAN ISO-TP multi-frame', ()
     expect(payload).toBeDefined();
     expect(payload?.length).toBe(9);
     expect(warnings.length).toBe(1);
-    expect(warnings[0]).toContain('Fixed toLineMF');
+    expect(warnings[0]).toContain('ISO-TP truncated multi-frame');
     expect(warnings[0]).toContain('20');
     expect(warnings[0]).toContain('9');
   });
 
-  test('VazCanUdsProtocol logs Fixed toLineMF warning via elm.log when receiving truncated UDS frame', async () => {
+  test('VazCanUdsProtocol logs ISO-TP truncated multi-frame warning via elm.log when receiving truncated UDS frame', async () => {
     const elm = createMockElm({ profile: 'obd2' });
     const uds = new VazCanUdsProtocol(elm, { id: 'vaz_m86', name: 'Итэлма М86' });
     uds.delay = async () => {};
@@ -292,7 +292,9 @@ describe('3. Fixed toLineMF protection for truncated CAN ISO-TP multi-frame', ()
 
     await uds.pollCycle();
     expect(
-      elm.logs.some((entry) => entry.type === 'warn' && entry.msg.includes('Fixed toLineMF'))
+      elm.logs.some(
+        (entry) => entry.type === 'warn' && entry.msg.includes('ISO-TP truncated multi-frame')
+      )
     ).toBe(true);
   });
 });

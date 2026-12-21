@@ -1,8 +1,8 @@
 /**
- * Общие «боевые» хелперы K-Line / ELM327 (перенос проверенных механизмов OpenDiag 2.17.27):
+ * Вспомогательные функции K-Line / ELM327 (ISO 14230-4):
  *  - probeKlineBusActivity(): AT MA на 1000 мс после 3 BUS INIT: ERROR (детектор БК Штат/Multitronics)
- *  - tryBadKwp2000Fallback(): OpenDiag z2() для «кривого» KWP2000 (AT H1 -> AT SH 81 <RADR> 83 -> 84)
- *  - sendFinalAtReset(): безопасный AT Z при штатном закрытии сессии (OpenDiag U2())
+ *  - tryBadKwp2000Fallback(): fallback для нестандартного KWP2000 (AT H1 -> AT SH 81 <RADR> 83 -> 84)
+ *  - sendFinalAtReset(): безопасный AT Z при штатном закрытии сессии
  *  - isLegacyElmV13(): проверка ELM327 v1.3 и ниже (пропуск AT FI, сразу 81)
  */
 
@@ -65,8 +65,7 @@ function hasKlineTrafficBytes(raw: string): boolean {
 }
 
 /**
- * OpenDiag Main.y2() + pd.java:
- * После серии неудачных BUS INIT: ERROR на K-Line слушаем шину через AT MA (1000 мс),
+ * После серии неудачных BUS INIT: ERROR на K-Line прослушиваем шину через AT MA (1000 мс),
  * немедленно прерываем монитор отправкой \r и определяем: на шине активен сторонний БК или тишина.
  */
 export async function probeKlineBusActivity(
@@ -148,10 +147,9 @@ function extractBadKwpIdentAscii(raw: string, expectedPrefix: '5A91' | '5A9A'): 
 }
 
 /**
- * OpenDiag Main.z2() (строки ~2969–3057):
- * Fallback для «кривого» KWP2000 после провала AT FI и 81:
+ * Fallback для нестандартного KWP2000 после провала AT FI и 81:
  *   AT H1 -> AT SH 81 <RADR> 83 -> 84
- * Проверка сигнатуры FF8383<RADR>7F84 (в OpenDiag FF8383107F84) + <DATA ERROR>
+ * Проверка сигнатуры FF8383<RADR>7F84 + <DATA ERROR>
  * и чтение идентификации с нестандартным заголовком (AT SH 81 <RADR> 92 -> 1A91,
  * затем AT SH 81 <RADR> 8C -> 1A9A).
  */
@@ -231,9 +229,8 @@ export async function tryBadKwp2000Fallback(
 }
 
 /**
- * OpenDiag Main.U2() (строки ~1593–1638):
  * Финальный AT Z с коротким таймаутом и безопасным .catch() после 82 / AT PC,
- * чтобы вернуть адаптер ELM327 в заводское состояние при закрытии сессии.
+ * чтобы вернуть адаптер ELM327 в исходное состояние при закрытии сессии.
  */
 export async function sendFinalAtReset(
   elm: ElmTransportLike | null | undefined,

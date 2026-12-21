@@ -10,7 +10,7 @@ import type { ItelmaM73Protocol } from './protocols/m73';
 import type { ProtocolCapabilities, TelemetryData, VehicleProfile } from './types';
 import type { VehicleProfileManager } from './vehicle-profiles';
 
-export const APP_VERSION = 'v61.4';
+export const APP_VERSION = 'v61.5';
 
 export type SessionTabId =
   'tab-dashboard' | 'tab-dtc' | 'tab-adc' | 'tab-actuators' | 'tab-terminal';
@@ -23,7 +23,7 @@ export type SessionBannerLevel = 'normal' | 'info' | 'warn' | 'danger';
 export type SessionLinkHealth = 'ok' | 'ecu_silent' | 'adapter_silent';
 
 export interface ActiveRegulatorState {
-  key: 'idleRpm' | 'rxx' | 'purge' | 'throttleOpen' | 'coCorrection';
+  key: 'idleRpm' | 'rxx' | 'purge' | 'throttleOpen';
   idHex: string;
   rawByte: number;
 }

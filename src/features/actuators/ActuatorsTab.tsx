@@ -29,7 +29,6 @@ import {
   resetControllerAction,
   resetWithInitAction,
   runningActuatorTest,
-  saveRegulatorToEepromAction,
   supportsActuators,
   supportsAnyActuatorFeature,
   supportsRegulators,
@@ -299,11 +298,6 @@ export function ActuatorsTab({ host }: ActuatorsTabProps) {
           void applyRegulatorAction(host, apply);
           return;
         }
-        const saveEeprom = btn.getAttribute('data-reg-save-eeprom') as RegulatorKey | null;
-        if (saveEeprom) {
-          void saveRegulatorToEepromAction(host, saveEeprom);
-          return;
-        }
         const release = btn.getAttribute('data-reg-release') as RegulatorKey | null;
         if (release) {
           void releaseRegulatorAction(host, release);
@@ -421,23 +415,13 @@ export function ActuatorsTab({ host }: ActuatorsTabProps) {
                       </button>
                     </div>
                     <div class="regulator-actions-row">
-                      {reg.supportsEepromSave ? (
-                        <button
-                          class="glass-btn btn-glass-danger reg-action-btn"
-                          type="button"
-                          data-reg-save-eeprom={reg.key}
-                        >
-                          Сохранить в EEPROM
-                        </button>
-                      ) : (
-                        <button
-                          class="glass-btn btn-primary-glass reg-action-btn"
-                          type="button"
-                          data-reg-apply={reg.key}
-                        >
-                          Установить
-                        </button>
-                      )}
+                      <button
+                        class="glass-btn btn-primary-glass reg-action-btn"
+                        type="button"
+                        data-reg-apply={reg.key}
+                      >
+                        Установить
+                      </button>
                       <button
                         class="glass-btn btn-glass-secondary reg-action-btn"
                         type="button"

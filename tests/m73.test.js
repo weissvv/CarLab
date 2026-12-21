@@ -891,7 +891,7 @@ test('ItelmaM73Protocol parseFrame2105 and readRecorder2105 decode M73 black-box
   writeAscii(19, '21126     ');
   writeAscii(29, 'A373DB0');
   writeAscii(36, '2009-05');
-  // Mileage = 123456.7 km -> raw 1234567 = 0x0012D687 (Little-Endian per OpenDiag hk.java)
+  // Mileage = 123456.7 km -> raw 1234567 = 0x0012D687 (Little-Endian)
   buf[43] = 0x87; buf[44] = 0xD6; buf[45] = 0x12; buf[46] = 0x00;
   // Fuel = 9876.54 L -> raw 987654 = 0x000F1206 (Little-Endian)
   buf[47] = 0x06; buf[48] = 0x12; buf[49] = 0x0F; buf[50] = 0x00;

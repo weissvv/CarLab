@@ -541,7 +541,7 @@ describe('src/features/actuators', () => {
     // Moving car (speed > 0) must block body actuator before K-Line switch
     alerts.length = 0;
     mockSpeed = 12;
-    const blocked = await runBodyModuleActuatorAction(host, 'bcm_41', 'pcupr_turn_left');
+    const blocked = await runBodyModuleActuatorAction(host, 'bcm_41', 'bcm_priora_turn_left');
     expect(blocked).toBe(false);
     expect(alerts.some((a) => /движении/i.test(a))).toBe(true);
   });

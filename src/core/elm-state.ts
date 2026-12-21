@@ -13,7 +13,7 @@ import type {
 } from './types';
 
 /**
- * Критичные AT-команды инициализации (референс OpenDiag Main.x2()/x1()):
+ * Критичные AT-команды инициализации ELM327:
  * отказ любого из них на клонах v1.5+/v2.1/v2.2 указывает на урезанный чип ELM.
  */
 export const CRITICAL_ELM_AT_CMDS = ['ATAL', 'ATSH', 'ATIIA', 'ATSW00', 'ATD0', 'ATFCSH'] as const;
@@ -83,7 +83,7 @@ export function evaluateElmCloneCompatibility(
   }
   const failedCommands = Array.from(failedSet);
   const isAdvancedChip = Boolean(state.supportsST || state.supportsVT);
-  // OpenDiag Main.x1(): при версии >= 1.5 (или неизвестной версии) и наличии отказов AT-команд — урезанный клон
+  // При версии >= 1.5 (или неизвестной версии) и наличии отказов критичных AT-команд — урезанный клон
   const isSuspectedFakeClone =
     !isAdvancedChip &&
     failedCommands.length > 0 &&

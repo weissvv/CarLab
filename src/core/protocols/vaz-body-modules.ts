@@ -1,6 +1,6 @@
 /**
- * Выделенный модуль диагностики бесплатных кузовных и вспомогательных блоков
- * ВАЗ / ГАЗ / УАЗ по K-Line (bus=2, ELM327):
+ * Выделенный модуль диагностики кузовных и вспомогательных блоков
+ * ВАЗ / ГАЗ / УАЗ по K-Line (ELM327):
  *  - АБС: Bosch 8.0/Largus (0x01), Bosch 5.3/8.0/8.1 (0x22), Bosch 9.0 K-Line (0x22)
  *  - SRS: Autoliv ACU3 (0x2C), Largus (0x2C)
  *  - ЭУР: КЭМЗ, Автэл, Север/ДААЗ, Авиаагрегат 3 (0x30), Авиаагрегат 6 (0x60), Mando (0x04)
@@ -486,81 +486,91 @@ function _makeCcsFlap(
 const CCS_KALINA_ACTUATORS: readonly VazBodyActuatorAction[] = Object.freeze([
   _makeCcsToggle(
     '01',
-    'ccs_dtvs',
+    'climate_kalina_dtvs',
     'Вентилятор датчика ДТВС',
     'Проверка микровентилятора датчика температуры салона'
   ),
   _makeCcsFlap(
     '02',
     '01',
-    'ccs_mmp_plus',
+    'climate_kalina_mmp_plus',
     'Заслонка ММР (+ тепло)',
     'Перемещение моторедуктора заслонки в сторону тепла'
   ),
   _makeCcsFlap(
     '02',
     '02',
-    'ccs_mmp_minus',
+    'climate_kalina_mmp_minus',
     'Заслонка ММР (− холод)',
     'Перемещение моторедуктора заслонки в сторону холода'
   ),
   _makeCcsToggle(
     '03',
-    'ccs_fan_relay',
+    'climate_kalina_fan_relay',
     'Реле вентилятора отопителя',
     'Кратковременное включение вентилятора отопителя'
   ),
   _makeCcsToggle(
     '04',
-    'ccs_ac_comp',
+    'climate_kalina_ac_comp',
     'Муфта компрессора A/C',
     'Проверка включения компрессора кондиционера'
   )
 ]);
 
 const CCS_PRIORA_ACTUATORS: readonly VazBodyActuatorAction[] = Object.freeze([
-  _makeCcsToggle('01', 'ccspr_dtvs', 'Вентилятор датчика ДТВС', 'Проверка микровентилятора ДТВС'),
+  _makeCcsToggle(
+    '01',
+    'climate_priora_dtvs',
+    'Вентилятор датчика ДТВС',
+    'Проверка микровентилятора ДТВС'
+  ),
   _makeCcsFlap(
     '02',
     '01',
-    'ccspr_mmp_plus',
+    'climate_priora_mmp_plus',
     'Заслонка ММР (+ тепло)',
     'Движение заслонки воздухосмещения (+)'
   ),
   _makeCcsFlap(
     '02',
     '02',
-    'ccspr_mmp_minus',
+    'climate_priora_mmp_minus',
     'Заслонка ММР (− холод)',
     'Движение заслонки воздухосмещения (−)'
   ),
   _makeCcsFlap(
     '05',
     '01',
-    'ccspr_mbp_plus',
+    'climate_priora_mbp_plus',
     'Заслонка МВР (+)',
     'Движение заслонки воздухораспределения (+)'
   ),
   _makeCcsFlap(
     '05',
     '02',
-    'ccspr_mbp_minus',
+    'climate_priora_mbp_minus',
     'Заслонка МВР (−)',
     'Движение заслонки воздухораспределения (−)'
   ),
-  _makeCcsToggle('04', 'ccspr_ac_comp', 'Компрессор кондиционера', 'Проверка муфты кондиционера')
+  _makeCcsToggle(
+    '04',
+    'climate_priora_ac_comp',
+    'Компрессор кондиционера',
+    'Проверка муфты кондиционера'
+  )
 ]);
 
 const CCS_HALLA_ACTUATORS: readonly VazBodyActuatorAction[] = Object.freeze([
   ...CCS_PRIORA_ACTUATORS,
   _makeCcsToggle(
     '06',
-    'ccsha_recirc',
+    'climate_halla_recirc',
     'Заслонка рециркуляции',
     'Переключение режима рециркуляции воздуха'
   ),
   {
-    id: 'ccsha_fan_speed_1',
+    id: 'climate_halla_fan_speed_1',
     label: 'Вентилятор отопителя (1 скор.)',
     description: 'Включение 1-й скорости вентилятора (30 0A 06 02)',
     enterCmd: '300A01',
@@ -570,7 +580,7 @@ const CCS_HALLA_ACTUATORS: readonly VazBodyActuatorAction[] = Object.freeze([
     durationMs: 2000
   },
   {
-    id: 'ccsha_fan_speed_2',
+    id: 'climate_halla_fan_speed_2',
     label: 'Вентилятор отопителя (2 скор.)',
     description: 'Включение 2-й скорости вентилятора (30 0A 06 03)',
     enterCmd: '300A01',
@@ -583,7 +593,7 @@ const CCS_HALLA_ACTUATORS: readonly VazBodyActuatorAction[] = Object.freeze([
 
 const BCM_PRIORA_ACTUATORS: readonly VazBodyActuatorAction[] = Object.freeze([
   {
-    id: 'pcupr_lock_driver',
+    id: 'bcm_priora_lock_driver',
     label: 'Замок вод. двери (блок / разблок)',
     description: 'Проверка моторедуктора замка двери водителя (31 01 02)',
     onCmd: '31010200010000',
@@ -591,7 +601,7 @@ const BCM_PRIORA_ACTUATORS: readonly VazBodyActuatorAction[] = Object.freeze([
     durationMs: 1200
   },
   {
-    id: 'pcupr_lock_pass',
+    id: 'bcm_priora_lock_pass',
     label: 'Замки пасс. дверей (блок / разблок)',
     description: 'Проверка моторедукторов пассажирских дверей (31 01 02)',
     onCmd: '31010200040000',
@@ -599,7 +609,7 @@ const BCM_PRIORA_ACTUATORS: readonly VazBodyActuatorAction[] = Object.freeze([
     durationMs: 1200
   },
   {
-    id: 'pcupr_trunk',
+    id: 'bcm_priora_trunk',
     label: 'Замок багажника',
     description: 'Кратковременное срабатывание моторедуктора багажника',
     onCmd: '31010200100000',
@@ -607,7 +617,7 @@ const BCM_PRIORA_ACTUATORS: readonly VazBodyActuatorAction[] = Object.freeze([
     durationMs: 1000
   },
   {
-    id: 'pcupr_win_fl_down',
+    id: 'bcm_priora_win_fl_down',
     label: 'Стеклоподъёмник ПЛ (вниз)',
     description: 'Кратковременное опускание переднего левого стекла (0.8 с)',
     onCmd: '31010202000000',
@@ -615,7 +625,7 @@ const BCM_PRIORA_ACTUATORS: readonly VazBodyActuatorAction[] = Object.freeze([
     durationMs: 800
   },
   {
-    id: 'pcupr_win_fl_up',
+    id: 'bcm_priora_win_fl_up',
     label: 'Стеклоподъёмник ПЛ (вверх)',
     description: 'Кратковременный подъём переднего левого стекла (0.8 с)',
     onCmd: '31010201000000',
@@ -623,7 +633,7 @@ const BCM_PRIORA_ACTUATORS: readonly VazBodyActuatorAction[] = Object.freeze([
     durationMs: 800
   },
   {
-    id: 'pcupr_win_fr_down',
+    id: 'bcm_priora_win_fr_down',
     label: 'Стеклоподъёмник ПП (вниз)',
     description: 'Кратковременное опускание переднего правого стекла (0.8 с)',
     onCmd: '31010208000000',
@@ -631,7 +641,7 @@ const BCM_PRIORA_ACTUATORS: readonly VazBodyActuatorAction[] = Object.freeze([
     durationMs: 800
   },
   {
-    id: 'pcupr_win_fr_up',
+    id: 'bcm_priora_win_fr_up',
     label: 'Стеклоподъёмник ПП (вверх)',
     description: 'Кратковременный подъём переднего правого стекла (0.8 с)',
     onCmd: '31010204000000',
@@ -639,7 +649,7 @@ const BCM_PRIORA_ACTUATORS: readonly VazBodyActuatorAction[] = Object.freeze([
     durationMs: 800
   },
   {
-    id: 'pcupr_turn_left',
+    id: 'bcm_priora_turn_left',
     label: 'Указатель поворота левый',
     description: 'Включение левых указателей поворота на 2 с (31 02 02 01)',
     onCmd: '31020201',
@@ -647,7 +657,7 @@ const BCM_PRIORA_ACTUATORS: readonly VazBodyActuatorAction[] = Object.freeze([
     durationMs: 2000
   },
   {
-    id: 'pcupr_turn_right',
+    id: 'bcm_priora_turn_right',
     label: 'Указатель поворота правый',
     description: 'Включение правых указателей поворота на 2 с (31 02 02 02)',
     onCmd: '31020202',
@@ -655,7 +665,7 @@ const BCM_PRIORA_ACTUATORS: readonly VazBodyActuatorAction[] = Object.freeze([
     durationMs: 2000
   },
   {
-    id: 'pcupr_fog_front',
+    id: 'bcm_priora_fog_front',
     label: 'Противотуманные фары (ПТФ)',
     description: 'Проверка реле передних ПТФ (31 02 02 04)',
     onCmd: '31020204',
@@ -663,7 +673,7 @@ const BCM_PRIORA_ACTUATORS: readonly VazBodyActuatorAction[] = Object.freeze([
     durationMs: 2000
   },
   {
-    id: 'pcupr_fog_rear',
+    id: 'bcm_priora_fog_rear',
     label: 'Задние противотуманные огни',
     description: 'Проверка задних ПТФ / габаритной группы (31 02 02 08)',
     onCmd: '31020208',
@@ -671,7 +681,7 @@ const BCM_PRIORA_ACTUATORS: readonly VazBodyActuatorAction[] = Object.freeze([
     durationMs: 2000
   },
   {
-    id: 'pcupr_dome_light',
+    id: 'bcm_priora_dome_light',
     label: 'Плафон освещения салона',
     description: 'Проверка плафона салона (31 02 02 10)',
     onCmd: '31020210',
@@ -679,7 +689,7 @@ const BCM_PRIORA_ACTUATORS: readonly VazBodyActuatorAction[] = Object.freeze([
     durationMs: 2000
   },
   {
-    id: 'pcupr_mirror_heat',
+    id: 'bcm_priora_mirror_heat',
     label: 'Обогрев зеркал',
     description: 'Проверка реле обогрева наружных зеркал (31 01 02 00 20 00 00)',
     onCmd: '31010200200000',
@@ -690,7 +700,7 @@ const BCM_PRIORA_ACTUATORS: readonly VazBodyActuatorAction[] = Object.freeze([
 
 const BCM_KALINA_NORMA_ACTUATORS: readonly VazBodyActuatorAction[] = Object.freeze([
   {
-    id: 'pcunm_siren',
+    id: 'bcm_kalina_siren',
     label: 'Охранная сирена (вкл / выкл)',
     description: 'Проверка конфигурации / срабатывания сирены (3B 31 0F / F0)',
     preCmd: '3E',
@@ -699,7 +709,7 @@ const BCM_KALINA_NORMA_ACTUATORS: readonly VazBodyActuatorAction[] = Object.free
     durationMs: 1200
   },
   {
-    id: 'pcunm_unlock_doors',
+    id: 'bcm_kalina_unlock_doors',
     label: 'Разблокировка дверей',
     description: 'Режим разблокировки дверей (3B 36 0F / F0)',
     preCmd: '3E',
@@ -708,7 +718,7 @@ const BCM_KALINA_NORMA_ACTUATORS: readonly VazBodyActuatorAction[] = Object.free
     durationMs: 1200
   },
   {
-    id: 'pcunm_relock_doors',
+    id: 'bcm_kalina_relock_doors',
     label: 'Возврат в заблокированное состояние',
     description: 'Режим автовозврата блокировки дверей (3B 37 0F / F0)',
     preCmd: '3E',
@@ -718,10 +728,10 @@ const BCM_KALINA_NORMA_ACTUATORS: readonly VazBodyActuatorAction[] = Object.free
   }
 ]);
 
-// ---------- Реестр всех бесплатных кузовных блоков K-Line (ВАЗ / ГАЗ / УАЗ) ----------
+// ---------- Реестр всех кузовных блоков K-Line (ВАЗ / ГАЗ / УАЗ) ----------
 
 export const VAZ_BODY_MODULES: VazBodyModule[] = [
-  // ЭУР (все 6 бесплатных блоков K-Line)
+  // ЭУР (все 6 блоков K-Line)
   {
     id: 'eps_30',
     name: 'ЭУР КЭМЗ (Кизляр)',

@@ -3,7 +3,7 @@
  *  - Январь 5.1 / 5.1.x (R83 / Евро-2)
  *  - Итэлма VS5.1 (R83 / Евро-2)
  *  - Bosch M1.5.4 (R83 / Евро-2)
- *  - Январь 7.2 (Евро-2 / R83, АЦП, ИМ и коррекция CO 30 61 08)
+ *  - Январь 7.2 (Евро-2 / R83, АЦП, ИМ и регуляторы ХХ / РХХ)
  *  - Bosch MP7.0 (Евро-2 / Евро-3, нестандартный адрес шины RADR=0x11, TADR=0xF1, TP=3E)
  */
 
@@ -456,7 +456,7 @@ export function parseMp70ReadMemoryAdcByte(
 
 /**
  * Парсер кадра пропусков воспламенения Январь 7.2 / Bosch M7.9.7 `21 04` -> `61 04 ...`
- * (сверен с OpenDiag `yj.java` `F1`, Little-Endian):
+ * (Little-Endian):
  *  - `b[10..17]` — неравномерность вращения по цилиндрам 1–4 (`u16LE / 32768`) -> `customSensors.roughCyl1..4`
  *  - `b[18..25]` — счётчики пропусков воспламенения по цилиндрам 1–4 (`u16LE`) -> `misfires.cyl1..4`
  */
@@ -1334,13 +1334,15 @@ export class VazLegacyKlineProtocol extends BaseProtocol {
     }
 
     // Январь 5.1 / VS5.1 / M1.5.4 / Январь 7.2:
-    // 61 -> коррекция CO (`30 61 08 <signedByte>`), 41 -> РХХ (`30 41 07`), 42 -> ХХ (`30 42 07`)
-    const subFunc = cleanId === '61' ? '08' : '07';
-    return { wireId: cleanId, subFunc, cmd: `30${cleanId}${subFunc}${byteHex}` };
+    // 41 -> РХХ (`30 41 07`), 42 -> ХХ (`30 42 07`)
+    if (cleanId !== '41' && cleanId !== '42') {
+      throw new Error(`Регулятор 0x${cleanId} не поддерживается данным ЭБУ`);
+    }
+    return { wireId: cleanId, subFunc: '07', cmd: `30${cleanId}07${byteHex}` };
   }
 
   /**
-   * Установка уставки регулятора (ХХ `30 42 07`, РХХ `30 41 07`, коррекция CO R83/Я7.2 `30 61 08`,
+   * Установка уставки регулятора (ХХ `30 42 07`, РХХ `30 41 07`,
    * либо MP7.0 `30 31 06` / `30 70 07`).
    */
   async setActuatorSetpoint(
@@ -1370,61 +1372,6 @@ export class VazLegacyKlineProtocol extends BaseProtocol {
       if (!options?.keepBusConfig) {
         await this.restoreBusConfig();
       }
-    }
-  }
-
-  /**
-   * Сохранение калибровки CO в EEPROM ЭБУ (Январь 5.1 / VS5.1 / M1.5.4 / Январь 7.2:
-   * команда `30 61 08 <signedByte>` по OpenDiag `j51e3_im_menu.xml` / `j72e2_im_menu.xml`).
-   */
-  async saveCalibrationToEeprom(
-    idHex: string,
-    rawByte: number,
-    options?: { skipSafetyRead?: boolean } | null
-  ): Promise<boolean> {
-    if (this.familyId === 'vaz_mp70') {
-      throw new Error('Сохранение калибровки CO в EEPROM не поддерживается Bosch MP7.0');
-    }
-    const cleanId = String(idHex || '')
-      .replace(/[^0-9A-Fa-f]/g, '')
-      .toUpperCase()
-      .padStart(2, '0');
-    if (cleanId !== '61') {
-      throw new Error(`Сохранение в EEPROM не поддерживается для регулятора 0x${cleanId}`);
-    }
-    if (!Number.isFinite(rawByte)) {
-      throw new Error('Некорректное значение калибровки CO');
-    }
-    if (!options?.skipSafetyRead) {
-      const fresh = await this.pollCycle().catch(() => null);
-      if (fresh && fresh.speed > 0) {
-        throw new Error(
-          `Сохранение в EEPROM заблокировано: автомобиль в движении (${fresh.speed} км/ч).`
-        );
-      }
-    }
-
-    const byteHex = (Math.round(rawByte) & 0xff).toString(16).toUpperCase().padStart(2, '0');
-    const cmd = `30${cleanId}08${byteHex}`;
-
-    await this.elm.send('AT AT 0', 500).catch(() => {});
-    await this.elm.send('AT ST 40', 500).catch(() => {});
-    await this.elm.send(this._headerForCmd(cmd), 500).catch(() => {});
-
-    try {
-      const resp = await this.elm.send(cmd, 1800);
-      const nrc = _checkNegativeResponse(resp, '30');
-      if (nrc) {
-        throw new Error(`ЭБУ отклонил сохранение в EEPROM ${cmd} (7F 30 ${nrc})`);
-      }
-      const clean = _cleanHex(stripDataErrorTail(resp).text);
-      if (!clean.includes('70')) {
-        throw new Error(`Нет подтверждения ЭБУ (70) на сохранение в EEPROM ${cmd}`);
-      }
-      this.elm.log('info', `[EEPROM] Калибровка CO сохранена в ЭБУ (${cmd})`);
-      return true;
-    } finally {
-      await this.restoreBusConfig();
     }
   }
 

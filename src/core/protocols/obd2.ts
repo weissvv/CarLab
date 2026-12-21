@@ -410,11 +410,11 @@ export const IsoTpParser = {
           off += sf.bytes.length;
         }
         const stripped = IsoTpParser._stripPending78Bytes(merged, sidNum);
-        // Защита Fixed toLineMF (как в OpenDiag Main.c4): если фактических байт меньше заявленной 12-битной длины,
+        // Защита ISO-TP truncated multi-frame: если фактических байт меньше заявленной 12-битной длины,
         // корректируем длину по факту и логируем предупреждение вместо падения парсера
         if (elmDeclaredLen > 0 && stripped.length < elmDeclaredLen) {
           emitWarn(
-            `Fixed toLineMF [${ecuId}]: заявлено ${elmDeclaredLen} байт, получено ${stripped.length} байт (урезанный хвост ELM multi-frame)`
+            `ISO-TP truncated multi-frame [${ecuId}]: заявлено ${elmDeclaredLen} байт, получено ${stripped.length} байт (урезанный хвост ELM multi-frame)`
           );
         }
         if (stripped.length > 0) result.set(ecuId, stripped);
@@ -442,7 +442,7 @@ export const IsoTpParser = {
             const availSf = Math.max(0, b.length - 1);
             if (availSf < sfLen) {
               emitWarn(
-                `Fixed toLineMF [${ecuId}]: заявлено ${sfLen} байт (SF), получено ${availSf} байт`
+                `ISO-TP truncated multi-frame [${ecuId}]: заявлено ${sfLen} байт (SF), получено ${availSf} байт`
               );
             }
             const slice = b.subarray(1, Math.min(b.length, 1 + sfLen));
@@ -480,7 +480,7 @@ export const IsoTpParser = {
           const totalAvail = chunks.reduce((acc, c) => acc + c.length, 0);
           if (totalAvail < expectedLen) {
             emitWarn(
-              `Fixed toLineMF [${ecuId}]: заявлено ${expectedLen} байт, получено ${totalAvail} байт (урезанный хвост ISO-TP${cfOrderBroken ? ', сбой порядка CF' : ''})`
+              `ISO-TP truncated multi-frame [${ecuId}]: заявлено ${expectedLen} байт, получено ${totalAvail} байт (урезанный хвост ISO-TP${cfOrderBroken ? ', сбой порядка CF' : ''})`
             );
           }
           const finalLen = Math.min(expectedLen, totalAvail);
@@ -562,7 +562,7 @@ export const IsoTpParser = {
 };
 
 /**
- * Оптимизатор очереди запросов OBD-II (аналог OBDRequestQueueOptimizer в Car Scanner):
+ * Оптимизатор очереди запросов OBD-II (SAE J1979 / ISO 15765-4):
  * - Склеивает до 6 Mode 01 PID в один CAN-запрос (01 0C 0D 05 0F 11 04)
  * - Автоматически откатывает multi-PID при отказе ЭБУ/адаптера
  * - Обучается ожидаемому количеству строк ответа (суффикс 1..N для 0-мс закрытия кадра)

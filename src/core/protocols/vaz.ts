@@ -478,7 +478,7 @@ export const VazFrameParsers = {
     d.airTargetIdle = _round2(_u16be(b[46], b[47]) / 640);
     d.voltage = _round2(b[49] / 10);
     if (b.length >= 74) {
-      // Пропуски воспламенения Bosch ME17.9.7 K-Line (сверен с OpenDiag `hf.java` `I1`, байты 66..77)
+      // Пропуски воспламенения Bosch ME17.9.7 K-Line (байты 66..77)
       const cyl1 = _u16be(b[66], b[67]);
       const cyl2 = _u16be(b[68], b[69]);
       const cyl3 = _u16be(b[70], b[71]);
@@ -572,7 +572,7 @@ export const VazFrameParsers = {
 
   /**
    * Разбирает кадр пропусков воспламенения K-Line М74 / М74K / М75 `21 02` -> `61 02 ...`
-   * (сверен с OpenDiag `kl.java` `H1`; структура совпадает с CAN UDS `62 00 02`).
+   * (структура совпадает с CAN UDS `62 00 02`).
    */
   parseM74KlineFrame2102(rawResp: string, target?: TelemetryData | null): TelemetryData | null {
     const b = _extractKwpPayload(rawResp, 0x61);
@@ -868,8 +868,8 @@ export class VazExtendedProtocol extends BaseProtocol {
     }
     for (const q of ['1A91', '1A9A', '1A80', '2180']) {
       const resp = await this.elm.send(q, 1200).catch(() => '');
-      // По аналогии с OpenDiag Main.S1(): при BUS INIT: ERROR на текущем (BUS, RADR, TADR)
-      // сразу прекращаем опрос мёртвого адреса и не шлём оставшиеся 1A9A/1A80/2180
+      // При BUS INIT: ERROR на текущем (BUS, RADR, TADR)
+      // сразу прекращаем опрос не отвечающего адреса и не шлём оставшиеся 1A9A/1A80/2180
       if (this._isKlineBusInitError(resp)) {
         return null;
       }
@@ -907,7 +907,7 @@ export class VazExtendedProtocol extends BaseProtocol {
     for (const q of ['220091', '22009A', '0904']) {
       const resp = await this.elm.send(q, 1400).catch(() => '');
       if (!resp) continue;
-      // По аналогии с OpenDiag Main.S1(): при CAN ERROR мгновенно пропускаем оставшиеся CAN-запросы
+      // При CAN ERROR мгновенно пропускаем оставшиеся CAN-запросы
       if (this._isCanBusFatalError(resp)) {
         return null;
       }
@@ -1890,19 +1890,6 @@ export class VazExtendedProtocol extends BaseProtocol {
         await this.restoreBusConfig();
       }
     }
-  }
-
-  async saveCalibrationToEeprom(
-    idHex: string,
-    rawByte: number,
-    options?: { skipSafetyRead?: boolean } | null
-  ): Promise<boolean> {
-    if (this._legacyDelegate) {
-      return this._legacyDelegate.saveCalibrationToEeprom(idHex, rawByte, options);
-    }
-    throw new Error(
-      'Сохранение калибровки CO в EEPROM доступно только для Я5.1 / VS5.1 / M1.5.4 / Я7.2'
-    );
   }
 
   async setActuatorSetpoint(

@@ -50,7 +50,7 @@ import { parseRecorder2105Bytes } from './vaz-recorder';
 export type VazCanResetResult = 'ok' | 'uncertain' | 'failed';
 export type VazCanIoControlPrefix = '2F00' | '2FA8' | '30';
 
-/** Дополнительные UDS DID ЭБУ М86 / М86 CNG по карте OpenDiag (`dn.java` / `un.java`). */
+/** Дополнительные UDS DID ЭБУ М86 / М86 CNG (ISO 14229). */
 export const M86_EXTRA_DIDS: readonly string[] = Object.freeze([
   '2035',
   '2039',
@@ -271,14 +271,14 @@ const M74_ACTUATOR_MAP: Readonly<Record<string, ActuatorDef>> = Object.freeze({
   starter_on: { id: '0E', duration: 2500, name: 'Реле блокировки стартера' }
 });
 
-/** Итэлма М74.8 / М74.9 CAN (`m7489_im_menu.xml`): префикс `2F A8`, доп. ИМ `0F` и `10`. */
+/** Итэлма М74.8 / М74.9 CAN: префикс `2F A8`, доп. ИМ `0F` и `10`. */
 const M7489_ACTUATOR_MAP: Readonly<Record<string, ActuatorDef>> = Object.freeze({
   ...M74_ACTUATOR_MAP,
   intake_valve_on: { id: '0F', duration: 3000, name: 'Клапан впускного коллектора' },
   lever_lock_on: { id: '10', duration: 2500, name: 'Соленоид блокировки рычага КПП' }
 });
 
-/** Bosch ME17.9.7 / ME17.9.71 CAN (`b18c_im_menu.xml`): порядок цилиндров 1-3-4-2, без стартера `0E`, + адаптация дросселя `50`. */
+/** Bosch ME17.9.7 / ME17.9.71 CAN: порядок цилиндров 1-3-4-2, без стартера `0E`, + адаптация дросселя `50`. */
 const ME1797_ACTUATOR_MAP: Readonly<Record<string, ActuatorDef>> = Object.freeze({
   inj1_test: { id: '01', duration: 2500, name: 'Форсунка цилиндра 1' },
   inj3_test: { id: '02', duration: 2500, name: 'Форсунка цилиндра 3' },
@@ -636,8 +636,8 @@ export const VazCanFrameParsers = {
 
   /**
    * Разбирает кадр `22 00 0B` -> `62 00 0B ...`:
-   *  - М86 / М86 CNG (`dn.java` `N1`): 9 коэффициентов осцилляции (`p[2..19] / 65535`) и индекс износа катализатора (`p[20..21] / 100`);
-   *  - Bosch ME17.9.7 / ME17.9.71 CAN (`wf.java` `M1`): флаги `p[2..3]`, счётчик `p[4]` и параметр `p[5..6] * 7.629e-4 - 25`.
+   *  - М86 / М86 CNG: 9 коэффициентов осцилляции (`p[2..19] / 65535`) и индекс износа катализатора (`p[20..21] / 100`);
+   *  - Bosch ME17.9.7 / ME17.9.71 CAN: флаги `p[2..3]`, счётчик `p[4]` и параметр `p[5..6] * 7.629e-4 - 25`.
    */
   parseFrame22000B(
     rawOrBytes: string | Uint8Array,
@@ -683,7 +683,7 @@ export const VazCanFrameParsers = {
   },
 
   /**
-   * Разбирает кадр АЦП газовой системы М86 CNG `22 00 04` -> `62 00 04 ...` (`un.java` `L1`).
+   * Разбирает кадр АЦП газовой системы М86 CNG `22 00 04` -> `62 00 04 ...`.
    */
   parseFrame220004Cng(
     rawOrBytes: string | Uint8Array,
@@ -707,7 +707,7 @@ export const VazCanFrameParsers = {
   },
 
   /**
-   * Разбирает кадр параметров М86 CNG `22 00 0C` -> `62 00 0C ...` (`un.java` `O1`).
+   * Разбирает кадр параметров М86 CNG `22 00 0C` -> `62 00 0C ...`.
    */
   parseFrame22000CCng(
     rawOrBytes: string | Uint8Array,
@@ -741,7 +741,7 @@ export const VazCanFrameParsers = {
   },
 
   /**
-   * Разбирает доп. кадр Bosch ME17.9.7 / ME17.9.71 CAN `22 00 06` -> `62 00 06 ...` (`wf.java` `M1`).
+   * Разбирает доп. кадр Bosch ME17.9.7 / ME17.9.71 CAN `22 00 06` -> `62 00 06 ...`.
    */
   parseFrame220006Me17(
     rawOrBytes: string | Uint8Array,
@@ -764,7 +764,7 @@ export const VazCanFrameParsers = {
   },
 
   /**
-   * Разбирает кадр Bosch ME17.9.7 / ME17.9.71 CAN `22 00 04` -> `62 00 04 ...` (`wf.java` L2220-2308).
+   * Разбирает кадр Bosch ME17.9.7 / ME17.9.71 CAN `22 00 04` -> `62 00 04 ...`.
    */
   parseFrame220004Me17(
     rawOrBytes: string | Uint8Array,
@@ -787,7 +787,7 @@ export const VazCanFrameParsers = {
   },
 
   /**
-   * Разбирает вспомогательный кадр М86 `22 20 0D` -> `62 20 0D ...` (`dn.java` `y1[7]`).
+   * Разбирает вспомогательный кадр М86 `22 20 0D` -> `62 20 0D ...`.
    */
   parseFrame22200D(
     rawOrBytes: string | Uint8Array,
@@ -805,7 +805,7 @@ export const VazCanFrameParsers = {
   },
 
   /**
-   * Разбирает один из опциональных доп. DID ЭБУ М86 (`dn.java` `O1`: `2035..2A01`).
+   * Разбирает один из опциональных доп. DID ЭБУ М86 (`2035..2A01`).
    */
   parseM86ExtraDid(
     rawOrBytes: string | Uint8Array
@@ -1805,7 +1805,7 @@ export class VazCanUdsProtocol extends BaseProtocol {
       await this.elm.send('AT ST 40', 500).catch(() => '');
 
       if (useM7489Mode) {
-        // M74.8/M74.9 (`jl.java`): чтение состояния `22 A8 <ID>` перед `2F A8 <ID> 03 FF`
+        // M74.8/M74.9: чтение состояния `22 A8 <ID>` перед `2F A8 <ID> 03 FF`
         await this.elm.send(`22A8${target.id.toUpperCase().padStart(2, '0')}`, 900).catch(() => '');
         controlAcquired = true;
       } else {
@@ -2055,7 +2055,7 @@ export class VazCanUdsProtocol extends BaseProtocol {
   }
 
   /**
-   * Сброс конфигурации ЭБУ M86CAN (UDS ECUReset `11 C1` по OpenDiag `l2.java`, строго при `speed === 0 && rpm === 0`).
+   * Сброс конфигурации ЭБУ M86CAN (UDS ECUReset `11 C1`, строго при `speed === 0 && rpm === 0`).
    */
   async resetConfiguration(): Promise<VazCanResetResult> {
     return this._executeUdsReset('C1', 'Сброс конфигурации ЭБУ (M86)');

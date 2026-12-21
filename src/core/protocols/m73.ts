@@ -534,7 +534,7 @@ export class ItelmaM73Protocol extends BaseProtocol {
       if (!this.elm?.isConnected) {
         throw new Error('Связь с Bluetooth адаптером разорвана во время инициализации');
       }
-      // OpenDiag Main.z2(): fallback для «кривого» KWP2000 после провала AT FI и 81
+      // Fallback для нестандартного KWP2000 после провала AT FI и 81
       const badKwp = await tryBadKwp2000Fallback(this.elm, '10');
       if (badKwp.ok) {
         session = { clean: badKwp.raw, ok: true };

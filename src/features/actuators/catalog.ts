@@ -3,7 +3,7 @@
  * для ЭБУ ВАЗ (М73 / Bosch 7.9.7+, М74 CAN / MAP, М75 CAN, М86, Bosch ME17.9.7 CAN).
  */
 
-export type RegulatorKey = 'idleRpm' | 'rxx' | 'purge' | 'throttleOpen' | 'coCorrection';
+export type RegulatorKey = 'idleRpm' | 'rxx' | 'purge' | 'throttleOpen';
 
 export type RelayActuatorTestId =
   | 'fan1_on'
@@ -24,7 +24,7 @@ export type ActuatorTestId = RelayActuatorTestId | InjectorActuatorTestId | Coil
 
 export interface RegulatorDef {
   key: RegulatorKey;
-  idHex: '41' | '42' | '43' | '55' | '61';
+  idHex: '41' | '42' | '43' | '55';
   min: number;
   max: number;
   step: number;
@@ -40,7 +40,6 @@ export interface RegulatorDef {
   iconTitle: string;
   decLabel: string;
   incLabel: string;
-  supportsEepromSave?: boolean;
 }
 
 export interface FamilyActuatorCatalog {
@@ -155,33 +154,11 @@ export const PURGE_M7489_REGULATOR_DEF: Readonly<RegulatorDef> = Object.freeze({
   subtitle: 'Процент открытия КПА (M74.8 / M74.9: 2F A8 43 03)'
 });
 
-export const CO_CORRECTION_REGULATOR_DEF: Readonly<RegulatorDef> = Object.freeze({
-  key: 'coCorrection',
-  idHex: '61',
-  min: -0.5,
-  max: 0.5,
-  step: 0.01,
-  defaultValue: 0,
-  unit: 'CO',
-  toRaw: (v: number) => Math.round(Math.max(-0.5, Math.min(0.5, v)) * 255) & 0xff,
-  cardId: 'regCardCoCorrection',
-  statusId: 'regStatusCoCorrection',
-  valId: 'regValCoCorrection',
-  title: 'Коррекция CO (R83 / Я7.2)',
-  subtitle: 'Запись коэффициента коррекции CO в EEPROM (30 61 08)',
-  iconClass: 'act-icon-purge',
-  iconTitle: 'Коэффициент коррекции CO',
-  decLabel: '−0.01',
-  incLabel: '+0.01',
-  supportsEepromSave: true
-});
-
 export const REGULATOR_DEF_MAP: Readonly<Record<RegulatorKey, RegulatorDef>> = Object.freeze({
   idleRpm: REGULATOR_DEFS[0],
   rxx: REGULATOR_DEFS[1],
   purge: REGULATOR_DEFS[2],
-  throttleOpen: THROTTLE_REGULATOR_DEF,
-  coCorrection: CO_CORRECTION_REGULATOR_DEF
+  throttleOpen: THROTTLE_REGULATOR_DEF
 });
 
 export const RELAY_ACTUATOR_TESTS: readonly RelayActuatorDef[] = Object.freeze([
@@ -382,10 +359,6 @@ export function formatDeltaRpm(deltaRpm: number): string {
 }
 
 export function formatRegulatorValue(def: RegulatorDef, value: number): string {
-  if (def.key === 'coCorrection') {
-    const sign = value > 0 ? '+' : '';
-    return `${sign}${value.toFixed(2)}`;
-  }
   return def.unit === '%' ? `${value}%` : `${value}\u00A0${def.unit}`;
 }
 
@@ -503,7 +476,7 @@ export function getActuatorCatalogForFamily(
       familyLabel: labelMap[fam] || 'Ранний ВАЗ K-Line',
       isCanUds: false,
       hasSeparateControllerReset: false,
-      regulators: [REGULATOR_DEF_MAP.idleRpm, REGULATOR_DEF_MAP.rxx, CO_CORRECTION_REGULATOR_DEF],
+      regulators: [REGULATOR_DEF_MAP.idleRpm, REGULATOR_DEF_MAP.rxx],
       relays: RELAY_ACTUATOR_TESTS.filter((r) => r.id !== 'fan2_on' && r.id !== 'starter_on'),
       injectors: INJECTOR_ACTUATOR_TESTS,
       coils: COIL_ACTUATOR_TESTS.slice(0, 2).map((c, idx) => ({

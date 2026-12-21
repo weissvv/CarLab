@@ -26,12 +26,11 @@ export interface RegulatorValues {
   rxx: number;
   purge: number;
   throttleOpen: number;
-  coCorrection: number;
 }
 
 export interface ActiveRegulatorState {
   key: RegulatorKey;
-  idHex: '41' | '42' | '43' | '55' | '61';
+  idHex: '41' | '42' | '43' | '55';
   rawByte: number;
 }
 
@@ -51,11 +50,6 @@ export interface ActuatorsProtocolLike {
     idHex: string,
     rawByte: number,
     options?: { keepBusConfig?: boolean; isCancelled?: () => boolean }
-  ): Promise<boolean | undefined>;
-  saveCalibrationToEeprom?(
-    idHex: string,
-    rawByte: number,
-    options?: { skipSafetyRead?: boolean }
   ): Promise<boolean | undefined>;
   releaseActuatorControl?(idHex: string): Promise<boolean | undefined>;
   restoreRegulatorBusConfig?(): Promise<unknown>;
@@ -116,15 +110,13 @@ const DEFAULT_REGULATOR_VALUES: Readonly<RegulatorValues> = Object.freeze({
   idleRpm: 880,
   rxx: 60,
   purge: 20,
-  throttleOpen: 10,
-  coCorrection: 0
+  throttleOpen: 10
 });
 
 function resolveActuatorProto(
   host: ActuatorsHost,
   methodName:
     | 'setActuatorSetpoint'
-    | 'saveCalibrationToEeprom'
     | 'releaseActuatorControl'
     | 'runActuatorTest'
     | 'resetWithInit'
@@ -260,15 +252,12 @@ export async function applyRegulatorAction(host: ActuatorsHost, key: RegulatorKe
   const cfg = REGULATOR_DEF_MAP[key];
   if (!cfg) return;
 
-  const isCoWrite = cfg.idHex === '61';
   const confirmed = await host.showConfirm(
-    isCoWrite
-      ? `Внимание! Команда 30 61 08 запишет коэффициент коррекции CO (${regulatorValues.value[key].toFixed(2)}) в память ЭБУ (R83 / Январь 7.2). Изменение состава смеси влияет на токсичность, расход топлива и стабильность ХХ. Выполнять строго на стоянке. Записать значение?`
-      : 'Внимание! Ручное управление уставками разрешено выполнять только на стоянке автомобиля. Применить выбранное значение?',
+    'Внимание! Ручное управление уставками разрешено выполнять только на стоянке автомобиля. Применить выбранное значение?',
     {
-      title: isCoWrite ? 'Запись коррекции CO (30 61 08)' : 'Управление уставкой',
-      confirmText: isCoWrite ? 'Записать CO' : 'Установить',
-      danger: isCoWrite
+      title: 'Управление уставкой',
+      confirmText: 'Установить',
+      danger: false
     }
   );
   if (!confirmed) return;
@@ -326,7 +315,7 @@ export async function applyRegulatorAction(host: ActuatorsHost, key: RegulatorKe
       : cfg.toRaw(regulatorValues.value[key]);
     const sent = m73?.setActuatorSetpoint
       ? await m73.setActuatorSetpoint(cfg.idHex, rawByte, {
-          keepBusConfig: !isCoWrite,
+          keepBusConfig: true,
           isCancelled: () => host.isOperationAborted(startTab)
         })
       : false;
@@ -335,12 +324,6 @@ export async function applyRegulatorAction(host: ActuatorsHost, key: RegulatorKe
       host.setActiveRegulator(null);
       activeRegulatorKey.value = null;
       await m73?.restoreRegulatorBusConfig?.();
-    } else if (isCoWrite) {
-      host.setActiveRegulator(null);
-      activeRegulatorKey.value = null;
-      host.showToast(
-        `Коэффициент CO (${regulatorValues.value[key].toFixed(2)}) записан в ЭБУ (30 61 08)`
-      );
     } else if (host.isOperationAborted(startTab)) {
       host.addPendingRelease(cfg.idHex);
       host.setActiveRegulator(null);
@@ -364,105 +347,6 @@ export async function applyRegulatorAction(host: ActuatorsHost, key: RegulatorKe
     if (pendingAlert) {
       host.saveRawLogSnapshot('regulator_error', { minIntervalMs: 15000 });
       host.showAlert(pendingAlert, { title: 'Управление уставкой' });
-    }
-  }
-}
-
-export async function saveRegulatorToEepromAction(
-  host: ActuatorsHost,
-  key: RegulatorKey
-): Promise<void> {
-  const activeProto = host.getActiveProtocol();
-  const protoCaps = activeProto?.capabilities || capabilities.value;
-  if (!protoCaps.regulators) {
-    host.showToast('Сохранение калибровки не поддерживается активным профилем ЭБУ');
-    return;
-  }
-  const elm = host.getElm();
-  if (!elm?.isConnected) {
-    host.showToast('Адаптер не подключен к ЭБУ');
-    return;
-  }
-  if (!host.isEcuChannelReady()) {
-    host.showToast('Идёт инициализация или переподключение ЭБУ, подождите');
-    return;
-  }
-  if (host.isActuatorBusy()) return;
-
-  const cfg = REGULATOR_DEF_MAP[key];
-  if (!cfg?.supportsEepromSave) return;
-
-  const val = regulatorValues.value[key];
-  const confirmed = await host.showConfirm(
-    `ВНИМАНИЕ! Команда 30 ${cfg.idHex} 08 постоянно сохранит коэффициент коррекции CO (${val.toFixed(2)}) в энергонезависимую память EEPROM ЭБУ.\n\nВыполнять строго на стоянке (0 км/ч). Сохранить значение в EEPROM?`,
-    {
-      title: 'Сохранить в EEPROM (30 61 08)',
-      confirmText: 'Сохранить в EEPROM',
-      danger: true
-    }
-  );
-  if (!confirmed) return;
-
-  const isHidden = typeof document !== 'undefined' && document.visibilityState === 'hidden';
-  if (!host.isEcuChannelReady() || host.isActuatorBusy() || isHidden) return;
-
-  const startTab = host.getCurrentTab();
-  host.beginBusyOperation(true);
-  host.logSys('sys', `ACTION saveRegulatorToEeprom(${key}, val=${val})`);
-  const prevPolling = host.isPollingOrShouldBeConnected();
-  await host.stopPolling();
-
-  let pendingAlert: string | null = null;
-  try {
-    await releasePreviousActiveRegulator(host);
-    if (host.isOperationAborted(startTab)) return;
-
-    const freshData = await host.readFresh2101ForSafety({ checkRegCancel: true });
-    if (!freshData) {
-      if (host.isOperationAborted(startTab)) return;
-      pendingAlert =
-        'Не удалось проверить текущую скорость автомобиля (ЭБУ не ответил). Проверьте зажигание.';
-      return;
-    }
-    if (freshData.speed > 0) {
-      pendingAlert =
-        'Сохранение калибровки в EEPROM разрешено строго на стоянке (скорость 0 км/ч).';
-      return;
-    }
-    if (host.isOperationAborted(startTab)) return;
-
-    const rawByte = cfg.toRaw(val);
-    const protoSave = resolveActuatorProto(host, 'saveCalibrationToEeprom');
-    const protoSet = resolveActuatorProto(host, 'setActuatorSetpoint');
-    let ok = false;
-    if (protoSave?.saveCalibrationToEeprom) {
-      ok = Boolean(
-        await protoSave.saveCalibrationToEeprom(cfg.idHex, rawByte, { skipSafetyRead: true })
-      );
-    } else if (protoSet?.setActuatorSetpoint) {
-      ok = Boolean(
-        await protoSet.setActuatorSetpoint(cfg.idHex, rawByte, {
-          keepBusConfig: false,
-          isCancelled: () => host.isOperationAborted(startTab)
-        })
-      );
-    } else {
-      throw new Error('Протокол не поддерживает сохранение калибровки в EEPROM');
-    }
-
-    if (ok) {
-      host.setActiveRegulator(null);
-      activeRegulatorKey.value = null;
-      host.showToast(`Калибровка CO (${val.toFixed(2)}) сохранена в EEPROM (30 ${cfg.idHex} 08)`);
-    }
-  } catch (err) {
-    const message = err instanceof Error ? err.message : String(err);
-    pendingAlert = `Ошибка сохранения в EEPROM: ${message}`;
-  } finally {
-    await host.finishBusy(prevPolling);
-    if (pendingAlert) {
-      host.saveRawLogSnapshot('eeprom_save_error', { minIntervalMs: 15000 });
-      host.showAlert(pendingAlert, { title: 'Сохранение в EEPROM' });
     }
   }
 }
@@ -1037,7 +921,6 @@ export const actuatorsStore = {
   clearCylinderBalanceResultsAction,
   adjustRegulatorAction,
   applyRegulatorAction,
-  saveRegulatorToEepromAction,
   releaseRegulatorAction,
   testActuatorAction,
   resetControllerAction,
