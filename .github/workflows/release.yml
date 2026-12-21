@@ -2,6 +2,8 @@ name: CarLab Release (Android APK & iOS IPA)
 
 on:
   push:
+    branches:
+      - main
     tags:
       - 'v*'
   workflow_dispatch:
@@ -35,6 +37,8 @@ jobs:
       apk: ${{ steps.meta.outputs.apk }}
       ipa: ${{ steps.meta.outputs.ipa }}
       publish: ${{ steps.meta.outputs.publish }}
+      should_build: ${{ steps.meta.outputs.should_build }}
+      ref_type: ${{ steps.meta.outputs.ref_type }}
       event: ${{ github.event_name }}
       sha: ${{ github.sha }}
 
@@ -53,14 +57,33 @@ jobs:
         id: meta
         env:
           EVENT_NAME: ${{ github.event_name }}
+          REF_TYPE: ${{ github.ref_type }}
           INPUT_VERSION: ${{ inputs.version }}
           INPUT_PUBLISH: ${{ inputs.publish_release }}
           HAS_KEYSTORE: ${{ secrets.ANDROID_KEYSTORE_BASE64 != '' }}
         run: |
           set -euo pipefail
-          if [[ "$EVENT_NAME" == "push" ]]; then
+          SHOULD_BUILD="true"
+          if [[ "$EVENT_NAME" == "push" && "$REF_TYPE" == "tag" ]]; then
             TAG_NAME="${GITHUB_REF_NAME}"
             APP_VERSION="${TAG_NAME#v}"
+            PUBLISH="true"
+          elif [[ "$EVENT_NAME" == "push" && "$REF_TYPE" == "branch" ]]; then
+            RAW_VER="$(node -e "console.log(String(require('./package.json').version || '').replace(/\\.0$/, ''))")"
+            APP_VERSION="${RAW_VER#v}"
+            TAG_NAME="v${APP_VERSION}"
+            if git ls-remote --tags origin "refs/tags/${TAG_NAME}" | grep -q "refs/tags/${TAG_NAME}"; then
+              echo "Tag ${TAG_NAME} already exists on origin — skipping native APK/IPA build for push to ${GITHUB_REF_NAME}."
+              echo "tag=$TAG_NAME" >> "$GITHUB_OUTPUT"
+              echo "version=$APP_VERSION" >> "$GITHUB_OUTPUT"
+              echo "build=${GITHUB_RUN_NUMBER}" >> "$GITHUB_OUTPUT"
+              echo "apk=" >> "$GITHUB_OUTPUT"
+              echo "ipa=" >> "$GITHUB_OUTPUT"
+              echo "publish=false" >> "$GITHUB_OUTPUT"
+              echo "should_build=false" >> "$GITHUB_OUTPUT"
+              echo "ref_type=$REF_TYPE" >> "$GITHUB_OUTPUT"
+              exit 0
+            fi
             PUBLISH="true"
           else
             RAW_VER="${INPUT_VERSION}"
@@ -119,9 +142,12 @@ jobs:
           echo "apk=$APK_NAME" >> "$GITHUB_OUTPUT"
           echo "ipa=$IPA_NAME" >> "$GITHUB_OUTPUT"
           echo "publish=$PUBLISH" >> "$GITHUB_OUTPUT"
-          echo "Prepared $APK_NAME and $IPA_NAME (version=$APP_VERSION, build=$BUILD_NUMBER, publish=$PUBLISH)"
+          echo "should_build=$SHOULD_BUILD" >> "$GITHUB_OUTPUT"
+          echo "ref_type=$REF_TYPE" >> "$GITHUB_OUTPUT"
+          echo "Prepared $APK_NAME and $IPA_NAME (version=$APP_VERSION, build=$BUILD_NUMBER, publish=$PUBLISH, should_build=$SHOULD_BUILD)"
 
       - name: Install Node dependencies
+        if: steps.meta.outputs.should_build == 'true'
         run: |
           set -euo pipefail
           if [[ -f package-lock.json ]]; then
@@ -135,6 +161,7 @@ jobs:
 
   build-android:
     needs: prepare
+    if: needs.prepare.outputs.should_build == 'true'
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -252,6 +279,7 @@ jobs:
 
   build-ios:
     needs: prepare
+    if: needs.prepare.outputs.should_build == 'true'
     runs-on: macos-26
     permissions:
       contents: read
@@ -360,7 +388,7 @@ jobs:
 
   publish-release:
     needs: [prepare, build-android, build-ios]
-    if: needs.prepare.outputs.publish == 'true'
+    if: needs.prepare.outputs.should_build == 'true' && needs.prepare.outputs.publish == 'true'
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -398,6 +426,7 @@ jobs:
           APP_VERSION: ${{ needs.prepare.outputs.version }}
           BUILD_NUMBER: ${{ needs.prepare.outputs.build }}
           EVENT_NAME: ${{ needs.prepare.outputs.event }}
+          REF_TYPE: ${{ needs.prepare.outputs.ref_type }}
           TARGET_SHA: ${{ needs.prepare.outputs.sha }}
         run: |
           set -euo pipefail
@@ -416,7 +445,7 @@ jobs:
 
           if ! gh release view "$TAG_NAME" >/dev/null 2>&1; then
             CREATE_ARGS=(--title "CarLab ${TAG_NAME}" --notes "$RELEASE_NOTES")
-            if [[ "$EVENT_NAME" != "push" && -n "${TARGET_SHA:-}" ]]; then
+            if [[ ( "$EVENT_NAME" != "push" || "$REF_TYPE" == "branch" ) && -n "${TARGET_SHA:-}" ]]; then
               CREATE_ARGS+=(--target "$TARGET_SHA")
             fi
             gh release create "$TAG_NAME" "${CREATE_ARGS[@]}"
