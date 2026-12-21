@@ -15,6 +15,16 @@
       "category": "utilities",
       "versions": [
         {
+          "version": "61.5",
+          "buildVersion": "7",
+          "date": "2026-12-21T09:17:32.913Z",
+          "localizedDescription": "Выпуск v61.5 (сборка 7) для iOS SideStore",
+          "downloadURL": "https://github.com/weissvv/CarLab/releases/download/v61.5/CarLab-v61.5-unsigned.ipa",
+          "size": 3856137,
+          "sha256": "91a405eff9f4a8e68252ecb0b7329130e499896cb84343cea521f7fcad12f66f",
+          "minOSVersion": "14.0"
+        },
+        {
           "version": "61.4",
           "buildVersion": "6",
           "date": "2026-12-21T07:56:25.264Z",
