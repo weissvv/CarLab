@@ -14,7 +14,15 @@ export interface PollError extends Error {
   isBusErrorFail?: boolean;
   isGeneralReject7F10?: boolean;
   isSecurityAccessDenied?: boolean;
+  isTransportTimeout?: boolean;
   rawResponse?: string;
+}
+
+export function isTransportTimeoutError(err: PollError | Error | null | undefined): boolean {
+  if (!err) return false;
+  if ((err as PollError).isTransportTimeout) return true;
+  const msg = String(err.message || '');
+  return /\btimeout\b|таймаут/i.test(msg);
 }
 
 export interface PollLoopMutableState {
@@ -90,11 +98,20 @@ export async function handlePollLoopError(
     return 'continue';
   }
 
+  const isKlineProto = ctx.isKlineProtocol ? ctx.isKlineProtocol() : !ctx.isObd2Mode();
+  const usesM73Pipe = ctx.usesM73Pipeline ? ctx.usesM73Pipeline() : !ctx.isObd2Mode();
+  const getConnectedStatus = (): string =>
+    ctx.getConnectedStatusText
+      ? ctx.getConnectedStatusText()
+      : ctx.isObd2Mode()
+        ? `Подключено (${ctx.activeProfile.shortBadge || 'OBD-II'})`
+        : 'Подключено к ЭБУ';
+
   if (ctx._resumeBgRecoveryPending && state.failures === 0) {
     ctx._resumeBgRecoveryPending = false;
     state.healthyBeforeBg = false;
     const errMsg = err?.message || String(err);
-    if (ctx.isObd2Mode()) {
+    if (!isKlineProto) {
       ctx.logSys('sys', `BG_PROTO_RECOVER tab=${ctx.currentTab} err=${errMsg}`);
       const activeProto = ctx.getActiveProtocol();
       if (typeof activeProto.restoreBusConfig === 'function') {
@@ -199,6 +216,9 @@ export async function handlePollLoopError(
   const isBusErrorErr = Boolean(err?.isBusErrorFail);
   const isReject7F10 = Boolean(err?.isGeneralReject7F10);
   const isWatchdogTrigger = isNoDataErr || isBusErrorErr || isReject7F10;
+  const zeroRx = ctx.elm.consecutiveZeroRxTimeouts || 0;
+  const isTransportTimeout =
+    !isWatchdogTrigger && !isBusInitErr && (isTransportTimeoutError(err) || zeroRx >= 1);
 
   if (isWatchdogTrigger) {
     if (!state.busWatchdogStartedAt) {
@@ -228,10 +248,13 @@ export async function handlePollLoopError(
     state.busWatchdogFailures = 0;
   }
 
-  const zeroRx = ctx.elm.consecutiveZeroRxTimeouts || 0;
-  if (zeroRx >= 2) {
+  if (zeroRx >= 2 || (isTransportTimeout && state.failures >= 2)) {
     ctx.setLinkHealth('adapter_silent');
-  } else if (zeroRx === 0 && (isWatchdogTrigger || isBusInitErr || state.failures >= 2)) {
+  } else if (
+    zeroRx === 0 &&
+    !isTransportTimeout &&
+    (isWatchdogTrigger || isBusInitErr || state.failures >= 2)
+  ) {
     ctx.setLinkHealth('ecu_silent');
   }
 
@@ -250,7 +273,7 @@ export async function handlePollLoopError(
   let fastRecoveryFiResp = '';
 
   if (
-    !ctx.isObd2Mode() &&
+    isKlineProto &&
     isServiceTab &&
     state.failures === 3 &&
     Date.now() >= state.nextRecoveryAt &&
@@ -298,20 +321,23 @@ export async function handlePollLoopError(
   }
 
   if (state.failures === 3 || (watchdogTripped && state.failures < 3)) {
-    if (zeroRx >= 2) {
+    if (zeroRx >= 2 || isTransportTimeout) {
       ctx.setLinkHealth('adapter_silent');
-      ctx.setConnectionStatus('Адаптер ELM327 не отвечает — проверьте питание/канал', 'danger');
+      ctx.setConnectionStatus('Адаптер ELM не отвечает (таймаут связи)', 'danger');
     } else {
       ctx.setLinkHealth('ecu_silent');
-      ctx.setConnectionStatus('ЭБУ не отвечает — проверьте зажигание', 'warn');
+      ctx.setConnectionStatus('Нет ответа ЭБУ (проверьте зажигание / ATST)', 'warn');
     }
     ctx.callbacks.onPollHz?.(0);
     if (typeof ctx.logger?.resetCadence === 'function') ctx.logger.resetCadence();
-    void ctx.saveRawLogSnapshot(zeroRx >= 2 ? 'adapter_no_response' : 'ecu_no_response', {
-      minIntervalMs: 20000
-    });
-  } else if (zeroRx >= 2) {
-    ctx.setConnectionStatus('Адаптер ELM327 не отвечает — проверьте питание/канал', 'danger');
+    void ctx.saveRawLogSnapshot(
+      zeroRx >= 2 || isTransportTimeout ? 'adapter_no_response' : 'ecu_no_response',
+      {
+        minIntervalMs: 20000
+      }
+    );
+  } else if (zeroRx >= 2 || (isTransportTimeout && state.failures >= 2)) {
+    ctx.setConnectionStatus('Адаптер ELM не отвечает (таймаут связи)', 'danger');
   }
 
   if (
@@ -331,7 +357,7 @@ export async function handlePollLoopError(
   }
 
   if (!ctx.isPolling || !ctx.elm.isConnected) return 'break';
-  if (ctx.isObd2Mode()) {
+  if (!isKlineProto) {
     if (
       (state.failures >= recoveryThreshold || watchdogTripped) &&
       Date.now() >= state.nextRecoveryAt
@@ -339,23 +365,29 @@ export async function handlePollLoopError(
       const backoffSchedule = [2000, 5000, 10000, 15000];
       const backoffMs =
         backoffSchedule[Math.min(state.recoveryAttempts, backoffSchedule.length - 1)];
-      let obdOk = false;
+      let protoOk = false;
       try {
+        const activeProto = ctx.getActiveProtocol();
+        const protoLabel = ctx.isObd2Mode()
+          ? 'OBD-II'
+          : (typeof activeProto?.getDisplayName === 'function'
+              ? activeProto.getDisplayName()
+              : '') ||
+            ctx.activeProfile.shortBadge ||
+            'CAN ЭБУ';
         ctx.elm.log(
           'info',
-          `Попытка автовосстановления OBD-II (#${state.recoveryAttempts + 1})...`
+          `Попытка автовосстановления ${protoLabel} (#${state.recoveryAttempts + 1})...`
         );
         await ctx.protocol.initEcu();
-        obdOk = true;
+        protoOk = true;
       } catch {
-        obdOk = false;
+        protoOk = false;
       }
-      if (obdOk) {
+      if (protoOk) {
         ctx.setLinkHealth('ok');
-        ctx.setConnectionStatus(
-          `Подключено (${ctx.activeProfile.shortBadge || 'OBD-II'})`,
-          'normal'
-        );
+        ctx._transientStatusActive = false;
+        ctx.setConnectionStatus(getConnectedStatus(), 'normal');
         ctx.applyProtocolCapabilities();
         state.failures = 0;
         state.recoveryAttempts = 0;
@@ -370,7 +402,11 @@ export async function handlePollLoopError(
     }
   } else if (!isServiceTab && state.failures === 6 && !watchdogTripped) {
     try {
-      await ctx.elm.send('3E', 500);
+      if (usesM73Pipe) {
+        await ctx.elm.send('3E', 500);
+      } else {
+        await ctx.getActiveProtocol().checkEcuAlive();
+      }
     } catch {
       // ignore probe error
     }
@@ -418,7 +454,11 @@ export async function handlePollLoopError(
             'warn',
             `AT FI не восстановил сессию (${fiResp || 'нет ответа'}), однократный полный реинит...`
           );
-          await ctx.m73.initEcu({ preserveSuffix: true });
+          if (usesM73Pipe) {
+            await ctx.m73.initEcu({ preserveSuffix: true });
+          } else {
+            await ctx.getActiveProtocol().initEcu();
+          }
           fastOk = true;
         } catch {
           fastOk = false;

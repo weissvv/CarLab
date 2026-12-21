@@ -17,6 +17,7 @@ import type {
   VehicleProfile
 } from '../types';
 import { BaseProtocol } from './base';
+import { sendFinalAtReset } from './kline-helpers';
 import { OBD2_DTC_DICTIONARY } from './obd2';
 
 export interface VagTp20Module {
@@ -539,6 +540,7 @@ export class VagTp20Protocol extends BaseProtocol {
       await this._sendAt('AT CRA', 400).catch(() => {});
       await this._sendAt('AT CAF 1', 400).catch(() => {});
       await this.elm.send('AT PC', 400).catch(() => {});
+      await sendFinalAtReset(this.elm, 500);
     }
     return true;
   }
@@ -552,6 +554,18 @@ export class VagTp20Protocol extends BaseProtocol {
     if (this.txCanId) await this._sendAt(`AT SH ${this.txCanId}`, 500).catch(() => {});
     if (this.rxCanId) await this._sendAt(`AT CRA ${this.rxCanId}`, 500).catch(() => {});
     return true;
+  }
+
+  override isPureObd2(): boolean {
+    return false;
+  }
+
+  override isNativeKline(): boolean {
+    return false;
+  }
+
+  override getKeepAliveCommand(): string {
+    return 'A3';
   }
 
   async checkEcuAlive(): Promise<boolean> {

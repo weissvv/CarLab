@@ -5,6 +5,9 @@
  * а также инъекцию сценариев таймаутов, разрыва связи и ответов 7F .. 78 (Response Pending).
  */
 
+import { RESPONSE_PENDING_STATUS_TEXT, RESPONSE_PENDING_TIMEOUT_MS } from './pending78';
+import type { ElmStatusHandler } from './types';
+
 export type MockElmProfile = 'm73' | 'obd2' | 'auto';
 export type MockElmBusFormat = 'kline' | 'can11';
 
@@ -107,6 +110,9 @@ export type MockElmFaultSpec =
       finalResponse?: string;
       busFormat?: MockElmBusFormat;
       ecuHeader?: string;
+      standalone?: boolean;
+      delayMs?: number;
+      disconnectDuringWait?: boolean;
     }
   | { type: 'disconnect'; message?: string }
   | { type: 'error'; message: string };
@@ -224,18 +230,18 @@ function writeAscii(buf: Uint8Array, offset: number, text: string, maxLen: numbe
   }
 }
 
-function writeU32BE(buf: Uint8Array, offset: number, value: number): void {
+function writeU32LE(buf: Uint8Array, offset: number, value: number): void {
   const v = Math.max(0, Math.round(value)) >>> 0;
-  buf[offset] = (v >>> 24) & 0xff;
-  buf[offset + 1] = (v >>> 16) & 0xff;
-  buf[offset + 2] = (v >>> 8) & 0xff;
-  buf[offset + 3] = v & 0xff;
+  buf[offset] = v & 0xff;
+  buf[offset + 1] = (v >>> 8) & 0xff;
+  buf[offset + 2] = (v >>> 16) & 0xff;
+  buf[offset + 3] = (v >>> 24) & 0xff;
 }
 
-function writeU16BE(buf: Uint8Array, offset: number, value: number): void {
+function writeU16LE(buf: Uint8Array, offset: number, value: number): void {
   const v = clampU16(value);
-  buf[offset] = (v >>> 8) & 0xff;
-  buf[offset + 1] = v & 0xff;
+  buf[offset] = v & 0xff;
+  buf[offset + 1] = (v >>> 8) & 0xff;
 }
 
 function encodeDtcPair(code: string): [number, number] {
@@ -343,19 +349,19 @@ export function buildM73Frame2105(overrides: Partial<MockM73Recorder> = {}): str
   writeAscii(buf, 29, rec.firmwareId, 7);
   writeAscii(buf, 36, rec.prodDate, 7);
 
-  writeU32BE(buf, 43, Math.round(rec.totalMileageKm * 10));
-  writeU32BE(buf, 47, Math.round(rec.totalFuelLiters * 100));
-  writeU32BE(buf, 51, rec.totalEngineTimeMin);
-  writeU16BE(buf, 55, rec.overheatTimeMin);
-  writeU16BE(buf, 57, rec.knockTimeMin);
-  writeU16BE(buf, 59, rec.overRevCount);
-  writeU16BE(buf, 61, rec.engineStartsCount);
+  writeU32LE(buf, 43, Math.round(rec.totalMileageKm * 10));
+  writeU32LE(buf, 47, Math.round(rec.totalFuelLiters * 100));
+  writeU32LE(buf, 51, rec.totalEngineTimeMin);
+  writeU16LE(buf, 55, rec.overheatTimeMin);
+  writeU16LE(buf, 57, rec.knockTimeMin);
+  writeU16LE(buf, 59, rec.overRevCount);
+  writeU16LE(buf, 61, rec.engineStartsCount);
 
   if (rec.milTimeMin === null) {
     buf[63] = 0xff;
     buf[64] = 0xff;
   } else {
-    writeU16BE(buf, 63, rec.milTimeMin);
+    writeU16LE(buf, 63, rec.milTimeMin);
   }
 
   buf[81] = rec.recorderActive ? 0x01 : 0x00;
@@ -545,6 +551,7 @@ export class MockElm327Adapter {
   device: MockElmDevice | null;
   transportType: 'mock' = 'mock';
   onLog: ((type: string, msg: string, meta?: Record<string, unknown> | null) => void) | null = null;
+  onStatus: ElmStatusHandler | null = null;
   onDisconnect: (() => void) | null = null;
   consecutiveZeroRxTimeouts = 0;
   interCommandDelayMs = 0;
@@ -671,6 +678,9 @@ export class MockElm327Adapter {
       finalResponse?: string;
       busFormat?: MockElmBusFormat;
       ecuHeader?: string;
+      standalone?: boolean;
+      delayMs?: number;
+      disconnectDuringWait?: boolean;
     } = {}
   ): void {
     this.enqueueResponse(cmdPattern, {
@@ -678,7 +688,10 @@ export class MockElm327Adapter {
       serviceHex: options.serviceHex,
       finalResponse: options.finalResponse,
       busFormat: options.busFormat,
-      ecuHeader: options.ecuHeader
+      ecuHeader: options.ecuHeader,
+      standalone: options.standalone,
+      delayMs: options.delayMs,
+      disconnectDuringWait: options.disconnectDuringWait
     });
   }
 
@@ -762,6 +775,7 @@ export class MockElm327Adapter {
     }
     if (norm === 'ATDPN') return `A${this._activeProtocolCode}`;
     if (norm === 'ATFI' || norm === 'ATSI') return 'BUS INIT: OK';
+    if (norm === 'ATMA' || norm === '') return 'STOPPED';
     if (/^ATSP[A0-9A-C]{1,2}$/.test(norm)) {
       this._activeProtocolCode = norm.slice(4);
       return 'OK';
@@ -771,6 +785,8 @@ export class MockElm327Adapter {
     }
 
     // 2. Команды KWP2000 M73
+    if (norm === '81') return 'C1 E9 8F';
+    if (norm === '82') return 'C2';
     if (norm === '2101') return buildM73Frame2101(this._m73Telemetry);
     if (norm === '2103') return buildM73Frame2103(this._m73Adc);
     if (norm === '2105') return buildM73Frame2105(this._m73Recorder);
@@ -832,12 +848,12 @@ export class MockElm327Adapter {
     return 'NO DATA';
   }
 
-  private _applyFaultSpec(
+  private async _applyFaultSpec(
     spec: MockElmFaultSpec,
     trimmed: string,
     norm: string,
     timeoutMs: number
-  ): string {
+  ): Promise<string> {
     if (spec.type === 'response') {
       return spec.response;
     }
@@ -874,6 +890,34 @@ export class MockElm327Adapter {
         : 'can11');
     const svc = spec.serviceHex ?? norm.slice(0, 2);
     const finalResp = spec.finalResponse ?? this._resolveBuiltInResponse(norm);
+    if (spec.standalone) {
+      this.log(
+        'info',
+        `ЭБУ принял запрос (7F ${svc.toUpperCase()} 78) и выполняет, ожидание до ${RESPONSE_PENDING_TIMEOUT_MS} мс...`,
+        { pending78: true }
+      );
+      this.onStatus?.(RESPONSE_PENDING_STATUS_TEXT, 'info');
+      const waitMs = Math.max(0, spec.delayMs ?? 0);
+      if (waitMs > RESPONSE_PENDING_TIMEOUT_MS) {
+        this.log('err', `Таймаут команды ${trimmed || '<CR>'} (${RESPONSE_PENDING_TIMEOUT_MS}мс)`, {
+          cmd: trimmed || '<CR>',
+          timeoutMs: RESPONSE_PENDING_TIMEOUT_MS,
+          isTimeout: true
+        });
+        throw new Error(`Timeout: ${trimmed || '<CR>'}. Ответ: 7F ${svc.toUpperCase()} 78`);
+      }
+      if (waitMs > 0) {
+        await new Promise((resolve) => setTimeout(resolve, waitMs));
+      }
+      if (spec.disconnectDuringWait) {
+        this.simulateDisconnect();
+        throw new Error('Связь с адаптером потеряна');
+      }
+      if (!this.isConnected) {
+        throw new Error('Связь с адаптером потеряна');
+      }
+      return finalResp;
+    }
     return wrapWithPending78(svc, finalResp, {
       busFormat,
       ecuHeader: spec.ecuHeader ?? this._ecuHeader
@@ -911,13 +955,13 @@ export class MockElm327Adapter {
     let resp: string;
 
     if (queued) {
-      resp = this._applyFaultSpec(queued, trimmed, norm, timeoutMs);
+      resp = await this._applyFaultSpec(queued, trimmed, norm, timeoutMs);
     } else if (this._handler) {
       const custom = await this._handler(trimmed, norm, timeoutMs, this.sent.length);
       if (typeof custom === 'string') {
         resp = custom;
       } else if (custom && typeof custom === 'object') {
-        resp = this._applyFaultSpec(custom, trimmed, norm, timeoutMs);
+        resp = await this._applyFaultSpec(custom, trimmed, norm, timeoutMs);
       } else {
         resp = this._resolveBuiltInResponse(norm);
       }

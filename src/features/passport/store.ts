@@ -14,6 +14,7 @@ import type {
   ElmTransportLike,
   FreezeFrameResult,
   Mode06TestResult,
+  ProtocolCapabilities,
   ReadinessResult
 } from '../../core/types';
 import { type ConfirmOptions, closeModal, openModal } from '../../state/modals';
@@ -32,6 +33,7 @@ import {
 export type { PassportClearAction, PassportRow, PassportSection };
 
 export interface PassportProtocolLike {
+  capabilities?: Partial<ProtocolCapabilities>;
   initEcu?(options?: unknown): Promise<unknown>;
   readEcuInfo?(): Promise<EcuInfo>;
   readReadinessMonitors?(): Promise<ReadinessResult>;
@@ -193,9 +195,11 @@ export async function clearVazBodyModuleAction(
 }
 
 export async function runReadinessAction(host: PassportHost): Promise<void> {
-  if (!host.isObd2Mode() || !host.isEcuChannelReady() || host.isActuatorBusy()) return;
+  if (!host.isEcuChannelReady() || host.isActuatorBusy()) return;
   const proto = host.getActiveProtocol();
-  if (!proto?.readReadinessMonitors) {
+  const allowed = proto?.capabilities ? Boolean(proto.capabilities.readiness) : host.isObd2Mode();
+  if (!allowed && !host.isObd2Mode()) return;
+  if (!proto?.readReadinessMonitors || !allowed) {
     host.showToast('Мониторы готовности 01 01 не поддерживаются активным профилем');
     return;
   }
@@ -217,9 +221,11 @@ export async function runReadinessAction(host: PassportHost): Promise<void> {
 }
 
 export async function runMode06Action(host: PassportHost): Promise<void> {
-  if (!host.isObd2Mode() || !host.isEcuChannelReady() || host.isActuatorBusy()) return;
+  if (!host.isEcuChannelReady() || host.isActuatorBusy()) return;
   const proto = host.getActiveProtocol();
-  if (!proto?.readMode06Tests) {
+  const allowed = proto?.capabilities ? Boolean(proto.capabilities.mode06) : host.isObd2Mode();
+  if (!allowed && !host.isObd2Mode()) return;
+  if (!proto?.readMode06Tests || !allowed) {
     host.showToast('Бортовые тесты не поддерживаются этим профилем');
     return;
   }
@@ -241,9 +247,11 @@ export async function runMode06Action(host: PassportHost): Promise<void> {
 }
 
 export async function runFreezeFrameAction(host: PassportHost): Promise<void> {
-  if (!host.isObd2Mode() || !host.isEcuChannelReady() || host.isActuatorBusy()) return;
+  if (!host.isEcuChannelReady() || host.isActuatorBusy()) return;
   const proto = host.getActiveProtocol();
-  if (!proto?.readFreezeFrame) {
+  const allowed = proto?.capabilities ? Boolean(proto.capabilities.freezeFrame) : host.isObd2Mode();
+  if (!allowed && !host.isObd2Mode()) return;
+  if (!proto?.readFreezeFrame || !allowed) {
     host.showToast('Стоп-кадр ошибки не поддерживается этим профилем');
     return;
   }
@@ -265,9 +273,11 @@ export async function runFreezeFrameAction(host: PassportHost): Promise<void> {
 }
 
 export async function runCanEcuScanAction(host: PassportHost): Promise<void> {
-  if (!host.isObd2Mode() || !host.isEcuChannelReady() || host.isActuatorBusy()) return;
+  if (!host.isEcuChannelReady() || host.isActuatorBusy()) return;
   const proto = host.getActiveProtocol();
-  if (!proto?.scanSupportedEcus) {
+  const allowed = proto?.capabilities ? Boolean(proto.capabilities.canScan) : host.isObd2Mode();
+  if (!allowed && !host.isObd2Mode()) return;
+  if (!proto?.scanSupportedEcus || !allowed) {
     host.showToast('Сканер CAN-блоков не поддерживается активным профилем');
     return;
   }

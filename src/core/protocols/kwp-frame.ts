@@ -8,6 +8,8 @@
  *  - Детектор `STOPPED` и детектор рассинхрона ответа (для авто-фолбэка на `AT H1`)
  */
 
+import type { ElmTransportLike } from '../types';
+
 export type KwpFrameErrorCode =
   | 'EMPTY'
   | 'INVALID_HEX'
@@ -370,4 +372,101 @@ export function isDesyncResponseForRequest(
 
   const expectedPosSid = (sidByte + 0x40) & 0xff;
   return firstByte !== expectedPosSid;
+}
+
+export const BUSY_RETRY_DEFAULT_MAX_RETRIES = 2;
+export const BUSY_RETRY_DEFAULT_DELAY_MS = 180;
+
+const BUSY21_NOISE_RE = /^(?:SEARCHING\.*|BUS\s*INIT:?\.*OK)$/i;
+const BUSY21_PLAIN_RE = /^7F([0-9A-F]{2})21$/;
+const BUSY21_KWP_SHORT_RE = /^83[0-9A-F]{4}7F([0-9A-F]{2})21[0-9A-F]{2}$/;
+const BUSY21_KWP_EXT_RE = /^80[0-9A-F]{4}037F([0-9A-F]{2})21[0-9A-F]{2}$/;
+const BUSY21_CAN11_RE = /^[0-7][0-9A-F]{2}037F([0-9A-F]{2})21(?:[0-9A-F]{2}){0,4}$/;
+const BUSY21_CAN29_RE = /^[01][0-9A-F]{7}037F([0-9A-F]{2})21(?:[0-9A-F]{2}){0,4}$/;
+const BUSY21_PLAIN_SF_RE = /^037F([0-9A-F]{2})21(?:[0-9A-F]{2}){0,4}$/;
+
+/**
+ * Определяет отрицательный ответ `7F <SID> 21` (BusyRepeatRequest, ISO 14230 / ISO 14229)
+ * в плоском (AT H0), KWP-заголовочном (AT H1) или CAN ISO-TP SF формате.
+ * Возвращает `false`, если за `7F xx 21` уже присутствует иной ответ.
+ */
+export function isBusyRepeatRequest21(raw: string | null | undefined, reqSidHex?: string): boolean {
+  if (!raw) return false;
+  const expectedSid = reqSidHex
+    ? String(reqSidHex).replace(/\s+/g, '').slice(0, 2).toUpperCase()
+    : '';
+  const { text } = stripDataErrorTail(raw);
+  const lines = text
+    .replace(/>/g, '')
+    .split(/[\r\n]+/)
+    .map((line) => line.trim())
+    .filter(Boolean);
+  if (lines.length === 0) return false;
+
+  let matched = false;
+  for (const line of lines) {
+    if (BUSY21_NOISE_RE.test(line)) continue;
+    let compact = line.replace(/\s+/g, '').toUpperCase();
+    if (!compact) continue;
+    while (compact.length > 6 && compact.startsWith('FF')) {
+      compact = compact.slice(2);
+    }
+    const m =
+      compact.match(BUSY21_PLAIN_RE) ||
+      compact.match(BUSY21_KWP_SHORT_RE) ||
+      compact.match(BUSY21_KWP_EXT_RE) ||
+      compact.match(BUSY21_CAN11_RE) ||
+      compact.match(BUSY21_CAN29_RE) ||
+      compact.match(BUSY21_PLAIN_SF_RE);
+    if (!m) return false;
+    if (expectedSid && m[1] !== expectedSid) return false;
+    matched = true;
+  }
+  return matched;
+}
+
+export interface BusyRetryOptions {
+  maxRetries?: number;
+  retryDelayMs?: number;
+  reqSidHex?: string;
+  delayFn?: (ms: number) => Promise<void>;
+}
+
+/**
+ * Мягкий повтор KWP/UDS-запроса (1–2 попытки с паузой ~180 мс) при получении NRC `0x21` (`7F xx 21` BusyRepeatRequest).
+ */
+export async function sendWithBusyRetry(
+  elm: ElmTransportLike,
+  cmd: string,
+  timeoutMs = 1200,
+  options?: BusyRetryOptions
+): Promise<string> {
+  const maxRetries = Math.max(0, options?.maxRetries ?? BUSY_RETRY_DEFAULT_MAX_RETRIES);
+  const retryDelayMs = Math.max(0, options?.retryDelayMs ?? BUSY_RETRY_DEFAULT_DELAY_MS);
+  const delayFn =
+    options?.delayFn ?? ((ms: number) => new Promise<void>((res) => setTimeout(res, ms)));
+  const cleanCmd = String(cmd || '')
+    .replace(/\s+/g, '')
+    .toUpperCase();
+  const reqSidHex =
+    options?.reqSidHex ?? (/^[0-9A-F]{2}/.test(cleanCmd) ? cleanCmd.slice(0, 2) : '');
+
+  let resp = await elm.send(cmd, timeoutMs);
+  for (let attempt = 1; attempt <= maxRetries; attempt++) {
+    if (!elm.isConnected || !isBusyRepeatRequest21(resp, reqSidHex)) {
+      return resp;
+    }
+    elm.log(
+      'warn',
+      `ЭБУ занят (7F ${reqSidHex || 'xx'} 21 BusyRepeatRequest), повтор ${attempt}/${maxRetries} через ${retryDelayMs} мс...`
+    );
+    if (retryDelayMs > 0) {
+      await delayFn(retryDelayMs);
+    }
+    if (!elm.isConnected) {
+      return resp;
+    }
+    resp = await elm.send(cmd, timeoutMs);
+  }
+  return resp;
 }

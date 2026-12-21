@@ -4,6 +4,12 @@
  */
 
 import { Capacitor, type PluginListenerHandle } from '@capacitor/core';
+import {
+  isOnlyPending78Response,
+  MAX_PENDING78_EXTENSIONS,
+  RESPONSE_PENDING_STATUS_TEXT,
+  RESPONSE_PENDING_TIMEOUT_MS
+} from './pending78';
 import type {
   ElmBgHandoffError,
   ElmCancelledError,
@@ -12,6 +18,7 @@ import type {
   ElmLogLevel,
   ElmLogMeta,
   ElmStateLike,
+  ElmStatusHandler,
   ElmTransport
 } from './types';
 
@@ -93,6 +100,7 @@ export interface M73BlePlugin {
   }): Promise<NativeConnectResult>;
   disconnect(): Promise<void>;
   send(options: { cmd: string; timeoutMs: number }): Promise<NativeSendResult>;
+  waitResponse?(options: { timeoutMs: number }): Promise<NativeSendResult>;
   startPollingStream?(config: Record<string, unknown>): Promise<unknown>;
   stopPollingStream?(): Promise<void>;
   setKeepScreenOn(options: { enabled: boolean }): Promise<void>;
@@ -532,6 +540,7 @@ export class NativeElm327BLE implements ElmTransport {
   device: ElmDeviceInfo | null = null;
   transportType: NativeTransportKind = 'ble';
   onLog: ElmLogHandler | null = null;
+  onStatus: ElmStatusHandler | null = null;
   onDisconnect: (() => void) | null = null;
   onStreamFrame: ((ev: NativePollFrameEvent) => void) | null = null;
   onStreamError: ((ev: NativePollErrorEvent) => void) | null = null;
@@ -867,9 +876,40 @@ export class NativeElm327BLE implements ElmTransport {
     const trimmed = command === null || command === undefined ? '' : String(command).trim();
     this.log('tx', trimmed || '<CR>', { timeoutMs, writeMode: 'native' });
     try {
-      const res = await M73Native.send(trimmed, timeoutMs);
-      const resp = res && typeof res.response === 'string' ? res.response : '';
-      const rttMs = res && typeof res.rttMs === 'number' ? res.rttMs : undefined;
+      let res = await M73Native.send(trimmed, timeoutMs);
+      let resp = res && typeof res.response === 'string' ? res.response : '';
+      let rttMs = res && typeof res.rttMs === 'number' ? res.rttMs : undefined;
+
+      // Если нативный плагин вернул отдельный кадр 7F xx 78 без финальных данных —
+      // продлеваем ожидание до 5000 мс (с уведомлением UI и защитой от обрыва)
+      let pendingExtensions = 0;
+      while (
+        isOnlyPending78Response(resp) &&
+        pendingExtensions < MAX_PENDING78_EXTENSIONS &&
+        this.isConnected &&
+        sendGen === this._connGen
+      ) {
+        pendingExtensions++;
+        this.log(
+          'info',
+          `ЭБУ принял запрос (7F xx 78) и выполняет, ожидание до ${RESPONSE_PENDING_TIMEOUT_MS} мс...`,
+          { pending78: true }
+        );
+        this.onStatus?.(RESPONSE_PENDING_STATUS_TEXT, 'info');
+        const plugin = getPlugin();
+        res =
+          plugin && typeof plugin.waitResponse === 'function'
+            ? await plugin.waitResponse({ timeoutMs: RESPONSE_PENDING_TIMEOUT_MS })
+            : await M73Native.send('', RESPONSE_PENDING_TIMEOUT_MS);
+        if (!this.isConnected || sendGen !== this._connGen) {
+          throw new Error('Адаптер не подключен');
+        }
+        resp = res && typeof res.response === 'string' ? res.response : '';
+        if (res && typeof res.rttMs === 'number') {
+          rttMs = (rttMs ?? 0) + res.rttMs;
+        }
+      }
+
       if (sendGen === this._connGen) {
         this.consecutiveZeroRxTimeouts =
           res && typeof res.zeroRxTimeouts === 'number' ? res.zeroRxTimeouts : 0;

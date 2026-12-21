@@ -3,6 +3,7 @@
  */
 
 import { getActiveElmOptions } from './elm-options';
+import { evaluateElmCloneCompatibility } from './elm-state';
 import type { ReconnectHost } from './session-reconnect';
 
 export interface ConnectHost extends ReconnectHost {
@@ -81,23 +82,40 @@ export async function toggleConnectionImpl(ctx: ConnectHost): Promise<void> {
       if (ctx.isActuatorBusy) {
         ctx._cancelRegulatorRequested = true;
         if (ctx.m73) ctx.m73._abortActuatorTest = true;
+        if (ctx.protocol) {
+          ctx.protocol._abortActuatorTest = true;
+          if (ctx.protocol._canDelegate) ctx.protocol._canDelegate._abortActuatorTest = true;
+          if (ctx.protocol._legacyDelegate) ctx.protocol._legacyDelegate._abortActuatorTest = true;
+          if (ctx.protocol._m73Delegate) ctx.protocol._m73Delegate._abortActuatorTest = true;
+        }
         const waitUntil = Date.now() + 2500;
         while (ctx.isActuatorBusy && Date.now() < waitUntil) {
           await ctx.delay(50);
         }
         if (ctx.m73) ctx.m73._abortActuatorTest = false;
+        if (ctx.protocol) {
+          ctx.protocol._abortActuatorTest = false;
+          if (ctx.protocol._canDelegate) ctx.protocol._canDelegate._abortActuatorTest = false;
+          if (ctx.protocol._legacyDelegate) ctx.protocol._legacyDelegate._abortActuatorTest = false;
+          if (ctx.protocol._m73Delegate) ctx.protocol._m73Delegate._abortActuatorTest = false;
+        }
       }
       await ctx.stopPolling();
       const releaseIds = new Set(ctx._pendingReleases);
       if (ctx.activeRegulator?.idHex) releaseIds.add(ctx.activeRegulator.idHex);
       ctx._pendingReleases.clear();
+      const activeProto = ctx.getActiveProtocol();
+      const releaseProto =
+        activeProto && typeof activeProto.releaseActuatorControl === 'function'
+          ? activeProto
+          : (ctx.usesM73Pipeline ? ctx.usesM73Pipeline() : !ctx.isObd2Mode())
+            ? ctx.protocol?._m73Delegate || ctx.m73
+            : null;
       for (const id of releaseIds) {
-        if (!ctx.isObd2Mode()) {
-          const activeM73 = ctx.protocol?._m73Delegate || ctx.m73;
-          await activeM73.releaseActuatorControl(id).catch(() => {});
+        if (releaseProto?.releaseActuatorControl) {
+          await releaseProto.releaseActuatorControl(id).catch(() => {});
         }
       }
-      const activeProto = ctx.getActiveProtocol();
       if (activeProto?.isInitialized) {
         await activeProto.stopSession().catch(() => {});
       }
@@ -174,12 +192,25 @@ export async function toggleConnectionImpl(ctx: ConnectHost): Promise<void> {
     );
     ctx.callbacks.onConnectionPhase?.('connected', ctx.elm.transportType);
     ctx.setLinkHealth('ok');
+    ctx._transientStatusActive = false;
     ctx.setConnectionStatus(
-      ctx.isObd2Mode()
-        ? `Подключено (${ctx.activeProfile.shortBadge || 'OBD-II'})`
-        : 'Подключено к ЭБУ',
+      ctx.getConnectedStatusText
+        ? ctx.getConnectedStatusText()
+        : ctx.isObd2Mode()
+          ? `Подключено (${ctx.activeProfile.shortBadge || 'OBD-II'})`
+          : 'Подключено к ЭБУ',
       'normal'
     );
+    const elmCloneCompat = evaluateElmCloneCompatibility(ctx.elm.state);
+    if (elmCloneCompat.isSuspectedFakeClone && elmCloneCompat.warningMessage) {
+      ctx.logSys(
+        'warn',
+        `ELM_FAKE_CLONE_DETECTED ver=${elmCloneCompat.rawVersion || 'unknown'} failed=${elmCloneCompat.failedCommands.join(',')}`
+      );
+      ctx.callbacks.showAlert?.(elmCloneCompat.warningMessage, {
+        title: 'Урезанный клон ELM327'
+      });
+    }
     ctx.applyProtocolCapabilities();
     ctx.protocol.setEngineParams?.(ctx.engineParams);
 

@@ -4,19 +4,32 @@
 
 import { TripLogger, type TripTuple } from '../storage/trip-logger';
 import { getActiveElmOptions, getSpacesAtCommand, resolveElmPollingTiming } from './elm-options';
+import type { ItelmaM73Protocol } from './protocols/m73';
 import type { NativeBgStopResult, SessionInternalContext } from './session-types';
 
+function resolveActiveM73Protocol(ctx: SessionInternalContext): ItelmaM73Protocol | null {
+  const proto = ctx.protocol;
+  if (!proto) return null;
+  if (proto === (ctx.m73 as unknown as SessionInternalContext['protocol'])) {
+    return ctx.m73;
+  }
+  if (typeof proto.getActiveM73Delegate === 'function') {
+    return proto.getActiveM73Delegate();
+  }
+  return null;
+}
+
 export function shouldArmNativeBg(ctx: SessionInternalContext): boolean {
-  const isBleTransport = !ctx.elm || !ctx.elm.transportType || ctx.elm.transportType === 'ble';
+  const isBleTransport = !ctx.elm?.transportType || ctx.elm.transportType === 'ble';
+  const activeM73 = resolveActiveM73Protocol(ctx);
   return Boolean(
     ctx.isNativeApp &&
       ctx.nativeBridge &&
       ctx.elm?.isConnected &&
       isBleTransport &&
-      !ctx.isObd2Mode() &&
-      ctx.protocol === (ctx.m73 as unknown as SessionInternalContext['protocol']) &&
-      ctx.m73?.isInitialized &&
-      !ctx.m73?._headersFallbackActive &&
+      (ctx.usesM73Pipeline ? ctx.usesM73Pipeline() : !ctx.isObd2Mode()) &&
+      activeM73?.isInitialized &&
+      !activeM73._headersFallbackActive &&
       !ctx.userExplicitDisconnect &&
       !ctx._disconnecting &&
       !ctx._resettingEcu &&
@@ -30,9 +43,10 @@ export function shouldArmNativeBg(ctx: SessionInternalContext): boolean {
 export function syncNativeBgConfig(ctx: SessionInternalContext): void {
   if (!ctx.isNativeApp || !ctx.nativeBridge) return;
   const armed = shouldArmNativeBg(ctx);
-  const pollCmd = ctx.m73?.singleFrameSuffixSupported === false ? '2101' : '21011';
+  const activeM73 = resolveActiveM73Protocol(ctx) || ctx.m73;
+  const pollCmd = activeM73?.singleFrameSuffixSupported === false ? '2101' : '21011';
   const activeRegulatorId = ctx.activeRegulator?.idHex ? ctx.activeRegulator.idHex : '';
-  const useStableSuffixTiming = Boolean(ctx.m73?._useStableSuffixTiming);
+  const useStableSuffixTiming = Boolean(activeM73?._useStableSuffixTiming);
   const elmOpts = getActiveElmOptions();
   const timing = resolveElmPollingTiming(elmOpts, {
     atCmd: useStableSuffixTiming ? 'AT AT 0' : 'AT AT 2',
@@ -102,8 +116,9 @@ export async function resumeFromNativeBackground(ctx: SessionInternalContext): P
     ) {
       ctx.clearActiveRegulatorLocal();
     }
-    if (res.busDirty && ctx.m73) {
-      ctx.m73._busConfigDirty = true;
+    const activeM73 = resolveActiveM73Protocol(ctx) || ctx.m73;
+    if (res.busDirty && activeM73) {
+      activeM73._busConfigDirty = true;
     }
 
     const frames = Array.isArray(res.frames) ? res.frames : [];
@@ -124,7 +139,7 @@ export async function resumeFromNativeBackground(ctx: SessionInternalContext): P
       Number(res.tripId) !== Number(targetTripId)
     );
 
-    if (frames.length > 0 && ctx.m73) {
+    if (frames.length > 0 && activeM73) {
       if (
         tripIdMatches &&
         ctx.logger?.isRecording &&
@@ -142,11 +157,11 @@ export async function resumeFromNativeBackground(ctx: SessionInternalContext): P
       for (let fi = 0; fi < frames.length; fi++) {
         const fr = frames[fi];
         if (!fr?.hex) continue;
-        const parsed = ctx.m73.parseFrame2101(fr.hex);
+        const parsed = activeM73.parseFrame2101(fr.hex);
         if (!parsed) continue;
         lastParsed = parsed;
         if (fr.timestampMs) {
-          ctx.m73._lastFrame2101At = Math.max(ctx.m73._lastFrame2101At || 0, fr.timestampMs);
+          activeM73._lastFrame2101At = Math.max(activeM73._lastFrame2101At || 0, fr.timestampMs);
         }
         if (parsed.rpm > (ctx.peakRpm || 0)) {
           ctx.peakRpm = parsed.rpm;
@@ -271,12 +286,12 @@ export async function resumeFromNativeBackground(ctx: SessionInternalContext): P
         ctx.needsReconnectOnVisible = true;
       }
     } else if (
-      !ctx.isObd2Mode() &&
-      ctx.m73?._busConfigDirty &&
+      (ctx.usesM73Pipeline ? ctx.usesM73Pipeline() : !ctx.isObd2Mode()) &&
+      activeM73?._busConfigDirty &&
       ctx.elm.isConnected &&
       !ctx.activeRegulator
     ) {
-      await ctx.m73.restoreBusConfig().catch(() => {});
+      await activeM73.restoreBusConfig().catch(() => {});
     }
     ctx.syncNativeBgConfig();
   } catch (e) {

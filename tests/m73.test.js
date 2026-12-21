@@ -891,17 +891,17 @@ test('ItelmaM73Protocol parseFrame2105 and readRecorder2105 decode M73 black-box
   writeAscii(19, '21126     ');
   writeAscii(29, 'A373DB0');
   writeAscii(36, '2009-05');
-  // Mileage = 123456.7 km -> raw 1234567 = 0x0012D687
-  buf[43] = 0x00; buf[44] = 0x12; buf[45] = 0xD6; buf[46] = 0x87;
-  // Fuel = 9876.54 L -> raw 987654 = 0x000F1206
-  buf[47] = 0x00; buf[48] = 0x0F; buf[49] = 0x12; buf[50] = 0x06;
-  // Engine time = 4200 min -> 0x00001068
-  buf[51] = 0x00; buf[52] = 0x00; buf[53] = 0x10; buf[54] = 0x68;
-  // Overheat = 12 min, Knock = 35 min, OverRev = 4, Starts = 5120
-  buf[55] = 0x00; buf[56] = 0x0C;
-  buf[57] = 0x00; buf[58] = 0x23;
-  buf[59] = 0x00; buf[60] = 0x04;
-  buf[61] = 0x14; buf[62] = 0x00;
+  // Mileage = 123456.7 km -> raw 1234567 = 0x0012D687 (Little-Endian per OpenDiag hk.java)
+  buf[43] = 0x87; buf[44] = 0xD6; buf[45] = 0x12; buf[46] = 0x00;
+  // Fuel = 9876.54 L -> raw 987654 = 0x000F1206 (Little-Endian)
+  buf[47] = 0x06; buf[48] = 0x12; buf[49] = 0x0F; buf[50] = 0x00;
+  // Engine time = 4200 min -> 0x00001068 (Little-Endian)
+  buf[51] = 0x68; buf[52] = 0x10; buf[53] = 0x00; buf[54] = 0x00;
+  // Overheat = 12 min, Knock = 35 min, OverRev = 4, Starts = 5120 (Little-Endian)
+  buf[55] = 0x0C; buf[56] = 0x00;
+  buf[57] = 0x23; buf[58] = 0x00;
+  buf[59] = 0x04; buf[60] = 0x00;
+  buf[61] = 0x00; buf[62] = 0x14;
   // Unfilled 0xFFFF for MIL time
   buf[63] = 0xFF; buf[64] = 0xFF;
   // Recorder active flag
@@ -1543,7 +1543,7 @@ test('Stage 3: session-poll-recovery watchdog trips at >=1500ms on NO DATA/BUS E
     await handlePollLoopError(fakeCtx, err2, state, () => {});
     assert.strictEqual(reinitCalls, 1, 'Watchdog must trigger recovery after >=1500ms and >=2 failures');
     assert.ok(sysLogs.some((m) => m.includes('BUS_WATCHDOG_TRIPPED')));
-    assert.ok(banners.some((b) => b.level === 'warn' && /ЭБУ не отвечает/.test(b.text)));
+    assert.ok(banners.some((b) => b.level === 'warn' && /Нет ответа ЭБУ|ЭБУ не отвечает/.test(b.text)));
 
     // 2) Нулевые RX-таймауты -> adapter_silent + баннер danger
     fakeCtx.elm.consecutiveZeroRxTimeouts = 2;
@@ -1561,7 +1561,7 @@ test('Stage 3: session-poll-recovery watchdog trips at >=1500ms on NO DATA/BUS E
     await handlePollLoopError(fakeCtx, new Error('Timeout: 2101'), state2, () => {});
     assert.strictEqual(linkEvents[linkEvents.length - 1], 'adapter_silent');
     assert.ok(
-      banners.some((b) => b.level === 'danger' && /Адаптер ELM327 не отвечает/.test(b.text)),
+      banners.some((b) => b.level === 'danger' && /Адаптер ELM.* не отвечает/.test(b.text)),
       'Zero-RX timeouts must show adapter_silent danger status'
     );
   } finally {

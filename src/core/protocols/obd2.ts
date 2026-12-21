@@ -39,6 +39,7 @@ import type {
   VehicleProfile
 } from '../types';
 import { BaseProtocol } from './base';
+import { sendFinalAtReset } from './kline-helpers';
 
 export { OBD2_DTC_DICTIONARY };
 
@@ -232,6 +233,8 @@ export const ObdResponseAnalyzer = {
  * Парсер ISO-TP (ISO 15765-2) и классических кадров OBD-II/KWP2000 с разделением по ECU Header.
  */
 export const IsoTpParser = {
+  lastWarnings: [] as string[],
+
   isNegativeOrEmpty(rawResp: string | null | undefined): boolean {
     const clean = String(rawResp || '')
       .replace(/[\s\r\n>]/g, '')
@@ -250,8 +253,14 @@ export const IsoTpParser = {
   parse(
     rawResp: string | null | undefined,
     formatHint: BusFormat = 'CAN_11BIT',
-    expectedSidHex = ''
+    expectedSidHex = '',
+    onWarn?: ((msg: string) => void) | null
   ): Map<string, Uint8Array> {
+    IsoTpParser.lastWarnings = [];
+    const emitWarn = (msg: string): void => {
+      IsoTpParser.lastWarnings.push(msg);
+      if (onWarn) onWarn(msg);
+    };
     const result = new Map<string, Uint8Array>();
     const rawLines = String(rawResp || '')
       .replace(/>/g, '')
@@ -295,9 +304,12 @@ export const IsoTpParser = {
       arr.push(frameObj);
     };
 
+    let elmDeclaredLen = 0;
+
     for (const line of cleanLines) {
       // Формат без заголовков с префиксом длины (например "014" перед "0:490201...")
       if (/^[0-9A-F]{3}$/.test(line)) {
+        elmDeclaredLen = Number.parseInt(line, 16);
         continue;
       }
 
@@ -398,6 +410,13 @@ export const IsoTpParser = {
           off += sf.bytes.length;
         }
         const stripped = IsoTpParser._stripPending78Bytes(merged, sidNum);
+        // Защита Fixed toLineMF (как в OpenDiag Main.c4): если фактических байт меньше заявленной 12-битной длины,
+        // корректируем длину по факту и логируем предупреждение вместо падения парсера
+        if (elmDeclaredLen > 0 && stripped.length < elmDeclaredLen) {
+          emitWarn(
+            `Fixed toLineMF [${ecuId}]: заявлено ${elmDeclaredLen} байт, получено ${stripped.length} байт (урезанный хвост ELM multi-frame)`
+          );
+        }
         if (stripped.length > 0) result.set(ecuId, stripped);
         continue;
       }
@@ -420,6 +439,12 @@ export const IsoTpParser = {
             // Single Frame
             const sfLen = b[0] & 0x0f;
             if (sfLen === 0 || sfLen > 7) continue;
+            const availSf = Math.max(0, b.length - 1);
+            if (availSf < sfLen) {
+              emitWarn(
+                `Fixed toLineMF [${ecuId}]: заявлено ${sfLen} байт (SF), получено ${availSf} байт`
+              );
+            }
             const slice = b.subarray(1, Math.min(b.length, 1 + sfLen));
             // Пропускаем промежуточные 7F <SID> 78 (ResponsePending)
             if (
@@ -453,6 +478,11 @@ export const IsoTpParser = {
 
         if (chunks.length > 0 && expectedLen > 0) {
           const totalAvail = chunks.reduce((acc, c) => acc + c.length, 0);
+          if (totalAvail < expectedLen) {
+            emitWarn(
+              `Fixed toLineMF [${ecuId}]: заявлено ${expectedLen} байт, получено ${totalAvail} байт (урезанный хвост ISO-TP${cfOrderBroken ? ', сбой порядка CF' : ''})`
+            );
+          }
           const finalLen = Math.min(expectedLen, totalAvail);
           assembled = new Uint8Array(finalLen);
           let pos = 0;
@@ -1428,6 +1458,7 @@ export class Obd2Protocol extends BaseProtocol {
     this.isInitialized = false;
     if (this.elm?.isConnected) {
       await this.elm.send('AT PC', 400).catch(() => {});
+      await sendFinalAtReset(this.elm, 500);
     }
     return true;
   }
@@ -1481,6 +1512,22 @@ export class Obd2Protocol extends BaseProtocol {
     };
     entries.sort((a, b) => rank(a[0]) - rank(b[0]));
     return entries;
+  }
+
+  override isPureObd2(): boolean {
+    return true;
+  }
+
+  override isNativeKline(): boolean {
+    return false;
+  }
+
+  override getKeepAliveCommand(): string {
+    return '01 00';
+  }
+
+  override getDisplayName(): string {
+    return this.detectedProtocolName || this.protocolName;
   }
 
   async checkEcuAlive(): Promise<boolean> {
@@ -1800,7 +1847,12 @@ export class Obd2Protocol extends BaseProtocol {
           singleRaw = await this.elm.send(singleItem.cmd, 1200);
         }
         if (IsoTpParser.isNegativeOrEmpty(singleRaw)) continue;
-        const parsed = IsoTpParser.parse(singleRaw, this.busFormat, singleItem.cmd.slice(0, 2));
+        const parsed = IsoTpParser.parse(
+          singleRaw,
+          this.busFormat,
+          singleItem.cmd.slice(0, 2),
+          (w) => this.elm?.log('warn', w)
+        );
         let singleOk = false;
         for (const [, payload] of this._prioritizeEcuPayloads(parsed)) {
           if (singleItem.isStandardMode01) {
@@ -1886,7 +1938,9 @@ export class Obd2Protocol extends BaseProtocol {
       }
 
       const expectedSid = batch.cmd.slice(0, 2);
-      const parsedMap = IsoTpParser.parse(raw, this.busFormat, expectedSid);
+      const parsedMap = IsoTpParser.parse(raw, this.busFormat, expectedSid, (w) =>
+        this.elm?.log('warn', w)
+      );
       if (parsedMap.size === 0) continue;
 
       let batchDecoded = 0;
@@ -2372,7 +2426,9 @@ export class Obd2Protocol extends BaseProtocol {
       // 09 02 — VIN
       const rawVin = await this.elm.send('0902', 2200).catch(() => '');
       if (!IsoTpParser.isNegativeOrEmpty(rawVin)) {
-        const map = IsoTpParser.parse(rawVin, this.busFormat, '09');
+        const map = IsoTpParser.parse(rawVin, this.busFormat, '09', (w) =>
+          this.elm?.log('warn', w)
+        );
         for (const [, bytes] of this._prioritizeEcuPayloads(map)) {
           if (bytes.length >= 6 && bytes[0] === 0x49 && bytes[1] === 0x02) {
             const off = bytes[2] <= 0x05 ? 3 : 2;

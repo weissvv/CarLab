@@ -98,7 +98,9 @@ export async function handleVisibilityChangeImpl(ctx: ReconnectHost): Promise<vo
       ctx.isNativeApp &&
         (ctx._nativeBgActive ||
           ctx._nativeBgPendingResume ||
-          (ctx.shouldBeConnected && isBleTransport && !ctx.isObd2Mode()))
+          (ctx.shouldBeConnected &&
+            isBleTransport &&
+            (ctx.usesM73Pipeline ? ctx.usesM73Pipeline() : !ctx.isObd2Mode())))
     );
     if (wasNativeBg) {
       await ctx.triggerNativeForegroundResume();

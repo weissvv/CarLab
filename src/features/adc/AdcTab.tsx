@@ -4,6 +4,7 @@
  */
 
 import type { AdcProfileKind } from '../../core/adc-evaluator';
+import { activeProfile, connectionState } from '../../state/session';
 import {
   adcAirTemp,
   adcHealth,
@@ -169,17 +170,25 @@ export function AdcTab({ host }: AdcTabProps) {
   const awaitingFrame = adcPendingAwaitingFrame.value;
   const euro2 = isEuro2Mode.value;
   const health = adcHealth.value;
+  // Подписка на профиль и фазу подключения обновляет заголовки каналов АЦП после автоопределения ЭБУ
+  const profile = activeProfile.value;
+  void connectionState.value;
   const adcProfile: AdcProfileKind = host.getAdcProfile?.() || 'm73_hfm5';
-  const isCanAdc = adcProfile === 'vaz_can_uds' || adcProfile === 'vaz_can_map';
+  const isCanAdc =
+    typeof host.isCanAdcBus === 'function'
+      ? host.isCanAdcBus()
+      : profile.protocolCode === '6' &&
+        (adcProfile === 'vaz_can_uds' || adcProfile === 'vaz_can_map');
 
   if (!canReadAdc) {
     return (
       <div id="obdAdcNotice" class="glass-card obd-mode-notice">
         <h2 class="panel-heading">Проверка напряжений недоступна для этого авто</h2>
         <p class="panel-sub">
-          Прямая проверка напряжений датчиков (АЦП) работает для ВАЗ / LADA (М73, Bosch 7.9.7+, М74
-          CAN, М75, М86, ME17.9.7 CAN). Для остальных авто доступны паспорт (VIN), стоп-кадр ошибки
-          и сканер блоков.
+          Прямая проверка напряжений датчиков (АЦП) работает на поддерживаемых ЭБУ ВАЗ / LADA
+          (Январь 5.1 / 7.2, VS5.1, M1.5.4, MP7.0, М73, Bosch 7.9.7+, М74 / М74 CAN / М75 / М86 /
+          ME17.9.7) и ГАЗ / УАЗ / ЗАЗ (Микас 7.6 / 10.3 / 11). Для остальных авто доступны паспорт
+          (VIN), стоп-кадр ошибки и сканер блоков.
         </p>
         <div class="obd-notice-actions">
           <button

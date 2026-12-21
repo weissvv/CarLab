@@ -10,6 +10,10 @@ export type ElmLogMeta = Record<string, unknown>;
 
 export type ElmLogHandler = (type: ElmLogLevel, msg: string, meta?: ElmLogMeta | null) => void;
 
+export type ElmStatusLevel = 'normal' | 'info' | 'warn' | 'danger';
+
+export type ElmStatusHandler = (text: string, level?: ElmStatusLevel) => void;
+
 export interface ElmStateLike {
   unexpectedResetCount?: number;
   reset(clearIdentity?: boolean): void;
@@ -40,6 +44,7 @@ export interface ElmTransport {
   device: ElmDeviceInfo | null;
   transportType?: ElmTransportKind;
   onLog: ElmLogHandler | null;
+  onStatus?: ElmStatusHandler | null;
   onDisconnect: (() => void) | null;
   consecutiveZeroRxTimeouts: number;
   interCommandDelayMs?: number;

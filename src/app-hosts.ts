@@ -142,6 +142,14 @@ export function createCarLabHosts(session: SessionController): CarLabHosts {
     showAlert: (msg, opts) => openAlert(msg, opts)
   };
 
+  const isActiveCanUdsBus = (): boolean => {
+    const proto = session.getActiveProtocol();
+    if (proto?._canDelegate?.nativeUdsActive || proto?.nativeUdsActive) return true;
+    if (proto?._m73Delegate || proto?._legacyDelegate) return false;
+    if (proto?.isInitialized && proto.detectedBus) return proto.detectedBus === 'CAN';
+    return session.activeProfile?.protocolCode === '6';
+  };
+
   const adc: AdcHost = {
     getLatestFrame2101: () => {
       const proto = session.getActiveProtocol();
@@ -156,6 +164,7 @@ export function createCarLabHosts(session: SessionController): CarLabHosts {
       const proto = session.getActiveProtocol();
       return typeof proto?.getAdcProfile === 'function' ? proto.getAdcProfile() : 'm73_hfm5';
     },
+    isCanAdcBus: isActiveCanUdsBus,
     openEcuPassportModal: openPassport,
     openVehicleProfileModal: () => openVehicleProfileModal()
   };
@@ -182,6 +191,7 @@ export function createCarLabHosts(session: SessionController): CarLabHosts {
         'vaz_m73'
       );
     },
+    isCanActuatorBus: isActiveCanUdsBus,
     getCurrentTab: () => session.currentTab,
     isEcuChannelReady: () => session.isEcuChannelReady(),
     isActuatorBusy: () => session.isActuatorBusy,

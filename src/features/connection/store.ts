@@ -17,9 +17,12 @@ import { closeModal, isModalOpen, openModal, showToast } from '../../state/modal
 import {
   activeTab,
   connectionState,
+  isConnected,
   isNativeApp,
+  linkHealth,
   resolveActiveTransport,
-  setActiveTransport
+  setActiveTransport,
+  statusBanner
 } from '../../state/session';
 import {
   M73Native,
@@ -87,6 +90,93 @@ export const connectButtonLabel = computed<string>(() => {
   if (st === 'connected') return 'Отключить';
   if (st === 'connecting' || st === 'reconnecting' || st === 'paused_bg') return 'Отмена';
   return 'Подключить';
+});
+
+export const ECU_SILENT_STATUS_TEXT = 'Нет ответа ЭБУ (проверьте зажигание / ATST)';
+export const ADAPTER_SILENT_STATUS_TEXT = 'Адаптер ELM не отвечает (таймаут связи)';
+
+export type ConnectionLinkStatusKind =
+  'disconnected' | 'reconnecting' | 'ok' | 'ecu_silent' | 'adapter_silent';
+
+export interface ConnectionLinkStatusView {
+  kind: ConnectionLinkStatusKind;
+  indicatorClass: string;
+  indicatorTitle: string;
+  statusText: string;
+  bannerLevel: 'normal' | 'info' | 'warn' | 'danger';
+  bannerVisible: boolean;
+  bannerText: string;
+}
+
+export const connectionLinkStatus = computed<ConnectionLinkStatusView>(() => {
+  const conn = connectionState.value;
+  const health = linkHealth.value;
+  const connected = isConnected.value;
+  const banner = statusBanner.value;
+
+  const isAdapterSilent = connected && (health === 'adapter_silent' || banner.level === 'danger');
+  const isEcuSilent =
+    !isAdapterSilent && connected && (health === 'ecu_silent' || banner.level === 'warn');
+
+  if (isAdapterSilent) {
+    const text = banner.text || ADAPTER_SILENT_STATUS_TEXT;
+    return {
+      kind: 'adapter_silent',
+      indicatorClass: 'status-pulse adapter-silent',
+      indicatorTitle: ADAPTER_SILENT_STATUS_TEXT,
+      statusText: text,
+      bannerLevel: 'danger',
+      bannerVisible: true,
+      bannerText: banner.visible && banner.text ? banner.text : ADAPTER_SILENT_STATUS_TEXT
+    };
+  }
+
+  if (isEcuSilent) {
+    const text = banner.text || ECU_SILENT_STATUS_TEXT;
+    return {
+      kind: 'ecu_silent',
+      indicatorClass: 'status-pulse ecu-silent',
+      indicatorTitle: ECU_SILENT_STATUS_TEXT,
+      statusText: text,
+      bannerLevel: 'warn',
+      bannerVisible: true,
+      bannerText: banner.visible && banner.text ? banner.text : ECU_SILENT_STATUS_TEXT
+    };
+  }
+
+  if (conn === 'connected') {
+    return {
+      kind: 'ok',
+      indicatorClass: banner.level === 'normal' ? 'status-pulse connected' : 'status-pulse',
+      indicatorTitle: 'Связь с ЭБУ активна',
+      statusText: banner.text || 'Подключено к ЭБУ',
+      bannerLevel: banner.level,
+      bannerVisible: banner.visible,
+      bannerText: banner.visible ? banner.text : ''
+    };
+  }
+
+  if (conn === 'reconnecting' || conn === 'paused_bg') {
+    return {
+      kind: 'reconnecting',
+      indicatorClass: 'status-pulse reconnecting',
+      indicatorTitle: 'Восстановление связи...',
+      statusText: banner.text || 'Восстановление связи...',
+      bannerLevel: banner.level,
+      bannerVisible: banner.visible,
+      bannerText: banner.visible ? banner.text : ''
+    };
+  }
+
+  return {
+    kind: 'disconnected',
+    indicatorClass: 'status-pulse',
+    indicatorTitle: 'Не подключено',
+    statusText: banner.text || 'Не подключено',
+    bannerLevel: banner.level,
+    bannerVisible: banner.visible,
+    bannerText: banner.visible ? banner.text : ''
+  };
 });
 
 export const isDashboardTabActive = computed<boolean>(() => activeTab.value === 'tab-dashboard');

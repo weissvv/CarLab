@@ -26,6 +26,7 @@ import { formatDtcWithSymptom, lookupFtbSymptom, normalizeFtbHex } from '../dtc-
 import { getActiveElmOptions, getSpacesAtCommand } from '../elm-options';
 import type {
   ActuatorDef,
+  CatalystWearInfo,
   CustomPidDef,
   DiscoveredEcu,
   DtcCode,
@@ -40,11 +41,32 @@ import type {
   UdsEcuTarget
 } from '../types';
 import { BaseProtocol } from './base';
+import { sendFinalAtReset } from './kline-helpers';
+import { sendWithBusyRetry } from './kwp-frame';
 import { type EngineParamsInput, IsoTpParser, Obd2Protocol } from './obd2';
 import { identifyEcuFirmware, VAZ_ECU_FAMILIES } from './vaz-firmware-registry';
+import { parseRecorder2105Bytes } from './vaz-recorder';
 
 export type VazCanResetResult = 'ok' | 'uncertain' | 'failed';
-export type VazCanIoControlPrefix = '2F00' | '30';
+export type VazCanIoControlPrefix = '2F00' | '2FA8' | '30';
+
+/** Дополнительные UDS DID ЭБУ М86 / М86 CNG по карте OpenDiag (`dn.java` / `un.java`). */
+export const M86_EXTRA_DIDS: readonly string[] = Object.freeze([
+  '2035',
+  '2039',
+  '203A',
+  '203B',
+  '203C',
+  '203E',
+  '2041',
+  '2042',
+  '2043',
+  '2093',
+  '222A',
+  '222F',
+  '2A00',
+  '2A01'
+]);
 
 export interface VazCanUdsOptions {
   id?: string;
@@ -151,7 +173,8 @@ function _extractUdsPayload(
   expectedReqSidHex: string,
   expectedRespSid: number,
   expectedDidHi?: number,
-  expectedDidLo?: number
+  expectedDidLo?: number,
+  onWarn?: ((msg: string) => void) | null
 ): Uint8Array | null {
   if (!rawOrBytes) return null;
   if (rawOrBytes instanceof Uint8Array) {
@@ -165,7 +188,7 @@ function _extractUdsPayload(
     return rawOrBytes;
   }
   if (IsoTpParser.isNegativeOrEmpty(rawOrBytes)) return null;
-  const parsed = IsoTpParser.parse(rawOrBytes, 'CAN_11BIT', expectedReqSidHex);
+  const parsed = IsoTpParser.parse(rawOrBytes, 'CAN_11BIT', expectedReqSidHex, onWarn);
   const preferredKeys = ['7E8', 'DEFAULT'];
   const ordered: Uint8Array[] = [];
   for (const k of preferredKeys) {
@@ -248,7 +271,14 @@ const M74_ACTUATOR_MAP: Readonly<Record<string, ActuatorDef>> = Object.freeze({
   starter_on: { id: '0E', duration: 2500, name: 'Реле блокировки стартера' }
 });
 
-/** Bosch ME17.9.7 CAN: порядок цилиндров 1-3-4-2 и без реле стартера 0E */
+/** Итэлма М74.8 / М74.9 CAN (`m7489_im_menu.xml`): префикс `2F A8`, доп. ИМ `0F` и `10`. */
+const M7489_ACTUATOR_MAP: Readonly<Record<string, ActuatorDef>> = Object.freeze({
+  ...M74_ACTUATOR_MAP,
+  intake_valve_on: { id: '0F', duration: 3000, name: 'Клапан впускного коллектора' },
+  lever_lock_on: { id: '10', duration: 2500, name: 'Соленоид блокировки рычага КПП' }
+});
+
+/** Bosch ME17.9.7 / ME17.9.71 CAN (`b18c_im_menu.xml`): порядок цилиндров 1-3-4-2, без стартера `0E`, + адаптация дросселя `50`. */
 const ME1797_ACTUATOR_MAP: Readonly<Record<string, ActuatorDef>> = Object.freeze({
   inj1_test: { id: '01', duration: 2500, name: 'Форсунка цилиндра 1' },
   inj3_test: { id: '02', duration: 2500, name: 'Форсунка цилиндра 3' },
@@ -262,7 +292,8 @@ const ME1797_ACTUATOR_MAP: Readonly<Record<string, ActuatorDef>> = Object.freeze
   fan1_on: { id: '0A', duration: 4000, name: 'Вентилятор охлаждения 1' },
   ac_on: { id: '0B', duration: 3500, name: 'Муфта кондиционера' },
   mil_test: { id: '0C', duration: 3500, name: 'Лампа Check Engine (MIL)' },
-  fan2_on: { id: '0D', duration: 4000, name: 'Вентилятор охлаждения 2' }
+  fan2_on: { id: '0D', duration: 4000, name: 'Вентилятор охлаждения 2' },
+  adapt_throttle: { id: '50', duration: 4000, name: 'Адаптация дроссельной заслонки' }
 });
 
 const ALLOWED_ON_RUNNING_ACTUATORS = new Set<string>(['fan1_on', 'fan2_on', 'mil_test']);
@@ -299,7 +330,10 @@ export const VazCanFrameParsers = {
     const d = target || BaseProtocol.createEmptyData();
     if (!d.customSensors) d.customSensors = {};
 
-    const isMe1797Compact = opts?.familyId === 'vaz_me1797' && p.length > 5 && p[4] !== 0x00;
+    const isMe1797Compact =
+      (opts?.familyId === 'vaz_me1797' || opts?.familyId === 'uaz_me1797') &&
+      p.length > 5 &&
+      p[4] !== 0x00;
 
     if (isMe1797Compact) {
       // Bosch ME17.9.7 CAN (компактный кадр): 1-байтная температура p[4], сдвиг -1 по сравнению с М74 CAN
@@ -552,42 +586,13 @@ export const VazCanFrameParsers = {
 
   /**
    * Разбирает кадр регистратора ЭБУ `22 00 05` -> `62 00 05 ...` (UDS CAN: М74 / М75 / М86).
-   * Счётчики регистратора передаются в Little-Endian (u16LE / u32LE).
+   * Счётчики регистратора передаются в Little-Endian (u16LE / u32LE), формат идентичен K-Line `61 05`.
    */
   parseFrame220005(rawOrBytes: string | Uint8Array): Recorder2105Data | null {
     const raw = _extractUdsPayload(rawOrBytes, '22', 0x62, 0x00, 0x05);
     if (!raw || raw.length < 48) return null;
     const p = raw.subarray(1);
-
-    const rawMileage = _u32le(p, 43);
-    const rawFuel = _u32le(p, 47);
-    const rawEngineTime = _u32le(p, 51);
-
-    return {
-      vin: _decodeAscii(p, 2, 17),
-      engineCode: _decodeAscii(p, 19, 10),
-      firmwareId: _decodeAscii(p, 29, 7),
-      programDate: _decodeAscii(p, 36, 7),
-      totalMileageKm: rawMileage !== null ? _round1(rawMileage / 10) : null,
-      totalFuelLiters: rawFuel !== null ? _round2(rawFuel / 100) : null,
-      totalEngineTimeMin: rawEngineTime,
-      overheatTimeMin: _u16le(p, 55),
-      knockTimeMin: _u16le(p, 57),
-      overRevCount: _u16le(p, 59),
-      engineStartsCount: _u16le(p, 61),
-      milTimeMin: _u16le(p, 63),
-      misfireTimeMin: _u16le(p, 65),
-      o2FaultTimeMin: _u16le(p, 67),
-      auxFaultTimeMin: _u16le(p, 69),
-      batteryDisconnects: _u16le(p, 71),
-      highRpmTimeMin: _u16le(p, 73),
-      fullLoadTimeMin: _u16le(p, 75),
-      criticalOverheatMin: _u16le(p, 77),
-      criticalMisfireMin: _u16le(p, 79),
-      recorderActive: p.length > 81 ? p[81] !== 0 : null,
-      rawLength: p.length,
-      timestamp: Date.now()
-    };
+    return parseRecorder2105Bytes(p, p.length);
   },
 
   /**
@@ -627,6 +632,233 @@ export const VazCanFrameParsers = {
 
     d.timestamp = Date.now();
     return d;
+  },
+
+  /**
+   * Разбирает кадр `22 00 0B` -> `62 00 0B ...`:
+   *  - М86 / М86 CNG (`dn.java` `N1`): 9 коэффициентов осцилляции (`p[2..19] / 65535`) и индекс износа катализатора (`p[20..21] / 100`);
+   *  - Bosch ME17.9.7 / ME17.9.71 CAN (`wf.java` `M1`): флаги `p[2..3]`, счётчик `p[4]` и параметр `p[5..6] * 7.629e-4 - 25`.
+   */
+  parseFrame22000B(
+    rawOrBytes: string | Uint8Array,
+    target?: TelemetryData | null,
+    opts?: { familyId?: string } | null
+  ): CatalystWearInfo | null {
+    const raw = _extractUdsPayload(rawOrBytes, '22', 0x62, 0x00, 0x0b);
+    if (!raw || raw.length < 6) return null;
+    const p = raw.subarray(1);
+    const d = target || null;
+    if (d && !d.customSensors) d.customSensors = {};
+
+    const isMe17 =
+      (opts?.familyId === 'vaz_me1797' || opts?.familyId === 'uaz_me1797') && p.length < 22;
+
+    if (isMe17) {
+      const me17StatusFlags = p[2];
+      const me17Counter = p.length > 4 ? p[4] : null;
+      const me17CatDelta = p.length > 6 ? _round3(_u16be(p[5], p[6]) * 7.629e-4 - 25) : null;
+      if (d?.customSensors) {
+        d.customSensors.me17StatusFlags = me17StatusFlags;
+        if (me17Counter !== null) d.customSensors.me17CatCounter = me17Counter;
+        if (me17CatDelta !== null) d.customSensors.me17CatDelta = me17CatDelta;
+      }
+      return { me17StatusFlags, me17Counter, me17CatDelta };
+    }
+
+    const oscRatios: number[] = [];
+    for (let i = 0; i < 9; i++) {
+      const off = 2 + i * 2;
+      if (off + 1 >= p.length) break;
+      const val = _round3(_u16be(p[off], p[off + 1]) / 65535);
+      oscRatios.push(val);
+      if (d?.customSensors) {
+        d.customSensors[`catOscRatio${i + 1}`] = val;
+      }
+    }
+    const wearIndex = p.length > 21 ? _round2(_u16be(p[20], p[21]) / 100) : null;
+    if (d?.customSensors && wearIndex !== null) {
+      d.customSensors.catWearIndex = wearIndex;
+    }
+    return { oscRatios, wearIndex };
+  },
+
+  /**
+   * Разбирает кадр АЦП газовой системы М86 CNG `22 00 04` -> `62 00 04 ...` (`un.java` `L1`).
+   */
+  parseFrame220004Cng(
+    rawOrBytes: string | Uint8Array,
+    target?: TelemetryData | null
+  ): TelemetryData | null {
+    const raw = _extractUdsPayload(rawOrBytes, '22', 0x62, 0x00, 0x04);
+    if (!raw || raw.length < 10) return null;
+    const p = raw.subarray(1);
+    const d = target || BaseProtocol.createEmptyData();
+    if (!d.customSensors) d.customSensors = {};
+
+    d.customSensors.cngAdcGasTemp = _round3((p[2] * 5) / 256);
+    d.customSensors.cngAdcLowPress = _round3((p[3] * 5) / 256);
+    d.customSensors.cngAdcFuelType = _round3((p[4] * 5) / 256);
+    d.customSensors.cngAdcPetrolLevel = _round3((p[5] * 5) / 256);
+    d.customSensors.cngAdcGasLevel = _round3((p[6] * 5) / 256);
+    d.customSensors.cngAdcHighPress = _round3((p[7] * 5) / 256);
+    d.customSensors.cngAdcReducerTemp = _round3((p[8] * 5) / 256);
+    d.timestamp = Date.now();
+    return d;
+  },
+
+  /**
+   * Разбирает кадр параметров М86 CNG `22 00 0C` -> `62 00 0C ...` (`un.java` `O1`).
+   */
+  parseFrame22000CCng(
+    rawOrBytes: string | Uint8Array,
+    target?: TelemetryData | null
+  ): TelemetryData | null {
+    const raw = _extractUdsPayload(rawOrBytes, '22', 0x62, 0x00, 0x0c);
+    if (!raw || raw.length < 27) return null;
+    const p = raw.subarray(1);
+    const d = target || BaseProtocol.createEmptyData();
+    if (!d.customSensors) d.customSensors = {};
+
+    d.customSensors.cngVoltage = _round1(p[2] / 10);
+    d.customSensors.cngRpm = Math.round(_u16be(p[3], p[4]) * 0.25);
+    d.customSensors.cngCoolantTemp = _round1(_u16be(p[5], p[6]) * 0.75 - 48);
+    d.customSensors.cngGasTemp = _round1(p[7] * 0.75 - 48);
+    d.customSensors.cngLowPressMbar = Math.round(_u16be(p[8], p[9]) * 0.25);
+    d.customSensors.cngIntakeTemp = _round1(p[10] * 0.75 - 48);
+    d.customSensors.cngTankPressBar = _round1(_u16be(p[11], p[12]) / 256);
+    d.customSensors.cngGasLevelPct = _round1(p[13] * 0.5);
+    d.customSensors.cngPetrolLevelPct = _round1(p[14] * 0.5);
+    d.customSensors.cngFuelTypeReq = p[15];
+    d.customSensors.cngGasMassMg = _round1(_u16be(p[16], p[17]) / 128);
+    d.customSensors.cngGasInjTimeMs = _round2(_u16be(p[18], p[19]) * 0.0064);
+    d.customSensors.cngRelAirFillPct = _round1((_u16be(p[20], p[21]) * 0.75) / 32);
+    d.customSensors.cngGasMixPct = Math.floor(p[22] / 2);
+    d.customSensors.cngReducerValveState = p[23];
+    d.customSensors.cngShutoffValveState = p[24];
+    d.customSensors.cngReducerTemp = _round1(p[25] * 0.75 - 48);
+    d.timestamp = Date.now();
+    return d;
+  },
+
+  /**
+   * Разбирает доп. кадр Bosch ME17.9.7 / ME17.9.71 CAN `22 00 06` -> `62 00 06 ...` (`wf.java` `M1`).
+   */
+  parseFrame220006Me17(
+    rawOrBytes: string | Uint8Array,
+    target?: TelemetryData | null
+  ): TelemetryData | null {
+    const raw = _extractUdsPayload(rawOrBytes, '22', 0x62, 0x00, 0x06);
+    if (!raw || raw.length < 12) return null;
+    const p = raw.subarray(1);
+    const d = target || BaseProtocol.createEmptyData();
+    if (!d.customSensors) d.customSensors = {};
+
+    d.customSensors.me17Flags06 = p[2];
+    d.customSensors.me17FuelRate06 = _round2(_u16be(p[3], p[4]) * 0.00214577);
+    d.customSensors.me17Gear = p[5];
+    d.customSensors.me17BatteryChargePct = _round1(p[6] / 2.55);
+    d.customSensors.me17AirTargetIdle = _round2(_u16be(p[7], p[8]) / 640);
+    d.customSensors.me17AltLoad = _round2((_u16be(p[9], p[10]) * 10) / 8192);
+    d.timestamp = Date.now();
+    return d;
+  },
+
+  /**
+   * Разбирает кадр Bosch ME17.9.7 / ME17.9.71 CAN `22 00 04` -> `62 00 04 ...` (`wf.java` L2220-2308).
+   */
+  parseFrame220004Me17(
+    rawOrBytes: string | Uint8Array,
+    target?: TelemetryData | null
+  ): TelemetryData | null {
+    const raw = _extractUdsPayload(rawOrBytes, '22', 0x62, 0x00, 0x04);
+    if (!raw || raw.length < 12) return null;
+    const p = raw.subarray(1);
+    const d = target || BaseProtocol.createEmptyData();
+    if (!d.customSensors) d.customSensors = {};
+
+    if (p.length > 8) d.customSensors.me17Frame04Flag = p[8];
+    if (p.length > 10) d.customSensors.me17Counter1 = _u16be(p[9], p[10]);
+    if (p.length > 12) d.customSensors.me17Counter2 = _u16be(p[11], p[12]);
+    if (p.length > 14) d.customSensors.me17Counter3 = _u16be(p[13], p[14]);
+    if (p.length > 16) d.customSensors.me17Counter4 = _u16be(p[15], p[16]);
+    if (p.length > 33) d.customSensors.me17Frame04Tail = p[33];
+    d.timestamp = Date.now();
+    return d;
+  },
+
+  /**
+   * Разбирает вспомогательный кадр М86 `22 20 0D` -> `62 20 0D ...` (`dn.java` `y1[7]`).
+   */
+  parseFrame22200D(
+    rawOrBytes: string | Uint8Array,
+    target?: TelemetryData | null
+  ): TelemetryData | null {
+    const raw = _extractUdsPayload(rawOrBytes, '22', 0x62, 0x20, 0x0d);
+    if (!raw || raw.length < 4) return null;
+    const p = raw.subarray(1);
+    const d = target || BaseProtocol.createEmptyData();
+    if (!d.customSensors) d.customSensors = {};
+
+    d.customSensors.m86Aux200D = p.length > 3 ? _u16be(p[2], p[3]) : p[2];
+    d.timestamp = Date.now();
+    return d;
+  },
+
+  /**
+   * Разбирает один из опциональных доп. DID ЭБУ М86 (`dn.java` `O1`: `2035..2A01`).
+   */
+  parseM86ExtraDid(
+    rawOrBytes: string | Uint8Array
+  ): { did: string; label: string; value: string | number | boolean } | null {
+    const raw = _extractUdsPayload(rawOrBytes, '22', 0x62);
+    if (!raw || raw.length < 4) return null;
+    const p = raw.subarray(1);
+    const didNum = _u16be(p[0], p[1]);
+    const did = didNum.toString(16).toUpperCase().padStart(4, '0');
+
+    switch (didNum) {
+      case 0x2035:
+        return { did, label: 'DID 2035 (статус/режим)', value: p[2] };
+      case 0x2039:
+        return p.length > 3
+          ? {
+              did,
+              label: 'DID 2039 (напряжение/канал, В)',
+              value: _round3(_u16be(p[2], p[3]) / 1000)
+            }
+          : null;
+      case 0x203a:
+        return { did, label: 'DID 203A (флаг 1)', value: (p[2] & 1) !== 0 };
+      case 0x203b:
+        return { did, label: 'DID 203B (флаг 2)', value: (p[2] & 1) !== 0 };
+      case 0x203c:
+        return { did, label: 'DID 203C (концевик/состояние)', value: (p[2] & 1) !== 0 };
+      case 0x203e:
+        return { did, label: 'DID 203E (флаг 3)', value: (p[2] & 1) !== 0 };
+      case 0x2041:
+        return { did, label: 'DID 2041 (флаг 4)', value: (p[2] & 1) !== 0 };
+      case 0x2042:
+        return { did, label: 'DID 2042 (флаг 5)', value: (p[2] & 1) !== 0 };
+      case 0x2043:
+        return { did, label: 'DID 2043 (флаг 6)', value: (p[2] & 1) !== 0 };
+      case 0x2093: {
+        const mode = p[2] & 3;
+        const map = ['NO', '-', 'OK', 'OK/NO'];
+        return { did, label: 'DID 2093 (статус обучения)', value: map[mode] };
+      }
+      case 0x222a:
+        return p.length > 3
+          ? { did, label: 'DID 222A (параметр, ×0.1)', value: _round1(_u16be(p[2], p[3]) / 10) }
+          : null;
+      case 0x222f:
+        return { did, label: 'DID 222F (флаг 7)', value: (p[2] & 1) !== 0 };
+      case 0x2a00:
+        return { did, label: 'DID 2A00 (флаг 8)', value: (p[2] & 1) !== 0 };
+      case 0x2a01:
+        return { did, label: 'DID 2A01 (флаг 9)', value: (p[2] & 1) !== 0 };
+      default:
+        return null;
+    }
   },
 
   /**
@@ -690,7 +922,9 @@ export const VazCanFrameParsers = {
 export class VazCanUdsProtocol extends BaseProtocol {
   static Parsers = VazCanFrameParsers;
   static M74_ACTUATOR_MAP = M74_ACTUATOR_MAP;
+  static M7489_ACTUATOR_MAP = M7489_ACTUATOR_MAP;
   static ME1797_ACTUATOR_MAP = ME1797_ACTUATOR_MAP;
+  static M86_EXTRA_DIDS = M86_EXTRA_DIDS;
 
   ecuFamily: string;
   detectedBus = 'CAN 11-bit (500 кбод)';
@@ -712,7 +946,11 @@ export class VazCanUdsProtocol extends BaseProtocol {
   private _pollTick = 0;
   private _adcTick = 0;
   private _supports220002: boolean | null = null;
+  private _supports220004: boolean | null = null;
+  private _supports220006: boolean | null = null;
   private _supports220007: boolean | null = null;
+  private _supports22000C: boolean | null = null;
+  private _supports22200D: boolean | null = null;
   private _obdFallback: Obd2Protocol | null = null;
   private _obdAuxHelper: Obd2Protocol | null = null;
   private _options: VazCanUdsOptions;
@@ -724,13 +962,23 @@ export class VazCanUdsProtocol extends BaseProtocol {
     });
     this._options = options || {};
     this.ecuFamily = options?.ecuFamily || 'vaz_m74_can';
-    this.isMapVariant = this.ecuFamily === 'vaz_m74_can_map';
-    this.ioControlPrefix = options?.ioControlPrefix || '2F00';
+    this.isMapVariant =
+      this.ecuFamily === 'vaz_m74_can_map' ||
+      this.ecuFamily === 'vaz_m86' ||
+      this.ecuFamily === 'vaz_m86_cng' ||
+      this.ecuFamily === 'uaz_m86';
+    const isM7489Init = this.ecuFamily === 'vaz_m74_8' || this.ecuFamily === 'vaz_m74_9';
+    this.ioControlPrefix = options?.ioControlPrefix || (isM7489Init ? '2FA8' : '2F00');
     this._ioControlResolved = Boolean(options?.ioControlPrefix);
     this.detectedFirmware = options?.firmwareId || '';
     this.detectedHardwareId = options?.hardwareId || '';
     this.detectedMatch = options?.detectedMatch || null;
     this.capabilities = BaseProtocol.createDefaultCapabilities({
+      adc: true,
+      actuators: true,
+      regulators: true,
+      resetWithInit: true,
+      recorder2105: true,
       obd2: true,
       freezeFrame: true,
       readiness: true,
@@ -749,9 +997,32 @@ export class VazCanUdsProtocol extends BaseProtocol {
     return this._obdFallback?.customPids || this._options.customPids || [];
   }
 
+  get isM7489(): boolean {
+    return this.ecuFamily === 'vaz_m74_8' || this.ecuFamily === 'vaz_m74_9';
+  }
+
+  get isM86(): boolean {
+    return (
+      this.ecuFamily === 'vaz_m86' ||
+      this.ecuFamily === 'vaz_m86_cng' ||
+      this.ecuFamily === 'uaz_m86'
+    );
+  }
+
+  get isM86Cng(): boolean {
+    return (
+      this.ecuFamily === 'vaz_m86_cng' ||
+      /CNG|\bI765(?:G|BZ|LG)\w*/i.test(this.detectedFirmware || '') ||
+      /CNG/i.test(this.detectedMatch?.name || '')
+    );
+  }
+
+  get isMe1797(): boolean {
+    return this.ecuFamily === 'vaz_me1797' || this.ecuFamily === 'uaz_me1797';
+  }
+
   getAdcProfile(): AdcProfileKind {
-    if (!this.nativeUdsActive) return 'vaz_can_uds';
-    if (this.isMapVariant || this.ecuFamily === 'vaz_m74_can_map' || this.ecuFamily === 'vaz_m86') {
+    if (this.isMapVariant || this.ecuFamily === 'vaz_m74_can_map' || this.isM86) {
       return 'vaz_can_map';
     }
     return 'vaz_can_uds';
@@ -762,7 +1033,9 @@ export class VazCanUdsProtocol extends BaseProtocol {
   }
 
   private _getActuatorMap(): Readonly<Record<string, ActuatorDef>> {
-    return this.ecuFamily === 'vaz_me1797' ? ME1797_ACTUATOR_MAP : M74_ACTUATOR_MAP;
+    if (this.isMe1797) return ME1797_ACTUATOR_MAP;
+    if (this.isM7489) return M7489_ACTUATOR_MAP;
+    return M74_ACTUATOR_MAP;
   }
 
   private _createObdDelegate(): Obd2Protocol {
@@ -836,6 +1109,20 @@ export class VazCanUdsProtocol extends BaseProtocol {
     return this.restoreBusConfig();
   }
 
+  private _sendUds(cmd: string, timeoutMs = 1400): Promise<string> {
+    return sendWithBusyRetry(this.elm, cmd, timeoutMs, {
+      delayFn: (ms) => this.delay(ms)
+    });
+  }
+
+  private _flushIsoTpWarnings(): void {
+    if (IsoTpParser.lastWarnings.length === 0) return;
+    for (const w of IsoTpParser.lastWarnings) {
+      this.elm.log('warn', w);
+    }
+    IsoTpParser.lastWarnings = [];
+  }
+
   /**
    * Инициализация CAN-канала и зондирование `22 00 01`:
    *  - `62 00 01 ...` -> быстрый нативный UDS-режим;
@@ -849,7 +1136,11 @@ export class VazCanUdsProtocol extends BaseProtocol {
     this._pollTick = 0;
     this._adcTick = 0;
     this._supports220002 = null;
+    this._supports220004 = null;
+    this._supports220006 = null;
     this._supports220007 = null;
+    this._supports22000C = null;
+    this._supports22200D = null;
     this._lastFrame2101At = 0;
     this._abortActuatorTest = false;
     this._regulatorBusActive = false;
@@ -858,11 +1149,12 @@ export class VazCanUdsProtocol extends BaseProtocol {
 
     await this.configureCanBus('AT ST 40');
 
-    const probeRaw = await this.elm.send('220001', 1600).catch(() => '');
+    const probeRaw = await this._sendUds('220001', 1600).catch(() => '');
     const probeParsed = VazCanFrameParsers.parseFrame220001(probeRaw, this.latestData, {
       familyId: this.ecuFamily,
       isMap: this.isMapVariant
     });
+    this._flushIsoTpWarnings();
 
     if (probeParsed) {
       this.nativeUdsActive = true;
@@ -943,8 +1235,29 @@ export class VazCanUdsProtocol extends BaseProtocol {
     if (this.elm?.isConnected) {
       await this.elm.send('AT CRA', 400).catch(() => '');
       await this.elm.send('AT PC', 400).catch(() => '');
+      await sendFinalAtReset(this.elm, 500);
     }
     return true;
+  }
+
+  override isPureObd2(): boolean {
+    return Boolean(this._obdFallback);
+  }
+
+  override isNativeKline(): boolean {
+    return false;
+  }
+
+  override getKeepAliveCommand(): string {
+    return this._obdFallback ? '01 00' : '3E00';
+  }
+
+  override getDisplayName(): string {
+    if (this._obdFallback) {
+      return this.detectedMatch?.name || this.detectedProtocolName || 'OBD-II CAN';
+    }
+    const fam = VAZ_ECU_FAMILIES[this.ecuFamily];
+    return this.detectedMatch?.name || fam?.name || this.protocolName;
   }
 
   async checkEcuAlive(): Promise<boolean> {
@@ -953,14 +1266,14 @@ export class VazCanUdsProtocol extends BaseProtocol {
     }
     if (!this.elm?.isConnected) return false;
     try {
-      const raw = await this.elm.send('3E00', 800);
+      const raw = await this._sendUds('3E00', 800);
       if (_extractUdsPayload(raw, '3E', 0x7e) !== null) return true;
       const neg = _extractNegativeResponse(raw, '3E');
       if (neg) {
-        const raw2 = await this.elm.send('3E01', 800).catch(() => '');
+        const raw2 = await this._sendUds('3E01', 800).catch(() => '');
         if (_extractUdsPayload(raw2, '3E', 0x7e) !== null) return true;
       }
-      const probe = await this.elm.send('220001', 1000).catch(() => '');
+      const probe = await this._sendUds('220001', 1000).catch(() => '');
       return _extractUdsPayload(probe, '22', 0x62, 0x00, 0x01) !== null;
     } catch {
       return false;
@@ -978,11 +1291,12 @@ export class VazCanUdsProtocol extends BaseProtocol {
       return d;
     }
 
-    const raw = await this.elm.send('220001', 1400);
+    const raw = await this._sendUds('220001', 1400);
     const parsed = VazCanFrameParsers.parseFrame220001(raw, this.latestData, {
       familyId: this.ecuFamily,
       isMap: this.isMapVariant
     });
+    this._flushIsoTpWarnings();
     if (!parsed) return null;
 
     this._lastFrame2101At = Date.now();
@@ -1008,6 +1322,26 @@ export class VazCanUdsProtocol extends BaseProtocol {
       }
     }
 
+    // Для M86 CNG: раз в 3 цикла подмешиваем газовые параметры `22 00 0C`
+    if (this.isM86Cng && this._supports22000C !== false && this._pollTick % 3 === 0) {
+      const raw0c = await this.elm.send('22000C', 1100).catch(() => '');
+      if (VazCanFrameParsers.parseFrame22000CCng(raw0c, this.latestData)) {
+        this._supports22000C = true;
+      } else if (_extractNegativeResponse(raw0c, '22')) {
+        this._supports22000C = false;
+      }
+    }
+
+    // Для Bosch ME17.9.7 / ME17.9.71 CAN: раз в 8 циклов читаем `22 00 06`
+    if (this.isMe1797 && this._supports220006 !== false && this._pollTick % 8 === 0) {
+      const raw06 = await this.elm.send('220006', 1100).catch(() => '');
+      if (VazCanFrameParsers.parseFrame220006Me17(raw06, this.latestData)) {
+        this._supports220006 = true;
+      } else if (_extractNegativeResponse(raw06, '22')) {
+        this._supports220006 = false;
+      }
+    }
+
     return this.latestData;
   }
 
@@ -1016,11 +1350,12 @@ export class VazCanUdsProtocol extends BaseProtocol {
    */
   async readAdc220003(): Promise<TelemetryData | null> {
     if (!this.nativeUdsActive) return null;
-    const raw = await this.elm.send('220003', 1400);
+    const raw = await this._sendUds('220003', 1400);
     const parsed = VazCanFrameParsers.parseFrame220003(raw, this.latestData, {
       isMap: this.isMapVariant,
       familyId: this.ecuFamily
     });
+    this._flushIsoTpWarnings();
     return parsed ? this.latestData : null;
   }
 
@@ -1044,8 +1379,59 @@ export class VazCanUdsProtocol extends BaseProtocol {
     const adcData = await this.readAdc220003();
     if (adcData) {
       this._adcTick += 1;
+      // Для M86 CNG дополнительно читаем АЦП газовых датчиков `22 00 04`
+      if (this.isM86Cng && this._supports220004 !== false) {
+        const raw04 = await this.elm.send('220004', 1100).catch(() => '');
+        if (VazCanFrameParsers.parseFrame220004Cng(raw04, this.latestData)) {
+          this._supports220004 = true;
+        } else if (_extractNegativeResponse(raw04, '22')) {
+          this._supports220004 = false;
+        }
+      }
+      // Для M86 дополнительно читаем вспомогательный кадр `22 20 0D`
+      if (this.isM86 && this._supports22200D !== false && this._adcTick % 2 === 1) {
+        const raw200d = await this.elm.send('22200D', 1000).catch(() => '');
+        if (VazCanFrameParsers.parseFrame22200D(raw200d, this.latestData)) {
+          this._supports22200D = true;
+        } else if (_extractNegativeResponse(raw200d, '22')) {
+          this._supports22200D = false;
+        }
+      }
     }
     return adcData;
+  }
+
+  /**
+   * Чтение кадра износа катализатора `22 00 0B` по запросу (не замедляет основной цикл `22 00 01`).
+   */
+  async readCatalyst22000B(): Promise<CatalystWearInfo | null> {
+    if (!this.nativeUdsActive) return null;
+    const raw = await this._sendUds('22000B', 1400).catch(() => '');
+    const parsed = VazCanFrameParsers.parseFrame22000B(raw, this.latestData, {
+      familyId: this.ecuFamily
+    });
+    this._flushIsoTpWarnings();
+    return parsed;
+  }
+
+  /**
+   * Опциональное чтение доп. UDS DID ЭБУ М86 (`2035..2A01`) по запросу пользователя / вкладки.
+   */
+  async readM86ExtraDids(
+    dids: readonly string[] = M86_EXTRA_DIDS
+  ): Promise<Record<string, string | number | boolean>> {
+    const result: Record<string, string | number | boolean> = {};
+    if (!this.nativeUdsActive) return result;
+    for (const did of dids) {
+      const cleanDid = did.replace(/[^0-9A-Fa-f]/g, '').toUpperCase();
+      if (cleanDid.length !== 4) continue;
+      const raw = await this.elm.send(`22${cleanDid}`, 900).catch(() => '');
+      const parsed = VazCanFrameParsers.parseM86ExtraDid(raw);
+      if (parsed) {
+        result[parsed.label] = parsed.value;
+      }
+    }
+    return result;
   }
 
   /**
@@ -1207,6 +1593,16 @@ export class VazCanUdsProtocol extends BaseProtocol {
           }
         : undefined);
 
+    let catalystWear: CatalystWearInfo | undefined;
+    if (this.isM86 || this.isMe1797) {
+      try {
+        const cw = await this.readCatalyst22000B();
+        if (cw) catalystWear = cw;
+      } catch {
+        catalystWear = undefined;
+      }
+    }
+
     return {
       protocol: this.detectedProtocolName,
       bus: this.detectedBus,
@@ -1218,6 +1614,7 @@ export class VazCanUdsProtocol extends BaseProtocol {
       engineCode: recorder?.engineCode || undefined,
       programDate: recorder?.programDate || undefined,
       recorder,
+      catalystWear,
       adapter: st
     };
   }
@@ -1243,7 +1640,8 @@ export class VazCanUdsProtocol extends BaseProtocol {
   }
 
   /**
-   * Отправка команды IOControl (`2F 00 <ID> <tail>` с авто-fallback на `30 <ID> <tail>` при `7F 2F 11`).
+   * Отправка команды IOControl (`2F 00 <ID> <tail>`, `2F A8 <ID> <tail>` для M74.8/M74.9,
+   * с авто-fallback на `30 <ID> <tail>` при `7F 2F 11`).
    */
   private async _sendIoControl(
     idHex: string,
@@ -1252,14 +1650,15 @@ export class VazCanUdsProtocol extends BaseProtocol {
   ): Promise<{ ok: boolean; raw: string; negHex: string; usedPrefix: VazCanIoControlPrefix }> {
     const idUp = idHex.toUpperCase().padStart(2, '0');
     const tryPrefix = async (prefix: VazCanIoControlPrefix) => {
-      const reqSid = prefix === '2F00' ? '2F' : '30';
-      const respSid = prefix === '2F00' ? 0x6f : 0x70;
+      const is2f = prefix === '2F00' || prefix === '2FA8';
+      const reqSid = is2f ? '2F' : '30';
+      const respSid = is2f ? 0x6f : 0x70;
+      const expectedDidHi = prefix === '2FA8' ? 0xa8 : 0x00;
       const cmd = `${prefix}${idUp}${tailHex}`;
       const raw = await this.elm.send(cmd, timeoutMs);
-      const okBytes =
-        prefix === '2F00'
-          ? _extractUdsPayload(raw, reqSid, respSid, 0x00)
-          : _extractUdsPayload(raw, reqSid, respSid);
+      const okBytes = is2f
+        ? _extractUdsPayload(raw, reqSid, respSid, expectedDidHi)
+        : _extractUdsPayload(raw, reqSid, respSid);
       if (okBytes) {
         return { ok: true, raw, negHex: '', usedPrefix: prefix, serviceUnsupported: false };
       }
@@ -1281,7 +1680,7 @@ export class VazCanUdsProtocol extends BaseProtocol {
     }
 
     if (!this._ioControlResolved && first.serviceUnsupported) {
-      const altPrefix: VazCanIoControlPrefix = this.ioControlPrefix === '2F00' ? '30' : '2F00';
+      const altPrefix: VazCanIoControlPrefix = this.ioControlPrefix === '30' ? '2F00' : '30';
       const second = await tryPrefix(altPrefix);
       if (second.ok) {
         this.ioControlPrefix = altPrefix;
@@ -1397,17 +1796,27 @@ export class VazCanUdsProtocol extends BaseProtocol {
     this._regulatorBusActive = false;
     this._busConfigDirty = true;
 
+    const useM7489Mode = this.ioControlPrefix === '2FA8';
+    const onTail = useM7489Mode ? '03FF' : '06FF';
+    const offTail = useM7489Mode ? '0300' : '0600';
+
     try {
       await this.elm.send('AT AT 0', 500).catch(() => '');
       await this.elm.send('AT ST 40', 500).catch(() => '');
 
-      const initRes = await this._sendIoControl(target.id, '01', 1500);
-      this._assertIoResult(initRes, target.name);
-      controlAcquired = true;
+      if (useM7489Mode) {
+        // M74.8/M74.9 (`jl.java`): чтение состояния `22 A8 <ID>` перед `2F A8 <ID> 03 FF`
+        await this.elm.send(`22A8${target.id.toUpperCase().padStart(2, '0')}`, 900).catch(() => '');
+        controlAcquired = true;
+      } else {
+        const initRes = await this._sendIoControl(target.id, '01', 1500);
+        this._assertIoResult(initRes, target.name);
+        controlAcquired = true;
+      }
       if (this._abortActuatorTest) return false;
 
       activationAttempted = true;
-      const onRes = await this._sendIoControl(target.id, '06FF', 1800);
+      const onRes = await this._sendIoControl(target.id, onTail, 1800);
       try {
         this._assertIoResult(onRes, target.name);
       } catch (e) {
@@ -1445,7 +1854,13 @@ export class VazCanUdsProtocol extends BaseProtocol {
               }
             }
           }
-          await this._sendIoControl(target.id, '01', 800);
+          if (useM7489Mode) {
+            await this.elm
+              .send(`22A8${target.id.toUpperCase().padStart(2, '0')}`, 800)
+              .catch(() => '');
+          } else {
+            await this._sendIoControl(target.id, '01', 800);
+          }
         } catch (e) {
           if (_isBgHandoffError(e) || !this.elm.isConnected) throw e;
         }
@@ -1459,7 +1874,7 @@ export class VazCanUdsProtocol extends BaseProtocol {
         if (needOff) {
           for (let attempt = 0; attempt < 2 && this.elm.isConnected; attempt++) {
             try {
-              const offRes = await this._sendIoControl(target.id, '0600', 1200);
+              const offRes = await this._sendIoControl(target.id, offTail, 1200);
               if (offRes.ok) break;
             } catch (e) {
               if (_isBgHandoffError(e)) break;
@@ -1533,7 +1948,8 @@ export class VazCanUdsProtocol extends BaseProtocol {
         await this.restoreBusConfig();
         return false;
       }
-      const res = await this._sendIoControl(idHex, `07${hexVal}`, 1600);
+      const subCmd = this.ioControlPrefix === '2FA8' ? '03' : '07';
+      const res = await this._sendIoControl(idHex, `${subCmd}${hexVal}`, 1600);
       this._assertIoResult(res, `Регулятор ${idHex.toUpperCase()}`);
       return true;
     } finally {
@@ -1562,7 +1978,10 @@ export class VazCanUdsProtocol extends BaseProtocol {
   /**
    * Внутренний исполнитель сервисного сброса UDS `11 <subFn>` строго при `speed === 0 && rpm === 0`.
    */
-  private async _executeUdsReset(subFnHex: '01' | '90', label: string): Promise<VazCanResetResult> {
+  private async _executeUdsReset(
+    subFnHex: '01' | '90' | 'C1',
+    label: string
+  ): Promise<VazCanResetResult> {
     if (!this.nativeUdsActive) {
       throw new Error(`${label} доступен только в нативном UDS-режиме CAN`);
     }
@@ -1633,6 +2052,13 @@ export class VazCanUdsProtocol extends BaseProtocol {
    */
   async resetWithInit(): Promise<VazCanResetResult> {
     return this._executeUdsReset('90', 'Сброс с инициализацией обучения');
+  }
+
+  /**
+   * Сброс конфигурации ЭБУ M86CAN (UDS ECUReset `11 C1` по OpenDiag `l2.java`, строго при `speed === 0 && rpm === 0`).
+   */
+  async resetConfiguration(): Promise<VazCanResetResult> {
+    return this._executeUdsReset('C1', 'Сброс конфигурации ЭБУ (M86)');
   }
 
   async readReadinessMonitors(): Promise<ReadinessResult> {

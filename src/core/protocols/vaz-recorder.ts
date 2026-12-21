@@ -1,0 +1,216 @@
+/**
+ * Общий парсер и K-Line ридер кадра регистратора (сервисных записей / «чёрного ящика») ЭБУ ВАЗ:
+ *  - K-Line KWP2000 `21 05` -> `61 05 ...` (М73, Bosch M7.9.7+, Январь 7.2, М74/М74K/М75, ME17.9.7)
+ *  - CAN UDS `22 00 05` -> `62 00 05 ...` (М74 CAN, М75 CAN, М86, ME17.9.7 CAN; после снятия ведущего `62`)
+ *
+ * Карта смещений и порядок байт (Little-Endian для счётчиков `43..80`) сверены с эталоном OpenDiag
+ * (`hk.java` M73, `kl.java` M74/M75, `yj.java` Я7.2/M7.9.7, `FragmentParams.k1`).
+ */
+
+import type { ElmTransportLike, Recorder2105Data } from '../types';
+import { looksLikeKwpHeaderedFrame, parseKwpFrame, stripDataErrorTail } from './kwp-frame';
+
+function _round1(v: number): number {
+  return Math.round(v * 10) / 10;
+}
+
+function _round2(v: number): number {
+  return Math.round(v * 100) / 100;
+}
+
+function _decodeAsciiField(bytes: Uint8Array, start: number, length: number): string {
+  let out = '';
+  const end = Math.min(bytes.length, start + length);
+  for (let i = start; i < end; i++) {
+    const b = bytes[i];
+    if (b === 0x00 || b === 0xff) continue;
+    if (b >= 0x20 && b <= 0x7e) {
+      out += String.fromCharCode(b);
+    }
+  }
+  return out.trim();
+}
+
+function _readU32LE(bytes: Uint8Array, offset: number, maxLen = bytes.length): number | null {
+  const limit = Math.min(bytes.length, maxLen);
+  if (offset + 3 >= limit) return null;
+  const val =
+    ((bytes[offset] | (bytes[offset + 1] << 8) | (bytes[offset + 2] << 16)) +
+      bytes[offset + 3] * 16777216) >>>
+    0;
+  return val === 0xffffffff ? null : val;
+}
+
+function _readU16LE(bytes: Uint8Array, offset: number, maxLen = bytes.length): number | null {
+  const limit = Math.min(bytes.length, maxLen);
+  if (offset + 1 >= limit) return null;
+  const val = (bytes[offset] | (bytes[offset + 1] << 8)) & 0xffff;
+  return val === 0xffff ? null : val;
+}
+
+function _cleanHex(str: string | null | undefined): string {
+  return String(str || '')
+    .toUpperCase()
+    .replace(/[^0-9A-F]/g, '');
+}
+
+function _hexToBytes(hex: string, startIndex = 0, maxBytes = 96): Uint8Array {
+  const available = Math.floor((hex.length - startIndex) / 2);
+  const len = Math.min(Math.max(0, available), maxBytes);
+  const out = new Uint8Array(len);
+  for (let i = 0; i < len; i++) {
+    out[i] = Number.parseInt(hex.slice(startIndex + i * 2, startIndex + i * 2 + 2), 16);
+  }
+  return out;
+}
+
+function _findByteAlignedHex(hex: string, marker: string): number {
+  let pos = 0;
+  while (pos <= hex.length - marker.length) {
+    const found = hex.indexOf(marker, pos);
+    if (found === -1) return -1;
+    if (found % 2 === 0) return found;
+    pos = found + 1;
+  }
+  return -1;
+}
+
+/**
+ * Разбирает байтовый буфер кадра регистратора ВАЗ.
+ * Ожидает буфер с заголовком `61 05` (K-Line) или `00 05` (CAN UDS `62 00 05` со снятым ведущим `62`),
+ * минимум 47 байт (до конца 4-байтного счётчика пробега `43..46`).
+ */
+export function parseRecorder2105Bytes(
+  bytes: Uint8Array,
+  byteLen = bytes.length
+): Recorder2105Data | null {
+  const len = Math.min(bytes.length, byteLen);
+  if (len < 47) return null;
+
+  const rawMileage = _readU32LE(bytes, 43, len);
+  const rawFuel = _readU32LE(bytes, 47, len);
+  const rawEngineTime = _readU32LE(bytes, 51, len);
+
+  return {
+    vin: _decodeAsciiField(bytes, 2, 17),
+    engineCode: _decodeAsciiField(bytes, 19, 10),
+    firmwareId: _decodeAsciiField(bytes, 29, 7),
+    programDate: _decodeAsciiField(bytes, 36, 7),
+    totalMileageKm: rawMileage !== null ? _round1(rawMileage / 10.0) : null,
+    totalFuelLiters: rawFuel !== null ? _round2(rawFuel / 100.0) : null,
+    totalEngineTimeMin: rawEngineTime !== null ? rawEngineTime : null,
+    overheatTimeMin: len >= 57 ? _readU16LE(bytes, 55, len) : null,
+    knockTimeMin: len >= 59 ? _readU16LE(bytes, 57, len) : null,
+    overRevCount: len >= 61 ? _readU16LE(bytes, 59, len) : null,
+    engineStartsCount: len >= 63 ? _readU16LE(bytes, 61, len) : null,
+    milTimeMin: len >= 65 ? _readU16LE(bytes, 63, len) : null,
+    misfireTimeMin: len >= 67 ? _readU16LE(bytes, 65, len) : null,
+    o2FaultTimeMin: len >= 69 ? _readU16LE(bytes, 67, len) : null,
+    auxFaultTimeMin: len >= 71 ? _readU16LE(bytes, 69, len) : null,
+    batteryDisconnects: len >= 73 ? _readU16LE(bytes, 71, len) : null,
+    highRpmTimeMin: len >= 75 ? _readU16LE(bytes, 73, len) : null,
+    fullLoadTimeMin: len >= 77 ? _readU16LE(bytes, 75, len) : null,
+    criticalOverheatMin: len >= 79 ? _readU16LE(bytes, 77, len) : null,
+    criticalMisfireMin: len >= 81 ? _readU16LE(bytes, 79, len) : null,
+    recorderActive: len >= 82 ? bytes[81] !== 0 : null,
+    rawLength: len,
+    timestamp: Date.now()
+  };
+}
+
+export interface ParseRecorder2105Options {
+  preCleanedHex?: string | null;
+  requireHeadered?: boolean;
+}
+
+/**
+ * Разбирает сырой K-Line ответ на команду `21 05` (`61 05 ...`) в `Recorder2105Data`.
+ */
+export function parseRecorder2105Frame(
+  rawResp: string,
+  opts?: ParseRecorder2105Options | null
+): Recorder2105Data | null {
+  if (opts?.requireHeadered) {
+    const parsed = parseKwpFrame(rawResp);
+    if (!parsed.ok || parsed.payloadBytes.length < 47) return null;
+    if (parsed.payloadBytes[0] !== 0x61 || parsed.payloadBytes[1] !== 0x05) return null;
+    return parseRecorder2105Bytes(parsed.payloadBytes, parsed.payloadBytes.length);
+  }
+
+  let hex = opts?.preCleanedHex ? _cleanHex(opts.preCleanedHex) : '';
+  if (!hex) {
+    const { text: stripped, hadDataError } = stripDataErrorTail(rawResp);
+    if (hadDataError && looksLikeKwpHeaderedFrame(rawResp)) {
+      const parsed = parseKwpFrame(rawResp);
+      if (!parsed.ok || parsed.payloadBytes.length < 47) return null;
+      if (parsed.payloadBytes[0] !== 0x61 || parsed.payloadBytes[1] !== 0x05) return null;
+      return parseRecorder2105Bytes(parsed.payloadBytes, parsed.payloadBytes.length);
+    }
+    hex = _cleanHex(stripped);
+  }
+
+  if (!hex) return null;
+  const idx = _findByteAlignedHex(hex, '6105');
+  if (idx === -1) return null;
+  const bytes = _hexToBytes(hex, idx, 96);
+  return parseRecorder2105Bytes(bytes, bytes.length);
+}
+
+export interface ReadKlineRecorderOptions {
+  ecuLabel: string;
+  initHeader?: string;
+  requireHeadered?: boolean;
+  restoreBusConfig: () => Promise<unknown>;
+  onRawResponse?: (raw: string) => Promise<unknown> | unknown;
+}
+
+/**
+ * Читает кадр регистратора `21 05` по K-Line KWP2000 с безопасным восстановлением шины в `finally`
+ * и корректной обработкой `7F 21 78` (ResponsePending) и `7F 21 xx` (отказ прошивки).
+ */
+export async function readKlineRecorder2105(
+  elm: ElmTransportLike,
+  opts: ReadKlineRecorderOptions
+): Promise<Recorder2105Data> {
+  elm.log('info', `Чтение паспорта и регистратора ${opts.ecuLabel} (21 05)...`);
+  try {
+    await elm.send('AT AT 0', 500).catch(() => {});
+    await elm.send('AT ST 60', 500).catch(() => {});
+    await elm.send(opts.initHeader || 'AT SH 81 10 F1', 500);
+    const raw = await elm.send('2105', 2500);
+    if (opts.onRawResponse) {
+      await opts.onRawResponse(raw);
+    }
+
+    const stripped = stripDataErrorTail(raw).text;
+    const upper = String(stripped || '')
+      .toUpperCase()
+      .replace(/[\r\n\s>]+/g, '');
+    if (!upper || /NODATA|ERROR|UNABLE|\?/.test(upper)) {
+      throw new Error(
+        'ЭБУ не ответил на запрос 21 05 (возможно, регистратор не поддерживается прошивкой)'
+      );
+    }
+
+    const clean = _cleanHex(stripped);
+    const has6105 = _findByteAlignedHex(clean, '6105') !== -1;
+    const hadPending78 = clean.includes('7F2178');
+    if (!has6105) {
+      if (hadPending78 && !/7F21(?!78)[0-9A-F]{2}/.test(clean)) {
+        throw new Error('ЭБУ не успел отдать регистратор 21 05 (7F 21 78). Повторите запрос.');
+      }
+      const negMatch = clean.match(/7F21([0-9A-F]{2})/);
+      if (negMatch) {
+        throw new Error(`Прошивка ЭБУ отклонила запрос регистратора 21 05 (7F21${negMatch[1]})`);
+      }
+    }
+
+    const parsed = parseRecorder2105Frame(raw, { requireHeadered: opts.requireHeadered });
+    if (!parsed) {
+      throw new Error(`Некорректный формат кадра 61 05: ${clean.substring(0, 24) || 'пусто'}`);
+    }
+    return parsed;
+  } finally {
+    await opts.restoreBusConfig();
+  }
+}

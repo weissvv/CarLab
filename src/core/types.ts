@@ -29,6 +29,7 @@ export type ElmChipType = 'elm327' | 'stn' | 'vlinker' | 'unknown';
 export interface ElmStateSummary {
   chipType: ElmChipType;
   elmVersion: string;
+  elmVersionNumber?: number | null;
   stnVersion: string;
   vlinkerVersion: string;
   supportsST: boolean;
@@ -38,6 +39,7 @@ export interface ElmStateSummary {
   rxFilter: string | null;
   unexpectedResetCount: number;
   badElmErrors: number;
+  failedCriticalAtCmds?: string[];
 }
 
 export interface ElmCommandUpdateResult {
@@ -47,9 +49,15 @@ export interface ElmCommandUpdateResult {
 
 export interface ElmStateProtocolLike {
   chipType?: ElmChipType;
+  elmVersion?: string;
+  elmVersionNumber?: number | null;
   supportsST?: boolean;
   supportsVT?: boolean;
   unexpectedResetCount?: number;
+  badElmErrors?: number;
+  unsupportedAtCmds?: Set<string>;
+  failedCriticalAtCmds?: Set<string>;
+  shouldSkipAtFi?(): boolean;
   reset(clearIdentity?: boolean): void;
   resetBusState(): void;
   updateFromCommand(cmd: string, resp: string): ElmCommandUpdateResult | unknown;
@@ -328,6 +336,14 @@ export interface EcuDetectedMeta {
   matchedBy?: 'softwareId' | 'hardwareId' | 'busFallback';
 }
 
+export interface CatalystWearInfo {
+  oscRatios?: number[];
+  wearIndex?: number | null;
+  me17CatDelta?: number | null;
+  me17Counter?: number | null;
+  me17StatusFlags?: number | null;
+}
+
 export interface EcuInfo {
   protocol: string;
   bus?: string;
@@ -339,6 +355,8 @@ export interface EcuInfo {
   engineCode?: string;
   programDate?: string;
   recorder?: Recorder2105Data;
+  catalystWear?: CatalystWearInfo;
+  m86ExtraDids?: Record<string, string | number | boolean>;
   supportedPidCount?: number;
   multiPidActive?: boolean;
   canSuffixActive?: boolean;

@@ -55,6 +55,13 @@ export async function tryFastKlineReinit(
   let abortedByBg = false;
   let bleDead = false;
 
+  const activeProto = ctx.getActiveProtocol();
+  const usesM73Pipe = ctx.usesM73Pipeline ? ctx.usesM73Pipeline() : !ctx.isObd2Mode();
+  const reinitCfg = activeProto?.getKlineReinitConfig?.() ?? {
+    iiaCmd: 'AT IIA 10',
+    initHeader: 'AT SH 81 10 F1'
+  };
+
   if (ctx.m73) {
     ctx.m73._regulatorBusActive = false;
     ctx.m73._busConfigDirty = true;
@@ -80,7 +87,7 @@ export async function tryFastKlineReinit(
       return { fastOk: false, fiResp, data: null, bleDead: false };
     }
     try {
-      await ctx.elm.send('AT SH 81 10 F1', 500);
+      await ctx.elm.send(reinitCfg.initHeader, 500);
     } catch (e) {
       if (ctx.getVisibilityState() === 'hidden') {
         abortedByBg = true;
@@ -134,42 +141,64 @@ export async function tryFastKlineReinit(
       if (fiTry < maxFastFiAttempts) {
         ctx.elm.log(
           'warn',
-          `AT FI (${attemptLabel}) попытка ${fiTry} не ответила (${fiResp || 'нет ответа'}), восстановление AT SP 5 / AT IIA 10 и повтор через 300мс...`
+          `AT FI (${attemptLabel}) попытка ${fiTry} не ответила (${fiResp || 'нет ответа'}), восстановление AT SP 5 / ${reinitCfg.iiaCmd} и повтор через 300мс...`
         );
         await ctx.elm.send('AT SP 5', 500).catch(() => {});
-        await ctx.elm.send('AT IIA 10', 500).catch(() => {});
-        await ctx.elm.send('AT SH 81 10 F1', 500).catch(() => {});
+        await ctx.elm.send(reinitCfg.iiaCmd, 500).catch(() => {});
+        await ctx.elm.send(reinitCfg.initHeader, 500).catch(() => {});
         await ctx.delay(300);
       }
     }
 
     if (fiOk) {
-      const coreCmds = getCoreBusRestoreCmds(ctx);
-      for (const cmd of coreCmds) {
+      if (usesM73Pipe) {
+        const coreCmds = getCoreBusRestoreCmds(ctx);
+        for (const cmd of coreCmds) {
+          if (shouldAbort()) {
+            abortedByBg = ctx.getVisibilityState() === 'hidden';
+            return { fastOk: false, fiResp, data: null, bleDead: false };
+          }
+          await ctx.elm.send(cmd, 800);
+        }
         if (shouldAbort()) {
           abortedByBg = ctx.getVisibilityState() === 'hidden';
           return { fastOk: false, fiResp, data: null, bleDead: false };
         }
-        await ctx.elm.send(cmd, 800);
-      }
-      if (shouldAbort()) {
-        abortedByBg = ctx.getVisibilityState() === 'hidden';
-        return { fastOk: false, fiResp, data: null, bleDead: false };
-      }
-      await ctx.elm.send(ctx.m73?._headersFallbackActive ? 'AT H1' : 'ATH0', 1000);
-      await ctx.elm.send('AT SH 81 10 F1', 800);
-      if (ctx.m73) ctx.m73._busConfigDirty = false;
-      if (shouldAbort()) {
-        abortedByBg = ctx.getVisibilityState() === 'hidden';
-        return { fastOk: false, fiResp, data: null, bleDead: false };
-      }
-      const verifyRaw = await ctx.m73.sendRawFrame('2101');
-      const verifyData = ctx.m73.parseFrame2101(verifyRaw);
-      if (verifyData) {
-        ctx.m73._lastFrame2101At = Date.now();
-        ctx.m73.isInitialized = true;
-        fastOk = true;
-        data = verifyData;
+        await ctx.elm.send(ctx.m73?._headersFallbackActive ? 'AT H1' : 'ATH0', 1000);
+        await ctx.elm.send(reinitCfg.initHeader, 800);
+        if (ctx.m73) ctx.m73._busConfigDirty = false;
+        if (shouldAbort()) {
+          abortedByBg = ctx.getVisibilityState() === 'hidden';
+          return { fastOk: false, fiResp, data: null, bleDead: false };
+        }
+        const verifyRaw = await ctx.m73.sendRawFrame('2101');
+        const verifyData = ctx.m73.parseFrame2101(verifyRaw);
+        if (verifyData) {
+          ctx.m73._lastFrame2101At = Date.now();
+          ctx.m73.isInitialized = true;
+          fastOk = true;
+          data = verifyData;
+        }
+      } else {
+        if (typeof activeProto?.restoreBusConfig === 'function') {
+          await activeProto.restoreBusConfig().catch(() => {});
+        }
+        if (shouldAbort()) {
+          abortedByBg = ctx.getVisibilityState() === 'hidden';
+          return { fastOk: false, fiResp, data: null, bleDead: false };
+        }
+        const verifyData =
+          typeof activeProto?.pollCycle === 'function'
+            ? await activeProto.pollCycle().catch(() => null)
+            : null;
+        if (verifyData) {
+          activeProto.isInitialized = true;
+          fastOk = true;
+          data = verifyData;
+        } else if (await activeProto?.checkEcuAlive().catch(() => false)) {
+          activeProto.isInitialized = true;
+          fastOk = true;
+        }
       }
     }
   } catch {
@@ -195,7 +224,8 @@ export async function readFresh2101ForSafety(
   ctx: SessionInternalContext,
   { checkRegCancel = false } = {}
 ): Promise<TelemetryData | null> {
-  if (ctx.isObd2Mode()) {
+  const usesM73Pipe = ctx.usesM73Pipeline ? ctx.usesM73Pipeline() : !ctx.isObd2Mode();
+  if (!usesM73Pipe) {
     const activeProto = ctx.getActiveProtocol();
     for (let attempt = 0; attempt < 2; attempt++) {
       if (!ctx.elm.isConnected || (checkRegCancel && ctx._cancelRegulatorRequested)) return null;

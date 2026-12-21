@@ -185,6 +185,26 @@ export class BaseProtocol {
     return false;
   }
 
+  isPureObd2(): boolean {
+    return false;
+  }
+
+  isNativeKline(): boolean {
+    return false;
+  }
+
+  getKeepAliveCommand(): string {
+    return '3E';
+  }
+
+  getDisplayName(): string {
+    return this.protocolName;
+  }
+
+  getKlineReinitConfig(): { iiaCmd: string; initHeader: string } | null {
+    return null;
+  }
+
   async readDtcCodes(): Promise<DtcCode[]> {
     return [];
   }

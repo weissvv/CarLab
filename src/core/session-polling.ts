@@ -91,11 +91,24 @@ export async function runPollLoop(ctx: SessionInternalContext): Promise<void> {
     return getActiveM73();
   };
 
+  const usesM73Pipeline = (): boolean =>
+    ctx.usesM73Pipeline ? ctx.usesM73Pipeline() : !ctx.isObd2Mode();
+
+  const getConnectedStatus = (): string =>
+    ctx.getConnectedStatusText
+      ? ctx.getConnectedStatusText()
+      : ctx.isObd2Mode()
+        ? `Подключено (${ctx.activeProfile.shortBadge || 'OBD-II'})`
+        : 'Подключено к ЭБУ';
+
+  const getKeepAliveLabel = (): string =>
+    ctx.getKeepAliveLabel ? ctx.getKeepAliveLabel() : ctx.isObd2Mode() ? '01 00' : '3E';
+
   const syncSuffixIfReady = (): void => {
     const m73 = getActiveM73();
     if (
       ctx.isNativeApp &&
-      !ctx.isObd2Mode() &&
+      usesM73Pipeline() &&
       m73 &&
       m73.singleFrameSuffixSupported !== null &&
       ctx._lastSyncedNativeSuffix !== m73.singleFrameSuffixSupported
@@ -108,17 +121,15 @@ export async function runPollLoop(ctx: SessionInternalContext): Promise<void> {
 
   const markRecoveredIfNeeded = (via?: string): void => {
     ctx.setLinkHealth('ok');
-    if (state.failures >= 2) {
-      ctx.logSys(
-        'sys',
-        `POLL_RECOVERED after=${state.failures} tab=${ctx.currentTab}${via ? ` via=${via}` : ''}`
-      );
-      ctx.setConnectionStatus(
-        ctx.isObd2Mode()
-          ? `Подключено (${ctx.activeProfile.shortBadge || 'OBD-II'})`
-          : 'Подключено к ЭБУ',
-        'normal'
-      );
+    if (state.failures >= 2 || ctx._transientStatusActive) {
+      ctx._transientStatusActive = false;
+      if (state.failures >= 2) {
+        ctx.logSys(
+          'sys',
+          `POLL_RECOVERED after=${state.failures} tab=${ctx.currentTab}${via ? ` via=${via}` : ''}`
+        );
+      }
+      ctx.setConnectionStatus(getConnectedStatus(), 'normal');
       ctx.callbacks.onConnectionPhase?.('connected', ctx.elm.transportType);
     }
   };
@@ -295,10 +306,11 @@ export async function runPollLoop(ctx: SessionInternalContext): Promise<void> {
             }
             if (!alive) {
               state.lastTesterPresent = Date.now() - 1100;
+              const keepAliveCmd = getKeepAliveLabel();
               throw new Error(
                 ctx.isObd2Mode()
-                  ? 'Нет ответа ЭБУ на OBD-II keep-alive (01 00)'
-                  : 'Нет ответа ЭБУ на TesterPresent (3E)'
+                  ? `Нет ответа ЭБУ на OBD-II keep-alive (${keepAliveCmd})`
+                  : `Нет ответа ЭБУ на TesterPresent (${keepAliveCmd})`
               );
             }
             markRecoveredIfNeeded();
@@ -332,7 +344,7 @@ export async function runPollLoop(ctx: SessionInternalContext): Promise<void> {
           continue;
         }
 
-        if (ctx.isObd2Mode()) {
+        if (!usesM73Pipeline()) {
           await drainPrefetched();
           if (ctx.currentTab === 'tab-dashboard') {
             const activeSensorIds = ctx.getActiveObdSensorIds();
@@ -355,7 +367,9 @@ export async function runPollLoop(ctx: SessionInternalContext): Promise<void> {
                 ctx.logSys('err', `LOGGER_ADD_POINT_ERROR: ${msg}`);
               }
             } else {
-              const emptyErr: PollError = new Error('Пустой цикл опроса OBD-II');
+              const emptyErr: PollError = new Error(
+                ctx.isObd2Mode() ? 'Пустой цикл опроса OBD-II' : 'Пустой цикл опроса ЭБУ'
+              );
               emptyErr.isNoDataFail = true;
               throw emptyErr;
             }
@@ -379,14 +393,25 @@ export async function runPollLoop(ctx: SessionInternalContext): Promise<void> {
                 ctx.logSys('err', `LOGGER_CADENCE_ERROR: ${msg}`);
               }
             } else {
-              const emptyErr: PollError = new Error('Пустой кадр АЦП CAN (22 00 03)');
+              const emptyErr: PollError = new Error(
+                ctx.protocol._canDelegate?.nativeUdsActive
+                  ? 'Пустой кадр АЦП CAN (22 00 03)'
+                  : 'Пустой кадр АЦП'
+              );
               emptyErr.isNoDataFail = true;
               throw emptyErr;
             }
           } else {
             if (Date.now() - state.lastTesterPresent > 1800) {
               const alive = await ctx.protocol.checkEcuAlive().catch(() => false);
-              if (!alive) throw new Error('Нет ответа ЭБУ OBD-II');
+              if (!alive) {
+                const keepAliveCmd = getKeepAliveLabel();
+                throw new Error(
+                  ctx.isObd2Mode()
+                    ? `Нет ответа ЭБУ на OBD-II keep-alive (${keepAliveCmd})`
+                    : `Нет ответа ЭБУ на TesterPresent (${keepAliveCmd})`
+                );
+              }
               state.lastTesterPresent = Date.now();
             }
             await ctx.delay(150);

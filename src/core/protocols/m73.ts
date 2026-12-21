@@ -12,6 +12,7 @@ import {
   normalizeElmOptions,
   resolveElmPollingTiming
 } from '../elm-options';
+import { logElmCloneWarningIfNeeded } from '../elm-state';
 import type {
   ActuatorDef,
   DtcCode,
@@ -22,13 +23,22 @@ import type {
 } from '../types';
 import { BaseProtocol } from './base';
 import {
+  isBusInitErrorResponse,
+  isLegacyElmV13,
+  probeKlineBusActivity,
+  sendFinalAtReset,
+  tryBadKwp2000Fallback
+} from './kline-helpers';
+import {
   hasStoppedToken,
   isDesyncResponseForRequest,
   looksLikeKwpHeaderedFrame,
   parseKwpFrame,
+  sendWithBusyRetry,
   stripDataErrorTail
 } from './kwp-frame';
 import { identifyEcuFirmware } from './vaz-firmware-registry';
+import { parseRecorder2105Bytes } from './vaz-recorder';
 
 export interface M73ProtocolOptions {
   isBgFrozen?: () => boolean;
@@ -388,10 +398,13 @@ export class ItelmaM73Protocol extends BaseProtocol {
     await this.elm.send('AT SH 81 10 F1');
     await this.elm.send('AT SW 00'); // Отключение авто-Wakeup ELM327 (управление сессией выполняется явно)
     await this.elm.send('AT ST 40'); // Расширенное окно (~256 мс) на время Fast Init при холодном старте/просадке
+    logElmCloneWarningIfNeeded(this.elm);
 
     let session = { clean: '', ok: false };
+    let busInitErrorCount = 0;
     const maxFiAttempts = 3;
     let stoppedRetries = 0;
+    const legacyV13 = !elmOpts.bypassKlineInit && isLegacyElmV13(this.elm);
 
     if (elmOpts.bypassKlineInit) {
       this.elm.log('info', 'Открытие диагностической сессии в обход Fast Init (AT BI + 81)...');
@@ -417,6 +430,7 @@ export class ItelmaM73Protocol extends BaseProtocol {
             continue;
           }
           const clean = (startResp || '').replace(/\s+/g, '').toUpperCase();
+          if (isBusInitErrorResponse(startResp)) busInitErrorCount++;
           session = { clean, ok: this.isFastInitResponseOk(startResp) };
           if (session.ok) break;
         } catch (e) {
@@ -439,6 +453,45 @@ export class ItelmaM73Protocol extends BaseProtocol {
           await this.delay(200);
         }
       }
+    } else if (legacyV13) {
+      this.elm.log(
+        'info',
+        'ELM327 v1.3 и ниже: пропуск AT FI, прямая отправка 81 (StartCommunication)...'
+      );
+      for (let attempt = 1; attempt <= maxFiAttempts; attempt++) {
+        try {
+          const resp = await this.elm.send('81', 3000);
+          if (hasStoppedToken(resp) && stoppedRetries < 2) {
+            stoppedRetries++;
+            this.elm.log('warn', 'Адаптер вернул STOPPED на 81, мягкий повтор через 200мс...');
+            await this.delay(200);
+            attempt--;
+            continue;
+          }
+          const clean = (resp || '').replace(/\s+/g, '').toUpperCase();
+          if (isBusInitErrorResponse(resp)) busInitErrorCount++;
+          session = { clean, ok: this.isFastInitResponseOk(resp) };
+          if (session.ok) break;
+        } catch (e) {
+          if (isBgHandoffError(e)) {
+            throw e;
+          }
+          session = { clean: getErrorMessage(e), ok: false };
+        }
+        if (attempt < maxFiAttempts) {
+          if (!this.elm?.isConnected) {
+            throw new Error('Связь с Bluetooth адаптером разорвана во время инициализации');
+          }
+          if (this._isWebBgFrozen()) {
+            throw new Error('Инициализация приостановлена уходом в фон');
+          }
+          this.elm.log(
+            'warn',
+            `StartCommunication (81) попытка ${attempt} не ответила (${session.clean}), повтор через 200мс...`
+          );
+          await this.delay(200);
+        }
+      }
     } else {
       this.elm.log('info', 'Открытие диагностической сессии (AT FI)...');
       for (let attempt = 1; attempt <= maxFiAttempts; attempt++) {
@@ -452,6 +505,7 @@ export class ItelmaM73Protocol extends BaseProtocol {
             continue;
           }
           const clean = (resp || '').replace(/\s+/g, '').toUpperCase();
+          if (isBusInitErrorResponse(resp)) busInitErrorCount++;
           session = { clean, ok: this.isFastInitResponseOk(resp) };
           if (session.ok) break;
         } catch (e) {
@@ -480,8 +534,27 @@ export class ItelmaM73Protocol extends BaseProtocol {
       if (!this.elm?.isConnected) {
         throw new Error('Связь с Bluetooth адаптером разорвана во время инициализации');
       }
+      // OpenDiag Main.z2(): fallback для «кривого» KWP2000 после провала AT FI и 81
+      const badKwp = await tryBadKwp2000Fallback(this.elm, '10');
+      if (badKwp.ok) {
+        session = { clean: badKwp.raw, ok: true };
+        if (badKwp.badKwp2000) {
+          this._headersFallbackActive = true;
+        }
+      }
+    }
+
+    if (!session.ok) {
+      if (!this.elm?.isConnected) {
+        throw new Error('Связь с Bluetooth адаптером разорвана во время инициализации');
+      }
+      let diagHint = 'Проверьте, включено ли зажигание!';
+      if (busInitErrorCount >= maxFiAttempts) {
+        const probe = await probeKlineBusActivity(this.elm);
+        diagHint = probe.hint;
+      }
       this.elm.log('err', `Не удалось открыть сессию с ЭБУ М73: ${session.clean}`);
-      throw new Error('ЭБУ М73 не отвечает на Fast Init. Проверьте, включено ли зажигание!');
+      throw new Error(`ЭБУ М73 не отвечает на Fast Init. ${diagHint}`);
     }
 
     // Сбрасываем зондирование суффикса только ПОСЛЕ успешного Fast Init (при выключенном зажигании не теряем турбо-режим)
@@ -494,9 +567,11 @@ export class ItelmaM73Protocol extends BaseProtocol {
     this._lastFastCmd = null;
     this._lastParsedProbe = null;
 
-    // Отключаем заголовки (AT H0) и переключаемся в турбо-режим (или пользовательский AT AT / AT ST)
+    // Отключаем заголовки (AT H0), если не активен режим AT H1 fallback, и переключаемся в турбо-режим
     const timing = this._getPollingTimingCmds();
-    await this.elm.send('AT H0');
+    if (!this._headersFallbackActive) {
+      await this.elm.send('AT H0');
+    }
     await this.elm.send(timing.atCmd);
     await this.elm.send(timing.stCmd);
     this._busConfigDirty = false;
@@ -603,12 +678,16 @@ export class ItelmaM73Protocol extends BaseProtocol {
       if (!restored) return false;
     }
     this.elm.log('info', 'Закрытие диагностической сессии KWP2000 (82)...');
+    let closedOk = false;
     try {
       const resp = await this.elm.send('82', 400);
-      return this.cleanRawHex(resp).includes('C2');
+      closedOk = this.cleanRawHex(resp).includes('C2');
     } catch {
-      return false;
+      closedOk = false;
+    } finally {
+      await sendFinalAtReset(this.elm, 500);
     }
+    return closedOk;
   }
 
   /**
@@ -627,6 +706,22 @@ export class ItelmaM73Protocol extends BaseProtocol {
     );
   }
 
+  override isPureObd2(): boolean {
+    return false;
+  }
+
+  override isNativeKline(): boolean {
+    return true;
+  }
+
+  override getKeepAliveCommand(): string {
+    return '3E';
+  }
+
+  override getKlineReinitConfig(): { iiaCmd: string; initHeader: string } {
+    return { iiaCmd: 'AT IIA 10', initHeader: 'AT SH 81 10 F1' };
+  }
+
   /**
    * Проверка активности ЭБУ коротким запросом TesterPresent (3E) на сервисных вкладках
    * Отличает живой ответ ЭБУ (7E / 7F 3E) от текстового "NO DATA" адаптера при выключенном зажигании.
@@ -636,7 +731,10 @@ export class ItelmaM73Protocol extends BaseProtocol {
       const restored = await this.restoreBusConfig();
       if (!restored) return false;
     }
-    const resp = await this.elm.send('3E', 500);
+    const resp = await sendWithBusyRetry(this.elm, '3E', 500, {
+      reqSidHex: '3E',
+      delayFn: (ms) => this.delay(ms)
+    });
     await this._trackDesyncAndMaybeEnableHeaders(resp, '3E');
     const prepared = this._prepareResponseHex(resp);
     const clean = prepared ? prepared.hex : '';
@@ -738,7 +836,10 @@ export class ItelmaM73Protocol extends BaseProtocol {
     }
 
     this._lastFastCmd = cmdToSend;
-    return this.elm.send(cmdToSend, 1200);
+    return sendWithBusyRetry(this.elm, cmdToSend, 1200, {
+      reqSidHex: baseCmd.slice(0, 2),
+      delayFn: (ms) => this.delay(ms)
+    });
   }
 
   /**
@@ -1231,7 +1332,7 @@ export class ItelmaM73Protocol extends BaseProtocol {
 
   /**
    * Разбор кадра сервисных записей / регистратора М73 (21 05, ответ 61 05).
-   * Содержит паспортные поля (VIN, ДВС, прошивка, дата) и накопленные счётчики «чёрного ящика».
+   * Содержит паспортные поля (VIN, ДВС, прошивка, дата) и накопленные счётчики «чёрного ящика» (Little-Endian).
    */
   parseFrame2105(rawStr: string, preCleanedHex: string | null = null): Recorder2105Data | null {
     const prepared = this._prepareResponseHex(rawStr, preCleanedHex);
@@ -1242,37 +1343,8 @@ export class ItelmaM73Protocol extends BaseProtocol {
 
     const bytes = new Uint8Array(96);
     const byteLen = this._hexToBytes(hex, idx, bytes);
-    if (byteLen < 47) return null;
-
-    const rawMileage = this._readU32BE(bytes, 43, byteLen);
-    const rawFuel = this._readU32BE(bytes, 47, byteLen);
-    const rawEngineTime = this._readU32BE(bytes, 51, byteLen);
-
-    const recorder: Recorder2105Data = {
-      vin: this._decodeAsciiField(bytes, 2, 17),
-      engineCode: this._decodeAsciiField(bytes, 19, 10),
-      firmwareId: this._decodeAsciiField(bytes, 29, 7),
-      programDate: this._decodeAsciiField(bytes, 36, 7),
-      totalMileageKm: rawMileage !== null ? _round1(rawMileage / 10.0) : null,
-      totalFuelLiters: rawFuel !== null ? _round2(rawFuel / 100.0) : null,
-      totalEngineTimeMin: rawEngineTime !== null ? rawEngineTime : null,
-      overheatTimeMin: byteLen >= 57 ? this._readU16BE(bytes, 55) : null,
-      knockTimeMin: byteLen >= 59 ? this._readU16BE(bytes, 57) : null,
-      overRevCount: byteLen >= 61 ? this._readU16BE(bytes, 59) : null,
-      engineStartsCount: byteLen >= 63 ? this._readU16BE(bytes, 61) : null,
-      milTimeMin: byteLen >= 65 ? this._readU16BE(bytes, 63) : null,
-      misfireTimeMin: byteLen >= 67 ? this._readU16BE(bytes, 65) : null,
-      o2FaultTimeMin: byteLen >= 69 ? this._readU16BE(bytes, 67) : null,
-      auxFaultTimeMin: byteLen >= 71 ? this._readU16BE(bytes, 69) : null,
-      batteryDisconnects: byteLen >= 73 ? this._readU16BE(bytes, 71) : null,
-      highRpmTimeMin: byteLen >= 75 ? this._readU16BE(bytes, 73) : null,
-      fullLoadTimeMin: byteLen >= 77 ? this._readU16BE(bytes, 75) : null,
-      criticalOverheatMin: byteLen >= 79 ? this._readU16BE(bytes, 77) : null,
-      criticalMisfireMin: byteLen >= 81 ? this._readU16BE(bytes, 79) : null,
-      recorderActive: byteLen >= 82 ? bytes[81] !== 0 : null,
-      rawLength: byteLen,
-      timestamp: Date.now()
-    };
+    const recorder = parseRecorder2105Bytes(bytes, byteLen);
+    if (!recorder) return null;
 
     this.latestRecorder = recorder;
     return recorder;

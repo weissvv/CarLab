@@ -125,8 +125,15 @@ export function buildEcuInfoSections(info: EcuInfo): PassportSection[] {
     const r = info.recorder;
     const isCanRecorder =
       /CAN|UDS|22\s*00/i.test(String(info.protocol || '')) || /CAN/i.test(String(info.bus || ''));
+    const isM73Recorder =
+      /М73|M73/i.test(String(info.protocol || '')) || /М73|M73/i.test(String(info.ecuName || ''));
+    const recorderTitle = isCanRecorder
+      ? 'Регистратор ЭБУ (Кадр 22 00 05)'
+      : isM73Recorder
+        ? 'Регистратор М73 (Кадр 21 05)'
+        : 'Регистратор ЭБУ (Кадр 21 05)';
     sections.push({
-      title: isCanRecorder ? 'Регистратор ЭБУ (Кадр 22 00 05)' : 'Регистратор М73 (Кадр 21 05)',
+      title: recorderTitle,
       rows: [
         ['Код двигателя', r.engineCode || '—'],
         ['Дата программирования', r.programDate || '—'],
@@ -142,6 +149,42 @@ export function buildEcuInfoSections(info: EcuInfo): PassportSection[] {
         ['Отключения АКБ', r.batteryDisconnects !== null ? r.batteryDisconnects : '—'],
         ['Регистратор активен', r.recorderActive === null ? '—' : r.recorderActive ? 'Да' : 'Нет']
       ]
+    });
+  }
+
+  if (info.catalystWear) {
+    const cw = info.catalystWear;
+    const rows: PassportRow[] = [];
+    if (cw.wearIndex !== undefined && cw.wearIndex !== null) {
+      rows.push(['Индекс износа катализатора', cw.wearIndex.toFixed(2)]);
+    }
+    if (cw.oscRatios && cw.oscRatios.length > 0) {
+      cw.oscRatios.forEach((v, idx) => {
+        rows.push([`Коэффициент осцилляции ДК #${idx + 1}`, v.toFixed(3)]);
+      });
+    }
+    if (cw.me17CatDelta !== undefined && cw.me17CatDelta !== null) {
+      rows.push(['Параметр катализатора (ME17 22 00 0B)', cw.me17CatDelta.toFixed(3)]);
+    }
+    if (cw.me17Counter !== undefined && cw.me17Counter !== null) {
+      rows.push(['Счётчик проверок (22 00 0B)', cw.me17Counter]);
+    }
+    if (rows.length > 0) {
+      sections.push({
+        title: 'Износ катализатора (Кадр 22 00 0B)',
+        rows
+      });
+    }
+  }
+
+  if (info.m86ExtraDids && Object.keys(info.m86ExtraDids).length > 0) {
+    const rows: PassportRow[] = Object.entries(info.m86ExtraDids).map(([k, v]) => [
+      k,
+      typeof v === 'boolean' ? (v ? 'Да' : 'Нет') : v
+    ]);
+    sections.push({
+      title: 'Доп. параметры M86 (UDS DID)',
+      rows
     });
   }
 

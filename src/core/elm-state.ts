@@ -12,13 +12,122 @@ import type {
   ElmTransportLike
 } from './types';
 
+/**
+ * Критичные AT-команды инициализации (референс OpenDiag Main.x2()/x1()):
+ * отказ любого из них на клонах v1.5+/v2.1/v2.2 указывает на урезанный чип ELM.
+ */
+export const CRITICAL_ELM_AT_CMDS = ['ATAL', 'ATSH', 'ATIIA', 'ATSW00', 'ATD0', 'ATFCSH'] as const;
+
+export type CriticalElmAtCmd = (typeof CRITICAL_ELM_AT_CMDS)[number];
+
+export interface ElmCloneCompatibility {
+  versionNumber: number | null;
+  rawVersion: string;
+  /** ELM327 v1.3 и ниже (< 1.4): пропускаем AT FI и сразу шлём 81 */
+  isLegacyV13: boolean;
+  skipAtFi: boolean;
+  /** Версия >= 1.5 (или не распознана, но есть отказы) + не-OK на критичных AT-командах */
+  isSuspectedFakeClone: boolean;
+  failedCommands: string[];
+  warningMessage: string | null;
+}
+
+export function parseElmVersionNumber(raw: string | null | undefined): number | null {
+  const src = String(raw || '').toUpperCase();
+  const match = src.match(/ELM327\s*V(\d+\.\d+)/i);
+  if (!match) return null;
+  const parsed = Number.parseFloat(match[1]);
+  return Number.isFinite(parsed) && parsed > 0 ? parsed : null;
+}
+
+function matchCriticalAtCmd(norm: string): CriticalElmAtCmd | null {
+  if (norm === 'ATAL') return 'ATAL';
+  if (norm.startsWith('ATSH')) return 'ATSH';
+  if (norm.startsWith('ATIIA')) return 'ATIIA';
+  if (norm === 'ATSW00') return 'ATSW00';
+  if (norm === 'ATD0') return 'ATD0';
+  if (norm.startsWith('ATFCSH')) return 'ATFCSH';
+  return null;
+}
+
+export function evaluateElmCloneCompatibility(
+  state: Partial<ElmStateProtocolLike> | null | undefined
+): ElmCloneCompatibility {
+  if (!state) {
+    return {
+      versionNumber: null,
+      rawVersion: '',
+      isLegacyV13: false,
+      skipAtFi: false,
+      isSuspectedFakeClone: false,
+      failedCommands: [],
+      warningMessage: null
+    };
+  }
+  const rawVersion = String(state.elmVersion || '').trim();
+  const versionNumber =
+    typeof state.elmVersionNumber === 'number' && Number.isFinite(state.elmVersionNumber)
+      ? state.elmVersionNumber
+      : parseElmVersionNumber(rawVersion);
+
+  const isLegacyV13 = versionNumber !== null && versionNumber > 0 && versionNumber < 1.4;
+  const failedSet = new Set<string>();
+  if (state.failedCriticalAtCmds) {
+    for (const cmd of state.failedCriticalAtCmds) failedSet.add(cmd);
+  }
+  if (state.unsupportedAtCmds) {
+    for (const cmd of state.unsupportedAtCmds) {
+      const critical = matchCriticalAtCmd(ElmState.normalizeCmd(cmd));
+      if (critical) failedSet.add(critical);
+    }
+  }
+  const failedCommands = Array.from(failedSet);
+  const isAdvancedChip = Boolean(state.supportsST || state.supportsVT);
+  // OpenDiag Main.x1(): при версии >= 1.5 (или неизвестной версии) и наличии отказов AT-команд — урезанный клон
+  const isSuspectedFakeClone =
+    !isAdvancedChip &&
+    failedCommands.length > 0 &&
+    (versionNumber === null || versionNumber >= 1.5);
+
+  const warningMessage = isSuspectedFakeClone
+    ? `Обнаружен урезанный клон ELM327 (${rawVersion || 'v2.1/v2.2'}): адаптер отклонил команды ${failedCommands.join(', ')}. Возможны сбои связи с ЭБУ — рекомендуется ELM327 v1.5 (PIC18F25K80) или vLinker/STN.`
+    : null;
+
+  return {
+    versionNumber,
+    rawVersion,
+    isLegacyV13,
+    skipAtFi: isLegacyV13,
+    isSuspectedFakeClone,
+    failedCommands,
+    warningMessage
+  };
+}
+
+export function logElmCloneWarningIfNeeded(
+  elm: ElmTransportLike | null | undefined
+): ElmCloneCompatibility {
+  const compat = evaluateElmCloneCompatibility(elm?.state);
+  if (compat.warningMessage && typeof elm?.log === 'function') {
+    elm.log('warn', compat.warningMessage, {
+      event: 'ELM_FAKE_CLONE_WARNING',
+      elmVersion: compat.rawVersion,
+      versionNumber: compat.versionNumber,
+      failedCommands: compat.failedCommands
+    });
+  }
+  return compat;
+}
+
 export class ElmState implements ElmStateProtocolLike {
   unexpectedResetCount = 0;
   badElmErrors = 0;
   unsupportedAtCmds = new Set<string>();
+  failedCriticalAtCmds = new Set<string>();
 
   chipType: ElmChipType = 'unknown';
   elmVersion = '';
+  elmVersionNumber: number | null = null;
   stnVersion = '';
   vlinkerVersion = '';
   supportsST = false;
@@ -53,15 +162,21 @@ export class ElmState implements ElmStateProtocolLike {
     this.unexpectedResetCount = 0;
     this.badElmErrors = 0;
     this.unsupportedAtCmds = new Set();
+    this.failedCriticalAtCmds = new Set();
     if (clearIdentity) {
       this.chipType = 'unknown';
       this.elmVersion = '';
+      this.elmVersionNumber = null;
       this.stnVersion = '';
       this.vlinkerVersion = '';
       this.supportsST = false;
       this.supportsVT = false;
       this.capabilitiesDetected = false;
     }
+  }
+
+  shouldSkipAtFi(): boolean {
+    return evaluateElmCloneCompatibility(this).skipAtFi;
   }
 
   resetBusState(): void {
@@ -126,10 +241,21 @@ export class ElmState implements ElmStateProtocolLike {
 
     if (norm === 'ATZ' || norm === 'ATWS' || norm === 'ATD') {
       this.resetBusState();
-      if (norm === 'ATZ' && /ELM327/i.test(rawResp)) {
-        this.elmVersion = rawResp.replace(/[\r\n>]+/g, ' ').trim();
-        if (this.chipType === 'unknown') this.chipType = 'elm327';
+      if (norm === 'ATZ') {
+        this.failedCriticalAtCmds.clear();
+        if (/ELM327/i.test(rawResp)) {
+          this.elmVersion = rawResp.replace(/[\r\n>]+/g, ' ').trim();
+          this.elmVersionNumber = parseElmVersionNumber(this.elmVersion);
+          if (this.chipType === 'unknown') this.chipType = 'elm327';
+        }
       }
+      return { unexpectedReset: false };
+    }
+
+    if (norm === 'ATI' && /ELM327/i.test(rawResp)) {
+      this.elmVersion = rawResp.replace(/[\r\n>]+/g, ' ').trim();
+      this.elmVersionNumber = parseElmVersionNumber(this.elmVersion);
+      if (this.chipType === 'unknown') this.chipType = 'elm327';
       return { unexpectedReset: false };
     }
 
@@ -148,9 +274,14 @@ export class ElmState implements ElmStateProtocolLike {
       return { unexpectedReset: false };
     }
 
+    const criticalCmd = matchCriticalAtCmd(norm);
+
     if (cleanResp === '?' || cleanResp.includes('?')) {
-      const prefix = norm.slice(0, Math.min(norm.length, 6));
+      const prefix = criticalCmd ?? norm.slice(0, Math.min(norm.length, 6));
       this.unsupportedAtCmds.add(prefix);
+      if (criticalCmd) {
+        this.failedCriticalAtCmds.add(criticalCmd);
+      }
       if (norm.startsWith('AT')) {
         this.badElmErrors += 1;
       }
@@ -158,6 +289,12 @@ export class ElmState implements ElmStateProtocolLike {
     }
 
     if (!ElmState.isOkResponse(rawResp)) {
+      if (criticalCmd) {
+        this.failedCriticalAtCmds.add(criticalCmd);
+        this.unsupportedAtCmds.add(criticalCmd);
+        this.badElmErrors += 1;
+        return { unexpectedReset: false, unsupported: true };
+      }
       return { unexpectedReset: false };
     }
 
@@ -263,6 +400,7 @@ export class ElmState implements ElmStateProtocolLike {
     // Сбрасываем старые флаги чипа перед детекцией (при смене vLinker/STN на обычный ELM327)
     this.chipType = 'unknown';
     this.elmVersion = '';
+    this.elmVersionNumber = null;
     this.stnVersion = '';
     this.vlinkerVersion = '';
     this.supportsST = false;
@@ -275,6 +413,7 @@ export class ElmState implements ElmStateProtocolLike {
         .trim();
       if (cleanAti && !/^\?$|ERROR/i.test(cleanAti)) {
         this.elmVersion = cleanAti;
+        this.elmVersionNumber = parseElmVersionNumber(cleanAti);
         this.chipType = 'elm327';
       }
     } catch {
@@ -365,6 +504,7 @@ export class ElmState implements ElmStateProtocolLike {
     return {
       chipType: this.chipType,
       elmVersion: this.elmVersion,
+      elmVersionNumber: this.elmVersionNumber,
       stnVersion: this.stnVersion,
       vlinkerVersion: this.vlinkerVersion,
       supportsST: this.supportsST,
@@ -373,7 +513,8 @@ export class ElmState implements ElmStateProtocolLike {
       header: this.header,
       rxFilter: this.rxFilter || null,
       unexpectedResetCount: this.unexpectedResetCount,
-      badElmErrors: this.badElmErrors
+      badElmErrors: this.badElmErrors,
+      failedCriticalAtCmds: Array.from(this.failedCriticalAtCmds)
     };
   }
 }

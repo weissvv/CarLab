@@ -21,11 +21,13 @@ import {
 } from '../elm-options';
 import type { DtcCode, EcuInfo, ElmTransportLike, TelemetryData, VehicleProfile } from '../types';
 import { BaseProtocol } from './base';
+import { sendFinalAtReset } from './kline-helpers';
 import {
   hasStoppedToken,
   isDesyncResponseForRequest,
   looksLikeKwpHeaderedFrame,
   parseKwpFrame,
+  sendWithBusyRetry,
   stripDataErrorTail
 } from './kwp-frame';
 import type { M73ResetResult, M73SetpointOptions } from './m73';
@@ -945,6 +947,7 @@ export class MikasKwpProtocol extends BaseProtocol {
     this.isInitialized = false;
     if (this.elm?.isConnected) {
       await this.elm.send('AT PC', 400).catch(() => {});
+      await sendFinalAtReset(this.elm, 500);
     }
     return true;
   }
@@ -959,11 +962,37 @@ export class MikasKwpProtocol extends BaseProtocol {
     return true;
   }
 
+  override isPureObd2(): boolean {
+    return false;
+  }
+
+  override isNativeKline(): boolean {
+    return true;
+  }
+
+  override getKeepAliveCommand(): string {
+    return '3E01';
+  }
+
+  override getDisplayName(): string {
+    return this.detectedMatch?.name || this.activeFamily.name || this.protocolName;
+  }
+
+  override getKlineReinitConfig(): { iiaCmd: string; initHeader: string } {
+    return { iiaCmd: 'AT IIA 10', initHeader: 'AT SH 81 10 F1' };
+  }
+
+  private _sendKwp(cmd: string, timeoutMs = 1200): Promise<string> {
+    return sendWithBusyRetry(this.elm, cmd, timeoutMs, {
+      delayFn: (ms) => this.delay(ms)
+    });
+  }
+
   async checkEcuAlive(): Promise<boolean> {
     if (!this.elm?.isConnected) return false;
     try {
       await this.elm.send('AT SH 82 10 F1', 400).catch(() => {});
-      const r = await this.elm.send('3E01', 700);
+      const r = await this._sendKwp('3E01', 700);
       await this._trackDesyncAndMaybeEnableHeaders(r, '3E');
       await this.elm.send('AT SH 81 10 F1', 400).catch(() => {});
       if (this._headersFallbackActive) {
@@ -986,14 +1015,14 @@ export class MikasKwpProtocol extends BaseProtocol {
         ? '2107'
         : '2101';
 
-    let raw = await this.elm.send(cmd, 1200);
+    let raw = await this._sendKwp(cmd, 1200);
     this._throwIfSecurityDenied(raw);
 
     if (cmd === '2107') {
       const nrc = _extractNegativeNrc(raw, '21');
       if (nrc === '11' || nrc === '12') {
         this._mikas11FallbackTo2101 = true;
-        raw = await this.elm.send('2101', 1200);
+        raw = await this._sendKwp('2101', 1200);
         this._throwIfSecurityDenied(raw);
       }
     }

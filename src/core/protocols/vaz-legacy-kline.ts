@@ -16,13 +16,29 @@ import {
   normalizeElmOptions,
   resolveElmPollingTiming
 } from '../elm-options';
-import type { DtcCode, EcuInfo, ElmTransportLike, TelemetryData, VehicleProfile } from '../types';
+import { logElmCloneWarningIfNeeded } from '../elm-state';
+import type {
+  DtcCode,
+  EcuInfo,
+  ElmTransportLike,
+  Recorder2105Data,
+  TelemetryData,
+  VehicleProfile
+} from '../types';
 import { BaseProtocol } from './base';
+import {
+  isBusInitErrorResponse,
+  isLegacyElmV13,
+  probeKlineBusActivity,
+  sendFinalAtReset,
+  tryBadKwp2000Fallback
+} from './kline-helpers';
 import {
   hasStoppedToken,
   isDesyncResponseForRequest,
   looksLikeKwpHeaderedFrame,
   parseKwpFrame,
+  sendWithBusyRetry,
   stripDataErrorTail
 } from './kwp-frame';
 import type { M73ResetResult, M73SetpointOptions } from './m73';
@@ -32,6 +48,7 @@ import {
   VAZ_ECU_FAMILIES,
   type VazEcuFamily
 } from './vaz-firmware-registry';
+import { readKlineRecorder2105 } from './vaz-recorder';
 
 export type LegacyVazFamilyId = 'vaz_j5' | 'vaz_vs51' | 'vaz_m154' | 'vaz_j72' | 'vaz_mp70';
 export type LegacyVazVariant = 'auto' | 'r83' | 'e2' | 'e3';
@@ -437,9 +454,45 @@ export function parseMp70ReadMemoryAdcByte(
   return b[1];
 }
 
+/**
+ * Парсер кадра пропусков воспламенения Январь 7.2 / Bosch M7.9.7 `21 04` -> `61 04 ...`
+ * (сверен с OpenDiag `yj.java` `F1`, Little-Endian):
+ *  - `b[10..17]` — неравномерность вращения по цилиндрам 1–4 (`u16LE / 32768`) -> `customSensors.roughCyl1..4`
+ *  - `b[18..25]` — счётчики пропусков воспламенения по цилиндрам 1–4 (`u16LE`) -> `misfires.cyl1..4`
+ */
+export function parseJ72Frame2104(
+  rawResp: string,
+  opts?: LegacyParseOptions | null
+): TelemetryData | null {
+  const b = _extractPayload(rawResp, 0x61, Boolean(opts?.requireHeadered));
+  if (!b || b.length < 26 || b[1] !== 0x04) return null;
+  const d = opts?.target || BaseProtocol.createEmptyData();
+  if (!d.customSensors) d.customSensors = {};
+
+  d.customSensors.roughCyl1 = _round3(_u16le(b[10], b[11]) / 32768);
+  d.customSensors.roughCyl2 = _round3(_u16le(b[12], b[13]) / 32768);
+  d.customSensors.roughCyl3 = _round3(_u16le(b[14], b[15]) / 32768);
+  d.customSensors.roughCyl4 = _round3(_u16le(b[16], b[17]) / 32768);
+
+  const cyl1 = _u16le(b[18], b[19]);
+  const cyl2 = _u16le(b[20], b[21]);
+  const cyl3 = _u16le(b[22], b[23]);
+  const cyl4 = _u16le(b[24], b[25]);
+  d.misfires.cyl1 = cyl1;
+  d.misfires.cyl2 = cyl2;
+  d.misfires.cyl3 = cyl3;
+  d.misfires.cyl4 = cyl4;
+  d.misfires.cylSum = cyl1 + cyl2 + cyl3 + cyl4;
+  d.misfires.total = d.misfires.cylSum;
+
+  d.timestamp = Date.now();
+  return d;
+}
+
 export const VazLegacyParsers = {
   parseJanvar5Frame2101,
   parseJanvar5Frame2103,
+  parseJ72Frame2104,
   parseMp70Frame2101,
   parseMp70Frame2103,
   parseMp70ReadMemoryAdcByte
@@ -645,6 +698,9 @@ export class VazLegacyKlineProtocol extends BaseProtocol {
   _headersFallbackActive = false;
   _desyncResponseCount = 0;
   _mp70UseReadMemoryAdc = true;
+  latestRecorder: Recorder2105Data | null = null;
+  private _pollTick = 0;
+  private _supports2104: boolean | null = null;
   private _elmOptionsOverride: Partial<ElmConnectionOptions> | null;
 
   constructor(
@@ -673,6 +729,7 @@ export class VazLegacyKlineProtocol extends BaseProtocol {
       actuators: true,
       regulators: true,
       resetWithInit: true,
+      recorder2105: fam === 'vaz_j72',
       obd2: true,
       vazBodyScan: true
     });
@@ -796,10 +853,14 @@ export class VazLegacyKlineProtocol extends BaseProtocol {
       ]) {
         await this.elm.send(cmd, 500).catch(() => '');
       }
+      logElmCloneWarningIfNeeded(this.elm);
 
       let initResp = '';
+      let busInitErrors = 0;
+      const legacyV13 = !elmOpts.bypassKlineInit && isLegacyElmV13(this.elm);
+
       if (elmOpts.bypassKlineInit) {
-        for (let attempt = 0; attempt < 2; attempt++) {
+        for (let attempt = 0; attempt < 3; attempt++) {
           const bi = await this.elm.send('AT BI', 1200).catch(() => '');
           if (hasStoppedToken(bi)) {
             await this.delay(200);
@@ -810,20 +871,57 @@ export class VazLegacyKlineProtocol extends BaseProtocol {
             await this.delay(200);
             continue;
           }
-          break;
+          if (isBusInitErrorResponse(initResp)) busInitErrors++;
+          if (this._isInitOk(initResp)) break;
+          if (attempt < 2) await this.delay(200);
+        }
+      } else if (legacyV13) {
+        this.elm.log(
+          'info',
+          `ELM327 v1.3 и ниже: пропуск AT FI (RADR=0x${this.busConfig.radr}), отправка 81...`
+        );
+        for (let attempt = 0; attempt < 3; attempt++) {
+          initResp = await this.elm.send('81', 2200).catch(() => '');
+          if (hasStoppedToken(initResp)) {
+            await this.delay(200);
+            continue;
+          }
+          if (isBusInitErrorResponse(initResp)) busInitErrors++;
+          if (this._isInitOk(initResp)) break;
+          if (attempt < 2) await this.delay(200);
         }
       } else {
-        for (let attempt = 0; attempt < 2; attempt++) {
+        for (let attempt = 0; attempt < 3; attempt++) {
           initResp = await this.elm.send('AT FI', 2200).catch(() => '');
-          if (!hasStoppedToken(initResp)) break;
-          await this.delay(200);
+          if (hasStoppedToken(initResp)) {
+            await this.delay(200);
+            continue;
+          }
+          if (isBusInitErrorResponse(initResp)) busInitErrors++;
+          if (this._isInitOk(initResp)) break;
+          if (attempt < 2) await this.delay(200);
         }
       }
 
       if (!this._isInitOk(initResp)) {
-        throw new Error(
-          `ЭБУ ${this.detectedFamily.name} не ответил по K-Line (RADR=${this.busConfig.radr}, AT FI)`
-        );
+        const badKwp = await tryBadKwp2000Fallback(this.elm, this.busConfig.radr);
+        if (badKwp.ok) {
+          if (badKwp.badKwp2000) {
+            this._headersFallbackActive = true;
+          }
+          if (badKwp.firmware) {
+            this.detectedFirmware = badKwp.firmware;
+          }
+        } else {
+          let diagHint = '';
+          if (busInitErrors >= 3) {
+            const probe = await probeKlineBusActivity(this.elm);
+            diagHint = `. ${probe.hint}`;
+          }
+          throw new Error(
+            `ЭБУ ${this.detectedFamily.name} не ответил по K-Line (RADR=${this.busConfig.radr}, AT FI)${diagHint}`
+          );
+        }
       }
 
       // Чтение идентификации прошивки для точного определения R83 / E2 / E3
@@ -871,6 +969,7 @@ export class VazLegacyKlineProtocol extends BaseProtocol {
     this.isInitialized = false;
     if (this.elm?.isConnected) {
       await this.elm.send('AT PC', 400).catch(() => {});
+      await sendFinalAtReset(this.elm, 500);
     }
     return true;
   }
@@ -885,6 +984,35 @@ export class VazLegacyKlineProtocol extends BaseProtocol {
     return true;
   }
 
+  private _sendKwp(cmd: string, timeoutMs = 1200): Promise<string> {
+    return sendWithBusyRetry(this.elm, cmd, timeoutMs, {
+      delayFn: (ms) => this.delay(ms)
+    });
+  }
+
+  override isPureObd2(): boolean {
+    return false;
+  }
+
+  override isNativeKline(): boolean {
+    return true;
+  }
+
+  override getKeepAliveCommand(): string {
+    return this.busConfig.tpCmd || '3E';
+  }
+
+  override getDisplayName(): string {
+    return this.detectedMatch?.name || this.detectedFamily.name || this.protocolName;
+  }
+
+  override getKlineReinitConfig(): { iiaCmd: string; initHeader: string } {
+    return {
+      iiaCmd: `AT IIA ${this.busConfig.radr}`,
+      initHeader: this.busConfig.initHeader
+    };
+  }
+
   async checkEcuAlive(): Promise<boolean> {
     if (!this.elm?.isConnected) return false;
     try {
@@ -892,7 +1020,7 @@ export class VazLegacyKlineProtocol extends BaseProtocol {
       if (hdr !== this.busConfig.initHeader) {
         await this.elm.send(hdr, 400).catch(() => {});
       }
-      const r = await this.elm.send(this.busConfig.tpCmd, 700);
+      const r = await this._sendKwp(this.busConfig.tpCmd, 700);
       await this._trackDesyncAndMaybeEnableHeaders(r, '3E');
       if (hdr !== this.busConfig.initHeader) {
         await this.elm.send(this.busConfig.initHeader, 400).catch(() => {});
@@ -911,7 +1039,7 @@ export class VazLegacyKlineProtocol extends BaseProtocol {
   }
 
   async pollCycle(): Promise<TelemetryData | null> {
-    const raw = await this.elm.send('2101', 1200);
+    const raw = await this._sendKwp('2101', 1200);
     await this._trackDesyncAndMaybeEnableHeaders(raw, '21');
     const frameInput = this._extractResponseForParser(raw);
     if (!frameInput) return null;
@@ -928,6 +1056,19 @@ export class VazLegacyKlineProtocol extends BaseProtocol {
           });
     if (!parsed) return null;
     this._lastFrame2101At = Date.now();
+    this._pollTick += 1;
+
+    // Раз в 4 цикла читаем `21 04` (пропуски по цилиндрам Январь 7.2), если блок не отклонил его 7F 21
+    if (this.familyId === 'vaz_j72' && this._supports2104 !== false && this._pollTick % 4 === 0) {
+      const raw04 = await this.elm.send('2104', 1100).catch(() => '');
+      const frame04 = this._extractResponseForParser(raw04);
+      if (frame04 && parseJ72Frame2104(frame04, { target: this.latestData })) {
+        this._supports2104 = true;
+      } else if (_checkNegativeResponse(raw04, '21')) {
+        this._supports2104 = false;
+      }
+    }
+
     return this.latestData;
   }
 
@@ -1038,16 +1179,44 @@ export class VazLegacyKlineProtocol extends BaseProtocol {
     }
   }
 
+  async readRecorder2105(): Promise<Recorder2105Data> {
+    if (this.familyId !== 'vaz_j72') {
+      throw new Error(`Регистратор 21 05 не поддерживается для ${this.detectedFamily.name}`);
+    }
+    const parsed = await readKlineRecorder2105(this.elm, {
+      ecuLabel: this.detectedMatch?.name || this.detectedFamily.name,
+      initHeader: this.busConfig.initHeader,
+      requireHeadered: this._headersFallbackActive,
+      restoreBusConfig: () => this.restoreBusConfig(),
+      onRawResponse: (raw) => this._trackDesyncAndMaybeEnableHeaders(raw, '21')
+    });
+    this.latestRecorder = parsed;
+    return parsed;
+  }
+
   async readEcuInfo(): Promise<EcuInfo> {
     const st = this.elm?.state ? this.elm.state.getSummary() : null;
+    let recorder: Recorder2105Data | undefined;
+    if (this.familyId === 'vaz_j72') {
+      try {
+        recorder = await this.readRecorder2105();
+      } catch (err) {
+        if (!this.elm?.isConnected) throw err;
+        const msg = err instanceof Error ? err.message : String(err);
+        this.elm.log('warn', `Регистратор 21 05 (${this.detectedFamily.name}) недоступен: ${msg}`);
+      }
+    }
     return {
       protocol: this.detectedMatch?.name || this.detectedFamily.name,
       bus: `K-Line KWP2000 (Fast Init, RADR=0x${this.busConfig.radr})`,
-      vin: '—',
-      calibrationId: this.detectedFirmware || '—',
+      vin: recorder?.vin || '—',
+      calibrationId: this.detectedFirmware || recorder?.firmwareId || '—',
       hardwareId: this.detectedHardwareId || undefined,
       ecuName: this.detectedMatch?.name || this.detectedFamily.name,
       ecuMeta: this.detectedMatch || undefined,
+      engineCode: recorder?.engineCode || undefined,
+      programDate: recorder?.programDate || undefined,
+      recorder,
       adapter: st
     };
   }
@@ -1201,6 +1370,61 @@ export class VazLegacyKlineProtocol extends BaseProtocol {
       if (!options?.keepBusConfig) {
         await this.restoreBusConfig();
       }
+    }
+  }
+
+  /**
+   * Сохранение калибровки CO в EEPROM ЭБУ (Январь 5.1 / VS5.1 / M1.5.4 / Январь 7.2:
+   * команда `30 61 08 <signedByte>` по OpenDiag `j51e3_im_menu.xml` / `j72e2_im_menu.xml`).
+   */
+  async saveCalibrationToEeprom(
+    idHex: string,
+    rawByte: number,
+    options?: { skipSafetyRead?: boolean } | null
+  ): Promise<boolean> {
+    if (this.familyId === 'vaz_mp70') {
+      throw new Error('Сохранение калибровки CO в EEPROM не поддерживается Bosch MP7.0');
+    }
+    const cleanId = String(idHex || '')
+      .replace(/[^0-9A-Fa-f]/g, '')
+      .toUpperCase()
+      .padStart(2, '0');
+    if (cleanId !== '61') {
+      throw new Error(`Сохранение в EEPROM не поддерживается для регулятора 0x${cleanId}`);
+    }
+    if (!Number.isFinite(rawByte)) {
+      throw new Error('Некорректное значение калибровки CO');
+    }
+    if (!options?.skipSafetyRead) {
+      const fresh = await this.pollCycle().catch(() => null);
+      if (fresh && fresh.speed > 0) {
+        throw new Error(
+          `Сохранение в EEPROM заблокировано: автомобиль в движении (${fresh.speed} км/ч).`
+        );
+      }
+    }
+
+    const byteHex = (Math.round(rawByte) & 0xff).toString(16).toUpperCase().padStart(2, '0');
+    const cmd = `30${cleanId}08${byteHex}`;
+
+    await this.elm.send('AT AT 0', 500).catch(() => {});
+    await this.elm.send('AT ST 40', 500).catch(() => {});
+    await this.elm.send(this._headerForCmd(cmd), 500).catch(() => {});
+
+    try {
+      const resp = await this.elm.send(cmd, 1800);
+      const nrc = _checkNegativeResponse(resp, '30');
+      if (nrc) {
+        throw new Error(`ЭБУ отклонил сохранение в EEPROM ${cmd} (7F 30 ${nrc})`);
+      }
+      const clean = _cleanHex(stripDataErrorTail(resp).text);
+      if (!clean.includes('70')) {
+        throw new Error(`Нет подтверждения ЭБУ (70) на сохранение в EEPROM ${cmd}`);
+      }
+      this.elm.log('info', `[EEPROM] Калибровка CO сохранена в ЭБУ (${cmd})`);
+      return true;
+    } finally {
+      await this.restoreBusConfig();
     }
   }
 

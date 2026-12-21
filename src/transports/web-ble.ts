@@ -3,12 +3,19 @@
  * Полностью адаптирован под iOS (браузер Bluefy) и адаптер "OBD BLE" (PIC18F25K80 BT 5.1).
  */
 
+import {
+  isOnlyPending78Response,
+  MAX_PENDING78_EXTENSIONS,
+  RESPONSE_PENDING_STATUS_TEXT,
+  RESPONSE_PENDING_TIMEOUT_MS
+} from './pending78';
 import type {
   ElmCancelledError,
   ElmLogHandler,
   ElmLogLevel,
   ElmLogMeta,
   ElmStateLike,
+  ElmStatusHandler,
   ElmTransport
 } from './types';
 
@@ -125,7 +132,12 @@ export class Elm327BLE implements ElmTransport {
   _gattHandler: () => void;
 
   onLog: ElmLogHandler | null = null;
+  onStatus: ElmStatusHandler | null = null;
   onDisconnect: (() => void) | null = null;
+  _pending78Count = 0;
+  _pending78Extended = false;
+  _activeTimeoutCallback: (() => void) | null = null;
+  _activeCmdTimeoutMs = 1200;
 
   _decoder: TextDecoder;
   _encoder: TextEncoder;
@@ -167,6 +179,9 @@ export class Elm327BLE implements ElmTransport {
     const pendingReject = this.activeRejecter;
     this.activeResolver = null;
     this.activeRejecter = null;
+    this._activeTimeoutCallback = null;
+    this._pending78Count = 0;
+    this._pending78Extended = false;
     this.rxBuffer = '';
     this._needsResync = false;
     this._lastUnsolicitedRxAt = 0;
@@ -727,6 +742,26 @@ export class Elm327BLE implements ElmTransport {
     throw new Error('Не удалось найти последовательный порт (SPP/UART) на адаптере');
   }
 
+  _extendTimeoutForPending78(reason: 'before_prompt' | 'after_prompt'): boolean {
+    if (!this._activeTimeoutCallback || this._pending78Count >= MAX_PENDING78_EXTENSIONS) {
+      return false;
+    }
+    this._pending78Count++;
+    this._pending78Extended = true;
+    this._activeCmdTimeoutMs = RESPONSE_PENDING_TIMEOUT_MS;
+    if (this.commandTimeoutTimer !== null) {
+      clearTimeout(this.commandTimeoutTimer);
+    }
+    this.commandTimeoutTimer = setTimeout(this._activeTimeoutCallback, RESPONSE_PENDING_TIMEOUT_MS);
+    this.log(
+      'info',
+      `ЭБУ принял запрос (7F xx 78) и выполняет, ожидание до ${RESPONSE_PENDING_TIMEOUT_MS} мс (${reason === 'after_prompt' ? 'после >' : 'до >'})...`,
+      { gen: this._connGen, pending78: true }
+    );
+    this.onStatus?.(RESPONSE_PENDING_STATUS_TEXT, 'info');
+    return true;
+  }
+
   _onDataReceived(event: Event): void {
     const target = event?.target as WebBluetoothCharacteristic | null | undefined;
     if (this.rxCharacteristic && target && target !== this.rxCharacteristic && 'uuid' in target) {
@@ -755,25 +790,45 @@ export class Elm327BLE implements ElmTransport {
 
     this.rxBuffer += chunk;
 
-    if (chunk.indexOf('>') !== -1) {
+    if (this.rxBuffer.indexOf('>') === -1) {
+      if (!this._pending78Extended && isOnlyPending78Response(this.rxBuffer)) {
+        this._extendTimeoutForPending78('before_prompt');
+      }
+      return;
+    }
+
+    while (this.rxBuffer.indexOf('>') !== -1) {
+      const firstGt = this.rxBuffer.indexOf('>');
+      const fullResponse = this.rxBuffer.slice(0, firstGt).trim();
+      const remainder = this.rxBuffer.slice(firstGt + 1);
+
+      // Если ELM вернул отдельный кадр 7F xx 78 без финальных данных — продлеваем ожидание до 5000 мс
+      if (
+        isOnlyPending78Response(fullResponse) &&
+        this._extendTimeoutForPending78('after_prompt')
+      ) {
+        this.rxBuffer = remainder;
+        continue;
+      }
+
       if (this.commandTimeoutTimer !== null) {
         clearTimeout(this.commandTimeoutTimer);
         this.commandTimeoutTimer = null;
       }
 
-      const rawBuf = this.rxBuffer;
       this.rxBuffer = '';
       if (this._decoder) this._decoder.decode();
-      // Всегда отсекаем ответ строго по первому промпту '>', чтобы два кадра в одном BLE-чанке не склеились
-      const firstGt = rawBuf.indexOf('>');
-      const fullResponse = firstGt !== -1 ? rawBuf.slice(0, firstGt).trim() : rawBuf.trim();
 
       if (this.activeResolver) {
         const resolve = this.activeResolver;
         this.activeResolver = null;
         this.activeRejecter = null;
+        this._activeTimeoutCallback = null;
+        this._pending78Count = 0;
+        this._pending78Extended = false;
         resolve(fullResponse);
       }
+      return;
     }
   }
 
@@ -805,9 +860,15 @@ export class Elm327BLE implements ElmTransport {
 
       const txMono = performance.now();
       let settled = false;
+      this._pending78Count = 0;
+      this._pending78Extended = false;
+      this._activeCmdTimeoutMs = timeoutMs;
       this.activeResolver = (resp: string) => {
         if (settled) return;
         settled = true;
+        this._activeTimeoutCallback = null;
+        this._pending78Count = 0;
+        this._pending78Extended = false;
         this._lastCmdCompletedAt = performance.now();
         const rttMs = Math.round(this._lastCmdCompletedAt - txMono);
         if (this.state && trimmed) {
@@ -820,12 +881,16 @@ export class Elm327BLE implements ElmTransport {
       this.activeRejecter = (err: unknown) => {
         if (settled) return;
         settled = true;
+        this._activeTimeoutCallback = null;
+        this._pending78Count = 0;
+        this._pending78Extended = false;
         reject(err);
       };
 
-      this.commandTimeoutTimer = setTimeout(() => {
+      const onTimeout = () => {
         if (settled) return;
         settled = true;
+        const effectiveTimeoutMs = this._activeCmdTimeoutMs;
         const rttMs = Math.round(performance.now() - txMono);
         const partial = this.rxBuffer;
         this.rxBuffer = '';
@@ -834,13 +899,22 @@ export class Elm327BLE implements ElmTransport {
         if (this._decoder) this._decoder.decode();
         this.activeResolver = null;
         this.activeRejecter = null;
+        this._activeTimeoutCallback = null;
+        this._pending78Count = 0;
+        this._pending78Extended = false;
         const partialNote = partial ? ` | partial=${JSON.stringify(partial)}` : '';
         const isBgHidden = typeof document !== 'undefined' && document.visibilityState === 'hidden';
         if (isBgHidden) {
           this.log(
             'warn',
-            `Кадр ${trimmed || '<CR>'} прерван уходом в фон (${timeoutMs}мс)${partialNote}`,
-            { cmd: trimmed || '<CR>', rttMs, timeoutMs, gen: sendGen, bgInterrupted: true }
+            `Кадр ${trimmed || '<CR>'} прерван уходом в фон (${effectiveTimeoutMs}мс)${partialNote}`,
+            {
+              cmd: trimmed || '<CR>',
+              rttMs,
+              timeoutMs: effectiveTimeoutMs,
+              gen: sendGen,
+              bgInterrupted: true
+            }
           );
         } else {
           if (!partial) {
@@ -848,16 +922,22 @@ export class Elm327BLE implements ElmTransport {
           } else {
             this.consecutiveZeroRxTimeouts = 0;
           }
-          this.log('err', `Таймаут команды ${trimmed || '<CR>'} (${timeoutMs}мс)${partialNote}`, {
-            cmd: trimmed || '<CR>',
-            rttMs,
-            timeoutMs,
-            gen: sendGen,
-            isTimeout: true
-          });
+          this.log(
+            'err',
+            `Таймаут команды ${trimmed || '<CR>'} (${effectiveTimeoutMs}мс)${partialNote}`,
+            {
+              cmd: trimmed || '<CR>',
+              rttMs,
+              timeoutMs: effectiveTimeoutMs,
+              gen: sendGen,
+              isTimeout: true
+            }
+          );
         }
         reject(new Error(`Timeout: ${trimmed || '<CR>'}. Ответ: ${partial}`));
-      }, timeoutMs);
+      };
+      this._activeTimeoutCallback = onTimeout;
+      this.commandTimeoutTimer = setTimeout(onTimeout, timeoutMs);
 
       if (trimmed) {
         this._lastWireCmd = trimmed;

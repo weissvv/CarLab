@@ -6,7 +6,15 @@
 export type RegulatorKey = 'idleRpm' | 'rxx' | 'purge' | 'throttleOpen' | 'coCorrection';
 
 export type RelayActuatorTestId =
-  'fan1_on' | 'fan2_on' | 'pump_on' | 'ac_on' | 'mil_test' | 'starter_on';
+  | 'fan1_on'
+  | 'fan2_on'
+  | 'pump_on'
+  | 'ac_on'
+  | 'mil_test'
+  | 'starter_on'
+  | 'intake_valve_on'
+  | 'lever_lock_on'
+  | 'adapt_throttle';
 
 export type InjectorActuatorTestId = 'inj1_test' | 'inj2_test' | 'inj3_test' | 'inj4_test';
 
@@ -32,6 +40,7 @@ export interface RegulatorDef {
   iconTitle: string;
   decLabel: string;
   incLabel: string;
+  supportsEepromSave?: boolean;
 }
 
 export interface FamilyActuatorCatalog {
@@ -39,6 +48,7 @@ export interface FamilyActuatorCatalog {
   familyLabel: string;
   isCanUds: boolean;
   hasSeparateControllerReset: boolean;
+  hasConfigReset?: boolean;
   regulators: readonly RegulatorDef[];
   relays: readonly RelayActuatorDef[];
   injectors: readonly CompactActuatorDef[];
@@ -139,6 +149,12 @@ export const THROTTLE_REGULATOR_DEF: Readonly<RegulatorDef> = Object.freeze({
   incLabel: '+5%'
 });
 
+export const PURGE_M7489_REGULATOR_DEF: Readonly<RegulatorDef> = Object.freeze({
+  ...REGULATOR_DEFS[2],
+  toRaw: (v: number) => Math.round((Math.max(0, Math.min(100, v)) * 255) / 100),
+  subtitle: 'Процент открытия КПА (M74.8 / M74.9: 2F A8 43 03)'
+});
+
 export const CO_CORRECTION_REGULATOR_DEF: Readonly<RegulatorDef> = Object.freeze({
   key: 'coCorrection',
   idHex: '61',
@@ -152,11 +168,12 @@ export const CO_CORRECTION_REGULATOR_DEF: Readonly<RegulatorDef> = Object.freeze
   statusId: 'regStatusCoCorrection',
   valId: 'regValCoCorrection',
   title: 'Коррекция CO (R83 / Я7.2)',
-  subtitle: 'Запись в память ЭБУ (30 61 08) с подтверждением',
+  subtitle: 'Запись коэффициента коррекции CO в EEPROM (30 61 08)',
   iconClass: 'act-icon-purge',
   iconTitle: 'Коэффициент коррекции CO',
   decLabel: '−0.01',
-  incLabel: '+0.01'
+  incLabel: '+0.01',
+  supportsEepromSave: true
 });
 
 export const REGULATOR_DEF_MAP: Readonly<Record<RegulatorKey, RegulatorDef>> = Object.freeze({
@@ -212,6 +229,31 @@ export const RELAY_ACTUATOR_TESTS: readonly RelayActuatorDef[] = Object.freeze([
   }
 ]);
 
+export const M7489_EXTRA_RELAY_TESTS: readonly RelayActuatorDef[] = Object.freeze([
+  {
+    id: 'intake_valve_on',
+    title: 'Клапан впускного коллектора',
+    subtitle: 'Проверка привода геометрии впуска (ID 0F • 3\u00A0сек)',
+    iconClass: 'act-icon-purge',
+    iconTitle: 'Клапан впускного коллектора'
+  },
+  {
+    id: 'lever_lock_on',
+    title: 'Соленоид блокировки рычага КПП',
+    subtitle: 'Проверка соленоида блокировки (ID 10 • 2.5\u00A0сек)',
+    iconClass: 'act-icon-starter',
+    iconTitle: 'Соленоид блокировки рычага'
+  }
+]);
+
+export const ME17_ADAPT_THROTTLE_TEST: Readonly<RelayActuatorDef> = Object.freeze({
+  id: 'adapt_throttle',
+  title: 'Адаптация дроссельной заслонки',
+  subtitle: 'Обучение нулевого положения E-Gas (ID 50 • строго 0 км/ч, 0 об/мин)',
+  iconClass: 'act-icon-rxx',
+  iconTitle: 'Адаптация дросселя'
+});
+
 export const INJECTOR_ACTUATOR_TESTS: readonly CompactActuatorDef[] = Object.freeze([
   { id: 'inj1_test', title: 'Форсунка 1', subtitle: 'Проверка (2.5\u00A0сек)' },
   { id: 'inj2_test', title: 'Форсунка 2', subtitle: 'Проверка (2.5\u00A0сек)' },
@@ -228,6 +270,8 @@ export const COIL_ACTUATOR_TESTS: readonly CompactActuatorDef[] = Object.freeze(
 
 export const ALL_ACTUATOR_TEST_IDS: readonly ActuatorTestId[] = Object.freeze([
   ...RELAY_ACTUATOR_TESTS.map((t) => t.id),
+  ...M7489_EXTRA_RELAY_TESTS.map((t) => t.id),
+  ME17_ADAPT_THROTTLE_TEST.id,
   ...INJECTOR_ACTUATOR_TESTS.map((t) => t.id),
   ...COIL_ACTUATOR_TESTS.map((t) => t.id)
 ]);
@@ -353,17 +397,32 @@ export function formatRegulatorValue(def: RegulatorDef, value: number): string {
  *  - Bosch ME17.9.7 CAN (UDS IOControl): ХХ + КПА + дроссель 55, 5 реле (без стартера),
  *    4 форсунки, 4 катушки, раздельные сбросы.
  */
-export function getActuatorCatalogForFamily(familyId?: string | null): FamilyActuatorCatalog {
+export type ActuatorBusKind = 'CAN' | 'KLINE';
+
+export interface ActuatorCatalogOptions {
+  bus?: ActuatorBusKind | null;
+  isCanUds?: boolean;
+}
+
+export function getActuatorCatalogForFamily(
+  familyId?: string | null,
+  options?: ActuatorCatalogOptions | null
+): FamilyActuatorCatalog {
   const fam = String(familyId || 'vaz_m73').toLowerCase();
 
-  if (fam === 'vaz_me1797') {
+  if (fam === 'vaz_me1797' || fam === 'uaz_me1797') {
+    const isCanUds =
+      typeof options?.isCanUds === 'boolean' ? options.isCanUds : options?.bus === 'CAN';
+    const baseLabel =
+      fam === 'uaz_me1797' ? 'Bosch ME17.9.7 / ME17.9.71 (УАЗ)' : 'Bosch ME17.9.7 / ME17.9.71';
+    const baseRelays = RELAY_ACTUATOR_TESTS.filter((r) => r.id !== 'starter_on');
     return {
-      familyId: 'vaz_me1797',
-      familyLabel: 'Bosch ME17.9.7 / ME17.9.71 CAN',
-      isCanUds: true,
+      familyId: fam,
+      familyLabel: isCanUds ? `${baseLabel} CAN` : `${baseLabel} (K-Line)`,
+      isCanUds,
       hasSeparateControllerReset: true,
       regulators: [REGULATOR_DEF_MAP.idleRpm, REGULATOR_DEF_MAP.purge, THROTTLE_REGULATOR_DEF],
-      relays: RELAY_ACTUATOR_TESTS.filter((r) => r.id !== 'starter_on'),
+      relays: isCanUds ? [...baseRelays, ME17_ADAPT_THROTTLE_TEST] : baseRelays,
       injectors: INJECTOR_ACTUATOR_TESTS,
       coils: COIL_ACTUATOR_TESTS
     };
@@ -376,24 +435,41 @@ export function getActuatorCatalogForFamily(familyId?: string | null): FamilyAct
     fam === 'vaz_m74_8' ||
     fam === 'vaz_m74_9' ||
     fam === 'vaz_m75' ||
-    fam === 'vaz_m86'
+    fam === 'vaz_m86' ||
+    fam === 'vaz_m86_cng' ||
+    fam === 'uaz_m86'
   ) {
+    const isCanUds =
+      fam === 'vaz_m75'
+        ? typeof options?.isCanUds === 'boolean'
+          ? options.isCanUds
+          : options?.bus !== 'KLINE'
+        : true;
+    const isM7489 = fam === 'vaz_m74_8' || fam === 'vaz_m74_9';
+    const isM86Family = fam === 'vaz_m86' || fam === 'vaz_m86_cng' || fam === 'uaz_m86';
     const labelMap: Record<string, string> = {
       vaz_m74_can: 'Итэлма М74 CAN / М74.5',
       vaz_m74_can_map: 'Итэлма М74 CAN (MAP)',
       vaz_m74m: 'Итэлма М74М (CAN)',
       vaz_m74_8: 'Итэлма М74.8 (CAN)',
       vaz_m74_9: 'Итэлма М74.9 (CAN)',
-      vaz_m75: 'Итэлма М75 CAN',
-      vaz_m86: 'Итэлма М86 CAN'
+      vaz_m75: isCanUds ? 'Итэлма М75 CAN' : 'Итэлма М75 (K-Line)',
+      vaz_m86: 'Итэлма М86 CAN',
+      vaz_m86_cng: 'Итэлма М86 CNG (CAN)',
+      uaz_m86: 'Итэлма М86 (УАЗ, CAN)'
     };
     return {
       familyId: fam,
       familyLabel: labelMap[fam] || 'ВАЗ CAN UDS',
-      isCanUds: true,
+      isCanUds,
       hasSeparateControllerReset: true,
-      regulators: [REGULATOR_DEF_MAP.idleRpm, REGULATOR_DEF_MAP.purge],
-      relays: RELAY_ACTUATOR_TESTS,
+      hasConfigReset: isM86Family,
+      regulators: isM7489
+        ? [REGULATOR_DEF_MAP.idleRpm, PURGE_M7489_REGULATOR_DEF]
+        : [REGULATOR_DEF_MAP.idleRpm, REGULATOR_DEF_MAP.purge],
+      relays: isM7489
+        ? [...RELAY_ACTUATOR_TESTS, ...M7489_EXTRA_RELAY_TESTS]
+        : RELAY_ACTUATOR_TESTS,
       injectors: INJECTOR_ACTUATOR_TESTS,
       coils: COIL_ACTUATOR_TESTS
     };
@@ -483,6 +559,45 @@ export function getActuatorCatalogForFamily(familyId?: string | null): FamilyAct
       hasSeparateControllerReset: false,
       regulators: regs,
       relays: RELAY_ACTUATOR_TESTS.filter((r) => r.id !== 'fan2_on' && r.id !== 'starter_on'),
+      injectors: INJECTOR_ACTUATOR_TESTS,
+      coils: COIL_ACTUATOR_TESTS
+    };
+  }
+
+  if (fam === 'vaz_m74') {
+    return {
+      familyId: 'vaz_m74',
+      familyLabel: 'Итэлма М74 (K-Line, е-газ)',
+      isCanUds: false,
+      hasSeparateControllerReset: true,
+      regulators: [REGULATOR_DEF_MAP.idleRpm, REGULATOR_DEF_MAP.purge],
+      relays: RELAY_ACTUATOR_TESTS,
+      injectors: INJECTOR_ACTUATOR_TESTS,
+      coils: COIL_ACTUATOR_TESTS
+    };
+  }
+
+  if (fam === 'vaz_m74k') {
+    return {
+      familyId: 'vaz_m74k',
+      familyLabel: 'Итэлма М74K (Классика, K-Line)',
+      isCanUds: false,
+      hasSeparateControllerReset: false,
+      regulators: REGULATOR_DEFS,
+      relays: RELAY_ACTUATOR_TESTS,
+      injectors: INJECTOR_ACTUATOR_TESTS,
+      coils: COIL_ACTUATOR_TESTS
+    };
+  }
+
+  if (fam === 'auto' || fam === 'vaz_auto') {
+    return {
+      familyId: 'vaz_auto',
+      familyLabel: 'ВАЗ / LADA (Автоопределение)',
+      isCanUds: false,
+      hasSeparateControllerReset: false,
+      regulators: REGULATOR_DEFS,
+      relays: RELAY_ACTUATOR_TESTS,
       injectors: INJECTOR_ACTUATOR_TESTS,
       coils: COIL_ACTUATOR_TESTS
     };

@@ -10,7 +10,7 @@ import type { ItelmaM73Protocol } from './protocols/m73';
 import type { ProtocolCapabilities, TelemetryData, VehicleProfile } from './types';
 import type { VehicleProfileManager } from './vehicle-profiles';
 
-export const APP_VERSION = 'v61.3';
+export const APP_VERSION = 'v61.4';
 
 export type SessionTabId =
   'tab-dashboard' | 'tab-dtc' | 'tab-adc' | 'tab-actuators' | 'tab-terminal';
@@ -125,6 +125,7 @@ export interface SessionProtocolLike {
   supportedMode01Pids?: Set<string>;
   customPids?: unknown[];
   _canDelegate?: SessionProtocolLike | null;
+  _legacyDelegate?: SessionProtocolLike | null;
   _m73Delegate?: ItelmaM73Protocol | null;
   _sharedM73?: ItelmaM73Protocol | null;
   _lastFrame2101At?: number;
@@ -133,6 +134,11 @@ export interface SessionProtocolLike {
   initEcu(options?: unknown): Promise<unknown>;
   stopSession(): Promise<void>;
   checkEcuAlive(): Promise<boolean>;
+  isPureObd2?(): boolean;
+  isNativeKline?(): boolean;
+  getKeepAliveCommand?(): string;
+  getDisplayName?(): string;
+  getKlineReinitConfig?(): { iiaCmd: string; initHeader: string } | null;
   restoreBusConfig?(): Promise<unknown>;
   restoreRegulatorBusConfig?(): Promise<unknown>;
   pollCycle?(activeSensorIds?: string[] | null): Promise<TelemetryData | null>;
@@ -156,6 +162,7 @@ export interface SessionProtocolLike {
   resetWithInit?(): Promise<string>;
   getAdcProfile?(): import('./adc-evaluator').AdcProfileKind;
   getActuatorFamilyId?(): string;
+  getActiveM73Delegate?(): ItelmaM73Protocol | null;
 }
 
 export interface SessionUiCallbacks {
@@ -261,12 +268,17 @@ export interface SessionInternalContext {
   _deferredTerminalReinit: boolean;
   _deferredTerminalRestore: boolean;
   _lastTerminalHeaderCmd: string | null;
+  _transientStatusActive?: boolean;
   lastAutoSavedTrip: TripMeta | null;
   callbacks: SessionUiCallbacks;
   getVisibilityState(): 'visible' | 'hidden';
   delay(ms: number): Promise<void>;
   getActiveProtocol(): SessionProtocolLike;
   isObd2Mode(): boolean;
+  usesM73Pipeline?(): boolean;
+  isKlineProtocol?(): boolean;
+  getKeepAliveLabel?(): string;
+  getConnectedStatusText?(): string;
   logSys(type: string, msg: string, meta?: Record<string, unknown> | null): void;
   setConnectionStatus(text: string, level?: SessionBannerLevel): void;
   setLinkHealth(health: SessionLinkHealth): void;

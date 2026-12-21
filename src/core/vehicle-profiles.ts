@@ -58,7 +58,7 @@ export const BUILTIN_PROFILES: VehicleProfile[] = [
     category: 'vaz',
     group: 'ВАЗ / LADA',
     description:
-      'ВАЗ 2110–2115, Kalina, Классика (2004–2008): параметры двигателя, ошибки и кузовные блоки.',
+      'ВАЗ 2110–2115, Kalina, Классика (2004–2008): параметры 21 01, АЦП 21 03, ошибки, тесты ИМ, регуляторы CO и кузовные блоки.',
     protocolType: 'vaz_ext',
     ecuFamily: 'vaz_j72',
     protocolCode: '5',
@@ -71,7 +71,7 @@ export const BUILTIN_PROFILES: VehicleProfile[] = [
     category: 'vaz',
     group: 'ВАЗ / LADA',
     description:
-      'Priora, Kalina, 2110–2115, Niva, Chevrolet Niva: параметры двигателя, ошибки и кузовные блоки.',
+      'Priora, Kalina, 2110–2115, Niva, Chevrolet Niva: параметры 21 01, АЦП 21 03, регистратор 21 05, тесты ИМ, сброс и кузовные блоки.',
     protocolType: 'vaz_ext',
     ecuFamily: 'vaz_b797',
     protocolCode: '5',
@@ -84,7 +84,7 @@ export const BUILTIN_PROFILES: VehicleProfile[] = [
     category: 'vaz',
     group: 'ВАЗ / LADA',
     description:
-      'Kalina, Samara, ранние Granta с электронным газом: параметры двигателя, ошибки и кузовные блоки.',
+      'Kalina, Samara, ранние Granta с электронным газом: параметры 21 01, АЦП 21 03, ошибки, тесты ИМ, сброс и кузовные блоки.',
     protocolType: 'vaz_ext',
     ecuFamily: 'vaz_m74',
     protocolCode: '5',

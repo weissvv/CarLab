@@ -33,6 +33,7 @@ export interface AdcHost {
     latestAdc?: AdcRawInput | null;
   };
   getAdcProfile?(): AdcProfileKind;
+  isCanAdcBus?(): boolean;
   getStorage?(): KeyValueStorage | null;
   openEcuPassportModal(): void;
   openVehicleProfileModal(): void;

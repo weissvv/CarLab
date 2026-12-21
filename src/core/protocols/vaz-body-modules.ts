@@ -14,6 +14,7 @@
 import { type DtcSystem, lookupDtc as lookupCatalogDtc } from '../dtc-catalog';
 import { getActiveElmOptions, getSpacesAtCommand } from '../elm-options';
 import type { DtcCode, ElmTransportLike } from '../types';
+import { isBusInitErrorResponse, isLegacyElmV13 } from './kline-helpers';
 import {
   hasStoppedToken,
   looksLikeKwpHeaderedFrame,
@@ -2301,13 +2302,39 @@ export const VazBodyScanner = {
     ]) {
       await elm.send(cmd, 500).catch(() => '');
     }
-    let fi = await elm.send('AT FI', 2200);
-    if (hasStoppedToken(fi)) {
-      await new Promise((r) => setTimeout(r, 200));
+    const isKlineOk = (resp: string | null | undefined): boolean => {
+      const up = String(resp || '')
+        .replace(/\s+/g, '')
+        .toUpperCase();
+      if (!up || /ERROR|UNABLE|NODATA|STOPPED|\?/.test(up)) return false;
+      return up.includes('OK') || up.includes('C1');
+    };
+
+    let fi = '';
+    if (isLegacyElmV13(elm)) {
+      fi = await elm.send('81', 2200).catch(() => '');
+      if (hasStoppedToken(fi)) {
+        await new Promise((r) => setTimeout(r, 200));
+        fi = await elm.send('81', 2200).catch(() => '');
+      }
+    } else {
       fi = await elm.send('AT FI', 2200);
+      if (hasStoppedToken(fi)) {
+        await new Promise((r) => setTimeout(r, 200));
+        fi = await elm.send('AT FI', 2200);
+      }
+      // Фикс Bosch ABS 9.0 K-Line: при первом BUS INIT: ERROR fallback на AT BI + 81
+      if (mod.id === 'abs_b90' && isBusInitErrorResponse(fi)) {
+        elm.log('info', 'АБС Bosch 9.0 K-Line: BUS INIT: ERROR на AT FI — fallback на AT BI + 81');
+        await elm.send('AT BI', 1200).catch(() => '');
+        fi = await elm.send('81', 2200).catch(() => '');
+        if (hasStoppedToken(fi)) {
+          await new Promise((r) => setTimeout(r, 200));
+          fi = await elm.send('81', 2200).catch(() => '');
+        }
+      }
     }
-    const fiUp = String(fi || '').toUpperCase();
-    if (!fiUp.includes('OK') || /ERROR|UNABLE|NO\s*DATA|STOPPED/i.test(fiUp)) {
+    if (!isKlineOk(fi)) {
       return false;
     }
     if (mod.sds) {

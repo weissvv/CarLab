@@ -6,7 +6,7 @@
  */
 
 import { useEffect, useMemo } from 'preact/hooks';
-import { activeProfile } from '../../state/session';
+import { activeProfile, connectionState } from '../../state/session';
 import {
   formatDeltaRpm,
   formatRegulatorValue,
@@ -25,9 +25,11 @@ import {
   cylinderBalanceResults,
   regulatorValues,
   releaseRegulatorAction,
+  resetConfigurationAction,
   resetControllerAction,
   resetWithInitAction,
   runningActuatorTest,
+  saveRegulatorToEepromAction,
   supportsActuators,
   supportsAnyActuatorFeature,
   supportsRegulators,
@@ -200,6 +202,7 @@ function RelayIcon({ id }: { id: RelayActuatorTestId }) {
         </svg>
       );
     case 'starter_on':
+    case 'lever_lock_on':
       return (
         <svg
           width="18"
@@ -213,6 +216,43 @@ function RelayIcon({ id }: { id: RelayActuatorTestId }) {
           aria-hidden="true"
         >
           <path d="M13 2L3 14h9l-1 8 10-12h-9l1-8z" />
+        </svg>
+      );
+    case 'intake_valve_on':
+      return (
+        <svg
+          width="18"
+          height="18"
+          viewBox="0 0 24 24"
+          fill="none"
+          stroke="currentColor"
+          strokeWidth="1.9"
+          strokeLinecap="round"
+          strokeLinejoin="round"
+          aria-hidden="true"
+        >
+          <path d="M4 8v8l8-4-8-4z" fill="currentColor" fillOpacity="0.18" />
+          <path d="M20 8v8l-8-4 8-4z" fill="currentColor" fillOpacity="0.18" />
+          <line x1="12" y1="12" x2="12" y2="6" />
+          <rect x="8.5" y="3" width="7" height="3.5" rx="1" />
+        </svg>
+      );
+    case 'adapt_throttle':
+      return (
+        <svg
+          width="18"
+          height="18"
+          viewBox="0 0 24 24"
+          fill="none"
+          stroke="currentColor"
+          strokeWidth="1.9"
+          strokeLinecap="round"
+          strokeLinejoin="round"
+          aria-hidden="true"
+        >
+          <circle cx="12" cy="12" r="8" />
+          <path d="M8 12h8" />
+          <path d="M12 8v8" strokeOpacity="0.45" />
         </svg>
       );
   }
@@ -231,8 +271,20 @@ export function ActuatorsTab({ host }: ActuatorsTabProps) {
   const balanceMap = cylinderBalanceResults.value;
   const hasBalanceResults = Object.keys(balanceMap).length > 0;
   const profile = activeProfile.value;
+  // Подписка на connectionState гарантирует обновление каталога после автоопределения ЭБУ (vaz_auto / mikas_auto)
+  void connectionState.value;
   const activeFamily = host.getActiveEcuFamily?.() || profile.ecuFamily || profile.id || 'vaz_m73';
-  const catalog = useMemo(() => getActuatorCatalogForFamily(activeFamily), [activeFamily]);
+  const activeBus: 'CAN' | 'KLINE' = host.isCanActuatorBus
+    ? host.isCanActuatorBus()
+      ? 'CAN'
+      : 'KLINE'
+    : profile.protocolCode === '6'
+      ? 'CAN'
+      : 'KLINE';
+  const catalog = useMemo(
+    () => getActuatorCatalogForFamily(activeFamily, { bus: activeBus }),
+    [activeFamily, activeBus]
+  );
 
   const vibroTap = useMemo(
     () =>
@@ -245,6 +297,11 @@ export function ActuatorsTab({ host }: ActuatorsTabProps) {
         const apply = btn.getAttribute('data-reg-apply') as RegulatorKey | null;
         if (apply) {
           void applyRegulatorAction(host, apply);
+          return;
+        }
+        const saveEeprom = btn.getAttribute('data-reg-save-eeprom') as RegulatorKey | null;
+        if (saveEeprom) {
+          void saveRegulatorToEepromAction(host, saveEeprom);
           return;
         }
         const release = btn.getAttribute('data-reg-release') as RegulatorKey | null;
@@ -364,13 +421,23 @@ export function ActuatorsTab({ host }: ActuatorsTabProps) {
                       </button>
                     </div>
                     <div class="regulator-actions-row">
-                      <button
-                        class="glass-btn btn-primary-glass reg-action-btn"
-                        type="button"
-                        data-reg-apply={reg.key}
-                      >
-                        Установить
-                      </button>
+                      {reg.supportsEepromSave ? (
+                        <button
+                          class="glass-btn btn-glass-danger reg-action-btn"
+                          type="button"
+                          data-reg-save-eeprom={reg.key}
+                        >
+                          Сохранить в EEPROM
+                        </button>
+                      ) : (
+                        <button
+                          class="glass-btn btn-primary-glass reg-action-btn"
+                          type="button"
+                          data-reg-apply={reg.key}
+                        >
+                          Установить
+                        </button>
+                      )}
                       <button
                         class="glass-btn btn-glass-secondary reg-action-btn"
                         type="button"
@@ -656,7 +723,9 @@ export function ActuatorsTab({ host }: ActuatorsTabProps) {
             </svg>
             <span>
               {catalog.hasSeparateControllerReset
-                ? 'Сервисные сбросы ЭБУ (UDS)'
+                ? catalog.isCanUds
+                  ? 'Сервисные сбросы ЭБУ (UDS)'
+                  : 'Сервисные сбросы ЭБУ'
                 : 'Сброс с инициализацией (сброс адаптаций)'}
             </span>
           </div>
@@ -687,6 +756,18 @@ export function ActuatorsTab({ host }: ActuatorsTabProps) {
               >
                 Сброс с инициализацией обучения (11 90)
               </button>
+              {catalog.hasConfigReset ? (
+                <button
+                  class="glass-btn btn-glass-danger"
+                  type="button"
+                  data-ecu-reset="config"
+                  onClick={() => {
+                    void resetConfigurationAction(host);
+                  }}
+                >
+                  Сброс конфигурации ЭБУ (11 C1)
+                </button>
+              ) : null}
             </div>
           ) : (
             <button

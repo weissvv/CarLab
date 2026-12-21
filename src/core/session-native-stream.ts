@@ -6,7 +6,8 @@ import { getActiveElmOptions, isDefaultElmOptions } from './elm-options';
 import type { SessionInternalContext, SessionTabId } from './session-types';
 
 export function canUseNativeStream(ctx: SessionInternalContext): boolean {
-  if (ctx.isObd2Mode()) return false;
+  const usesM73Pipe = ctx.usesM73Pipeline ? ctx.usesM73Pipeline() : !ctx.isObd2Mode();
+  if (!usesM73Pipe) return false;
   if (!isDefaultElmOptions(getActiveElmOptions())) return false;
   return Boolean(
     ctx.isNativeApp &&

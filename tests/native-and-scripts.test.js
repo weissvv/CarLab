@@ -13,8 +13,8 @@ import vm from 'node:vm';
 import { test } from 'vitest';
 import { ROOT, loadAppContext, makeTestApp, buildSample6101Hex, makeMockCapacitor } from './helpers/test-env.js';
 
-// 16. Синхронность версии v61.3 и бренда CarLab во всех файлах + 45k RawLogger, src/, без XLSX и UI без msValue
-test('Version 61.3, CarLab branding, src/ layout, CSV-only logger, and UI fixes are consistent across files', () => {
+// 16. Синхронность версии v61.4 и бренда CarLab во всех файлах + 45k RawLogger, src/, без XLSX и UI без msValue
+test('Version 61.4, CarLab branding, src/ layout, CSV-only logger, and UI fixes are consistent across files', () => {
   const htmlSrc = fs.readFileSync(path.join(ROOT, 'index.html'), 'utf8');
   const cssSrc = fs.readFileSync(path.join(ROOT, 'src', 'styles.css'), 'utf8');
   const sessionTypesSrc = fs.readFileSync(path.join(ROOT, 'src', 'core', 'session-types.ts'), 'utf8');
@@ -36,7 +36,7 @@ test('Version 61.3, CarLab branding, src/ layout, CSV-only logger, and UI fixes 
   assert.ok(
     htmlSrc.includes('<div id="app"></div>') &&
     htmlSrc.includes('<script type="module" src="/src/main.tsx"></script>') &&
-    !htmlSrc.includes('?v=61.3') &&
+    !htmlSrc.includes('?v=61.4') &&
     navbarSrc.includes('CarLab') &&
     navbarSrc.includes('APP_VERSION'),
     'index.html must mount Preact root #app via /src/main.tsx and NavbarHeader must render CarLab + APP_VERSION'
@@ -80,11 +80,11 @@ test('Version 61.3, CarLab branding, src/ layout, CSV-only logger, and UI fixes 
   assert.ok(!htmlSrc.includes('58.0') && !htmlSrc.includes('58.1') && !htmlSrc.includes('59.0') && !htmlSrc.includes('60.0') && !htmlSrc.includes('60.1') && !htmlSrc.includes('btnExportXlsx') && !/приор/i.test(htmlSrc), 'index.html must not contain stale versions, Priora, or XLSX references');
   assert.ok(!htmlSrc.includes('msValue') && !navbarSrc.includes('msValue'), 'Navbar must omit msValue from cadence pill');
   assert.ok(/\.adc-row-muted\s*\{\s*display:\s*none\s*!important;/m.test(cssSrc), 'styles.css must hide .adc-row-muted rows');
-  assert.ok(sessionTypesSrc.includes("APP_VERSION = 'v61.3'"), 'session-types.ts APP_VERSION must be v61.3');
-  assert.ok(rawLogSrc.includes("'v61.3'") && !rawLogSrc.includes("'v61.2'") && !rawLogSrc.includes("'v61.1'") && !rawLogSrc.includes("'v61.0'") && !rawLogSrc.includes("'v60.2'") && !rawLogSrc.includes("'v60.1'") && !rawLogSrc.includes("'v60.0'"), 'raw-logger.ts fallback version must be v61.3');
+  assert.ok(sessionTypesSrc.includes("APP_VERSION = 'v61.4'"), 'session-types.ts APP_VERSION must be v61.4');
+  assert.ok(rawLogSrc.includes("'v61.4'") && !rawLogSrc.includes("'v61.2'") && !rawLogSrc.includes("'v61.1'") && !rawLogSrc.includes("'v61.0'") && !rawLogSrc.includes("'v60.2'") && !rawLogSrc.includes("'v60.1'") && !rawLogSrc.includes("'v60.0'"), 'raw-logger.ts fallback version must be v61.4');
   assert.ok(logSrc.includes('CarLab_Trip_') && rawLogSrc.includes('CarLab_RawLog_'), 'loggers must export CarLab_*.csv and CarLab_*.txt');
   assert.strictEqual(pkgJson.name, 'carlab', 'package.json name must be carlab');
-  assert.strictEqual(pkgJson.version, '61.3.0', 'package.json version must be 61.3.0');
+  assert.strictEqual(pkgJson.version, '61.4.0', 'package.json version must be 61.4.0');
   assert.strictEqual(manifestJson.name, 'CarLab', 'manifest.json name must be CarLab');
   assert.strictEqual(manifestJson.short_name, 'CarLab', 'manifest.json short_name must be CarLab');
   assert.strictEqual(
@@ -461,6 +461,17 @@ test('v57.5 safety: _shouldArmNativeBg blocks busy/terminal, crash recovery pres
   assert.ok(bgEv && bgEv.ts === 1700001000500, 'Recovered [BG] event must preserve original timestampMs');
   // Закрываем итоговый alert
   app._closeConfirm(true);
+
+  // vaz_auto с активным M73-делегатом также должен разрешать нативный фоновый BLE-поллинг
+  await app.selectVehicleProfile('vaz_auto');
+  app.elm.isConnected = true;
+  app.userExplicitDisconnect = false;
+  app.logger.isRecording = true;
+  assert.strictEqual(app._shouldArmNativeBg(), false, 'vaz_auto without active M73 delegate must NOT arm BackgroundPoller');
+  app.protocol._m73Delegate = app.m73;
+  app.m73.isInitialized = true;
+  app.protocol.capabilities = { ...app.m73.capabilities, vazBodyScan: true };
+  assert.strictEqual(app._shouldArmNativeBg(), true, 'vaz_auto with active M73 delegate must arm BackgroundPoller');
 });
 
 // 52. v57.5: TripStorage UnknownError retry и монотонность NTP в TripLogger

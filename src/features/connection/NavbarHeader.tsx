@@ -5,18 +5,17 @@
 import { APP_VERSION } from '../../core/session-types';
 import {
   activeProfile,
-  connectionState,
   isConnected,
   isObd2Mode,
   linkHealth,
-  pollHzText,
-  statusBanner
+  pollHzText
 } from '../../state/session';
 import { handleVersionBadgeClick, pwaUpdateReady, showCadenceInfo } from './pwa-updater';
 import {
   type ConnectionHost,
   connectActionDisabled,
   connectButtonLabel,
+  connectionLinkStatus,
   isDashboardTabActive
 } from './store';
 
@@ -26,44 +25,21 @@ export interface NavbarHeaderProps {
 }
 
 export function NavbarHeader({ host, isEditMode }: NavbarHeaderProps) {
-  const conn = connectionState.value;
   const health = linkHealth.value;
   const connected = isConnected.value;
   const profile = activeProfile.value;
   const obd2 = isObd2Mode.value;
-  const banner = statusBanner.value;
+  const linkView = connectionLinkStatus.value;
   const hzText = pollHzText.value;
   const showCustomize = isDashboardTabActive.value;
   const hasUpdate = pwaUpdateReady.value;
   const btnLabel = connectButtonLabel.value;
   const btnDisabled = connectActionDisabled.value;
 
-  const isAdapterSilent = connected && (health === 'adapter_silent' || banner.level === 'danger');
-  const isEcuSilent =
-    !isAdapterSilent && connected && (health === 'ecu_silent' || banner.level === 'warn');
-
-  const indicatorClass = isAdapterSilent
-    ? 'status-pulse adapter-silent'
-    : isEcuSilent
-      ? 'status-pulse ecu-silent'
-      : conn === 'connected' && banner.level === 'normal'
-        ? 'status-pulse connected'
-        : conn === 'reconnecting' || conn === 'paused_bg'
-          ? 'status-pulse reconnecting'
-          : 'status-pulse';
-
-  const indicatorTitle = isAdapterSilent
-    ? 'Адаптер ELM327 не отвечает (таймаут приёма)'
-    : isEcuSilent
-      ? 'Адаптер на связи, но ЭБУ не отвечает (проверьте зажигание)'
-      : conn === 'connected'
-        ? 'Связь с ЭБУ активна'
-        : conn === 'reconnecting' || conn === 'paused_bg'
-          ? 'Восстановление связи...'
-          : 'Не подключено';
-
+  const indicatorClass = linkView.indicatorClass;
+  const indicatorTitle = linkView.indicatorTitle;
   const profileBadgeText = profile.shortBadge || (obd2 ? 'OBD-II' : 'М73');
-  const statusText = banner.text || (connected ? 'Подключено к ЭБУ' : 'Не подключено');
+  const statusText = linkView.statusText;
 
   return (
     <>
@@ -197,12 +173,17 @@ export function NavbarHeader({ host, isEditMode }: NavbarHeaderProps) {
 
       <div
         id="connAlertBanner"
-        class={banner.visible ? `conn-alert-banner level-${banner.level}` : 'conn-alert-banner'}
+        class={
+          linkView.bannerVisible
+            ? `conn-alert-banner level-${linkView.bannerLevel}`
+            : 'conn-alert-banner'
+        }
+        data-link-status={linkView.kind}
         role="status"
         aria-live="polite"
-        style={{ display: banner.visible ? 'flex' : 'none' }}
+        style={{ display: linkView.bannerVisible ? 'flex' : 'none' }}
       >
-        {banner.visible ? banner.text : ''}
+        {linkView.bannerVisible ? linkView.bannerText : ''}
       </div>
     </>
   );

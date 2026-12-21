@@ -186,6 +186,12 @@ export class SessionController implements SessionInternalContext {
     });
 
     this.elm.onLog = (type, msg, meta) => this.appendTerminal(type, msg, meta);
+    this.elm.onStatus = (text, level) => {
+      if (this.elm.isConnected && !this._disconnecting && !this.isReconnecting) {
+        this._transientStatusActive = true;
+        this.setConnectionStatus(text, level ?? 'info');
+      }
+    };
     this.elm.onDisconnect = () => {
       void this.handleUnexpectedDisconnect();
     };
@@ -223,9 +229,47 @@ export class SessionController implements SessionInternalContext {
     return this.protocol || (this.m73 as unknown as SessionProtocolLike);
   }
 
+  _transientStatusActive = false;
+
+  usesM73Pipeline(): boolean {
+    const p = this.getActiveProtocol();
+    return Boolean(p && (p === (this.m73 as unknown) || p._m73Delegate));
+  }
+
+  isKlineProtocol(): boolean {
+    const p = this.getActiveProtocol();
+    if (!p) return false;
+    if (typeof p.isNativeKline === 'function') return p.isNativeKline();
+    return this.usesM73Pipeline();
+  }
+
   isObd2Mode(): boolean {
     const p = this.getActiveProtocol();
-    return Boolean(p && p !== (this.m73 as unknown) && !p._m73Delegate && p.capabilities?.obd2);
+    if (!p || p === (this.m73 as unknown) || p._m73Delegate) return false;
+    if (typeof p.isPureObd2 === 'function') return p.isPureObd2();
+    return Boolean(p.capabilities?.obd2);
+  }
+
+  getKeepAliveLabel(): string {
+    const p = this.getActiveProtocol();
+    if (p && typeof p.getKeepAliveCommand === 'function') {
+      return p.getKeepAliveCommand();
+    }
+    return this.isObd2Mode() ? '01 00' : '3E';
+  }
+
+  getConnectedStatusText(): string {
+    const p = this.getActiveProtocol();
+    if (this.isObd2Mode()) {
+      return `Подключено (${this.activeProfile.shortBadge || 'OBD-II'})`;
+    }
+    if (p && p !== (this.m73 as unknown)) {
+      const displayName = typeof p.getDisplayName === 'function' ? p.getDisplayName() : '';
+      if (displayName) {
+        return `Подключено (${displayName})`;
+      }
+    }
+    return 'Подключено к ЭБУ';
   }
 
   isEcuChannelReady(): boolean {
@@ -454,16 +498,22 @@ export class SessionController implements SessionInternalContext {
   reinitAfterTerminal = (): Promise<void> => reinitAfterTerminal(this);
   restoreTerminalBusConfig = (): Promise<void> => restoreTerminalBusConfig(this);
 
+  private _setAbortActuatorTest(flag: boolean): void {
+    if (this.m73) this.m73._abortActuatorTest = flag;
+    if (this.protocol) {
+      this.protocol._abortActuatorTest = flag;
+      if (this.protocol._canDelegate) this.protocol._canDelegate._abortActuatorTest = flag;
+      if (this.protocol._legacyDelegate) this.protocol._legacyDelegate._abortActuatorTest = flag;
+      if (this.protocol._m73Delegate) this.protocol._m73Delegate._abortActuatorTest = flag;
+    }
+  }
+
   beginBusyOperation(resetCancelFlags = false): void {
     this.isActuatorBusy = true;
     if (this.isNativeApp) this.syncNativeBgConfig();
     if (resetCancelFlags) {
       this._cancelRegulatorRequested = false;
-      if (this.m73) this.m73._abortActuatorTest = false;
-      if (this.protocol) {
-        this.protocol._abortActuatorTest = false;
-        if (this.protocol._canDelegate) this.protocol._canDelegate._abortActuatorTest = false;
-      }
+      this._setAbortActuatorTest(false);
     }
   }
 
@@ -479,11 +529,7 @@ export class SessionController implements SessionInternalContext {
       if (this.activeRegulator) this.releaseRegulatorByKey(this.activeRegulator.key);
       else if (this.isActuatorBusy) {
         this._cancelRegulatorRequested = true;
-        if (this.m73) this.m73._abortActuatorTest = true;
-        if (this.protocol) {
-          this.protocol._abortActuatorTest = true;
-          if (this.protocol._canDelegate) this.protocol._canDelegate._abortActuatorTest = true;
-        }
+        this._setAbortActuatorTest(true);
       }
     }
     if (
@@ -711,7 +757,7 @@ export class SessionController implements SessionInternalContext {
     if (this.activeRegulator) this.releaseRegulatorByKey(this.activeRegulator.key);
     else if (this.isActuatorBusy) {
       this._cancelRegulatorRequested = true;
-      if (this.m73) this.m73._abortActuatorTest = true;
+      this._setAbortActuatorTest(true);
     }
     if (this.logger?.isRecording) {
       this.logger.saveCheckpoint(this.peakRpm || 0).catch(() => {});

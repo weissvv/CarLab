@@ -26,9 +26,11 @@ import {
   type ActuatorsHost,
   adjustRegulatorAction,
   applyRegulatorAction,
-  resetActuatorsFeatureState
+  resetActuatorsFeatureState,
+  saveRegulatorToEepromAction
 } from '../src/features/actuators/store.ts';
 import { getProfileCategory } from '../src/features/profiles/store.ts';
+import { buildM73Frame2105, MockElm327Adapter } from '../src/transports/mock-elm.ts';
 import { makeFakeElm } from './helpers/test-env.js';
 
 function toHex(bytes: Uint8Array): string {
@@ -706,5 +708,247 @@ describe('Этап 5: ГАЗ / УАЗ / ЗАЗ Микас KWP2000 (7.6, 10.3/11.
     const m11EtCat = getActuatorCatalogForFamily('mikas_11_et');
     assert.ok(m11EtCat.regulators.some((r) => r.key === 'throttleOpen'));
     assert.strictEqual(m11EtCat.coils.length, 4);
+  });
+
+  test('Январь 7.2: регистратор 21 05 (61 05 / 7F 21 xx) и периодические пропуски 21 04 (61 04)', async () => {
+    // Кадр 61 01 для Январь 7.2 (36 байт, E2)
+    const j72Frame01 = new Uint8Array(36);
+    j72Frame01[0] = 0x61;
+    j72Frame01[1] = 0x01;
+    j72Frame01[10] = 130; // 90°C
+    j72Frame01[13] = 21; // 840 RPM
+    j72Frame01[20] = 172; // 13.8V
+    const j72Frame01Hex = toHex(j72Frame01);
+
+    // Кадр 61 04 для Январь 7.2 (26 байт, Little-Endian по OpenDiag yj.java F1)
+    const j72Frame04 = new Uint8Array(26);
+    j72Frame04[0] = 0x61;
+    j72Frame04[1] = 0x04;
+    writeU16LE(j72Frame04, 10, 8192); // roughCyl1 = 0.25
+    writeU16LE(j72Frame04, 12, 16384); // roughCyl2 = 0.5
+    writeU16LE(j72Frame04, 14, 4096); // roughCyl3 = 0.125
+    writeU16LE(j72Frame04, 16, 0); // roughCyl4 = 0
+    writeU16LE(j72Frame04, 18, 6); // cyl1
+    writeU16LE(j72Frame04, 20, 2); // cyl2
+    writeU16LE(j72Frame04, 22, 0); // cyl3
+    writeU16LE(j72Frame04, 24, 9); // cyl4
+    const j72Frame04Hex = toHex(j72Frame04);
+
+    // Прямой парсинг 61 04
+    const direct04 = VazLegacyParsers.parseJ72Frame2104(j72Frame04Hex);
+    assert.ok(direct04);
+    assert.strictEqual(direct04.misfires.cyl1, 6);
+    assert.strictEqual(direct04.misfires.cyl2, 2);
+    assert.strictEqual(direct04.misfires.cyl3, 0);
+    assert.strictEqual(direct04.misfires.cyl4, 9);
+    assert.strictEqual(direct04.misfires.cylSum, 17);
+    assert.strictEqual(direct04.misfires.total, 17);
+    assert.strictEqual(direct04.customSensors?.roughCyl1, 0.25);
+    assert.strictEqual(direct04.customSensors?.roughCyl2, 0.5);
+    assert.strictEqual(direct04.customSensors?.roughCyl3, 0.125);
+    assert.strictEqual(direct04.customSensors?.roughCyl4, 0);
+
+    // Интеграция с MockElm327Adapter через VazExtendedProtocol (делегирует в VazLegacyKlineProtocol)
+    const recHex = buildM73Frame2105({
+      vin: 'XTA21104060998877',
+      engineCode: '21124',
+      firmwareId: 'I205DO5',
+      prodDate: '2006-11',
+      totalMileageKm: 152340.5,
+      totalFuelLiters: 12345.67,
+      totalEngineTimeMin: 6100,
+      overheatTimeMin: 9,
+      knockTimeMin: 22,
+      overRevCount: 3,
+      engineStartsCount: 4100,
+      milTimeMin: 0,
+      recorderActive: true
+    });
+
+    const sent: string[] = [];
+    const mockJ72 = new MockElm327Adapter({
+      handler: (cmd) => {
+        sent.push(cmd);
+        if (cmd === 'ATFI') return 'BUS INIT: OK';
+        if (cmd === '1A91') return `5A91${Buffer.from('I205DO54').toString('hex').toUpperCase()}`;
+        if (cmd === '2101') return j72Frame01Hex;
+        if (cmd === '2104') return j72Frame04Hex;
+        if (cmd === '2105') return recHex;
+        return undefined;
+      }
+    });
+
+    const vazJ72 = new VazExtendedProtocol(mockJ72, { id: 'vaz_auto', ecuFamily: 'auto' });
+    vazJ72.delay = async () => {};
+    await vazJ72.initEcu();
+    assert.strictEqual(vazJ72.detectedFamily?.id, 'vaz_j72');
+    assert.strictEqual(vazJ72.capabilities.recorder2105, true);
+
+    const rec = await vazJ72.readRecorder2105();
+    assert.strictEqual(rec.vin, 'XTA21104060998877');
+    assert.strictEqual(rec.totalMileageKm, 152340.5);
+    assert.strictEqual(rec.totalFuelLiters, 12345.67);
+    assert.strictEqual(rec.totalEngineTimeMin, 6100);
+    assert.strictEqual(rec.engineStartsCount, 4100);
+
+    const ecuInfo = await vazJ72.readEcuInfo();
+    assert.strictEqual(ecuInfo.vin, 'XTA21104060998877');
+    assert.ok(ecuInfo.recorder && ecuInfo.recorder.totalMileageKm === 152340.5);
+
+    // Периодический опрос 21 04 раз в 4 цикла
+    sent.length = 0;
+    for (let i = 0; i < 3; i++) {
+      await vazJ72.pollCycle();
+    }
+    assert.ok(!sent.includes('2104'), 'Cycles 1..3 must not poll 2104');
+    const d4 = await vazJ72.pollCycle();
+    assert.ok(sent.includes('2104'), '4th cycle must poll 2104');
+    assert.strictEqual(d4?.misfires.cyl1, 6);
+    assert.strictEqual(d4?.misfires.cyl4, 9);
+    assert.strictEqual(d4?.customSensors?.roughCyl2, 0.5);
+
+    // Обработка 7F 21 12 на 21 05 и 21 04 (не поддерживается конкретной прошивкой Я7.2)
+    const sentReject: string[] = [];
+    const mockJ72Reject = new MockElm327Adapter({
+      handler: (cmd) => {
+        sentReject.push(cmd);
+        if (cmd === 'ATFI') return 'BUS INIT: OK';
+        if (cmd === '2101') return j72Frame01Hex;
+        if (cmd === '2104') return '7F 21 12';
+        if (cmd === '2105') return '7F 21 12';
+        return undefined;
+      }
+    });
+    const legacyReject = new VazLegacyKlineProtocol(mockJ72Reject, {
+      id: 'vaz_j72',
+      ecuFamily: 'vaz_j72'
+    });
+    legacyReject.delay = async () => {};
+    await legacyReject.initEcu({ skipFastInit: true });
+    await assert.rejects(() => legacyReject.readRecorder2105(), /7F2112/);
+    const infoFallback = await legacyReject.readEcuInfo();
+    assert.strictEqual(infoFallback.recorder, undefined);
+
+    sentReject.length = 0;
+    for (let i = 0; i < 8; i++) {
+      await legacyReject.pollCycle();
+    }
+    assert.strictEqual(
+      sentReject.filter((c) => c === '2104').length,
+      1,
+      'After 7F 21 12, 2104 polling must be disabled'
+    );
+
+    // Январь 5.1 не рекламирует recorder2105
+    const j5 = new VazLegacyKlineProtocol(
+      makeFakeElm(() => 'OK'),
+      {
+        id: 'vaz_j5',
+        ecuFamily: 'vaz_j5'
+      }
+    );
+    assert.strictEqual(j5.capabilities.recorder2105, false);
+  });
+
+  test('Январь 5.1 / Январь 7.2: сохранение калибровки CO в EEPROM (30 61 08) с диалогом подтверждения и safety-проверкой', async () => {
+    const sent: string[] = [];
+    let speedKmh = 0;
+    const frame01 = new Uint8Array(34);
+    frame01[0] = 0x61;
+    frame01[1] = 0x01;
+    frame01[10] = 130;
+    frame01[20] = 152;
+
+    const elm = makeFakeElm((cmd) => {
+      const up = cmd.replace(/\s+/g, '').toUpperCase();
+      sent.push(up);
+      if (up === 'ATFI') return 'BUS INIT: OK';
+      if (up === '2101') {
+        frame01[19] = speedKmh;
+        return toHex(frame01);
+      }
+      if (up.startsWith('306108')) return '706108';
+      return 'OK';
+    });
+
+    const j72 = new VazLegacyKlineProtocol(elm, { id: 'vaz_j72', ecuFamily: 'vaz_j72' });
+    j72.delay = async () => {};
+    await j72.initEcu({ skipFastInit: true });
+
+    // При движении (speed > 0) сохранение в EEPROM блокируется
+    speedKmh = 25;
+    await assert.rejects(() => j72.saveCalibrationToEeprom('61', 0x0d), /в движении/);
+
+    // На стоянке (speed === 0) отправляется команда 30 61 08 <byte>
+    speedKmh = 0;
+    assert.strictEqual(await j72.saveCalibrationToEeprom('61', 0x0d), true);
+    assert.ok(sent.includes('3061080D'));
+
+    // MP7.0 не поддерживает сохранение CO в EEPROM
+    const mp70 = new VazLegacyKlineProtocol(elm, { id: 'vaz_mp70', ecuFamily: 'vaz_mp70' });
+    await assert.rejects(
+      () => mp70.saveCalibrationToEeprom('61', 0x05),
+      /не поддерживается Bosch MP7\.0/
+    );
+
+    // Проверка каталога и action saveRegulatorToEepromAction с подтверждением
+    const catJ5 = getActuatorCatalogForFamily('vaz_j5');
+    const coReg = catJ5.regulators.find((r) => r.key === 'coCorrection');
+    assert.strictEqual(coReg?.supportsEepromSave, true);
+
+    resetActuatorsFeatureState();
+    sent.length = 0;
+    let confirmedTitle = '';
+    let confirmedDanger = false;
+    let toastText = '';
+    const host: ActuatorsHost = {
+      getElm: () => elm,
+      getActiveProtocol: () => j72,
+      getM73Protocol: () => null,
+      getActiveEcuFamily: () => 'vaz_j72',
+      getCurrentTab: () => 'tab-actuators',
+      isEcuChannelReady: () => true,
+      isActuatorBusy: () => false,
+      isPollingOrShouldBeConnected: () => false,
+      isOperationAborted: () => false,
+      getActiveRegulator: () => null,
+      setActiveRegulator: () => {},
+      setForceRegulatorSend: () => {},
+      setCancelRegulatorRequested: () => {},
+      resetRegHoldFailCount: () => {},
+      addPendingRelease: () => {},
+      clearPendingReleases: () => {},
+      beginBusyOperation: () => {},
+      endBusyAfterDisconnect: () => {},
+      setResettingEcu: () => {},
+      disconnectAfterEcuReset: async () => {},
+      stopPolling: async () => {},
+      finishBusy: async () => {},
+      readFresh2101ForSafety: async () => ({ speed: 0, rpm: 0 }),
+      delay: async () => {},
+      syncNativeBgConfig: () => {},
+      setConnectionStatus: () => {},
+      restoreConnectedStatusIfReady: () => {},
+      saveRawLogSnapshot: () => {},
+      logSys: () => {},
+      showToast: (m) => {
+        toastText = m;
+      },
+      showConfirm: async (_msg, opts) => {
+        confirmedTitle = opts?.title || '';
+        confirmedDanger = Boolean(opts?.danger);
+        return true;
+      },
+      showAlert: () => {},
+      openEcuPassportModal: () => {},
+      openVehicleProfileModal: () => {}
+    };
+
+    adjustRegulatorAction(host, 'coCorrection', 0.05);
+    await saveRegulatorToEepromAction(host, 'coCorrection');
+    assert.ok(confirmedTitle.includes('EEPROM'));
+    assert.strictEqual(confirmedDanger, true);
+    assert.ok(sent.includes('3061080D'), 'saveRegulatorToEepromAction must send 30 61 08 0D');
+    assert.ok(toastText.includes('EEPROM'));
   });
 });
