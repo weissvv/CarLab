@@ -24,6 +24,18 @@ import type {
 const STORAGE_ACTIVE_PROFILE = 'carlab_active_profile_id_v1';
 const STORAGE_CUSTOM_PROFILES = 'carlab_custom_profiles_v1';
 
+export const READ_ONLY_DIAG_SIDS: ReadonlySet<string> = new Set([
+  '01',
+  '02',
+  '05',
+  '06',
+  '09',
+  '1A',
+  '21',
+  '22',
+  '23'
+]);
+
 export const BUILTIN_PROFILES: VehicleProfile[] = [
   {
     id: 'vaz_auto',
@@ -616,6 +628,12 @@ export class VehicleProfileManager {
     return 'vaz_m73';
   }
 
+  reloadFromStorage(): VehicleProfile {
+    this.customProfiles = this._loadCustomProfiles();
+    this.activeProfileId = this._loadActiveProfileId();
+    return this.getActiveProfile();
+  }
+
   getAllProfiles(): VehicleProfile[] {
     return BUILTIN_PROFILES.concat(this.customProfiles);
   }
@@ -625,7 +643,11 @@ export class VehicleProfileManager {
   }
 
   getActiveProfile(): VehicleProfile {
-    return this.getProfileById(this.activeProfileId) || BUILTIN_PROFILES[0];
+    return (
+      this.getProfileById(this.activeProfileId) ||
+      this.getProfileById('vaz_m73') ||
+      BUILTIN_PROFILES[0]
+    );
   }
 
   setActiveProfileId(id: string): VehicleProfile | null {
@@ -709,6 +731,7 @@ export class VehicleProfileManager {
       if (!entry || !Array.isArray(entry.signals)) continue;
       const cmdHex = _normalizeObdbCmd(entry.cmd);
       if (!cmdHex || cmdHex.length < 4 || cmdHex.length % 2 !== 0) continue;
+      if (!READ_ONLY_DIAG_SIDS.has(cmdHex.slice(0, 2))) continue;
       const rawHdr = entry.hdr
         ? String(entry.hdr)
             .replace(/[^0-9A-Fa-f]/g, '')
@@ -775,7 +798,8 @@ export class VehicleProfileManager {
     const finalName = String(
       profileName || obj.model || obj.name || `OBDb профиль (${customPids.length} PID)`
     ).trim();
-    const id = `custom_obdb_${_slugId(finalName, String(Date.now()))}`;
+    const existingIds = new Set(this.getAllProfiles().map((p) => p.id));
+    const id = _uniqueId(`custom_obdb_${_slugId(finalName, String(Date.now()))}`, existingIds);
     return this.saveCustomProfile({
       id,
       name: finalName,
@@ -834,6 +858,10 @@ export class VehicleProfileManager {
       const header = rawHdr.length >= 3 && rawHdr.length <= 8 ? rawHdr : '';
 
       if (!name || cmdHex.length < 4 || cmdHex.length % 2 !== 0 || !equation) continue;
+      if (!READ_ONLY_DIAG_SIDS.has(cmdHex.slice(0, 2))) {
+        skippedInvalid += 1;
+        continue;
+      }
       try {
         // Проверяем валидность формулы при импорте (без eval); некорректную строку пропускаем, не ломая весь файл
         engine.compile(equation);
@@ -867,7 +895,8 @@ export class VehicleProfileManager {
     }
 
     const finalName = String(profileName || `Torque CSV (${customPids.length} PID)`).trim();
-    const id = `custom_csv_${_slugId(finalName, String(Date.now()))}`;
+    const existingIds = new Set(this.getAllProfiles().map((p) => p.id));
+    const id = _uniqueId(`custom_csv_${_slugId(finalName, String(Date.now()))}`, existingIds);
     const skipHint =
       skippedInvalid > 0 ? ` (пропущено несовместимых строк: ${skippedInvalid})` : '';
     return this.saveCustomProfile({

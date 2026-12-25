@@ -3,6 +3,7 @@
  * Объединяет шапку, 5 вкладок, Liquid Dock и глобальные модальные окна.
  */
 
+import { Component, type ComponentChildren } from 'preact';
 import { useEffect } from 'preact/hooks';
 import type { CarLabRuntime } from './app-runtime';
 import { ActuatorsTab } from './features/actuators/index';
@@ -19,6 +20,7 @@ import {
   isEditMode,
   OscilloscopeModal,
   TripHistoryModal,
+  TripViewerModal,
   WidgetGalleryModal
 } from './features/dashboard/index';
 import { DtcTab } from './features/dtc/index';
@@ -32,7 +34,76 @@ export interface AppProps {
   runtime: CarLabRuntime;
 }
 
-export function App({ runtime }: AppProps) {
+interface AppErrorBoundaryProps {
+  children: ComponentChildren;
+}
+
+interface AppErrorBoundaryState {
+  hasError: boolean;
+  message: string;
+}
+
+class AppErrorBoundary extends Component<AppErrorBoundaryProps, AppErrorBoundaryState> {
+  state: AppErrorBoundaryState = { hasError: false, message: '' };
+
+  static getDerivedStateFromError(error: unknown): AppErrorBoundaryState {
+    return {
+      hasError: true,
+      message: error instanceof Error ? error.message : String(error ?? 'Неизвестная ошибка')
+    };
+  }
+
+  componentDidCatch(error: unknown): void {
+    try {
+      console.error('[CarLab] Render error:', error);
+    } catch {
+      // ignore console errors
+    }
+  }
+
+  private handleReload = (): void => {
+    try {
+      if (typeof window !== 'undefined' && window.location) {
+        window.location.reload();
+        return;
+      }
+    } catch {
+      // ignore reload error
+    }
+    this.setState({ hasError: false, message: '' });
+  };
+
+  render() {
+    if (this.state.hasError) {
+      return (
+        <div
+          class="app-shell"
+          style={{
+            display: 'flex',
+            alignItems: 'center',
+            justifyContent: 'center',
+            padding: '24px'
+          }}
+        >
+          <div class="glass-modal" style={{ maxWidth: '420px', width: '100%', padding: '20px' }}>
+            <div class="modal-title" style={{ marginBottom: '10px' }}>
+              Ошибка интерфейса CarLab
+            </div>
+            <div class="empty-state-card" style={{ marginBottom: '16px', textAlign: 'left' }}>
+              {this.state.message || 'Произошла непредвиденная ошибка отображения.'}
+            </div>
+            <button type="button" class="glass-btn btn-primary-glass" onClick={this.handleReload}>
+              Перезагрузить
+            </button>
+          </div>
+        </div>
+      );
+    }
+    return this.props.children;
+  }
+}
+
+function AppContent({ runtime }: AppProps) {
   const { hosts } = runtime;
   const currentTab = activeTab.value;
   const editMode = isEditMode.value;
@@ -74,6 +145,7 @@ export function App({ runtime }: AppProps) {
       </div>
 
       <TripHistoryModal host={hosts.logger} />
+      <TripViewerModal host={hosts.logger} />
       <WidgetGalleryModal />
       <OscilloscopeModal />
       <FlagsEditorModal />
@@ -83,5 +155,13 @@ export function App({ runtime }: AppProps) {
       <SpeedTestModal />
       <EcuPassportModal host={hosts.passport} />
     </>
+  );
+}
+
+export function App({ runtime }: AppProps) {
+  return (
+    <AppErrorBoundary>
+      <AppContent runtime={runtime} />
+    </AppErrorBoundary>
   );
 }

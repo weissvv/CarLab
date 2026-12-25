@@ -163,11 +163,20 @@ function _s16le(b: Uint8Array, offset: number): number {
   return v > 32767 ? v - 65536 : v;
 }
 
+function _isAtOk(resp: string | null | undefined): boolean {
+  const clean = String(resp || '')
+    .replace(/[\s\r\n>]/g, '')
+    .toUpperCase();
+  return clean.includes('OK') && !/ERROR|\?/.test(clean);
+}
+
 function _cleanHex(raw: string | null | undefined): string {
   return String(raw || '')
-    .replace(/SEARCHING\.\.\./gi, '')
-    .replace(/BUS\s*INIT:[^\r\n]*/gi, '')
-    .replace(/OK|NO\s*DATA|ERROR|\?|>/gi, '')
+    .replace(/SEARCHING\.*/gi, '')
+    .replace(
+      /(?:ELM327[^\r\n]*|BUS\s*INIT\s*:?[^\r\n]*|UNABLE\s*TO\s*CONNECT|BUFFER\s*FULL|LV\s*RESET|NO\s*DATA|BUS\s*ERROR|BUS\s*BUSY|CAN\s*ERROR|FB\s*ERROR|DATA\s*ERROR|STOPPED|\bERROR\b|\bOK\b|\?|>)/gi,
+      ''
+    )
     .replace(/[^0-9A-Fa-f]/g, '')
     .toUpperCase();
 }
@@ -205,17 +214,22 @@ function _extractKwpPayload(
   positiveSidByte: number,
   expectedSubByte?: number
 ): Uint8Array | null {
+  const minLen = positiveSidByte === 0x54 && expectedSubByte === undefined ? 1 : 2;
   const { text: stripped, hadDataError } = stripDataErrorTail(rawResp);
   if (hadDataError && looksLikeKwpHeaderedFrame(rawResp)) {
     const parsed = parseKwpFrame(rawResp);
-    if (!parsed.ok || parsed.payloadBytes.length < 2) return null;
+    if (!parsed.ok || parsed.payloadBytes.length < minLen) return null;
     if (parsed.payloadBytes[0] !== positiveSidByte) return null;
     if (expectedSubByte !== undefined && parsed.payloadBytes[1] !== expectedSubByte) return null;
     return parsed.payloadBytes;
   }
 
-  const clean = _cleanHex(stripped);
-  if (!clean || clean.length < 4) return null;
+  let clean = _cleanHex(stripped);
+  if (positiveSidByte >= 0x40) {
+    const reqSidHex = (positiveSidByte - 0x40).toString(16).toUpperCase().padStart(2, '0');
+    clean = clean.replace(new RegExp(`^(?:7F${reqSidHex}78)+`), '');
+  }
+  if (!clean || clean.length < minLen * 2 || clean.startsWith('7F')) return null;
   const sidHex = positiveSidByte.toString(16).toUpperCase().padStart(2, '0');
   const subHex =
     expectedSubByte !== undefined
@@ -237,12 +251,13 @@ function _parseKwpDtcs(
   rawResp: string | null | undefined,
   ecuName: string,
   lookupFn: (code: string) => string
-): DtcCode[] {
+): DtcCode[] | null {
   const bytes = _extractKwpPayload(rawResp, 0x58) || _extractKwpPayload(rawResp, 0x57);
-  if (!bytes || bytes.length < 2) return [];
+  if (!bytes || bytes.length < 2) return null;
   const count = bytes[1];
+  if (count === 0) return [];
   const dtcs: DtcCode[] = [];
-  for (let i = 2; i + 2 < bytes.length && dtcs.length < Math.max(count, 16); i += 3) {
+  for (let i = 2; i + 2 < bytes.length && dtcs.length < count; i += 3) {
     const b1 = bytes[i];
     const b2 = bytes[i + 1];
     const st = bytes[i + 2];
@@ -2287,16 +2302,20 @@ export const VazBodyScanner = {
     elm: ElmTransportLike,
     mod: VazBodyModule,
     cmdHex: string
-  ): Promise<void> {
+  ): Promise<boolean> {
     const byteLen = Math.max(1, Math.floor(String(cmdHex || '').replace(/\s+/g, '').length / 2));
     // Для KWP2000 длиннее 7 байт (например ИМ клапанов АБС Bosch 8.1/9.0) форматный байт 0x80
     // сообщает ELM327 о необходимости автоматически вставить 4-й байт длины.
     const fmtByte = byteLen <= 7 ? (0x80 | byteLen).toString(16).toUpperCase() : '80';
-    await elm.send(`AT SH ${fmtByte} ${mod.radr} ${mod.tadr || 'F1'}`, 500).catch(() => '');
+    const resp = await elm
+      .send(`AT SH ${fmtByte} ${mod.radr} ${mod.tadr || 'F1'}`, 500)
+      .catch(() => '');
+    return _isAtOk(resp);
   },
 
   async _initKlineTarget(elm: ElmTransportLike, mod: VazBodyModule): Promise<boolean> {
-    const spacesCmd = getSpacesAtCommand(getActiveElmOptions());
+    const elmOpts = getActiveElmOptions();
+    const spacesCmd = getSpacesAtCommand(elmOpts);
     await elm.send('AT PC', 400).catch(() => {});
     for (const cmd of [
       'AT E0',
@@ -2321,17 +2340,24 @@ export const VazBodyScanner = {
     };
 
     let fi = '';
-    if (isLegacyElmV13(elm)) {
+    if (elmOpts.bypassKlineInit) {
+      await elm.send('AT BI', 1200).catch(() => '');
+      fi = await elm.send('81', 2200).catch(() => '');
+      if (hasStoppedToken(fi)) {
+        await new Promise((r) => setTimeout(r, 200));
+        fi = await elm.send('81', 2200).catch(() => '');
+      }
+    } else if (isLegacyElmV13(elm)) {
       fi = await elm.send('81', 2200).catch(() => '');
       if (hasStoppedToken(fi)) {
         await new Promise((r) => setTimeout(r, 200));
         fi = await elm.send('81', 2200).catch(() => '');
       }
     } else {
-      fi = await elm.send('AT FI', 2200);
+      fi = await elm.send('AT FI', 2200).catch(() => '');
       if (hasStoppedToken(fi)) {
         await new Promise((r) => setTimeout(r, 200));
-        fi = await elm.send('AT FI', 2200);
+        fi = await elm.send('AT FI', 2200).catch(() => '');
       }
       // Фикс Bosch ABS 9.0 K-Line: при первом BUS INIT: ERROR fallback на AT BI + 81
       if (mod.id === 'abs_b90' && isBusInitErrorResponse(fi)) {
@@ -2348,8 +2374,10 @@ export const VazBodyScanner = {
       return false;
     }
     if (mod.sds) {
-      await this._setKlineHeaderForCmd(elm, mod, mod.sds);
-      await elm.send(mod.sds, 1000).catch(() => '');
+      const sdsHdrOk = await this._setKlineHeaderForCmd(elm, mod, mod.sds);
+      if (sdsHdrOk) {
+        await elm.send(mod.sds, 1000).catch(() => '');
+      }
     }
     return true;
   },
@@ -2369,24 +2397,36 @@ export const VazBodyScanner = {
     try {
       let ident = '';
       if (mod.identCmd) {
-        await this._setKlineHeaderForCmd(elm, mod, mod.identCmd);
-        const rawId = await elm.send(mod.identCmd, 1200).catch(() => '');
-        const b = _hexToBytes(rawId);
-        if (b.length > 3 && b[0] !== 0x7f) {
-          ident = _bytesToAscii(b, 2);
+        const idHdrOk = await this._setKlineHeaderForCmd(elm, mod, mod.identCmd);
+        if (idHdrOk) {
+          const rawId = await elm.send(mod.identCmd, 1200).catch(() => '');
+          const b = _hexToBytes(rawId);
+          if (b.length > 3 && b[0] !== 0x7f) {
+            ident = _bytesToAscii(b, 2);
+          }
         }
       }
 
       let dtcs: DtcCode[] = [];
+      let dtcReadOk = false;
       for (const cmd of mod.dtcCmds) {
-        await this._setKlineHeaderForCmd(elm, mod, cmd);
+        const hdrOk = await this._setKlineHeaderForCmd(elm, mod, cmd);
+        if (!hdrOk) continue;
         const rawDtc = await elm.send(cmd, 1800).catch(() => '');
-        const clean = _cleanHex(rawDtc);
+        const cmdSid = cmd.slice(0, 2).toUpperCase();
+        const clean = _cleanHex(rawDtc).replace(new RegExp(`^(?:7F${cmdSid}78)+`), '');
         if (!clean || clean.startsWith('7F')) continue;
-        dtcs = _parseKwpDtcs(rawDtc, mod.name, (c) =>
+        const parsed = _parseKwpDtcs(rawDtc, mod.name, (c) =>
           this.lookupDtc(c, _bodyGroupToDtcSystem(mod.group))
         );
-        break;
+        if (parsed !== null) {
+          dtcs = parsed;
+          dtcReadOk = true;
+          break;
+        }
+      }
+      if (!dtcReadOk) {
+        throw new Error(`Блок «${mod.shortName}» вышел на связь, но не ответил на чтение ошибок`);
       }
 
       return { module: mod, online: true, ident, dtcs };
@@ -2421,7 +2461,8 @@ export const VazBodyScanner = {
     try {
       const rawFrames: Record<string, string> = {};
       for (const cmd of mod.paramCmds) {
-        await this._setKlineHeaderForCmd(elm, mod, cmd);
+        const hdrOk = await this._setKlineHeaderForCmd(elm, mod, cmd);
+        if (!hdrOk) continue;
         const raw = await elm.send(cmd, 1800).catch(() => '');
         rawFrames[cmd] = String(raw || '');
       }
@@ -2452,7 +2493,11 @@ export const VazBodyScanner = {
     const mod = VAZ_BODY_MODULES.find((m) => m.id === moduleId);
     if (!mod) throw new Error(`Неизвестный кузовной блок: ${moduleId}`);
     if (!elm?.isConnected) throw new Error('Адаптер не подключен');
-    if (typeof options?.speed === 'number' && options.speed > 0) {
+    if (
+      typeof options?.speed !== 'number' ||
+      !Number.isFinite(options.speed) ||
+      options.speed !== 0
+    ) {
       throw new Error(
         'Исполнительные механизмы кузовных блоков разрешены только на стоянке (скорость 0 км/ч).'
       );
@@ -2476,47 +2521,70 @@ export const VazBodyScanner = {
     const sentCommands: string[] = [];
     let lastResp = '';
     let ok = false;
+    let entered = false;
+    let activationAttempted = false;
+    let activationRejected = false;
 
-    const sendStep = async (cmdHex: string, timeoutMs = 1800): Promise<string> => {
-      await this._setKlineHeaderForCmd(elm, mod, cmdHex);
+    const sendStep = async (cmdHex: string, timeoutMs = 1800, strict = true): Promise<string> => {
+      const hdrOk = await this._setKlineHeaderForCmd(elm, mod, cmdHex);
+      if (!hdrOk) {
+        if (strict) {
+          throw new Error(`Адаптер не подтвердил заголовок K-Line перед командой ${cmdHex}`);
+        }
+        return '';
+      }
       sentCommands.push(cmdHex);
-      const resp = await elm.send(cmdHex, timeoutMs).catch(() => '');
+      const resp = strict
+        ? await elm.send(cmdHex, timeoutMs)
+        : await elm.send(cmdHex, timeoutMs).catch(() => '');
       lastResp = String(resp || '');
       return lastResp;
     };
 
     try {
       if (action.preCmd) {
-        await sendStep(action.preCmd, 1200);
+        await sendStep(action.preCmd, 1200, true);
       }
       if (action.enterCmd) {
-        const enterResp = _cleanHex(await sendStep(action.enterCmd, 1500));
+        const enterSid = action.enterCmd.slice(0, 2).toUpperCase();
+        const enterResp = _cleanHex(await sendStep(action.enterCmd, 1500, true)).replace(
+          new RegExp(`^(?:7F${enterSid}78)+`),
+          ''
+        );
         if (enterResp.startsWith('7F')) {
           throw new Error(`Блок отклонил вход в управление ИМ (${enterResp})`);
         }
+        entered = true;
       }
 
-      const onResp = _cleanHex(await sendStep(action.onCmd, 1800));
+      const onSid = action.onCmd.slice(0, 2).toUpperCase();
+      activationAttempted = true;
+      const rawOn = await sendStep(action.onCmd, 1800, true);
+      const onResp = _cleanHex(rawOn).replace(new RegExp(`^(?:7F${onSid}78)+`), '');
       if (onResp.startsWith('7F')) {
+        activationRejected = true;
         throw new Error(`Блок отклонил команду ИМ «${action.label}» (${onResp})`);
       }
       const reqSid = Number.parseInt(action.onCmd.slice(0, 2), 16);
-      const posSidHex = ((reqSid + 0x40) & 0xff).toString(16).toUpperCase().padStart(2, '0');
-      ok = onResp.includes(posSidHex) || (onResp.length >= 2 && !onResp.startsWith('7F'));
+      const posSidByte = (reqSid + 0x40) & 0xff;
+      const posSidHex = posSidByte.toString(16).toUpperCase().padStart(2, '0');
+      const posPayload = _extractKwpPayload(rawOn, posSidByte);
+      ok = posPayload !== null || onResp === posSidHex || onResp.startsWith(posSidHex);
 
       if (holdMs > 0) {
         await delayFn(holdMs);
       }
     } finally {
       try {
-        if (action.offCmd) {
+        const needOff = activationAttempted && !activationRejected;
+        if (action.offCmd && needOff && elm.isConnected) {
           if (action.preCmd === '3E') {
-            await sendStep(action.preCmd, 1000).catch(() => '');
+            await sendStep(action.preCmd, 1000, false);
           }
-          await sendStep(action.offCmd, 1500).catch(() => '');
+          await sendStep(action.offCmd, 1500, false);
         }
-        if (action.releaseCmd) {
-          await sendStep(action.releaseCmd, 1200).catch(() => '');
+        if (action.releaseCmd && (entered || needOff) && elm.isConnected) {
+          await sendStep(action.releaseCmd, 1200, false);
         }
       } finally {
         await elm.send('AT PC', 400).catch(() => {});
@@ -2546,7 +2614,8 @@ export const VazBodyScanner = {
     try {
       let ok = false;
       for (const cmd of mod.clearCmds) {
-        await this._setKlineHeaderForCmd(elm, mod, cmd);
+        const hdrOk = await this._setKlineHeaderForCmd(elm, mod, cmd);
+        if (!hdrOk) continue;
         const raw = await elm.send(cmd, 2000).catch(() => '');
         if (_extractKwpPayload(raw, 0x54) !== null) {
           ok = true;

@@ -105,6 +105,7 @@ export class SessionController implements SessionInternalContext {
 
   _nativeBgActive = false;
   _nativeBgPendingResume = false;
+  _nativeBgSeq = 0;
   _nativeBgAudioEnabled = true;
   _nativeSuffixSynced = false;
   _lastSyncedNativeSuffix: boolean | null = null;
@@ -137,6 +138,8 @@ export class SessionController implements SessionInternalContext {
   private _delayFn: (ms: number) => Promise<void>;
   private _tripFuelTracker: GenericTripFuelTracker = { lastTs: 0, distKm: 0, liters: 0 };
   private _linkHealth: SessionLinkHealth = 'ok';
+  private _lastPageHideAt = 0;
+  private _profileSwitchSeq = 0;
 
   constructor(deps: SessionControllerDeps) {
     this.elm = deps.elm;
@@ -182,6 +185,12 @@ export class SessionController implements SessionInternalContext {
     subscribeElmOptions((opts) => {
       if (this.elm) {
         this.elm.interCommandDelayMs = opts.interCommandDelayMs;
+        if (this.elm.isConnected) {
+          this.wakeNativeStream();
+          if (this.isNativeApp) {
+            void this.syncNativeBgConfig();
+          }
+        }
       }
     });
 
@@ -394,7 +403,10 @@ export class SessionController implements SessionInternalContext {
   handleWindowFocus = (): Promise<void> => handleWindowFocusImpl(this);
   performSilentReconnect = (maxRetries = 3): Promise<void> =>
     performSilentReconnectImpl(this, maxRetries);
-  handleDisconnectedState = (): Promise<void> => handleDisconnectedStateImpl(this);
+  handleDisconnectedState = (): Promise<void> => {
+    this._nativeBgSeq++;
+    return handleDisconnectedStateImpl(this);
+  };
 
   startContinuousPolling(): Promise<void> | null {
     if (this.isPolling || this.pollPromise) return this.pollPromise;
@@ -452,7 +464,7 @@ export class SessionController implements SessionInternalContext {
   }
 
   shouldArmNativeBg = (): boolean => shouldArmNativeBg(this);
-  syncNativeBgConfig = (): void => syncNativeBgConfig(this);
+  syncNativeBgConfig = (): Promise<void> => syncNativeBgConfig(this);
   resumeFromNativeBackground = (): Promise<void> => resumeFromNativeBackground(this);
   checkPendingNativeBackgroundLogs = (): Promise<void> => checkPendingNativeBackgroundLogs(this);
   runNativeStreamSession = (
@@ -473,6 +485,7 @@ export class SessionController implements SessionInternalContext {
   }
 
   triggerNativeForegroundResume(): Promise<void> {
+    this._nativeBgSeq++;
     if (!this.isNativeApp || !this.nativeBridge) return Promise.resolve();
     if (this._nativeResumePromise) return this._nativeResumePromise;
     const p = this.resumeFromNativeBackground().finally(() => {
@@ -551,7 +564,8 @@ export class SessionController implements SessionInternalContext {
       } else if (!this._disconnecting && !this.isReconnecting && !this.connecting) {
         this._terminalDirtySession = false;
         this._lastTerminalHeaderCmd = null;
-        if (this.m73) this.m73._busConfigDirty = true;
+        const activeM73 = this.protocol?._m73Delegate || this.m73;
+        if (activeM73) activeM73._busConfigDirty = true;
         void this.restoreTerminalBusConfig();
       }
     }
@@ -573,7 +587,15 @@ export class SessionController implements SessionInternalContext {
     if (this.isNativeApp) this.syncNativeBgConfig();
   }
 
+  resetTripFuelTracker(): void {
+    this._tripFuelTracker = { lastTs: 0, distKm: 0, liters: 0 };
+    this.protocol?.resetTripFuelStats?.();
+    this.protocol?._canDelegate?.resetTripFuelStats?.();
+    this.protocol?._canDelegate?._obdFallback?.resetTripFuelStats?.();
+  }
+
   startLogging(): void {
+    this.resetTripFuelTracker();
     this.peakRpm = 0;
     this.callbacks.onPeakRpmChanged?.(0);
     this.logger.start();
@@ -690,11 +712,58 @@ export class SessionController implements SessionInternalContext {
 
   async selectVehicleProfile(profileId: string): Promise<VehicleProfile | null> {
     if (!this.profileManager) return null;
+    const seq = ++this._profileSwitchSeq;
     const prevId = this.activeProfile?.id;
-    const nextProf = this.profileManager.setActiveProfileId(profileId);
-    if (!nextProf) return null;
-    if (prevId === nextProf.id) return nextProf;
-    if (this.elm?.isConnected) await this.toggleConnection();
+    const targetProf = this.profileManager.getProfileById(profileId);
+    if (!targetProf) return null;
+    if (prevId === targetProf.id) {
+      this.profileManager.setActiveProfileId(targetProf.id);
+      return targetProf;
+    }
+    if (this._disconnecting || this._cancellingConnect) {
+      const waitUntil = Date.now() + 3000;
+      while ((this._disconnecting || this._cancellingConnect) && Date.now() < waitUntil) {
+        await this.delay(50);
+        if (seq !== this._profileSwitchSeq) return null;
+      }
+      if (this._disconnecting || this._cancellingConnect) {
+        this.logSys(
+          'warn',
+          `PROFILE_SWITCH_ABORTED profile=${targetProf.id} reason=disconnect_timeout`
+        );
+        this.callbacks.showToast?.(
+          'Не удалось завершить отключение — повторите выбор профиля чуть позже'
+        );
+        return null;
+      }
+    }
+    if (seq !== this._profileSwitchSeq) return null;
+    if (
+      this.elm?.isConnected ||
+      this.connecting ||
+      this.isReconnecting ||
+      this.needsReconnectOnVisible
+    ) {
+      await this.toggleConnection();
+      if (seq !== this._profileSwitchSeq) return null;
+      if (
+        this.elm?.isConnected ||
+        this.connecting ||
+        this.isReconnecting ||
+        this._disconnecting ||
+        this._cancellingConnect
+      ) {
+        this.logSys(
+          'warn',
+          `PROFILE_SWITCH_ABORTED profile=${targetProf.id} reason=still_connected`
+        );
+        return null;
+      }
+    }
+    const nextProf = this.profileManager.setActiveProfileId(targetProf.id);
+    if (!nextProf || seq !== this._profileSwitchSeq) return null;
+    this.resetTripFuelTracker();
+    this.callbacks.onResetFeatureStatesOnProfileChange?.();
     this.activeProfile = nextProf;
     this.protocol = this._createProtocolForProfile(nextProf);
     this.protocol.setEngineParams?.(this.engineParams);
@@ -736,20 +805,25 @@ export class SessionController implements SessionInternalContext {
     return this.engineParams;
   }
 
-  setNativeBgAudioEnabled(enabled: boolean): void {
+  async setNativeBgAudioEnabled(enabled: boolean): Promise<void> {
     this._nativeBgAudioEnabled = Boolean(enabled);
     try {
       this._storage?.setItem(NATIVE_BG_AUDIO_KEY, String(this._nativeBgAudioEnabled));
     } catch {
       // ignore storage error
     }
-    if (this.isNativeApp && this.nativeBridge && this.elm.isConnected && !this._disconnecting) {
-      void this.nativeBridge.setAudioKeepAlive(this._nativeBgAudioEnabled);
-      this.syncNativeBgConfig();
+    if (this.isNativeApp && this.nativeBridge) {
+      if (this.elm.isConnected && !this._disconnecting) {
+        await this.nativeBridge.setAudioKeepAlive(this._nativeBgAudioEnabled);
+      }
+      await this.syncNativeBgConfig();
     }
   }
 
   handlePageHide(): void {
+    const now = Date.now();
+    if (now - this._lastPageHideAt < 500) return;
+    this._lastPageHideAt = now;
     this.logSys(
       'sys',
       `PAGEHIDE conn=${this.elm.isConnected ? 1 : 0} rec=${this.logger?.isRecording ? 1 : 0} reg=${this.activeRegulator ? this.activeRegulator.key : 'none'}`

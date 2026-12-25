@@ -7,6 +7,7 @@ import { batch, computed, signal } from '@preact/signals';
 
 export type ModalId =
   | 'history'
+  | 'tripViewer'
   | 'widgetGallery'
   | 'adcReference'
   | 'oscilloscope'

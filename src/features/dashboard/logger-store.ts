@@ -29,6 +29,14 @@ export interface DashboardLoggerHost {
   getNativePlatform(): string;
   setNativeAudioKeepAlive(enabled: boolean): Promise<void>;
   syncNativeBgConfig(): void;
+  startLogging?(): void;
+  stopLogging?(): Promise<TripMeta | null>;
+  toggleLogging?(): Promise<void>;
+  isStoppingLogging?(): boolean;
+  getLastAutoSavedTrip?(): TripMeta | null;
+  clearLastAutoSavedTrip?(): void;
+  retrySaveUnsavedTrip?(): Promise<void>;
+  exportLastAutoSavedTrip?(): Promise<void>;
   logSys(type: string, msg: string): void;
   showToast(message: string, durationMs?: number): void;
   showConfirm(message: string, options?: ConfirmOptions): Promise<boolean>;
@@ -67,8 +75,8 @@ let lastAutoSavedTrip: TripMeta | null = null;
 let stoppingLog = false;
 let retryingUnsavedTrip = false;
 
-export function getLastAutoSavedTrip(): TripMeta | null {
-  return lastAutoSavedTrip;
+export function getLastAutoSavedTrip(host?: DashboardLoggerHost): TripMeta | null {
+  return lastAutoSavedTrip ?? host?.getLastAutoSavedTrip?.() ?? null;
 }
 
 export function setLastAutoSavedTrip(trip: TripMeta | null): void {
@@ -98,7 +106,6 @@ export async function setNativeBgAudioEnabled(
   }
   if (host.isNativeApp()) {
     await host.setNativeAudioKeepAlive(next);
-    host.syncNativeBgConfig();
     host.showToast(
       next
         ? 'Фоновый аудио-режим включён (для длительных пауз K-Line)'
@@ -154,6 +161,10 @@ export function hideTripBanner(): void {
 }
 
 export function startLoggingAction(host: DashboardLoggerHost): void {
+  if (typeof host.startLogging === 'function') {
+    host.startLogging();
+    return;
+  }
   const logger = host.getLogger();
   host.resetPeakRpm();
   logger.start();
@@ -171,6 +182,9 @@ export function startLoggingAction(host: DashboardLoggerHost): void {
 }
 
 export async function stopLoggingAction(host: DashboardLoggerHost): Promise<TripMeta | null> {
+  if (typeof host.stopLogging === 'function') {
+    return host.stopLogging();
+  }
   if (stoppingLog) return null;
   stoppingLog = true;
   try {
@@ -194,7 +208,11 @@ export async function stopLoggingAction(host: DashboardLoggerHost): Promise<Trip
 }
 
 export async function toggleLoggingAction(host: DashboardLoggerHost): Promise<void> {
-  if (stoppingLog) return;
+  if (typeof host.toggleLogging === 'function') {
+    await host.toggleLogging();
+    return;
+  }
+  if (host.isStoppingLogging?.() || stoppingLog) return;
   const logger = host.getLogger();
   if (!logger.isRecording) {
     if (!host.isConnected() || host.isReconnectingOrPaused()) {
@@ -220,6 +238,10 @@ export async function toggleLoggingAction(host: DashboardLoggerHost): Promise<vo
 }
 
 export async function retrySaveUnsavedTripAction(host: DashboardLoggerHost): Promise<void> {
+  if (typeof host.retrySaveUnsavedTrip === 'function') {
+    await host.retrySaveUnsavedTrip();
+    return;
+  }
   if (retryingUnsavedTrip) return;
   retryingUnsavedTrip = true;
   try {
@@ -250,9 +272,13 @@ export async function exportCurrentCsvAction(host: DashboardLoggerHost): Promise
 }
 
 export async function exportLastAutoSavedTripAction(host: DashboardLoggerHost): Promise<void> {
+  if (typeof host.exportLastAutoSavedTrip === 'function') {
+    await host.exportLastAutoSavedTrip();
+    return;
+  }
   try {
     const logger = host.getLogger();
-    const meta = lastAutoSavedTrip;
+    const meta = lastAutoSavedTrip ?? host.getLastAutoSavedTrip?.() ?? null;
     if (meta?.id && !logger.hasUnsavedTrip) {
       const sameLive =
         logger.currentTripId === meta.id &&
@@ -260,7 +286,7 @@ export async function exportLastAutoSavedTripAction(host: DashboardLoggerHost): 
         logger.records.length > 0;
       if (!sameLive) {
         const trip = await logger.storage.getTrip(meta.id);
-        if (!trip || !trip.records || trip.records.length === 0) {
+        if (!trip?.records || trip.records.length === 0) {
           host.showAlert(
             'Поездка не найдена в памяти устройства (возможно, была удалена из истории).',
             { title: 'Экспорт лога' }
@@ -344,6 +370,14 @@ export async function deleteHistoryTripAction(
       logger.bumpStorageEpoch();
     }
     await logger.storage.deleteTrip(id);
+    if (lastAutoSavedTrip?.id === id) {
+      lastAutoSavedTrip = null;
+      hideTripBanner();
+    }
+    if (host.getLastAutoSavedTrip?.()?.id === id) {
+      host.clearLastAutoSavedTrip?.();
+      hideTripBanner();
+    }
     await refreshHistoryAction(host);
   } catch (err) {
     const msg = err instanceof Error ? err.message : String(err);
@@ -368,6 +402,7 @@ export async function clearAllHistoryAction(host: DashboardLoggerHost): Promise<
     logger.bumpStorageEpoch();
     await logger.storage.clearAll();
     lastAutoSavedTrip = null;
+    host.clearLastAutoSavedTrip?.();
     hideTripBanner();
     await refreshHistoryAction(host);
   } catch (err) {

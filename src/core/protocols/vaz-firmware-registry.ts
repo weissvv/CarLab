@@ -398,6 +398,19 @@ export const VAZ_ECU_FAMILIES: Record<string, VazEcuFamily> = {
     protocolCode: '5',
     fwPatterns: [/\b079[89]_\w*/i, /\b0800_\w*/i, /\b82[125]\.\w*/i, /\bM11(?!3|4)\w*/i]
   },
+  mikas_12: {
+    id: 'mikas_12',
+    brand: 'gaz',
+    name: 'Микас 12 / 12.3 / 12.48 (ГАЗ)',
+    shortBadge: 'М12',
+    bus: 'KLINE',
+    euroClass: 'E4/E5',
+    throttleType: 'electronic',
+    radr: '10',
+    tadr: 'F1',
+    protocolCode: '5',
+    fwPatterns: [/\bUE(?:09|10|20|21)\d*_\d+\b/i, /\bM124\w*/i, /\bMIKAS\s*12(?:\.[34])?/i]
+  },
 
   // === Старые блоки ГАЗ / УАЗ на K-Line 9600 бод (RAW) ===
   mikas_7_raw: {
@@ -639,11 +652,20 @@ export const FIRMWARE_IDENT_RULES: FirmwareRule[] = [
   {
     familyId: 'vaz_m74m',
     brand: 'vaz',
+    name: 'Итэлма М74М (CAN, MAP)',
+    bus: 'CAN',
+    euroClass: 'E5',
+    throttleType: 'electronic',
+    patterns: [/\bI5(?:45|65)\w*/i, /M74M\s*(?:CAN\s*)?MAP/i]
+  },
+  {
+    familyId: 'vaz_m74m',
+    brand: 'vaz',
     name: 'Итэлма М74М (CAN)',
     bus: 'CAN',
     euroClass: 'E5',
     throttleType: 'electronic',
-    patterns: [/\bI5(?:32|35|45|65|75)\w*/i, /\bM74M\b/i]
+    patterns: [/\bI5(?:32|35|75)\w*/i, /\bM74M\b/i]
   },
   {
     familyId: 'vaz_m74_8',
@@ -904,6 +926,26 @@ export const FIRMWARE_IDENT_RULES: FirmwareRule[] = [
     euroClass: 'E2',
     throttleType: 'mechanical',
     patterns: [/\b821\.\w*/i, /\bM11(?!3|4)\w*/i]
+  },
+
+  // Микас 12 / 12.3 / 12.48 (ГАЗель Бизнес / Next, УМЗ-42164 / A274 / ЗМЗ-405/409)
+  {
+    familyId: 'mikas_12',
+    brand: 'gaz',
+    name: 'Микас 12 / 12.48 (ГАЗ)',
+    bus: 'KLINE',
+    euroClass: 'E4/E5',
+    throttleType: 'electronic',
+    patterns: [/\bUE(?:09|10|20|21)\d*_\d+\b/i, /\bM12(?:\.48|448)\b/i, /\bMIKAS\s*12(?:\.48)?\b/i]
+  },
+  {
+    familyId: 'mikas_12',
+    brand: 'gaz',
+    name: 'Микас 12.3 (ГАЗ)',
+    bus: 'KLINE',
+    euroClass: 'E4',
+    throttleType: 'electronic',
+    patterns: [/\bM124\d{2,}\w*/i, /\bMIKAS\s*12\.3\b/i]
   },
 
   // --- Старые Микас 5.4 / 7.1 / 7.2 / СОАТЭ (K-Line 9600 бод, RAW) ---
@@ -1219,11 +1261,20 @@ export const HARDWARE_IDENT_RULES: HardwareRule[] = [
   {
     familyId: 'vaz_m74m',
     brand: 'vaz',
+    name: 'Итэлма М74М (CAN, MAP)',
+    bus: 'CAN',
+    euroClass: 'E5',
+    throttleType: 'electronic',
+    patterns: [/\b84501068(?:49|50)\b/i]
+  },
+  {
+    familyId: 'vaz_m74m',
+    brand: 'vaz',
     name: 'Итэлма М74М (CAN)',
     bus: 'CAN',
     euroClass: 'E5',
     throttleType: 'electronic',
-    patterns: [/\b8450(?:106(?:524|84[7-9]|850)|110(?:266|518|664)|111210)\b/i]
+    patterns: [/\b8450(?:106(?:524|84[78])|110(?:266|518|664)|111210)\b/i]
   },
   {
     familyId: 'vaz_m74_8',
@@ -1246,7 +1297,7 @@ export const HARDWARE_IDENT_RULES: HardwareRule[] = [
       /\b8450034682\b/i,
       /\b845004(?:373[23]|4113|4227|4271|5765|5998|7044)\b/i,
       /\b845009(?:2979|461[56])\b/i,
-      /\b84501(?:09|1(?:0707|1\d{3}|2\d{3}|3430)|15|20960|60\d{3})\b/i
+      /\b84501(?:09\d{3}|1(?:0707|1\d{3}|2\d{3}|3430)|15\d{3}|20960|60\d{3})\b/i
     ]
   },
   {
@@ -1349,6 +1400,24 @@ export const HARDWARE_IDENT_RULES: HardwareRule[] = [
     euroClass: 'E2',
     throttleType: 'mechanical',
     patterns: [/\b821\.3763\S*/i]
+  },
+  {
+    familyId: 'mikas_12',
+    brand: 'gaz',
+    name: 'Микас 12.3 (ГАЗ)',
+    bus: 'KLINE',
+    euroClass: 'E4',
+    throttleType: 'electronic',
+    patterns: [/\b42164\.3763\S*/i]
+  },
+  {
+    familyId: 'mikas_12',
+    brand: 'gaz',
+    name: 'Микас 12 / 12.48 (ГАЗ)',
+    bus: 'KLINE',
+    euroClass: 'E4/E5',
+    throttleType: 'electronic',
+    patterns: [/\b98(?:15|65|67)\.3763\S*/i]
   }
 ];
 

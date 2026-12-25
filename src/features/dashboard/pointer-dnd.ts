@@ -69,9 +69,10 @@ export function attachPointerDnd(options: PointerDndOptions): PointerDndControll
     }
   };
 
-  const cleanup = (): void => {
+  const cleanup = (clearTouches = false): void => {
     stopAutoScroll();
     clearTimers();
+    if (clearTouches) activeTouchPointers.clear();
     if (currentDropTarget) {
       currentDropTarget.classList.remove('is-drop-target');
       currentDropTarget = null;
@@ -279,24 +280,28 @@ export function attachPointerDnd(options: PointerDndOptions): PointerDndControll
     if (isDragging) cleanup();
   };
 
+  const onWindowBlur = (): void => {
+    cleanup(true);
+  };
+
   container.addEventListener('pointerdown', onPointerDown);
   window.addEventListener('pointermove', onPointerMove, { passive: false });
   window.addEventListener('pointerup', onPointerUp);
   window.addEventListener('pointercancel', onPointerCancel);
   container.addEventListener('touchmove', onTouchMovePreventScroll, { passive: false });
-  window.addEventListener('blur', cleanup);
+  window.addEventListener('blur', onWindowBlur);
   window.addEventListener('contextmenu', onContextMenu);
 
   return {
-    cleanup,
+    cleanup: () => cleanup(),
     destroy() {
-      cleanup();
+      cleanup(true);
       container.removeEventListener('pointerdown', onPointerDown);
       window.removeEventListener('pointermove', onPointerMove);
       window.removeEventListener('pointerup', onPointerUp);
       window.removeEventListener('pointercancel', onPointerCancel);
       container.removeEventListener('touchmove', onTouchMovePreventScroll);
-      window.removeEventListener('blur', cleanup);
+      window.removeEventListener('blur', onWindowBlur);
       window.removeEventListener('contextmenu', onContextMenu);
     }
   };

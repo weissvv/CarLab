@@ -3,6 +3,7 @@
  * Полностью адаптирован под iOS (браузер Bluefy) и адаптер "OBD BLE" (PIC18F25K80 BT 5.1).
  */
 
+import { ElmState } from '../core/elm-state';
 import {
   isOnlyPending78Response,
   MAX_PENDING78_EXTENSIONS,
@@ -78,19 +79,9 @@ interface NavigatorWithBluetooth extends Navigator {
   bluetooth?: WebBluetoothApi;
 }
 
-interface WindowWithElmState {
-  ElmState?: new () => ElmStateLike;
-}
-
 function getNavigatorBluetooth(): WebBluetoothApi | undefined {
   if (typeof navigator === 'undefined') return undefined;
   return (navigator as NavigatorWithBluetooth).bluetooth;
-}
-
-function createElmState(): ElmStateLike | null {
-  if (typeof window === 'undefined') return null;
-  const Ctor = (window as unknown as WindowWithElmState).ElmState;
-  return typeof Ctor === 'function' ? new Ctor() : null;
 }
 
 function createCancelError(message: string): ElmCancelledError {
@@ -136,6 +127,7 @@ export class Elm327BLE implements ElmTransport {
   onDisconnect: (() => void) | null = null;
   _pending78Count = 0;
   _pending78Extended = false;
+  _pending78SeenLen = 0;
   _activeTimeoutCallback: (() => void) | null = null;
   _activeCmdTimeoutMs = 1200;
 
@@ -154,7 +146,7 @@ export class Elm327BLE implements ElmTransport {
     this._decoder = new TextDecoder('utf-8');
     this._encoder = new TextEncoder();
     this._encodedCmdCache = new Map<string, Uint8Array>();
-    this.state = createElmState();
+    this.state = new ElmState();
   }
 
   _resetActiveState(rejectMsg: string | null, resetQueue = false): void {
@@ -182,6 +174,7 @@ export class Elm327BLE implements ElmTransport {
     this._activeTimeoutCallback = null;
     this._pending78Count = 0;
     this._pending78Extended = false;
+    this._pending78SeenLen = 0;
     this.rxBuffer = '';
     this._needsResync = false;
     this._lastUnsolicitedRxAt = 0;
@@ -453,12 +446,7 @@ export class Elm327BLE implements ElmTransport {
     this.log('info', 'Поиск адаптера "OBD BLE"...');
 
     // Только строковые 128-битные UUID (исправляет ошибку Bluefy: "Request payload could not be parsed")
-    const optionalServices = [
-      '0000fff0-0000-1000-8000-00805f9b34fb',
-      '0000ffe0-0000-1000-8000-00805f9b34fb',
-      '6e400001-b5a3-f393-e0a9-e50e24dcca9e',
-      '000018f0-0000-1000-8000-00805f9b34fb'
-    ];
+    const optionalServices = Elm327BLE.CANDIDATE_SERVICES.map((c) => c.service);
 
     let selectedDevice: WebBluetoothDevice | null = null;
     try {
@@ -789,10 +777,18 @@ export class Elm327BLE implements ElmTransport {
     const chunk = this._decoder.decode(value, { stream: true });
 
     this.rxBuffer += chunk;
+    if (this.rxBuffer.length > 65536) {
+      this.rxBuffer = this.rxBuffer.slice(-32768);
+    }
 
     if (this.rxBuffer.indexOf('>') === -1) {
-      if (!this._pending78Extended && isOnlyPending78Response(this.rxBuffer)) {
-        this._extendTimeoutForPending78('before_prompt');
+      if (this.rxBuffer.length <= 256) {
+        const compactLen = this.rxBuffer.replace(/[\s\r\n]/g, '').length;
+        if (compactLen > this._pending78SeenLen && isOnlyPending78Response(this.rxBuffer)) {
+          if (this._extendTimeoutForPending78('before_prompt')) {
+            this._pending78SeenLen = compactLen;
+          }
+        }
       }
       return;
     }
@@ -803,12 +799,29 @@ export class Elm327BLE implements ElmTransport {
       const remainder = this.rxBuffer.slice(firstGt + 1);
 
       // Если ELM вернул отдельный кадр 7F xx 78 без финальных данных — продлеваем ожидание до 5000 мс
-      if (
-        isOnlyPending78Response(fullResponse) &&
-        this._extendTimeoutForPending78('after_prompt')
-      ) {
-        this.rxBuffer = remainder;
-        continue;
+      if (isOnlyPending78Response(fullResponse)) {
+        let extended = false;
+        if (this._pending78Extended) {
+          if (this._activeTimeoutCallback) {
+            if (this.commandTimeoutTimer !== null) {
+              clearTimeout(this.commandTimeoutTimer);
+            }
+            this._activeCmdTimeoutMs = RESPONSE_PENDING_TIMEOUT_MS;
+            this.commandTimeoutTimer = setTimeout(
+              this._activeTimeoutCallback,
+              RESPONSE_PENDING_TIMEOUT_MS
+            );
+          }
+          extended = true;
+        } else {
+          extended = this._extendTimeoutForPending78('after_prompt');
+        }
+        if (extended) {
+          this._pending78Extended = false;
+          this._pending78SeenLen = 0;
+          this.rxBuffer = remainder;
+          continue;
+        }
       }
 
       if (this.commandTimeoutTimer !== null) {
@@ -826,6 +839,7 @@ export class Elm327BLE implements ElmTransport {
         this._activeTimeoutCallback = null;
         this._pending78Count = 0;
         this._pending78Extended = false;
+        this._pending78SeenLen = 0;
         resolve(fullResponse);
       }
       return;
@@ -862,6 +876,7 @@ export class Elm327BLE implements ElmTransport {
       let settled = false;
       this._pending78Count = 0;
       this._pending78Extended = false;
+      this._pending78SeenLen = 0;
       this._activeCmdTimeoutMs = timeoutMs;
       this.activeResolver = (resp: string) => {
         if (settled) return;
@@ -869,6 +884,7 @@ export class Elm327BLE implements ElmTransport {
         this._activeTimeoutCallback = null;
         this._pending78Count = 0;
         this._pending78Extended = false;
+        this._pending78SeenLen = 0;
         this._lastCmdCompletedAt = performance.now();
         const rttMs = Math.round(this._lastCmdCompletedAt - txMono);
         if (this.state && trimmed) {
@@ -884,6 +900,7 @@ export class Elm327BLE implements ElmTransport {
         this._activeTimeoutCallback = null;
         this._pending78Count = 0;
         this._pending78Extended = false;
+        this._pending78SeenLen = 0;
         reject(err);
       };
 
@@ -902,6 +919,7 @@ export class Elm327BLE implements ElmTransport {
         this._activeTimeoutCallback = null;
         this._pending78Count = 0;
         this._pending78Extended = false;
+        this._pending78SeenLen = 0;
         const partialNote = partial ? ` | partial=${JSON.stringify(partial)}` : '';
         const isBgHidden = typeof document !== 'undefined' && document.visibilityState === 'hidden';
         if (isBgHidden) {
@@ -978,10 +996,16 @@ export class Elm327BLE implements ElmTransport {
           clearTimeout(this.commandTimeoutTimer);
           this.commandTimeoutTimer = null;
         }
+        this.rxBuffer = '';
+        if (this._decoder) this._decoder.decode();
         this._needsResync = true;
         this._lastWireCmd = null;
         this.activeResolver = null;
         this.activeRejecter = null;
+        this._activeTimeoutCallback = null;
+        this._pending78Count = 0;
+        this._pending78Extended = false;
+        this._pending78SeenLen = 0;
         const rttMs = Math.round(performance.now() - txMono);
         const errObj = err as { message?: unknown } | null;
         this.log(

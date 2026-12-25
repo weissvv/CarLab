@@ -19,10 +19,12 @@ import { dtcCount } from '../../state/telemetry';
 export type DtcViewMode = 'idle' | 'loading' | 'clean' | 'list' | 'error';
 
 export interface DtcProtocolLike {
+  isInitialized?: boolean;
   capabilities?: Partial<ProtocolCapabilities> | null;
   latestData?: {
     timeSinceResetHours?: number;
   } | null;
+  isPureObd2?(): boolean;
   initEcu?(options?: unknown): Promise<unknown>;
   readDtcCodes(): Promise<DtcCode[]>;
   clearDtcCodes(): Promise<boolean>;
@@ -37,7 +39,10 @@ export interface DtcHost {
   isPollingOrShouldBeConnected(): boolean;
   beginBusyOperation(): void;
   stopPolling(): Promise<void>;
-  finishBusy(prevPolling: boolean): Promise<void>;
+  finishBusy(
+    prevPolling: boolean,
+    options?: { forceRestartPolling?: boolean } | null
+  ): Promise<void>;
   readFresh2101ForSafety?(opts?: {
     checkRegCancel?: boolean;
   }): Promise<{ speed: number; rpm: number } | null>;
@@ -84,13 +89,22 @@ export const dtcIdleMessage = computed<string>(() =>
     : 'Подключитесь к адаптеру для чтения ошибок'
 );
 
-async function restoreEngineChannelAfterBodyOp(host: DtcHost): Promise<void> {
+async function restoreEngineChannelAfterBodyOp(host: DtcHost): Promise<boolean> {
   const elm = host.getElm();
-  if (!elm?.isConnected || host.isDisconnectingOrReconnecting?.()) return;
-  await host
-    .getActiveProtocol()
-    ?.initEcu?.()
-    .catch(() => {});
+  if (!elm?.isConnected || host.isDisconnectingOrReconnecting?.()) return true;
+  const proto = host.getActiveProtocol();
+  if (!proto?.initEcu) return true;
+  try {
+    const res = await proto.initEcu();
+    if (res === false) {
+      proto.isInitialized = false;
+      return false;
+    }
+    return true;
+  } catch {
+    proto.isInitialized = false;
+    return false;
+  }
 }
 
 export function resetDtcErrorToIdle(): void {
@@ -136,9 +150,13 @@ export async function readDtcAction(host: DtcHost): Promise<void> {
 
     if (errors.length === 0) {
       const caps = activeProto.capabilities || capabilities.value;
+      const isPureObd =
+        typeof activeProto.isPureObd2 === 'function'
+          ? activeProto.isPureObd2()
+          : Boolean(caps.obd2);
       const hrsVal = activeProto.latestData?.timeSinceResetHours;
       const hrs =
-        !caps.obd2 && hrsVal !== undefined
+        !isPureObd && hrsVal !== undefined
           ? `Время наработки после сброса: ${Number(hrsVal).toFixed(1)} ч`
           : 'Память неисправностей чиста, все цепи исправны';
       batch(() => {
@@ -293,8 +311,8 @@ export async function scanBodyModulesAction(host: DtcHost, group?: VazBodyGroup)
     host.showToast(`Ошибка сканера кузова: ${msg}`);
   } finally {
     bodyScanBusy.value = false;
-    await restoreEngineChannelAfterBodyOp(host);
-    await host.finishBusy(prevPolling);
+    const restored = await restoreEngineChannelAfterBodyOp(host);
+    await host.finishBusy(prevPolling, { forceRestartPolling: !restored });
   }
 }
 
@@ -351,8 +369,8 @@ export async function connectSingleBodyModuleAction(
     return null;
   } finally {
     bodyScanBusy.value = false;
-    await restoreEngineChannelAfterBodyOp(host);
-    await host.finishBusy(prevPolling);
+    const restored = await restoreEngineChannelAfterBodyOp(host);
+    await host.finishBusy(prevPolling, { forceRestartPolling: !restored });
   }
 }
 
@@ -394,8 +412,8 @@ export async function clearBodyModuleDtcAction(host: DtcHost, moduleId: string):
     host.showToast(`Ошибка сброса DTC: ${msg}`);
   } finally {
     bodyScanBusy.value = false;
-    await restoreEngineChannelAfterBodyOp(host);
-    await host.finishBusy(prevPolling);
+    const restored = await restoreEngineChannelAfterBodyOp(host);
+    await host.finishBusy(prevPolling, { forceRestartPolling: !restored });
   }
 }
 
@@ -436,8 +454,8 @@ export async function readBodyModuleParamsAction(host: DtcHost, moduleId: string
     host.showToast(`Ошибка чтения параметров: ${msg}`);
   } finally {
     bodyLiveBusy.value = false;
-    await restoreEngineChannelAfterBodyOp(host);
-    await host.finishBusy(prevPolling);
+    const restored = await restoreEngineChannelAfterBodyOp(host);
+    await host.finishBusy(prevPolling, { forceRestartPolling: !restored });
   }
 }
 
@@ -529,19 +547,25 @@ export async function runBodyModuleActuatorAction(
   let pendingAlert: string | null = null;
   let ok = false;
   try {
-    let checkedSpeed = 0;
-    if (typeof host.readFresh2101ForSafety === 'function') {
-      const fresh = await host.readFresh2101ForSafety({ checkRegCancel: false });
-      if (fresh && fresh.speed > 0) {
-        pendingAlert =
-          'Исполнительные механизмы кузовных блоков заблокированы: автомобиль в движении (скорость > 0 км/ч)!';
-        return false;
-      }
-      checkedSpeed = fresh?.speed ?? 0;
+    if (typeof host.readFresh2101ForSafety !== 'function') {
+      pendingAlert =
+        'Невозможно проверить текущую скорость автомобиля. Исполнительные механизмы кузовных блоков заблокированы в целях безопасности.';
+      return false;
+    }
+    const fresh = await host.readFresh2101ForSafety({ checkRegCancel: false });
+    if (!fresh || !Number.isFinite(fresh.speed)) {
+      pendingAlert =
+        'Не удалось проверить текущую скорость автомобиля (нет ответа от ЭБУ). Исполнительные механизмы кузовных блоков заблокированы в целях безопасности.';
+      return false;
+    }
+    if (fresh.speed !== 0) {
+      pendingAlert =
+        'Исполнительные механизмы кузовных блоков заблокированы: автомобиль в движении (скорость > 0 км/ч)!';
+      return false;
     }
 
     const res = await VazBodyScanner.runBodyModuleActuator(elm, moduleId, actuatorId, {
-      speed: checkedSpeed
+      speed: fresh.speed
     });
     ok = res.ok;
     host.showToast(
@@ -556,8 +580,8 @@ export async function runBodyModuleActuatorAction(
     return false;
   } finally {
     bodyRunningActuatorId.value = null;
-    await restoreEngineChannelAfterBodyOp(host);
-    await host.finishBusy(prevPolling);
+    const restored = await restoreEngineChannelAfterBodyOp(host);
+    await host.finishBusy(prevPolling, { forceRestartPolling: !restored });
     if (pendingAlert) {
       host.showAlert(pendingAlert, { title: `ИМ блока: ${mod.shortName}` });
     }

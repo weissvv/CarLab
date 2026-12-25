@@ -590,7 +590,6 @@ export class TripLogger {
 
   // Метрики частоты опроса (гармоническое среднее по кольцевому окну deltaMs без смещения Йенсена)
   lastFrameTime = 0;
-  hzHistory: number[] = [];
   _deltaWindow = new Float64Array(12);
   _deltaPos = 0;
   _deltaCount = 0;
@@ -710,7 +709,6 @@ export class TripLogger {
       : [];
     this.activeColumns = TripLogger.COLUMNS.concat(this._extraSchema.map((s) => s.title));
     this.lastFrameTime = performance.now();
-    this.hzHistory = [];
     this._deltaPos = 0;
     this._deltaCount = 0;
     this._deltaSum = 0;
@@ -726,7 +724,7 @@ export class TripLogger {
       const recordsAtStart = this.records;
       const targetCount = recordsAtStart.length;
       const epochAtStart = this._storageEpoch || 0;
-      const effectiveMaxRpm = Math.max(this.tripMaxRpm || 0, maxRpm || 0);
+      const effectiveMaxRpm = this.tripMaxRpm > 0 ? this.tripMaxRpm : maxRpm || 0;
       try {
         const saved = await this.storage.saveTrip(
           recordsAtStart,
@@ -776,7 +774,7 @@ export class TripLogger {
       const recordsAtStart = this.records;
       const targetCount = recordsAtStart.length;
       const epochAtStart = this._storageEpoch || 0;
-      const effectiveMaxRpm = Math.max(this.tripMaxRpm || 0, maxRpm || 0);
+      const effectiveMaxRpm = this.tripMaxRpm > 0 ? this.tripMaxRpm : maxRpm || 0;
       try {
         const saved = await this.storage.saveTrip(
           recordsAtStart,
@@ -850,7 +848,6 @@ export class TripLogger {
 
   resetCadence(): void {
     this.lastFrameTime = 0;
-    this.hzHistory = [];
     this._deltaPos = 0;
     this._deltaCount = 0;
     this._deltaSum = 0;
@@ -867,7 +864,6 @@ export class TripLogger {
     if (this.lastFrameTime > 0) {
       const deltaMs = now - this.lastFrameTime;
       if (deltaMs > 3000) {
-        this.hzHistory = [];
         this._deltaPos = 0;
         this._deltaCount = 0;
         this._deltaSum = 0;
@@ -908,7 +904,12 @@ export class TripLogger {
     }
   }
 
-  buildTuple(params: TripTelemetryParams, elapsedSec = 0, intervalMs = 0): TripTuple {
+  buildTuple(
+    params: TripTelemetryParams,
+    elapsedSec = 0,
+    intervalMs = 0,
+    baseColumnsOnly = false
+  ): TripTuple {
     const f = params.flags || {};
     const mis = params.misfires || {};
     const c1 = mis.cyl1 || 0;
@@ -986,14 +987,18 @@ export class TripLogger {
       f.roughRoadFlag ? 1 : 0,
       intervalMs
     ];
-    if (Array.isArray(this._extraSchema) && this._extraSchema.length > 0) {
+    if (!baseColumnsOnly && Array.isArray(this._extraSchema) && this._extraSchema.length > 0) {
       const customMap = params?.customSensors || {};
       for (let i = 0; i < this._extraSchema.length; i++) {
         const col = this._extraSchema[i];
         const rawV = col.isCustom ? customMap[col.key] : params ? params[col.key] : null;
-        base.push(
-          rawV !== undefined && rawV !== null && Number.isFinite(Number(rawV)) ? Number(rawV) : ''
-        );
+        const isNumeric =
+          rawV !== undefined &&
+          rawV !== null &&
+          rawV !== '' &&
+          typeof rawV !== 'boolean' &&
+          Number.isFinite(Number(rawV));
+        base.push(isNumeric ? Number(rawV) : '');
       }
     }
     return base;
@@ -1073,7 +1078,7 @@ export class TripLogger {
           this._checkpointBusy = true;
           const cpToken = this._checkpointToken || 0;
           const win = getWindowBridge();
-          const maxRpm = Math.max(this.tripMaxRpm || 0, win?.M73App?.peakRpm || 0);
+          const maxRpm = this.tripMaxRpm > 0 ? this.tripMaxRpm : win?.M73App?.peakRpm || 0;
           this.saveCheckpoint(maxRpm)
             .catch(() => {})
             .finally(() => {

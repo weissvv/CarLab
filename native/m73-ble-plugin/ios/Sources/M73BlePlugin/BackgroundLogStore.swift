@@ -201,7 +201,7 @@ public final class BackgroundLogStore {
                 self.activeEventCount += 1
                 self.activeFileBytes += UInt64(data.count)
                 self.eventsSinceSync += 1
-                if self.eventsSinceSync >= 5 || level == "error" {
+                if self.eventsSinceSync >= 5 || level == "error" || level == "err" {
                     self.eventsSinceSync = 0
                     try? handle.synchronize()
                 }
@@ -363,7 +363,9 @@ public final class BackgroundLogStore {
         activeHandle = nil
         activeFileName = nil
         framesSinceSync = 0
+        eventsSinceSync = 0
         activeFrameCount = 0
+        activeEventCount = 0
         activeFileBytes = 0
         limitReachedLogged = false
     }

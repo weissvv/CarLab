@@ -232,7 +232,12 @@ export function evaluateAdcHealth(input: AdcEvaluationInput): AdcEvaluationResul
   const isRunning = hasFresh2101
     ? Number(latest2101?.rpm) > 300
     : (voltV !== null && voltV >= 13.35) ||
-      (mafV !== null && mafV >= 1.22 && mafV <= 4.5 && voltV !== null && voltV >= 11.2);
+      (!isCanUdsProfile &&
+        mafV !== null &&
+        mafV >= 1.22 &&
+        mafV <= 4.5 &&
+        voltV !== null &&
+        voltV >= 11.2);
 
   // 1. ДМРВ (Bosch HFM5 0 280 218 116 для М73; для CAN-блоков ВАЗ — оценка без допусков HFM5 116)
   let maf: AdcChannelResult;
@@ -321,7 +326,7 @@ export function evaluateAdcHealth(input: AdcEvaluationInput): AdcEvaluationResul
           mafRatio,
           'var(--apple-green)'
         );
-      } else if (mafV >= 1.021 && mafV <= 1.035) {
+      } else if (mafV > 1.02 && mafV <= 1.035) {
         maf = buildChannel(
           mafV,
           'ok',
@@ -330,7 +335,7 @@ export function evaluateAdcHealth(input: AdcEvaluationInput): AdcEvaluationResul
           mafRatio,
           'var(--apple-green)'
         );
-      } else if (mafV >= 1.036 && mafV <= 1.05) {
+      } else if (mafV > 1.035 && mafV <= 1.05) {
         maf = buildChannel(
           mafV,
           'warn',

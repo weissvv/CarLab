@@ -113,5 +113,11 @@ export {
   unitPrefs
 } from './store';
 export { TripHistoryModal, type TripHistoryModalProps } from './TripHistoryModal';
+export { TripViewerModal, type TripViewerModalProps } from './TripViewerModal';
+export {
+  closeTripViewerAction,
+  openTripViewerAction,
+  resetTripViewerState
+} from './trip-viewer-store';
 export { WidgetGalleryModal } from './WidgetGalleryModal';
 export { DashboardWidgetContent, type DashboardWidgetContentProps } from './widgets';

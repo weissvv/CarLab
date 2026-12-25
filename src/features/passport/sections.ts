@@ -205,6 +205,19 @@ export function buildEcuInfoSections(info: EcuInfo): PassportSection[] {
   }
 
   if (info.adapter) {
+    const errParts: string[] = [];
+    if (info.adapter.unexpectedResetCount > 0) {
+      errParts.push(`сбросов: ${info.adapter.unexpectedResetCount}`);
+    }
+    if (info.adapter.badElmErrors > 0) {
+      errParts.push(`отказов AT: ${info.adapter.badElmErrors}`);
+    }
+    if ((info.adapter.lostCanMultiframeCount || 0) > 0) {
+      errParts.push(`потерь CAN MF: ${info.adapter.lostCanMultiframeCount}`);
+    }
+    if ((info.adapter.noFinishCharErrors || 0) > 0) {
+      errParts.push(`обрывов: ${info.adapter.noFinishCharErrors}`);
+    }
     sections.push({
       title: 'Адаптер ELM327 / STN',
       rows: [
@@ -218,6 +231,10 @@ export function buildEcuInfoSections(info: EcuInfo): PassportSection[] {
         [
           'Команды STN / vLinker',
           `ST: ${info.adapter.supportsST ? 'да' : 'нет'} • VT: ${info.adapter.supportsVT ? 'да' : 'нет'}`
+        ],
+        [
+          'Качество связи адаптера',
+          errParts.length > 0 ? `Замечания (${errParts.join(', ')})` : 'Отлично (0 ошибок)'
         ]
       ]
     });

@@ -85,7 +85,7 @@ function updateSourceJson(opts) {
     downloadURL: opts.downloadUrl,
     size,
     sha256,
-    minOSVersion: '14.0'
+    minOSVersion: '15.0'
   };
 
   // SideStore ожидает самую свежую версию в versions[0];

@@ -14,6 +14,16 @@ export interface ReconnectHost extends SessionInternalContext {
   releaseRegulatorByKey(key: ActiveRegulatorState['key']): void;
 }
 
+function abortAllActuatorTests(ctx: ReconnectHost): void {
+  if (ctx.m73) ctx.m73._abortActuatorTest = true;
+  if (ctx.protocol) {
+    ctx.protocol._abortActuatorTest = true;
+    if (ctx.protocol._canDelegate) ctx.protocol._canDelegate._abortActuatorTest = true;
+    if (ctx.protocol._legacyDelegate) ctx.protocol._legacyDelegate._abortActuatorTest = true;
+    if (ctx.protocol._m73Delegate) ctx.protocol._m73Delegate._abortActuatorTest = true;
+  }
+}
+
 export async function handleUnexpectedDisconnectImpl(ctx: ReconnectHost): Promise<void> {
   if (ctx._disconnecting || ctx._resettingEcu) return;
   if (ctx.userExplicitDisconnect) {
@@ -44,16 +54,28 @@ export async function handleUnexpectedDisconnectImpl(ctx: ReconnectHost): Promis
   ctx.clearActiveRegulatorLocal();
   ctx.callbacks.cancelPendingConfirm?.();
   ctx._resumeBgRecoveryPending = false;
+  ctx._terminalDirtySession = false;
+  ctx._terminalNeedsFullReinit = false;
+  ctx._deferredTerminalReinit = false;
+  ctx._deferredTerminalRestore = false;
+  ctx._lastTerminalHeaderCmd = null;
   ctx.wakeBgPause();
   ctx.wakeNativeStream();
+  abortAllActuatorTests(ctx);
   if (ctx.m73) {
-    ctx.m73._abortActuatorTest = true;
     ctx.m73.isInitialized = false;
     ctx.m73._regulatorBusActive = false;
     ctx.m73._busConfigDirty = false;
   }
   if (ctx.protocol && ctx.protocol !== (ctx.m73 as unknown as SessionInternalContext['protocol'])) {
     ctx.protocol.isInitialized = false;
+    if (ctx.protocol._canDelegate) ctx.protocol._canDelegate.isInitialized = false;
+    if (ctx.protocol._legacyDelegate) ctx.protocol._legacyDelegate.isInitialized = false;
+    if (ctx.protocol._m73Delegate && ctx.protocol._m73Delegate !== ctx.m73) {
+      ctx.protocol._m73Delegate.isInitialized = false;
+      ctx.protocol._m73Delegate._regulatorBusActive = false;
+      ctx.protocol._m73Delegate._busConfigDirty = false;
+    }
   }
   void ctx.saveRawLogSnapshot('ble_disconnect', { minIntervalMs: 15000 });
 
@@ -91,16 +113,12 @@ export async function handleUnexpectedDisconnectImpl(ctx: ReconnectHost): Promis
 
 export async function handleVisibilityChangeImpl(ctx: ReconnectHost): Promise<void> {
   if (ctx.getVisibilityState() === 'visible') {
+    ctx._nativeBgSeq++;
     const hiddenMs = ctx._hiddenAt ? Math.max(0, Date.now() - ctx._hiddenAt) : 0;
     ctx._hiddenAt = 0;
-    const isBleTransport = !ctx.elm || !ctx.elm.transportType || ctx.elm.transportType === 'ble';
     const wasNativeBg = Boolean(
       ctx.isNativeApp &&
-        (ctx._nativeBgActive ||
-          ctx._nativeBgPendingResume ||
-          (ctx.shouldBeConnected &&
-            isBleTransport &&
-            (ctx.usesM73Pipeline ? ctx.usesM73Pipeline() : !ctx.isObd2Mode())))
+        (ctx._nativeBgActive || ctx._nativeBgPendingResume || ctx.shouldArmNativeBg())
     );
     if (wasNativeBg) {
       await ctx.triggerNativeForegroundResume();
@@ -143,7 +161,7 @@ export async function handleVisibilityChangeImpl(ctx: ReconnectHost): Promise<vo
     if (ctx.isNativeApp && ctx.nativeBridge && ctx.shouldArmNativeBg()) {
       if (ctx.isActuatorBusy) {
         ctx._cancelRegulatorRequested = true;
-        if (ctx.m73) ctx.m73._abortActuatorTest = true;
+        abortAllActuatorTests(ctx);
       }
       if (ctx.logger?.isRecording) {
         ctx.logger.saveCheckpoint(ctx.peakRpm || 0).catch(() => {});
@@ -151,12 +169,20 @@ export async function handleVisibilityChangeImpl(ctx: ReconnectHost): Promise<vo
       void ctx.saveRawLogSnapshot('background_hidden', { minIntervalMs: 15000 });
       ctx._nativeBgActive = true;
       ctx._nativeBgPendingResume = true;
+      const bgSeq = ctx._nativeBgSeq;
       ctx.wakeNativeStream();
-      ctx.syncNativeBgConfig();
-      if (ctx.activeRegulator) {
-        ctx.clearActiveRegulatorLocal();
+      const hadRegulator = Boolean(ctx.activeRegulator);
+      await Promise.resolve(ctx.syncNativeBgConfig());
+      if (
+        bgSeq === ctx._nativeBgSeq &&
+        ctx.getVisibilityState() === 'hidden' &&
+        ctx._nativeBgActive
+      ) {
+        if (hadRegulator) {
+          ctx.clearActiveRegulatorLocal();
+        }
+        await ctx.nativeBridge.startBackgroundPolling();
       }
-      void ctx.nativeBridge.startBackgroundPolling();
       return;
     }
     if (ctx.isNativeApp && ctx.nativeBridge) {
@@ -167,7 +193,7 @@ export async function handleVisibilityChangeImpl(ctx: ReconnectHost): Promise<vo
       ctx.releaseRegulatorByKey(ctx.activeRegulator.key);
     } else if (ctx.isActuatorBusy) {
       ctx._cancelRegulatorRequested = true;
-      if (ctx.m73) ctx.m73._abortActuatorTest = true;
+      abortAllActuatorTests(ctx);
     }
     if (ctx.logger?.isRecording) {
       ctx.logger.saveCheckpoint(ctx.peakRpm || 0).catch(() => {});
@@ -246,16 +272,28 @@ export async function performSilentReconnectImpl(
   ctx.callbacks.cancelPendingConfirm?.();
   ctx._resumeBgRecoveryPending = false;
   ctx._needsAtSt10Restore = false;
+  ctx._terminalDirtySession = false;
+  ctx._terminalNeedsFullReinit = false;
+  ctx._deferredTerminalReinit = false;
+  ctx._deferredTerminalRestore = false;
+  ctx._lastTerminalHeaderCmd = null;
   ctx.wakeBgPause();
   ctx.wakeNativeStream();
+  abortAllActuatorTests(ctx);
   if (ctx.m73) {
-    ctx.m73._abortActuatorTest = true;
     ctx.m73.isInitialized = false;
     ctx.m73._regulatorBusActive = false;
     ctx.m73._busConfigDirty = false;
   }
   if (ctx.protocol && ctx.protocol !== (ctx.m73 as unknown as SessionInternalContext['protocol'])) {
     ctx.protocol.isInitialized = false;
+    if (ctx.protocol._canDelegate) ctx.protocol._canDelegate.isInitialized = false;
+    if (ctx.protocol._legacyDelegate) ctx.protocol._legacyDelegate.isInitialized = false;
+    if (ctx.protocol._m73Delegate && ctx.protocol._m73Delegate !== ctx.m73) {
+      ctx.protocol._m73Delegate.isInitialized = false;
+      ctx.protocol._m73Delegate._regulatorBusActive = false;
+      ctx.protocol._m73Delegate._busConfigDirty = false;
+    }
   }
   ctx.setConnectionStatus('Восстановление связи...', 'warn');
   ctx.elm.log('info', 'Автоматическое восстановление связи с адаптером...');
@@ -308,7 +346,13 @@ export async function performSilentReconnectImpl(
       ctx.setConnectionStatus('Инициализация ЭБУ...', 'warn');
       const activeProto = ctx.getActiveProtocol();
       if (activeProto && activeProto.elm !== ctx.elm) activeProto.elm = ctx.elm;
+      if (activeProto && '_sharedM73' in activeProto && !activeProto._sharedM73) {
+        activeProto._sharedM73 = ctx.m73;
+      }
       await activeProto.initEcu();
+      if (activeProto?._m73Delegate && activeProto._m73Delegate !== ctx.m73) {
+        ctx.m73 = activeProto._m73Delegate;
+      }
       if (reconnSeq !== ctx._connectSeq || ctx.userExplicitDisconnect || !ctx.isReconnecting) {
         if (reconnSeq === ctx._connectSeq) {
           try {
@@ -383,10 +427,14 @@ export async function performSilentReconnectImpl(
       `RECONNECT_OK device=${ctx.elm.device?.name || 'unknown'} suffix=${String(ctx.m73.singleFrameSuffixSupported)} tab=${ctx.currentTab}`
     );
     ctx.callbacks.onConnectionPhase?.('connected', ctx.elm.transportType);
+    ctx.setLinkHealth('ok');
+    ctx._transientStatusActive = false;
     ctx.setConnectionStatus(
-      ctx.isObd2Mode()
-        ? `Подключено (${ctx.activeProfile.shortBadge || 'OBD-II'})`
-        : 'Подключено к ЭБУ',
+      ctx.getConnectedStatusText
+        ? ctx.getConnectedStatusText()
+        : ctx.isObd2Mode()
+          ? `Подключено (${ctx.activeProfile.shortBadge || 'OBD-II'})`
+          : 'Подключено к ЭБУ',
       'normal'
     );
     ctx.applyProtocolCapabilities();

@@ -124,10 +124,20 @@ function resolveActuatorProto(
     | 'resetConfiguration'
 ): ActuatorsProtocolLike | null | undefined {
   const active = host.getActiveProtocol();
-  if (active && typeof active[methodName] === 'function') {
-    return active;
+  if (active) {
+    return typeof active[methodName] === 'function' ? active : null;
   }
-  return host.getM73Protocol();
+  const fallback = host.getM73Protocol();
+  return fallback && typeof fallback[methodName] === 'function' ? fallback : null;
+}
+
+function resolveRegulatorRawByte(host: ActuatorsHost, key: RegulatorKey, value: number): number {
+  const cfg = REGULATOR_DEF_MAP[key];
+  const fam = (host.getActiveEcuFamily?.() || '').toLowerCase();
+  if (key === 'purge' && (fam === 'vaz_m74_8' || fam === 'vaz_m74_9')) {
+    return Math.round((Math.max(0, Math.min(100, value)) * 255) / 100);
+  }
+  return cfg.toRaw(value);
 }
 
 export const regulatorValues = signal<RegulatorValues>({ ...DEFAULT_REGULATOR_VALUES });
@@ -200,7 +210,7 @@ export function adjustRegulatorAction(
   // Если регулятор уже удерживается — обновляем rawByte и взводим мгновенную отправку в _pollLoop
   const activeReg = host.getActiveRegulator();
   if (activeReg && activeReg.key === key) {
-    activeReg.rawByte = cfg.toRaw(nextVal);
+    activeReg.rawByte = resolveRegulatorRawByte(host, key, nextVal);
     host.setForceRegulatorSend(true);
   }
   return nextVal;
@@ -282,7 +292,7 @@ export async function applyRegulatorAction(host: ActuatorsHost, key: RegulatorKe
     }
 
     const freshData = await host.readFresh2101ForSafety({ checkRegCancel: true });
-    if (!freshData) {
+    if (!freshData || !Number.isFinite(freshData.speed)) {
       if (host.isOperationAborted(startTab)) {
         activeRegulatorKey.value = null;
         return;
@@ -291,12 +301,12 @@ export async function applyRegulatorAction(host: ActuatorsHost, key: RegulatorKe
         'Не удалось проверить текущую скорость автомобиля (ЭБУ не ответил на запрос телеметрии). Проверьте зажигание.';
       return;
     }
-    if (freshData.speed > 0) {
+    if (freshData.speed !== 0) {
       pendingAlert =
         'Внимание! Ручное управление уставками разрешено только на стоянке (скорость 0 км/ч). При движении автомобиля управление блокируется в целях безопасности.';
       return;
     }
-    if (cfg.idHex === '55' && freshData.rpm > 0) {
+    if (cfg.idHex === '55' && (!Number.isFinite(freshData.rpm) || freshData.rpm > 0)) {
       pendingAlert =
         'Внимание! Ручное открытие электронного дросселя разрешено только при заглушенном двигателе (0 об/мин).';
       return;
@@ -306,13 +316,7 @@ export async function applyRegulatorAction(host: ActuatorsHost, key: RegulatorKe
       return;
     }
 
-    const activeFamily = host.getActiveEcuFamily?.() || '';
-    const isM7489Purge =
-      key === 'purge' &&
-      (activeFamily.toLowerCase() === 'vaz_m74_8' || activeFamily.toLowerCase() === 'vaz_m74_9');
-    const rawByte = isM7489Purge
-      ? Math.round((Math.max(0, Math.min(100, regulatorValues.value[key])) * 255) / 100)
-      : cfg.toRaw(regulatorValues.value[key]);
+    const rawByte = resolveRegulatorRawByte(host, key, regulatorValues.value[key]);
     const sent = m73?.setActuatorSetpoint
       ? await m73.setActuatorSetpoint(cfg.idHex, rawByte, {
           keepBusConfig: true,
@@ -323,25 +327,27 @@ export async function applyRegulatorAction(host: ActuatorsHost, key: RegulatorKe
     if (sent === false) {
       host.setActiveRegulator(null);
       activeRegulatorKey.value = null;
-      await m73?.restoreRegulatorBusConfig?.();
     } else if (host.isOperationAborted(startTab)) {
       host.addPendingRelease(cfg.idHex);
       host.setActiveRegulator(null);
       activeRegulatorKey.value = null;
     } else {
-      const latestByte = cfg.toRaw(regulatorValues.value[key]);
+      const latestByte = resolveRegulatorRawByte(host, key, regulatorValues.value[key]);
       host.resetRegHoldFailCount();
       host.setActiveRegulator({ key, idHex: cfg.idHex, rawByte: latestByte });
       activeRegulatorKey.value = key;
       host.syncNativeBgConfig();
     }
   } catch (err) {
-    await m73?.restoreRegulatorBusConfig?.();
     const message = err instanceof Error ? err.message : String(err);
     pendingAlert = `Ошибка установки параметра: ${message}`;
   } finally {
     if (!host.getActiveRegulator()) {
-      await m73?.restoreRegulatorBusConfig?.();
+      try {
+        await m73?.restoreRegulatorBusConfig?.();
+      } catch {
+        // ignore bus restore error before finishBusy
+      }
     }
     await host.finishBusy(prevPolling);
     if (pendingAlert) {
@@ -378,6 +384,9 @@ export async function releaseRegulatorAction(
     activeRegulatorKey.value = null;
   }
 
+  if (otherRegulatorActive) {
+    return;
+  }
   if (host.isActuatorBusy()) {
     if (wasActive) {
       host.addPendingRelease(idHex);
@@ -385,6 +394,11 @@ export async function releaseRegulatorAction(
     return;
   }
   if (!host.isEcuChannelReady()) {
+    return;
+  }
+  const activeProto = host.getActiveProtocol();
+  const protoCaps = activeProto?.capabilities || capabilities.value;
+  if (!wasActive && !protoCaps.regulators) {
     return;
   }
 
@@ -502,12 +516,12 @@ export async function testActuatorAction(
         return;
       }
     } else {
-      if (freshData.speed > 0) {
+      if (!Number.isFinite(freshData.speed) || freshData.speed !== 0) {
         pendingAlert =
           'Внимание! Любые тесты исполнительных механизмов разрешены только на СТОЯНКЕ автомобиля (скорость 0 км/ч)!';
         return;
       }
-      if (!allowRunning && freshData.rpm > 0) {
+      if (!allowRunning && (!Number.isFinite(freshData.rpm) || freshData.rpm > 0)) {
         pendingAlert =
           'Внимание! Тесты форсунок, катушек зажигания, бензонасоса, кондиционера и стартера разрешены только при ЗАГЛУШЕННОМ двигателе (0 об/мин) и включенном зажигании!\n\nНа заведённом моторе разрешены тесты Вентиляторов 1/2 и Лампы Check Engine.';
         return;
@@ -647,12 +661,12 @@ export async function resetControllerAction(host: ActuatorsHost): Promise<void> 
     const freshData = await host.readFresh2101ForSafety({ checkRegCancel: true });
     if (host.isOperationAborted(startTab)) return;
 
-    if (!freshData) {
+    if (!freshData || !Number.isFinite(freshData.speed) || !Number.isFinite(freshData.rpm)) {
       pendingAlert =
         'Не удалось проверить состояние двигателя (нет ответа от ЭБУ). Проверьте, включено ли зажигание.';
       return;
     }
-    if (freshData.rpm > 0 || freshData.speed > 0) {
+    if (freshData.rpm > 0 || freshData.speed !== 0) {
       pendingAlert =
         'Внимание! Сброс контроллера разрешён строго на СТОЯНКЕ (0 км/ч) при ЗАГЛУШЕННОМ двигателе (0 об/мин)!';
       return;
@@ -747,12 +761,12 @@ export async function resetWithInitAction(host: ActuatorsHost): Promise<void> {
     const freshData = await host.readFresh2101ForSafety({ checkRegCancel: true });
     if (host.isOperationAborted(startTab)) return;
 
-    if (!freshData) {
+    if (!freshData || !Number.isFinite(freshData.speed) || !Number.isFinite(freshData.rpm)) {
       pendingAlert =
         'Не удалось проверить состояние двигателя (нет ответа от ЭБУ). Проверьте, включено ли зажигание.';
       return;
     }
-    if (freshData.rpm > 0 || freshData.speed > 0) {
+    if (freshData.rpm > 0 || freshData.speed !== 0) {
       pendingAlert =
         'Внимание! Сброс ЭБУ с инициализацией разрешен только на СТОЯНКЕ (скорость 0 км/ч) при ЗАГЛУШЕННОМ двигателе (обороты 0) и включенном зажигании!\n\nПерезапуск контроллера при заведённом двигателе или во время движения строго запрещен.';
       return;
@@ -768,12 +782,12 @@ export async function resetWithInitAction(host: ActuatorsHost): Promise<void> {
     if (resetStatus === 'ok') {
       sessionEnded = true;
       pendingAlert =
-        'Сброс с инициализацией подтверждён ЭБУ (51 01)! Выключите зажигание на 10 секунд, затем включите и подключитесь заново.';
+        'Сброс с инициализацией подтверждён ЭБУ! Выключите зажигание на 10 секунд, затем включите и подключитесь заново.';
       await host.disconnectAfterEcuReset();
     } else if (resetStatus === 'uncertain') {
       sessionEnded = true;
       pendingAlert =
-        'Команда сброса (11 01) отправлена, но ЭБУ перезагрузился без ответного кадра (или не ответил). Выключите зажигание на 10 секунд, затем включите, подключитесь заново и проверьте счётчик времени после сброса.';
+        'Команда сброса с инициализацией отправлена, но ЭБУ перезагрузился без ответного кадра (или не ответил). Выключите зажигание на 10 секунд, затем включите, подключитесь заново и проверьте счётчик времени после сброса.';
       await host.disconnectAfterEcuReset();
     } else {
       host.saveRawLogSnapshot('ecu_reset_failed', { minIntervalMs: 10000 });
@@ -846,12 +860,12 @@ export async function resetConfigurationAction(host: ActuatorsHost): Promise<voi
     const freshData = await host.readFresh2101ForSafety({ checkRegCancel: true });
     if (host.isOperationAborted(startTab)) return;
 
-    if (!freshData) {
+    if (!freshData || !Number.isFinite(freshData.speed) || !Number.isFinite(freshData.rpm)) {
       pendingAlert =
         'Не удалось проверить состояние двигателя (нет ответа от ЭБУ). Проверьте, включено ли зажигание.';
       return;
     }
-    if (freshData.rpm > 0 || freshData.speed > 0) {
+    if (freshData.rpm > 0 || freshData.speed !== 0) {
       pendingAlert =
         'Внимание! Сброс конфигурации ЭБУ разрешён строго на СТОЯНКЕ (0 км/ч) при ЗАГЛУШЕННОМ двигателе (0 об/мин)!';
       return;

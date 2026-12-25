@@ -2,7 +2,6 @@
  * Публичная точка входа вертикального среза «Терминал ELM327».
  */
 
-import { h, render } from 'preact';
 import { RawLogHistoryModal } from './RawLogHistoryModal';
 import { classifyManualCommand, type ManualCommandClassification } from './safety';
 import {
@@ -36,25 +35,6 @@ import {
   terminalStore
 } from './store';
 import { TerminalTab, type TerminalTabProps } from './TerminalTab';
-
-export interface MountedTerminalFeature {
-  unmount(): void;
-}
-
-export function mountTerminalTab(
-  container: HTMLElement | null | undefined,
-  host: TerminalHost
-): MountedTerminalFeature {
-  if (!container || typeof container.insertBefore !== 'function') {
-    return { unmount() {} };
-  }
-  render(h(TerminalTab, { host }), container);
-  return {
-    unmount() {
-      render(null, container);
-    }
-  };
-}
 
 export type { ManualCommandClassification, TerminalHost, TerminalProtocolLike, TerminalTabProps };
 export {

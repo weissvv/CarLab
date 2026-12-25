@@ -11,9 +11,11 @@ import { render } from 'preact';
 import { App } from './App';
 import { createCarLabRuntime, type M73AppFacade } from './app-runtime';
 import { ItelmaM73Protocol } from './core/protocols/m73';
+import { APP_VERSION } from './core/session-types';
 import { M73Native } from './transports/native-bridge';
 
 interface CarLabWindow extends Window {
+  M73_APP_VERSION?: string;
   M73Native?: typeof M73Native;
   M73App?: M73AppFacade;
 }
@@ -26,6 +28,7 @@ ItelmaM73Protocol.bgFrozenChecker = () => {
 function bootCarLab(): void {
   const win = typeof window !== 'undefined' ? (window as CarLabWindow) : null;
   if (win) {
+    win.M73_APP_VERSION = APP_VERSION;
     win.M73Native = M73Native;
   }
 

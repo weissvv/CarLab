@@ -74,6 +74,78 @@ class BleTransportManager(private val context: Context) : ElmTransport {
         private const val GATT_ERROR_133 = 133
         private const val MAX_RX_BUFFER_BYTES = 65_536
         private const val SCAN_EMIT_THROTTLE_MS = 600L
+        private const val RESPONSE_PENDING_TIMEOUT_MS = 5000
+        private const val MAX_PENDING78_EXTENSIONS = 4
+
+        private fun isHexString(str: String): Boolean {
+            if (str.isEmpty()) return false
+            for (ch in str) {
+                val ok = (ch in '0'..'9') || (ch in 'A'..'F')
+                if (!ok) return false
+            }
+            return true
+        }
+
+        private fun isSinglePending78Line(compactHex: String): Boolean {
+            var clean = compactHex
+            while (clean.length > 6 && clean.startsWith("FF")) {
+                clean = clean.substring(2)
+            }
+            if (!isHexString(clean)) return false
+            val len = clean.length
+            if (len >= 6 && len % 6 == 0) {
+                var allPlain = true
+                var i = 0
+                while (i < len) {
+                    if (clean[i] != '7' || clean[i + 1] != 'F' || clean[i + 4] != '7' || clean[i + 5] != '8') {
+                        allPlain = false
+                        break
+                    }
+                    i += 6
+                }
+                if (allPlain) return true
+            }
+            if (len == 14 && clean.startsWith("83") && clean.substring(6, 8) == "7F" && clean.substring(10, 12) == "78") {
+                return true
+            }
+            if (len == 16 && clean.startsWith("80") && clean.substring(6, 10) == "037F" && clean.substring(12, 14) == "78") {
+                return true
+            }
+            if (len in 11..19 && len % 2 == 1 && clean[0] in '0'..'7' && clean.substring(3, 7) == "037F" && clean.substring(9, 11) == "78") {
+                return true
+            }
+            if (len in 16..24 && len % 2 == 0 && (clean[0] == '0' || clean[0] == '1') && clean.substring(8, 12) == "037F" && clean.substring(14, 16) == "78") {
+                return true
+            }
+            if (len in 8..16 && len % 2 == 0 && clean.startsWith("037F") && clean.substring(6, 8) == "78") {
+                return true
+            }
+            return false
+        }
+
+        internal fun isOnlyPending78Response(raw: String): Boolean {
+            if (raw.isEmpty()) return false
+            val upper = raw.replace(">", "").uppercase(Locale.US)
+            if (!upper.contains("7F") || !upper.contains("78")) return false
+            val lines = upper.split('\r', '\n')
+            var matchedAny = false
+            for (rawLine in lines) {
+                val line = rawLine.trim()
+                if (line.isEmpty()) continue
+                val compact = line.filterNot { it.isWhitespace() }
+                if (compact.isEmpty()) continue
+                if ((compact.startsWith("SEARCHING") && compact.removePrefix("SEARCHING").all { it == '.' }) ||
+                    (compact.startsWith("BUSINIT") && compact.endsWith("OK"))
+                ) {
+                    continue
+                }
+                if (!isSinglePending78Line(compact)) {
+                    return false
+                }
+                matchedAny = true
+            }
+            return matchedAny
+        }
 
         val candidateProfiles: List<M73BleProfile> = listOf(
             M73BleProfile(
@@ -134,6 +206,10 @@ class BleTransportManager(private val context: Context) : ElmTransport {
     ) {
         var timeoutRunnable: Runnable? = null
         var startMonoMs: Long = 0L
+        var rxAtStart: Long = 0L
+        var pending78Count: Int = 0
+        var pending78Extended: Boolean = false
+        var pending78SeenLen: Int = 0
         var settled: Boolean = false
     }
 
@@ -143,6 +219,8 @@ class BleTransportManager(private val context: Context) : ElmTransport {
         val chunkSize: Int,
         val writeType: Int,
         val commandRef: QueuedCommand,
+        var awaitingCallback: Boolean = false,
+        var chunkSeq: Int = 0,
         var fallbackRunnable: Runnable? = null,
         var retryRunnable: Runnable? = null
     )
@@ -657,7 +735,10 @@ class BleTransportManager(private val context: Context) : ElmTransport {
             out = res
             latch.countDown()
         }
-        val waitMs = maxOf(2000, timeoutMs + 2500).toLong()
+        val waitMs = maxOf(
+            2000L,
+            timeoutMs.coerceAtLeast(200).toLong() + MAX_PENDING78_EXTENSIONS.toLong() * RESPONSE_PENDING_TIMEOUT_MS.toLong() + 3000L
+        )
         val ok = try {
             latch.await(waitMs, TimeUnit.MILLISECONDS)
         } catch (_: InterruptedException) {
@@ -672,10 +753,11 @@ class BleTransportManager(private val context: Context) : ElmTransport {
 
     // MARK: - 0-Hop Native Polling Stream
 
-    fun startPollingStream(config: PollingStreamConfig) {
-        bleHandler.post {
-            if (backgroundSessionActive || activeGatt == null || !gattConnected || !portReady || txCharacteristic == null || rxCharacteristic == null) {
-                return@post
+    fun startPollingStream(config: PollingStreamConfig): Boolean {
+        var started = false
+        runOnBleSync {
+            if (backgroundSessionActive || !portReady || !isConnected || activeGatt == null || !gattConnected || txCharacteristic == null || rxCharacteristic == null) {
+                return@runOnBleSync
             }
             streamGen += 1L
             streamConfig = config
@@ -683,8 +765,10 @@ class BleTransportManager(private val context: Context) : ElmTransport {
             streamLastSyncMonoMs = monotonicNowMs()
             crRepeatState = if (config.allowCrRepeat) CrRepeatState.UNTESTED else CrRepeatState.DISABLED
             lastSentWireCmd = null
+            started = true
             processQueueIfNeededLocked()
         }
+        return started
     }
 
     fun stopPollingStream(completion: (() -> Unit)? = null) {
@@ -949,12 +1033,8 @@ class BleTransportManager(private val context: Context) : ElmTransport {
         startCommandLocked(item, gatt, txChar)
     }
 
-    private fun startCommandLocked(next: QueuedCommand, gatt: BluetoothGatt, txChar: BluetoothGattCharacteristic) {
-        activeCommand = next
-        rxData.reset()
-        val rxAtStart = lastUnsolicitedRxMonoMs
-        next.startMonoMs = monotonicNowMs()
-
+    private fun scheduleCommandTimeoutLocked(next: QueuedCommand, timeoutMs: Int) {
+        next.timeoutRunnable?.let { bleHandler.removeCallbacks(it) }
         val timeoutRun = Runnable {
             if (activeCommand !== next || next.settled) return@Runnable
             next.settled = true
@@ -963,7 +1043,7 @@ class BleTransportManager(private val context: Context) : ElmTransport {
             clearActiveChunkWriteLocked()
 
             val rxDelta = rxData.size()
-            if (rxDelta == 0 && lastUnsolicitedRxMonoMs == rxAtStart) {
+            if (rxDelta == 0 && next.pending78Count == 0 && lastUnsolicitedRxMonoMs == next.rxAtStart) {
                 _consecutiveZeroRxTimeouts += 1
             } else {
                 _consecutiveZeroRxTimeouts = 0
@@ -1001,8 +1081,18 @@ class BleTransportManager(private val context: Context) : ElmTransport {
             processQueueIfNeededLocked()
         }
         next.timeoutRunnable = timeoutRun
-        bleHandler.postDelayed(timeoutRun, next.timeoutMs.toLong())
+        bleHandler.postDelayed(timeoutRun, maxOf(150, timeoutMs).toLong())
+    }
 
+    private fun startCommandLocked(next: QueuedCommand, gatt: BluetoothGatt, txChar: BluetoothGattCharacteristic) {
+        activeCommand = next
+        rxData.reset()
+        next.rxAtStart = lastUnsolicitedRxMonoMs
+        next.pending78Count = 0
+        next.pending78Extended = false
+        next.pending78SeenLen = 0
+        next.startMonoMs = monotonicNowMs()
+        scheduleCommandTimeoutLocked(next, next.timeoutMs)
         writeCommandPayloadLocked(next.command, gatt, txChar, next)
     }
 
@@ -1101,8 +1191,8 @@ class BleTransportManager(private val context: Context) : ElmTransport {
             clearActiveChunkWriteLocked()
             return
         }
-        if (state.offset >= state.payload.size) {
-            clearActiveChunkWriteLocked()
+        if (state.offset >= state.payload.size || state.awaitingCallback) {
+            if (state.offset >= state.payload.size) clearActiveChunkWriteLocked()
             return
         }
 
@@ -1151,20 +1241,28 @@ class BleTransportManager(private val context: Context) : ElmTransport {
 
         inFlightWriteCmdRef = state.commandRef
         state.offset = end
+        state.chunkSeq += 1
+        val expectedSeq = state.chunkSeq
         if (state.offset >= state.payload.size) {
+            state.awaitingCallback = false
             state.fallbackRunnable?.let { bleHandler.removeCallbacks(it) }
             state.retryRunnable?.let { bleHandler.removeCallbacks(it) }
             activeChunkWrite = null
-        } else if (state.writeType == BluetoothGattCharacteristic.WRITE_TYPE_NO_RESPONSE) {
-            // Ждём onCharacteristicWrite, но страхуемся 70 мс таймером для старых стеков без callback на NO_RESPONSE
-            state.fallbackRunnable?.let { bleHandler.removeCallbacks(it) }
-            val fb = Runnable {
-                if (activeChunkWrite === state && state.offset < state.payload.size) {
-                    writeNextChunkLocked(gatt, txChar, state, retryBusyCount = 0)
+        } else {
+            state.awaitingCallback = true
+            if (state.writeType == BluetoothGattCharacteristic.WRITE_TYPE_NO_RESPONSE) {
+                // Ждём onCharacteristicWrite, но страхуемся 70 мс таймером для старых стеков без callback на NO_RESPONSE
+                state.fallbackRunnable?.let { bleHandler.removeCallbacks(it) }
+                val fb = Runnable {
+                    if (activeChunkWrite === state && state.awaitingCallback && state.chunkSeq == expectedSeq && state.offset < state.payload.size) {
+                        state.fallbackRunnable = null
+                        state.awaitingCallback = false
+                        writeNextChunkLocked(gatt, txChar, state, retryBusyCount = 0)
+                    }
                 }
+                state.fallbackRunnable = fb
+                bleHandler.postDelayed(fb, 70L)
             }
-            state.fallbackRunnable = fb
-            bleHandler.postDelayed(fb, 70L)
         }
     }
 
@@ -1181,14 +1279,16 @@ class BleTransportManager(private val context: Context) : ElmTransport {
         emitLog("warn", errMsg)
 
         if (current.isStream) {
-            streamActive = false
-            flushStreamStopWaitersLocked()
-            val errCb = onStreamError
-            val target = current.streamTarget
-            val rttMs = (monotonicNowMs() - current.startMonoMs).toInt()
-            val zeroRx = _consecutiveZeroRxTimeouts
-            dispatchCallback {
-                errCb?.invoke(target, errMsg, "WRITE_ERR", "", rttMs, zeroRx)
+            if (current.streamGen == streamGen) {
+                streamActive = false
+                flushStreamStopWaitersLocked()
+                val errCb = onStreamError
+                val target = current.streamTarget
+                val rttMs = (monotonicNowMs() - current.startMonoMs).toInt()
+                val zeroRx = _consecutiveZeroRxTimeouts
+                dispatchCallback {
+                    errCb?.invoke(target, errMsg, "WRITE_ERR", "", rttMs, zeroRx)
+                }
             }
         } else {
             current.completion?.let { comp ->
@@ -1488,7 +1588,12 @@ class BleTransportManager(private val context: Context) : ElmTransport {
                     return@post
                 }
                 val chunkState = activeChunkWrite
-                if (chunkState != null && chunkState.offset < chunkState.payload.size) {
+                if (chunkState != null &&
+                    chunkState.awaitingCallback &&
+                    (writeCmdRef == null || writeCmdRef === chunkState.commandRef) &&
+                    chunkState.offset < chunkState.payload.size
+                ) {
+                    chunkState.awaitingCallback = false
                     chunkState.fallbackRunnable?.let { bleHandler.removeCallbacks(it) }
                     chunkState.fallbackRunnable = null
                     chunkState.retryRunnable?.let { bleHandler.removeCallbacks(it) }
@@ -1700,9 +1805,10 @@ class BleTransportManager(private val context: Context) : ElmTransport {
             }
             cleanBytes[cleanLen++] = if (ub in 0x61..0x66) (ub - 32).toByte() else b
         }
-        if (cleanLen < minHexLen) return false
         val hLen = headerBytes.size
-        val maxStart = cleanLen - minHexLen
+        val effectiveMinLen = maxOf(minHexLen, hLen)
+        if (cleanLen < effectiveMinLen) return false
+        val maxStart = cleanLen - effectiveMinLen
         var matchStart = -1
         var i = 0
         while (i <= maxStart) {
@@ -1730,12 +1836,6 @@ class BleTransportManager(private val context: Context) : ElmTransport {
             k += 1
         }
         return hexCount >= minHexLen
-    }
-
-    private fun decodeAndCleanRxDataLocked(): String {
-        val raw = String(rxData.toByteArray(), StandardCharsets.UTF_8)
-        rxData.reset()
-        return raw.replace(">", "").trim()
     }
 
     private fun handleRxBytesLocked(
@@ -1784,18 +1884,77 @@ class BleTransportManager(private val context: Context) : ElmTransport {
             return
         }
 
-        if (rxData.size() + data.size > MAX_RX_BUFFER_BYTES) {
-            rxData.reset()
+        val remainingCap = MAX_RX_BUFFER_BYTES - rxData.size()
+        if (remainingCap > 0) {
+            val take = minOf(data.size, remainingCap)
+            rxData.write(data, 0, take)
+            if (hasPrompt && take < data.size) {
+                rxData.write(0x3E)
+            }
+        } else if (hasPrompt) {
+            rxData.write(0x3E)
         }
-        rxData.write(data)
-        if (hasPrompt) {
+
+        if (!hasPrompt) {
+            if (!current.isStream && rxData.size() <= 256 && current.pending78Count < MAX_PENDING78_EXTENSIONS) {
+                val partial = String(rxData.toByteArray(), StandardCharsets.UTF_8).trim()
+                val compactLen = partial.count { !it.isWhitespace() }
+                if (compactLen > current.pending78SeenLen && isOnlyPending78Response(partial)) {
+                    current.pending78Count += 1
+                    current.pending78Extended = true
+                    current.pending78SeenLen = compactLen
+                    scheduleCommandTimeoutLocked(current, RESPONSE_PENDING_TIMEOUT_MS)
+                    emitLog("info", "ЭБУ принял запрос (7F xx 78) и выполняет, ожидание до ${RESPONSE_PENDING_TIMEOUT_MS} мс...")
+                }
+            }
+            return
+        }
+
+        var buffered = rxData.toByteArray()
+        while (true) {
+            var promptIdx = -1
+            for (idx in buffered.indices) {
+                if (buffered[idx] == 0x3E.toByte()) {
+                    promptIdx = idx
+                    break
+                }
+            }
+            if (promptIdx == -1) {
+                rxData.reset()
+                if (buffered.isNotEmpty()) rxData.write(buffered)
+                return
+            }
+
+            val fullResponse = String(buffered, 0, promptIdx, StandardCharsets.UTF_8).trim()
+            val remStart = promptIdx + 1
+            val remainder = if (remStart < buffered.size) {
+                buffered.copyOfRange(remStart, buffered.size)
+            } else {
+                ByteArray(0)
+            }
+
+            if (!current.isStream && isOnlyPending78Response(fullResponse)) {
+                val canExtend = current.pending78Extended || current.pending78Count < MAX_PENDING78_EXTENSIONS
+                if (canExtend) {
+                    if (!current.pending78Extended) {
+                        current.pending78Count += 1
+                        scheduleCommandTimeoutLocked(current, RESPONSE_PENDING_TIMEOUT_MS)
+                        emitLog("info", "ЭБУ принял запрос (7F xx 78) и выполняет, ожидание до ${RESPONSE_PENDING_TIMEOUT_MS} мс...")
+                    }
+                    current.pending78Extended = false
+                    current.pending78SeenLen = 0
+                    buffered = remainder
+                    continue
+                }
+            }
+
             current.settled = true
             current.timeoutRunnable?.let { bleHandler.removeCallbacks(it) }
             current.timeoutRunnable = null
             activeCommand = null
             clearActiveChunkWriteLocked()
+            rxData.reset()
 
-            val fullResponse = decodeAndCleanRxDataLocked()
             val nowMono = monotonicNowMs()
             val rttMs = (nowMono - current.startMonoMs).toInt()
 
@@ -1860,6 +2019,7 @@ class BleTransportManager(private val context: Context) : ElmTransport {
                 comp?.invoke(Result.success(CommandResponse(fullResponse, rttMs, 0)))
             }
             processQueueIfNeededLocked()
+            return
         }
     }
 }

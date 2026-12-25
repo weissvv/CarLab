@@ -10,7 +10,8 @@ import type { TelemetryData } from './types';
 
 export function getCoreBusRestoreCmds(ctx: SessionInternalContext): string[] {
   const opts = getActiveElmOptions();
-  const useStable = Boolean(ctx.m73?._useStableSuffixTiming);
+  const activeM73 = ctx.protocol?._m73Delegate || ctx.m73;
+  const useStable = Boolean(activeM73?._useStableSuffixTiming);
   const timing = resolveElmPollingTiming(opts, {
     atCmd: useStable ? 'AT AT 0' : 'AT AT 2',
     stCmd: useStable ? 'AT ST 19' : 'AT ST 10',
@@ -26,7 +27,7 @@ export function getCoreBusRestoreCmds(ctx: SessionInternalContext): string[] {
 }
 
 export async function verifyBleChipAlive(ctx: SessionInternalContext): Promise<boolean> {
-  if (!ctx.elm || !ctx.elm.isConnected || ctx.getVisibilityState() === 'hidden') return true;
+  if (!ctx.elm?.isConnected || ctx.getVisibilityState() === 'hidden') return true;
   try {
     const resp = await ctx.elm.send('AT I', 500);
     return Boolean(resp && String(resp).trim().length > 0);
@@ -56,15 +57,16 @@ export async function tryFastKlineReinit(
   let bleDead = false;
 
   const activeProto = ctx.getActiveProtocol();
+  const activeM73 = ctx.protocol?._m73Delegate || ctx.m73;
   const usesM73Pipe = ctx.usesM73Pipeline ? ctx.usesM73Pipeline() : !ctx.isObd2Mode();
   const reinitCfg = activeProto?.getKlineReinitConfig?.() ?? {
     iiaCmd: 'AT IIA 10',
     initHeader: 'AT SH 81 10 F1'
   };
 
-  if (ctx.m73) {
-    ctx.m73._regulatorBusActive = false;
-    ctx.m73._busConfigDirty = true;
+  if (activeM73) {
+    activeM73._regulatorBusActive = false;
+    activeM73._busConfigDirty = true;
   }
 
   try {
@@ -112,6 +114,7 @@ export async function tryFastKlineReinit(
 
     let fiOk = false;
     const elmOpts = getActiveElmOptions();
+    const skipAtFi = !elmOpts.bypassKlineInit && Boolean(ctx.elm?.state?.shouldSkipAtFi?.());
     const maxFastFiAttempts = 2;
     for (let fiTry = 1; fiTry <= maxFastFiAttempts; fiTry++) {
       if (shouldAbort()) {
@@ -121,14 +124,17 @@ export async function tryFastKlineReinit(
       if (elmOpts.bypassKlineInit) {
         await ctx.elm.send('AT BI', 1000).catch(() => '');
         fiResp = await ctx.elm.send('81', 2000);
+      } else if (skipAtFi) {
+        fiResp = await ctx.elm.send('81', 2000);
       } else {
         fiResp = await ctx.elm.send('ATFI', 2000);
       }
       if (hasStoppedToken(fiResp) && !shouldAbort()) {
         await ctx.delay(200);
-        fiResp = elmOpts.bypassKlineInit
-          ? await ctx.elm.send('81', 2000)
-          : await ctx.elm.send('ATFI', 2000);
+        fiResp =
+          elmOpts.bypassKlineInit || skipAtFi
+            ? await ctx.elm.send('81', 2000)
+            : await ctx.elm.send('ATFI', 2000);
       }
       if (shouldAbort()) {
         abortedByBg = ctx.getVisibilityState() === 'hidden';
@@ -164,18 +170,23 @@ export async function tryFastKlineReinit(
           abortedByBg = ctx.getVisibilityState() === 'hidden';
           return { fastOk: false, fiResp, data: null, bleDead: false };
         }
-        await ctx.elm.send(ctx.m73?._headersFallbackActive ? 'AT H1' : 'ATH0', 1000);
+        await ctx.elm.send(activeM73?._headersFallbackActive ? 'AT H1' : 'ATH0', 1000);
         await ctx.elm.send(reinitCfg.initHeader, 800);
-        if (ctx.m73) ctx.m73._busConfigDirty = false;
+        if (activeM73) activeM73._busConfigDirty = false;
         if (shouldAbort()) {
           abortedByBg = ctx.getVisibilityState() === 'hidden';
           return { fastOk: false, fiResp, data: null, bleDead: false };
         }
-        const verifyRaw = await ctx.m73.sendRawFrame('2101');
-        const verifyData = ctx.m73.parseFrame2101(verifyRaw);
+        const verifyRaw = await activeM73.sendRawFrame('2101');
+        const verifyData = activeM73.parseFrame2101(verifyRaw);
         if (verifyData) {
-          ctx.m73._lastFrame2101At = Date.now();
-          ctx.m73.isInitialized = true;
+          activeM73._lastFrame2101At = Date.now();
+          activeM73.isInitialized = true;
+          if (ctx.protocol && ctx.protocol !== (activeM73 as unknown)) {
+            ctx.protocol.isInitialized = true;
+            ctx.protocol.latestData = activeM73.latestData;
+            ctx.protocol._lastFrame2101At = activeM73._lastFrame2101At;
+          }
           fastOk = true;
           data = verifyData;
         }
@@ -211,9 +222,11 @@ export async function tryFastKlineReinit(
     if (!fastOk && !bleDead && ctx.elm.isConnected) {
       if (abortedByBg || ctx.getVisibilityState() === 'hidden') {
         ctx._needsAtSt10Restore = true;
-      } else if (ctx.m73) {
-        ctx.m73._busConfigDirty = true;
-        await ctx.m73.restoreBusConfig();
+      } else if (usesM73Pipe && activeM73) {
+        activeM73._busConfigDirty = true;
+        await activeM73.restoreBusConfig().catch(() => {});
+      } else if (typeof activeProto?.restoreBusConfig === 'function') {
+        await activeProto.restoreBusConfig().catch(() => {});
       }
     }
   }
@@ -254,10 +267,11 @@ export async function readFresh2101ForSafety(
     return null;
   }
 
+  const activeM73 = ctx.protocol?._m73Delegate || ctx.m73;
   for (let attempt = 0; attempt < 2; attempt++) {
     if (!ctx.elm.isConnected || (checkRegCancel && ctx._cancelRegulatorRequested)) return null;
     try {
-      const data = await ctx.m73.readConfiguredCycle({ targetFrame: '2101' });
+      const data = await activeM73.readConfiguredCycle({ targetFrame: '2101' });
       if (data) {
         ctx.logSys(
           'sys',
@@ -362,20 +376,28 @@ export async function finishBusyOperation(
     if (runDeferredRestore && canTouchBus()) {
       try {
         const activeProto = ctx.getActiveProtocol();
-        const caps = activeProto?.capabilities;
-        if (caps?.obd2) {
-          if (typeof activeProto.restoreBusConfig === 'function') {
+        const usesM73Pipe = ctx.usesM73Pipeline ? ctx.usesM73Pipeline() : !ctx.isObd2Mode();
+        if (!usesM73Pipe) {
+          if (typeof activeProto?.restoreBusConfig === 'function') {
             await activeProto.restoreBusConfig();
           }
         } else {
-          const hdrCmd = ctx.m73?._headersFallbackActive ? 'AT H1' : 'AT H0';
-          for (const cmd of [...getCoreBusRestoreCmds(ctx), hdrCmd, 'AT SH 81 10 F1']) {
-            if (!canTouchBus()) break;
+          const activeM73 = ctx.protocol?._m73Delegate || ctx.m73;
+          const hdrCmd = activeM73?._headersFallbackActive ? 'AT H1' : 'AT H0';
+          const initHeader = activeProto?.getKlineReinitConfig?.()?.initHeader || 'AT SH 81 10 F1';
+          let completed = true;
+          for (const cmd of [...getCoreBusRestoreCmds(ctx), hdrCmd, initHeader]) {
+            if (!canTouchBus()) {
+              completed = false;
+              break;
+            }
             await ctx.elm.send(cmd, 500);
           }
+          if (activeM73 && completed) activeM73._busConfigDirty = false;
         }
       } catch {
-        if (ctx.m73) ctx.m73._busConfigDirty = true;
+        const activeM73 = ctx.protocol?._m73Delegate || ctx.m73;
+        if (activeM73) activeM73._busConfigDirty = true;
       }
     }
   } finally {
@@ -397,9 +419,18 @@ export async function finishBusyOperation(
       ) {
         ctx._nativeBgActive = true;
         ctx._nativeBgPendingResume = true;
+        const bgSeq = ctx._nativeBgSeq;
         ctx.wakeNativeStream();
-        ctx.syncNativeBgConfig();
-        void ctx.nativeBridge.startBackgroundPolling();
+        void Promise.resolve(ctx.syncNativeBgConfig()).finally(() => {
+          if (
+            bgSeq === ctx._nativeBgSeq &&
+            ctx.getVisibilityState() === 'hidden' &&
+            ctx._nativeBgActive &&
+            ctx.nativeBridge
+          ) {
+            void ctx.nativeBridge.startBackgroundPolling();
+          }
+        });
       }
     }
   }
@@ -461,20 +492,28 @@ export async function restoreTerminalBusConfig(ctx: SessionInternalContext): Pro
   await ctx.stopPolling();
   try {
     const activeProto = ctx.getActiveProtocol();
-    if (activeProto?.capabilities?.obd2) {
-      if (typeof activeProto.restoreBusConfig === 'function') {
+    const usesM73Pipe = ctx.usesM73Pipeline ? ctx.usesM73Pipeline() : !ctx.isObd2Mode();
+    if (!usesM73Pipe) {
+      if (typeof activeProto?.restoreBusConfig === 'function') {
         await activeProto.restoreBusConfig();
       }
     } else {
-      const hdrCmd = ctx.m73?._headersFallbackActive ? 'AT H1' : 'AT H0';
-      for (const cmd of [...getCoreBusRestoreCmds(ctx), hdrCmd, 'AT SH 81 10 F1']) {
-        if (!ctx.elm.isConnected || ctx._disconnecting || ctx.isReconnecting) break;
+      const activeM73 = ctx.protocol?._m73Delegate || ctx.m73;
+      const hdrCmd = activeM73?._headersFallbackActive ? 'AT H1' : 'AT H0';
+      const initHeader = activeProto?.getKlineReinitConfig?.()?.initHeader || 'AT SH 81 10 F1';
+      let completed = true;
+      for (const cmd of [...getCoreBusRestoreCmds(ctx), hdrCmd, initHeader]) {
+        if (!ctx.elm.isConnected || ctx._disconnecting || ctx.isReconnecting) {
+          completed = false;
+          break;
+        }
         await ctx.elm.send(cmd, 500);
       }
-      if (ctx.m73) ctx.m73._busConfigDirty = false;
+      if (activeM73 && completed) activeM73._busConfigDirty = false;
     }
   } catch {
-    if (ctx.m73) ctx.m73._busConfigDirty = true;
+    const activeM73 = ctx.protocol?._m73Delegate || ctx.m73;
+    if (activeM73) activeM73._busConfigDirty = true;
   } finally {
     await ctx.finishBusy(prevPolling);
   }

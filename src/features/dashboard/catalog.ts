@@ -277,7 +277,7 @@ const EXTRA_SENSOR_TITLE_OVERRIDES: Readonly<Record<string, string>> = {
 function buildExtraSensorsCatalog(defs: readonly SensorDefinition[]): DashboardWidgetMeta[] {
   const out: DashboardWidgetMeta[] = [];
   for (const def of defs) {
-    if (!def.widgetId || !def.widgetId.startsWith('extra-')) continue;
+    if (!def.widgetId?.startsWith('extra-')) continue;
     const wid = def.widgetId;
     out.push({
       id: wid,

@@ -13,8 +13,14 @@ import type {
   VehicleProfile
 } from '../../core/types';
 import type { VehicleProfileManager } from '../../core/vehicle-profiles';
-import { type AlertOptions, closeModal, openModal } from '../../state/modals';
+import { type AlertOptions, type ConfirmOptions, closeModal, openModal } from '../../state/modals';
 import { activeProfile } from '../../state/session';
+import {
+  downloadSettingsBackupFile,
+  exportSettingsBackup,
+  parseSettingsBackup,
+  restoreSettingsBackup
+} from '../../storage/settings-backup';
 
 export const ENGINE_PARAMS_STORAGE_KEY = 'carlab_engine_params_v1';
 
@@ -25,7 +31,9 @@ export interface ProfilesHost {
   selectProfile(profileId: string): Promise<void>;
   onUnitsChanged(prefs: UnitPreferences): void;
   onEngineParamsChanged(params: EngineParams): void;
+  onSettingsBackupRestored?(): Promise<void> | void;
   showToast(message: string, durationMs?: number): void;
+  showConfirm?(message: string, options?: ConfirmOptions): Promise<boolean>;
   showAlert(message: string, options?: AlertOptions): void | Promise<void>;
 }
 
@@ -168,6 +176,78 @@ export function setEngineParamsAction(
   }
   host.onEngineParamsChanged(saved);
   return saved;
+}
+
+export async function exportSettingsBackupAction(host: ProfilesHost): Promise<void> {
+  try {
+    const backup = exportSettingsBackup();
+    const count = Object.keys(backup.entries).length;
+    const res = await downloadSettingsBackupFile(backup);
+    host.showToast(
+      res.publicPath
+        ? `Бэкап (${count} разделов) сохранён: ${res.publicPath}`
+        : `Бэкап настроек экспортирован (${count} разделов)`,
+      3500
+    );
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : String(err);
+    host.showAlert(`Не удалось экспортировать настройки: ${msg}`, {
+      title: 'Резервная копия настроек'
+    });
+  }
+}
+
+export async function importSettingsBackupAction(
+  host: ProfilesHost,
+  rawText: string
+): Promise<void> {
+  let backup: ReturnType<typeof parseSettingsBackup>;
+  try {
+    backup = parseSettingsBackup(rawText);
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : String(err);
+    host.showAlert(msg, { title: 'Ошибка файла резервной копии' });
+    return;
+  }
+
+  const keyCount = Object.keys(backup.entries).length;
+  if (keyCount === 0) {
+    host.showAlert('В выбранном файле не найдено поддерживаемых настроек CarLab.', {
+      title: 'Резервная копия пуста'
+    });
+    return;
+  }
+
+  const dateLabel = backup.exportedAt ? backup.exportedAt.replace('T', ' ').slice(0, 16) : '—';
+  if (typeof host.showConfirm === 'function') {
+    const ok = await host.showConfirm(
+      `Найдено разделов настроек: ${keyCount}\nДата копии: ${dateLabel}\n\nТекущие настройки, раскладки панели и загруженные профили будут заменены данными из файла. Продолжить?`,
+      {
+        title: 'Восстановление настроек',
+        confirmText: 'Восстановить',
+        cancelText: 'Отмена'
+      }
+    );
+    if (!ok) return;
+  }
+
+  try {
+    const res = restoreSettingsBackup(backup);
+    batch(() => {
+      unitPreferences.value = UnitConverter.getPreferences();
+      engineParamsSignal.value = loadEngineParams();
+      profilesVersion.value += 1;
+    });
+    if (typeof host.onSettingsBackupRestored === 'function') {
+      await host.onSettingsBackupRestored();
+    }
+    host.showToast(`Настройки восстановлены (${res.restoredKeys.length} разделов)`, 3500);
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : String(err);
+    host.showAlert(`Ошибка восстановления настроек: ${msg}`, {
+      title: 'Резервная копия настроек'
+    });
+  }
 }
 
 export function resetProfilesFeatureState(): void {

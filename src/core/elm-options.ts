@@ -20,6 +20,10 @@ export interface ElmConnectionOptions {
   interCommandDelayMs: number;
   /** Крайний режим K-Line: при true вместо `AT FI` пробует `AT BI` + `81`. */
   bypassKlineInit: boolean;
+  /** Программный (ручной) ISO-TP Flow Control (`AT CAF 0` + `AT CFC 0` + `30 08 00`) для клонов, теряющих длинные CAN-ответы. */
+  manualCanFlowControl: boolean;
+  /** Самообучаемый пакетный опрос UDS Mode 22 (склейка DID в один CAN-запрос). */
+  mode22MultiPid: boolean;
 }
 
 export interface ElmTimingResolution {
@@ -43,7 +47,9 @@ export const DEFAULT_ELM_OPTIONS: Readonly<ElmConnectionOptions> = Object.freeze
   adaptiveTiming: true,
   spacesInResponse: false,
   interCommandDelayMs: 0,
-  bypassKlineInit: false
+  bypassKlineInit: false,
+  manualCanFlowControl: false,
+  mode22MultiPid: true
 });
 
 const VALID_ATST_MODES = new Set<string>(ELM_ATST_VALUES);
@@ -83,12 +89,24 @@ export function normalizeElmOptions(
       ? input.bypassKlineInit
       : DEFAULT_ELM_OPTIONS.bypassKlineInit;
 
+  const manualCanFlowControl =
+    typeof input.manualCanFlowControl === 'boolean'
+      ? input.manualCanFlowControl
+      : DEFAULT_ELM_OPTIONS.manualCanFlowControl;
+
+  const mode22MultiPid =
+    typeof input.mode22MultiPid === 'boolean'
+      ? input.mode22MultiPid
+      : DEFAULT_ELM_OPTIONS.mode22MultiPid;
+
   return {
     atstMode,
     adaptiveTiming,
     spacesInResponse,
     interCommandDelayMs,
-    bypassKlineInit
+    bypassKlineInit,
+    manualCanFlowControl,
+    mode22MultiPid
   };
 }
 
@@ -99,7 +117,9 @@ export function isDefaultElmOptions(opts?: Partial<ElmConnectionOptions> | null)
     n.adaptiveTiming === DEFAULT_ELM_OPTIONS.adaptiveTiming &&
     n.spacesInResponse === DEFAULT_ELM_OPTIONS.spacesInResponse &&
     n.interCommandDelayMs === DEFAULT_ELM_OPTIONS.interCommandDelayMs &&
-    n.bypassKlineInit === DEFAULT_ELM_OPTIONS.bypassKlineInit
+    n.bypassKlineInit === DEFAULT_ELM_OPTIONS.bypassKlineInit &&
+    n.manualCanFlowControl === DEFAULT_ELM_OPTIONS.manualCanFlowControl &&
+    n.mode22MultiPid === DEFAULT_ELM_OPTIONS.mode22MultiPid
   );
 }
 

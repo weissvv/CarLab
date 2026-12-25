@@ -5,6 +5,11 @@
 
 import { batch, computed, signal } from '@preact/signals';
 import {
+  classifyBluetoothDevice,
+  getDeviceSortRank,
+  runAdapterAutoDetect
+} from '../../core/adapter-detector';
+import {
   DEFAULT_ELM_OPTIONS,
   type ElmConnectionOptions,
   loadElmOptions,
@@ -13,7 +18,7 @@ import {
   saveElmOptions,
   setActiveElmOptions
 } from '../../core/elm-options';
-import { closeModal, isModalOpen, openModal, showToast } from '../../state/modals';
+import { closeModal, isModalOpen, openConfirm, openModal, showToast } from '../../state/modals';
 import {
   activeTab,
   connectionState,
@@ -70,6 +75,7 @@ export interface ConnectionHost {
 export const pickerTransport = signal<NativeTransportKind>('ble');
 export const pickerShowAllBle = signal<boolean>(false);
 export const pickerScanning = signal<boolean>(false);
+export const pickerAutoDetecting = signal<boolean>(false);
 export const pickerStatusText = signal<string>('Поиск OBD BLE адаптеров...');
 export const scannedBleDevices = signal<ScannedBleDevice[]>([]);
 export const bondedSppDevices = signal<BondedSppDevice[]>([]);
@@ -79,7 +85,6 @@ export const pickerErrorText = signal<string>('');
 
 export const dockDtcBadgeCount = signal<number>(0);
 export const dockHidden = signal<boolean>(false);
-export const connectActionDisabled = signal<boolean>(false);
 export const elmOptions = signal<ElmConnectionOptions>({ ...DEFAULT_ELM_OPTIONS });
 export const elmOptionsExpanded = signal<boolean>(false);
 
@@ -220,6 +225,8 @@ function syncBleListSignal(): void {
   scannedBleDevices.value = Array.from(scannedMap.values()).sort((a, b) => {
     if (lastId && a.id === lastId) return -1;
     if (lastId && b.id === lastId) return 1;
+    const rankDiff = getDeviceSortRank(a.name) - getDeviceSortRank(b.name);
+    if (rankDiff !== 0) return rankDiff;
     if (a.matchedService !== b.matchedService) return a.matchedService ? -1 : 1;
     return b.rssi - a.rssi;
   });
@@ -255,6 +262,8 @@ export async function switchNativePickerTransport(kind: NativeTransportKind): Pr
     try {
       const res = await M73Native.listBondedSppDevices();
       const rawList = Array.isArray(res?.devices) ? res.devices : [];
+      const lastDev = M73Native.getLastSavedDevice();
+      const lastSppId = lastDev?.transport === 'spp' ? lastDev.id : null;
       bondedSppDevices.value = rawList
         .filter((d): d is Record<string, unknown> => Boolean(d && typeof d === 'object'))
         .map((d) => ({
@@ -262,7 +271,12 @@ export async function switchNativePickerTransport(kind: NativeTransportKind): Pr
           name: String(d.name || d.id || 'BT SPP'),
           transport: 'spp' as const
         }))
-        .filter((d) => Boolean(d.id));
+        .filter((d) => Boolean(d.id))
+        .sort((a, b) => {
+          if (lastSppId && a.id === lastSppId) return -1;
+          if (lastSppId && b.id === lastSppId) return 1;
+          return getDeviceSortRank(a.name) - getDeviceSortRank(b.name);
+        });
     } catch (err) {
       pickerStatusText.value = err instanceof Error ? err.message : 'Ошибка чтения BT Classic SPP';
       bondedSppDevices.value = [];
@@ -303,6 +317,7 @@ export async function restartNativeScan(): Promise<void> {
     const msg = err instanceof Error ? err.message : 'Ошибка сканирования BLE';
     pickerScanning.value = false;
     pickerStatusText.value = msg;
+    pickerErrorText.value = msg;
   });
 }
 
@@ -360,8 +375,120 @@ export function submitWifiConnect(): void {
   });
 }
 
+export async function selectPickerDeviceWithCheck(target: NativeConnectTarget): Promise<void> {
+  if (target.transport !== 'wifi') {
+    const cls = classifyBluetoothDevice(target.name);
+    if (cls.isWrongDevice) {
+      const proceed = await openConfirm(
+        `${cls.warningText || 'Выбранное устройство не похоже на адаптер ELM327.'}\n\nВсё равно попытаться подключиться?`,
+        {
+          title: 'Возможно, выбрана магнитола',
+          confirmText: 'Подключиться всё равно',
+          cancelText: 'Выбрать другой',
+          danger: true
+        }
+      );
+      if (!proceed) return;
+    } else if (cls.isKnownBadElm) {
+      showToast(
+        `${target.name}: известен как урезанный клон ELM327 — при сбоях включите «Продвинутые опции»`,
+        4000,
+        'warn'
+      );
+    }
+  }
+  closeNativeBlePicker(target);
+}
+
+export async function autoDetectNativeAdapter(): Promise<void> {
+  if (!pendingPicker || pickerAutoDetecting.value) return;
+  pickerAutoDetecting.value = true;
+  pickerErrorText.value = '';
+  pickerScanning.value = true;
+  pickerStatusText.value = 'Автопоиск адаптера (Wi-Fi / Bluetooth)...';
+  await M73Native.stopScan();
+
+  try {
+    const platform = M73Native.getPlatform();
+    const lastDev = M73Native.getLastSavedDevice();
+
+    const result = await runAdapterAutoDetect({
+      platform,
+      lastSavedId: lastDev?.id ?? null,
+      probeWifi: async (ep) => {
+        try {
+          await M73Native.connectWifi(ep.host, ep.port, 1200);
+          await M73Native.disconnect().catch(() => {});
+          return true;
+        } catch {
+          return false;
+        }
+      },
+      listBondedSpp:
+        platform === 'android'
+          ? async () => {
+              const res = await M73Native.listBondedSppDevices();
+              const rawList = Array.isArray(res?.devices) ? res.devices : [];
+              return rawList
+                .filter((d): d is Record<string, unknown> => Boolean(d && typeof d === 'object'))
+                .map((d) => ({
+                  id: String(d.id || ''),
+                  name: String(d.name || d.id || 'BT SPP')
+                }))
+                .filter((d) => Boolean(d.id));
+            }
+          : undefined,
+      scanBle: async (durationMs) => {
+        scannedMap.clear();
+        scannedBleDevices.value = [];
+        try {
+          await M73Native.startScan(false);
+          await new Promise((r) => setTimeout(r, durationMs));
+        } finally {
+          await M73Native.stopScan();
+        }
+        return Array.from(scannedMap.values());
+      },
+      bleScanDurationMs: 2200
+    });
+
+    if (!pendingPicker) return;
+
+    if (result.selected) {
+      const sel = result.selected;
+      showToast(`Найден адаптер: ${sel.name}`, 2600, 'success');
+      if (sel.transport === 'wifi' && sel.host && sel.port) {
+        wifiHost.value = sel.host;
+        wifiPort.value = String(sel.port);
+      }
+      closeNativeBlePicker({
+        transport: sel.transport,
+        id: sel.id,
+        name: sel.name,
+        host: sel.host,
+        port: sel.port
+      });
+      return;
+    }
+
+    if (result.candidates.length > 0) {
+      const firstTransport = result.candidates[0].transport;
+      pickerStatusText.value = result.reason;
+      showToast(result.reason, 3000, 'info');
+      await switchNativePickerTransport(firstTransport);
+    } else {
+      pickerStatusText.value = 'OBD-адаптеры не найдены. Проверьте питание адаптера и Bluetooth.';
+      showToast(result.reason, 3200, 'warn');
+    }
+  } finally {
+    pickerAutoDetecting.value = false;
+    pickerScanning.value = false;
+  }
+}
+
 export function closeNativeBlePicker(selected: NativeConnectTarget | null): void {
   pickerScanning.value = false;
+  pickerAutoDetecting.value = false;
   closeModal('bleDevice');
   void M73Native.stopScan();
   const pending = pendingPicker;
@@ -383,13 +510,13 @@ export function resetConnectionFeatureState(): void {
     pickerTransport.value = 'ble';
     pickerShowAllBle.value = false;
     pickerScanning.value = false;
+    pickerAutoDetecting.value = false;
     pickerStatusText.value = 'Поиск OBD BLE адаптеров...';
     scannedBleDevices.value = [];
     bondedSppDevices.value = [];
     pickerErrorText.value = '';
     dockDtcBadgeCount.value = 0;
     dockHidden.value = false;
-    connectActionDisabled.value = false;
     elmOptions.value = { ...DEFAULT_ELM_OPTIONS };
     elmOptionsExpanded.value = false;
   });

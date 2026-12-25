@@ -10,7 +10,7 @@ import type { ItelmaM73Protocol } from './protocols/m73';
 import type { ProtocolCapabilities, TelemetryData, VehicleProfile } from './types';
 import type { VehicleProfileManager } from './vehicle-profiles';
 
-export const APP_VERSION = 'v61.5';
+export const APP_VERSION = 'v61.6';
 
 export type SessionTabId =
   'tab-dashboard' | 'tab-dtc' | 'tab-adc' | 'tab-actuators' | 'tab-terminal';
@@ -112,6 +112,7 @@ export interface StreamableElmTransport extends ElmTransport {
   supportsPollingStream?(): boolean;
   startPollingStream?(config: Record<string, unknown>): Promise<boolean>;
   stopPollingStream?(): Promise<void>;
+  destroyListeners?(): void;
 }
 
 export interface SessionProtocolLike {
@@ -125,12 +126,14 @@ export interface SessionProtocolLike {
   supportedMode01Pids?: Set<string>;
   customPids?: unknown[];
   _canDelegate?: SessionProtocolLike | null;
+  _obdFallback?: { resetTripFuelStats?(): void } | null;
   _legacyDelegate?: SessionProtocolLike | null;
   _m73Delegate?: ItelmaM73Protocol | null;
   _sharedM73?: ItelmaM73Protocol | null;
   _lastFrame2101At?: number;
   _abortActuatorTest?: boolean;
   nativeUdsActive?: boolean;
+  resetTripFuelStats?(): void;
   initEcu(options?: unknown): Promise<unknown>;
   stopSession(): Promise<void>;
   checkEcuAlive(): Promise<boolean>;
@@ -188,6 +191,8 @@ export interface SessionUiCallbacks {
   onResetAdcPending?: () => void;
   onResetAdcWindow?: () => void;
   onResetDtcErrorToIdle?: () => void;
+  onResetFeatureStatesOnDisconnect?: () => void;
+  onResetFeatureStatesOnProfileChange?: () => void;
   onStopOscLoop?: () => void;
   onLoggerStateChanged?: () => void;
   onTripSavedBanner?: (trip: TripMeta) => void;
@@ -249,6 +254,7 @@ export interface SessionInternalContext {
   _needsAtSt10Restore: boolean;
   _nativeBgActive: boolean;
   _nativeBgPendingResume: boolean;
+  _nativeBgSeq: number;
   _nativeBgAudioEnabled: boolean;
   _nativeSuffixSynced: boolean;
   _lastSyncedNativeSuffix: boolean | null;
@@ -294,7 +300,7 @@ export interface SessionInternalContext {
   wakeNativeStream(payload?: unknown): void;
   waitWhileHidden(): Promise<void>;
   shouldArmNativeBg(): boolean;
-  syncNativeBgConfig(): void;
+  syncNativeBgConfig(): Promise<void> | void;
   triggerNativeForegroundResume(): Promise<void>;
   runNativeStreamSession(
     tabId: SessionTabId,

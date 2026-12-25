@@ -348,7 +348,7 @@ export class RawCommandLogger {
     this.capacity = capacity;
     this.storage = new RawLogStorage();
     const win = getWindowBridge();
-    this.appVersion = win?.M73_APP_VERSION ? win.M73_APP_VERSION : 'v61.5';
+    this.appVersion = win?.M73_APP_VERSION ? win.M73_APP_VERSION : 'v61.6';
     this._resetRing();
   }
 
@@ -434,12 +434,14 @@ export class RawCommandLogger {
     if (type === 'tx') this.stats.tx++;
     else if (type === 'rx') {
       this.stats.rx++;
-      // Отрицательный ответ KWP2000 (7F <SID> <NRC>) короткий; длинные кадры 6101/6103 отсекаются за O(1)
+      // Отрицательный ответ KWP2000/UDS (7F <SID> <NRC>) короткий; длинные кадры 6101/6103 отсекаются за O(1)
       if (textMsg.length <= 40 && /7F/i.test(textMsg)) {
-        const cleanRx = textMsg.replace(/\s+/g, '').toUpperCase();
+        const cleanRx = textMsg.replace(/[\s\r\n>]+/g, '').toUpperCase();
         if (
-          /(?:^|7F)[0-9A-F]{4}/.test(cleanRx) &&
-          (cleanRx.startsWith('7F') || /(?:^|[\s↵])7F\s*[0-9A-F]{2}\s*[0-9A-F]{2}/i.test(textMsg))
+          /^(?:(?:[0-7][0-9A-F]{2}|[01][0-9A-F]{7})?03|(?:FF)*(?:83|80[0-9A-F]{2})[0-9A-F]{4})?7F[0-9A-F]{4}/.test(
+            cleanRx
+          ) ||
+          /(?:^|[\s↵])7F\s*[0-9A-F]{2}\s*[0-9A-F]{2}/i.test(textMsg)
         ) {
           this.stats.nak7f++;
         }
@@ -595,7 +597,7 @@ export class RawCommandLogger {
     lines.push('================================================================================');
     lines.push('CARLAB — RAW DIAGNOSTIC FLIGHT LOG');
     lines.push('================================================================================');
-    lines.push(`App Version:    ${snapshot.appVersion || win?.M73_APP_VERSION || 'v61.5'}`);
+    lines.push(`App Version:    ${snapshot.appVersion || win?.M73_APP_VERSION || 'v61.6'}`);
     lines.push(`Session ID:     ${snapshot.id}`);
     lines.push(
       `Started At:     ${RawCommandLogger.formatDateTimeMs(snapshot.startedAt || snapshot.id)} (${new Date(snapshot.startedAt || snapshot.id).toISOString()})`

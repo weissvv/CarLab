@@ -98,6 +98,7 @@ export class SpeedTestEngine {
   private _brakeArmedAbove100 = false;
   private _brakeStartTs: number | null = null;
   private _brakeDistanceM = 0;
+  private _brakeMinSpeed = 0;
 
   results: SpeedTestResults = {
     s0_60: null,
@@ -144,10 +145,7 @@ export class SpeedTestEngine {
     this.resetRun(false);
   }
 
-  resetRun(keepMode = true): void {
-    if (!keepMode) {
-      // mode сохраняется по умолчанию
-    }
+  resetRun(_keepMode = true): void {
     this.state = 'idle';
     this.prevSpeed = null;
     this.prevTs = null;
@@ -167,6 +165,7 @@ export class SpeedTestEngine {
     this._brakeArmedAbove100 = false;
     this._brakeStartTs = null;
     this._brakeDistanceM = 0;
+    this._brakeMinSpeed = 0;
 
     this.results = {
       s0_60: null,
@@ -203,6 +202,10 @@ export class SpeedTestEngine {
   clearHistory(): void {
     this.history = [];
     this._saveHistory();
+  }
+
+  reloadFromStorage(): void {
+    this.history = this._loadHistory();
   }
 
   private _commitRunToHistoryIfUseful(): void {
@@ -354,6 +357,17 @@ export class SpeedTestEngine {
           if (this.results.s80_120 === null && this._t80 !== null && v < 75) {
             this._t80 = null;
           }
+          if (
+            this._t60 === null &&
+            this._t80 === null &&
+            this.results.s60_100 === null &&
+            this.results.s80_120 === null
+          ) {
+            this.state = 'armed';
+            this._rollStartTs = null;
+            this.distanceM = 0;
+            this.elapsedSec = 0;
+          }
         }
 
         // Пересечение 60 км/ч вверх
@@ -418,9 +432,11 @@ export class SpeedTestEngine {
         this._brakeArmedAbove100 = true;
         this._brakeStartTs = null;
         this._brakeDistanceM = 0;
+        this._brakeMinSpeed = 0;
         if (this.state === 'braking') this.state = 'armed';
       } else if (this.state === 'armed' && this._brakeArmedAbove100 && vPrev >= 100 && v < 100) {
         this.state = 'braking';
+        this._brakeMinSpeed = v;
         const tCross100 = interpolateCrossing(tPrev, vPrev, ts, v, 100);
         this._brakeStartTs = tCross100;
         const tailSec = Math.max(0, (ts - tCross100) / 1000);
@@ -431,19 +447,32 @@ export class SpeedTestEngine {
           this.results.brake100_0Time = round2(tailSec);
           this.results.brake100_0DistM = round1(this._brakeDistanceM);
           this.state = 'finished';
+          this._brakeMinSpeed = 0;
           this._commitRunToHistoryIfUseful();
         }
       } else if (this.state === 'braking' && this._brakeStartTs !== null) {
-        const segM = (((vPrev + v) * 0.5) / 3.6) * dtSec;
-        this._brakeDistanceM += segM;
-        this.distanceM = this._brakeDistanceM;
-        this.elapsedSec = round2((ts - this._brakeStartTs) / 1000);
-        if (v <= 0) {
-          const tZero = vPrev > 0 ? interpolateCrossing(tPrev, vPrev, ts, v, 0) : ts;
-          this.results.brake100_0Time = round2((tZero - this._brakeStartTs) / 1000);
-          this.results.brake100_0DistM = round1(this._brakeDistanceM);
-          this.state = 'finished';
-          this._commitRunToHistoryIfUseful();
+        this._brakeMinSpeed = Math.min(this._brakeMinSpeed, v);
+        // Если водитель прервал торможение и снова пошёл на разгон — сбрасываем попытку
+        if (v - this._brakeMinSpeed > 5) {
+          this.state = 'armed';
+          this._brakeArmedAbove100 = false;
+          this._brakeStartTs = null;
+          this._brakeDistanceM = 0;
+          this._brakeMinSpeed = 0;
+          this.distanceM = 0;
+          this.elapsedSec = 0;
+        } else {
+          const segM = (((vPrev + v) * 0.5) / 3.6) * dtSec;
+          this._brakeDistanceM += segM;
+          this.distanceM = this._brakeDistanceM;
+          this.elapsedSec = round2((ts - this._brakeStartTs) / 1000);
+          if (v <= 0) {
+            this.results.brake100_0Time = round2((ts - this._brakeStartTs) / 1000);
+            this.results.brake100_0DistM = round1(this._brakeDistanceM);
+            this.state = 'finished';
+            this._brakeMinSpeed = 0;
+            this._commitRunToHistoryIfUseful();
+          }
         }
       }
     }

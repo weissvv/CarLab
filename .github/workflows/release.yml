@@ -9,7 +9,7 @@ on:
   workflow_dispatch:
     inputs:
       version:
-        description: 'Версия сборки (например 61.5; пусто = из package.json)'
+        description: 'Версия сборки (например 61.6; пусто = из package.json)'
         required: false
         default: ''
       publish_release:
@@ -64,6 +64,7 @@ jobs:
         run: |
           set -euo pipefail
           SHOULD_BUILD="true"
+          TAG_EXISTS="false"
           if [[ "$EVENT_NAME" == "push" && "$REF_TYPE" == "tag" ]]; then
             TAG_NAME="${GITHUB_REF_NAME}"
             APP_VERSION="${TAG_NAME#v}"
@@ -73,18 +74,11 @@ jobs:
             APP_VERSION="${RAW_VER#v}"
             TAG_NAME="v${APP_VERSION}"
             if git ls-remote --tags origin "refs/tags/${TAG_NAME}" | grep -q "refs/tags/${TAG_NAME}"; then
-              echo "Tag ${TAG_NAME} already exists on origin — skipping native APK/IPA build for push to ${GITHUB_REF_NAME}."
-              echo "tag=$TAG_NAME" >> "$GITHUB_OUTPUT"
-              echo "version=$APP_VERSION" >> "$GITHUB_OUTPUT"
-              echo "build=${GITHUB_RUN_NUMBER}" >> "$GITHUB_OUTPUT"
-              echo "apk=" >> "$GITHUB_OUTPUT"
-              echo "ipa=" >> "$GITHUB_OUTPUT"
-              echo "publish=false" >> "$GITHUB_OUTPUT"
-              echo "should_build=false" >> "$GITHUB_OUTPUT"
-              echo "ref_type=$REF_TYPE" >> "$GITHUB_OUTPUT"
-              exit 0
+              TAG_EXISTS="true"
+              PUBLISH="false"
+            else
+              PUBLISH="true"
             fi
-            PUBLISH="true"
           else
             RAW_VER="${INPUT_VERSION}"
             if [[ -z "$RAW_VER" ]]; then
@@ -123,6 +117,19 @@ jobs:
             '
           fi
 
+          if [[ "$TAG_EXISTS" == "true" ]]; then
+            echo "Tag ${TAG_NAME} already exists on origin — skipping native APK/IPA build for push to ${GITHUB_REF_NAME}."
+            echo "tag=$TAG_NAME" >> "$GITHUB_OUTPUT"
+            echo "version=$APP_VERSION" >> "$GITHUB_OUTPUT"
+            echo "build=${GITHUB_RUN_NUMBER}" >> "$GITHUB_OUTPUT"
+            echo "apk=" >> "$GITHUB_OUTPUT"
+            echo "ipa=" >> "$GITHUB_OUTPUT"
+            echo "publish=false" >> "$GITHUB_OUTPUT"
+            echo "should_build=false" >> "$GITHUB_OUTPUT"
+            echo "ref_type=$REF_TYPE" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+
           if [[ "$PUBLISH" == "true" && "$HAS_KEYSTORE" != "true" ]]; then
             echo "ERROR: ANDROID_KEYSTORE_BASE64 is required when publishing a GitHub Release (refusing to publish -debug.apk)"
             exit 1
@@ -147,7 +154,6 @@ jobs:
           echo "Prepared $APK_NAME and $IPA_NAME (version=$APP_VERSION, build=$BUILD_NUMBER, publish=$PUBLISH, should_build=$SHOULD_BUILD)"
 
       - name: Install Node dependencies
-        if: steps.meta.outputs.should_build == 'true'
         run: |
           set -euo pipefail
           if [[ -f package-lock.json ]]; then
@@ -156,8 +162,8 @@ jobs:
             npm install --no-audit --no-fund
           fi
 
-      - name: Run JS smoke tests
-        run: npm test
+      - name: Run checks (typecheck, lint, arch, tests)
+        run: npm run check
 
   build-android:
     needs: prepare

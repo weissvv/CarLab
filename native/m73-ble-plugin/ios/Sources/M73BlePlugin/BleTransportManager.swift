@@ -138,6 +138,10 @@ public final class BleTransportManager: NSObject, CBCentralManagerDelegate, CBPe
         let completion: ((Result<(response: String, rttMs: Int, zeroRxTimeouts: Int), Error>) -> Void)?
         var timer: DispatchSourceTimer?
         var startMonoMs: UInt64 = 0
+        var rxAtStart: UInt64 = 0
+        var pending78Count = 0
+        var pending78Extended = false
+        var pending78SeenLen = 0
         var settled = false
 
         init(
@@ -187,6 +191,8 @@ public final class BleTransportManager: NSObject, CBCentralManagerDelegate, CBPe
     }
 
     private static let maxRxBufferBytes = 65_536
+    private static let responsePendingTimeoutMs = 5000
+    private static let maxPending78Extensions = 4
 
     private enum CrRepeatState {
         case disabled
@@ -492,12 +498,15 @@ public final class BleTransportManager: NSObject, CBCentralManagerDelegate, CBPe
                         self.activePeripheral = nil
                         self.txCharacteristic = nil
                         self.rxCharacteristic = nil
+                        self.portReady = false
                         self.syncSnapshotsLocked()
                         self.pendingPrioritizedServiceUUIDs.removeAll()
                         self.pendingDiscoveryServiceUUIDs.removeAll()
                         self.portBoundForDiscovery = false
                         self.centralManager.cancelPeripheralConnection(target)
-                        pending(.failure(M73BleError.timeout("подключение GATT", 0)))
+                        self.callbackQueue.async {
+                            pending(.failure(M73BleError.timeout("подключение GATT", 0)))
+                        }
                     }
                     self.connectTimeoutTimer = timer
                     timer.resume()
@@ -553,7 +562,8 @@ public final class BleTransportManager: NSObject, CBCentralManagerDelegate, CBPe
                 return
             }
 
-            guard self.activePeripheral != nil,
+            guard self.portReady,
+                  self.activePeripheral != nil,
                   self.activePeripheral?.state == .connected,
                   self.txCharacteristic != nil,
                   self.rxCharacteristic != nil else {
@@ -575,14 +585,16 @@ public final class BleTransportManager: NSObject, CBCentralManagerDelegate, CBPe
 
     // MARK: - 0-Hop Native Polling Stream
 
-    public func startPollingStream(config: PollingStreamConfig) {
-        bleQueue.async {
+    @discardableResult
+    public func startPollingStream(config: PollingStreamConfig) -> Bool {
+        return bleQueue.sync {
             guard !self.backgroundSessionActive,
+                  self.portReady,
                   self.activePeripheral != nil,
                   self.activePeripheral?.state == .connected,
                   self.txCharacteristic != nil,
                   self.rxCharacteristic != nil else {
-                return
+                return false
             }
             self.streamGen &+= 1
             self.streamConfig = config
@@ -591,6 +603,7 @@ public final class BleTransportManager: NSObject, CBCentralManagerDelegate, CBPe
             self.crRepeatState = config.allowCrRepeat ? .untested : .disabled
             self.lastSentWireCmd = nil
             self.processQueueIfNeeded()
+            return true
         }
     }
 
@@ -711,16 +724,23 @@ public final class BleTransportManager: NSObject, CBCentralManagerDelegate, CBPe
         fromBackground: Bool = true
     ) -> Result<(response: String, rttMs: Int, zeroRxTimeouts: Int), Error> {
         let sem = DispatchSemaphore(value: 0)
+        let lock = NSLock()
         var out: Result<(response: String, rttMs: Int, zeroRxTimeouts: Int), Error> = .failure(M73BleError.notConnected)
         send(command: command, timeoutMs: timeoutMs, fromBackground: fromBackground) { res in
+            lock.lock()
             out = res
+            lock.unlock()
             sem.signal()
         }
-        let waitResult = sem.wait(timeout: .now() + .milliseconds(max(2000, timeoutMs + 2500)))
+        let maxWaitMs = max(2000, timeoutMs + (Self.maxPending78Extensions * Self.responsePendingTimeoutMs) + 3000)
+        let waitResult = sem.wait(timeout: .now() + .milliseconds(maxWaitMs))
         if waitResult == .timedOut {
             return .failure(M73BleError.timeout(command))
         }
-        return out
+        lock.lock()
+        let result = out
+        lock.unlock()
+        return result
     }
 
     /// Аккуратная передача управления из JS-конвейера (_pollLoop / 0-hop stream) в нативный BackgroundPoller:
@@ -800,6 +820,7 @@ public final class BleTransportManager: NSObject, CBCentralManagerDelegate, CBPe
         guard streamActive,
               !backgroundSessionActive,
               !drainingBgTransition,
+              portReady,
               activeCommand == nil,
               resyncTimer == nil,
               pendingCommands.isEmpty,
@@ -855,22 +876,19 @@ public final class BleTransportManager: NSObject, CBCentralManagerDelegate, CBPe
         startCommandLocked(item, peripheral: peripheral, txChar: txChar)
     }
 
-    private func startCommandLocked(_ next: QueuedCommand, peripheral: CBPeripheral, txChar: CBCharacteristic) {
-        activeCommand = next
-        rxData.removeAll(keepingCapacity: true)
-        let rxAtStart = lastUnsolicitedRxMonoMs
-        next.startMonoMs = monotonicNowMs()
-
+    private func scheduleCommandTimeoutLocked(_ next: QueuedCommand, timeoutMs: Int) {
+        next.timer?.cancel()
         let timer = DispatchSource.makeTimerSource(queue: bleQueue)
-        timer.schedule(deadline: .now() + .milliseconds(next.timeoutMs))
+        timer.schedule(deadline: .now() + .milliseconds(max(150, timeoutMs)))
         timer.setEventHandler { [weak self] in
             guard let self = self, self.activeCommand === next, !next.settled else { return }
             next.settled = true
             next.timer = nil
             self.activeCommand = nil
+            self.clearActiveChunkWriteLocked()
 
             let rxDelta = self.rxData.count
-            if rxDelta == 0 && self.lastUnsolicitedRxMonoMs == rxAtStart {
+            if rxDelta == 0 && next.pending78Count == 0 && self.lastUnsolicitedRxMonoMs == next.rxAtStart {
                 self._consecutiveZeroRxTimeouts += 1
             } else {
                 self._consecutiveZeroRxTimeouts = 0
@@ -907,15 +925,39 @@ public final class BleTransportManager: NSObject, CBCentralManagerDelegate, CBPe
         }
         next.timer = timer
         timer.resume()
+    }
 
+    private func startCommandLocked(_ next: QueuedCommand, peripheral: CBPeripheral, txChar: CBCharacteristic) {
+        activeCommand = next
+        rxData.removeAll(keepingCapacity: true)
+        next.rxAtStart = lastUnsolicitedRxMonoMs
+        next.pending78Count = 0
+        next.pending78Extended = false
+        next.pending78SeenLen = 0
+        next.startMonoMs = monotonicNowMs()
+        scheduleCommandTimeoutLocked(next, timeoutMs: next.timeoutMs)
         writeCommandPayload(next.command, peripheral: peripheral, txChar: txChar, commandRef: next)
     }
 
     private func processQueueIfNeeded() {
         if activeCommand != nil || resyncTimer != nil || drainingBgTransition { return }
         if pendingCommands.isEmpty {
-            if streamActive && !backgroundSessionActive {
+            if streamActive && !backgroundSessionActive && portReady {
                 dispatchNextStreamCommandLocked()
+            }
+            return
+        }
+
+        if !portReady {
+            let stale = pendingCommands
+            pendingCommands.removeAll()
+            for cmd in stale where !cmd.settled {
+                cmd.settled = true
+                if let comp = cmd.completion {
+                    self.callbackQueue.async {
+                        comp(.failure(M73BleError.notConnected))
+                    }
+                }
             }
             return
         }
@@ -929,6 +971,7 @@ public final class BleTransportManager: NSObject, CBCentralManagerDelegate, CBPe
 
         let next = pendingCommands.removeFirst()
         guard next.gen == connGen,
+              portReady,
               let peripheral = activePeripheral,
               peripheral.state == .connected,
               let txChar = txCharacteristic else {
@@ -1048,6 +1091,7 @@ public final class BleTransportManager: NSObject, CBCentralManagerDelegate, CBPe
     }
 
     private func resetInternalState(rejectMessage: String, clearPeripheral: Bool, disconnectExisting: Bool) {
+        clearPendingPowerOnAction()
         connectTimeoutTimer?.cancel()
         connectTimeoutTimer = nil
         if let pendingConnect = connectCompletion {
@@ -1580,12 +1624,85 @@ public final class BleTransportManager: NSObject, CBCentralManagerDelegate, CBPe
         return hexCount >= minHexLen
     }
 
-    private func decodeAndCleanRxDataLocked() -> String {
-        let raw = String(data: rxData, encoding: .utf8) ?? String(decoding: rxData, as: UTF8.self)
-        rxData.removeAll(keepingCapacity: true)
-        return raw
-            .replacingOccurrences(of: ">", with: "")
-            .trimmingCharacters(in: .whitespacesAndNewlines)
+    private static func isHexString(_ str: String) -> Bool {
+        guard !str.isEmpty else { return false }
+        for b in str.utf8 {
+            let isHex = (b >= 0x30 && b <= 0x39) || (b >= 0x41 && b <= 0x46)
+            if !isHex { return false }
+        }
+        return true
+    }
+
+    private static func isSinglePending78Line(_ compactHex: String) -> Bool {
+        var clean = compactHex
+        while clean.count > 6 && clean.hasPrefix("FF") {
+            clean = String(clean.dropFirst(2))
+        }
+        guard isHexString(clean) else { return false }
+        let len = clean.count
+        if len >= 6 && len % 6 == 0 {
+            var allPlain = true
+            var idx = clean.startIndex
+            while idx < clean.endIndex {
+                let end = clean.index(idx, offsetBy: 6)
+                let part = clean[idx..<end]
+                if !part.hasPrefix("7F") || !part.hasSuffix("78") {
+                    allPlain = false
+                    break
+                }
+                idx = end
+            }
+            if allPlain { return true }
+        }
+        if len == 14 && clean.hasPrefix("83") {
+            let sub = clean.dropFirst(6)
+            if sub.hasPrefix("7F") && sub.dropFirst(4).hasPrefix("78") { return true }
+        }
+        if len == 16 && clean.hasPrefix("80") {
+            let sub = clean.dropFirst(6)
+            if sub.hasPrefix("037F") && sub.dropFirst(6).hasPrefix("78") { return true }
+        }
+        if len >= 11 && len <= 19 && len % 2 == 1, let firstByte = clean.utf8.first, firstByte >= 0x30 && firstByte <= 0x37 {
+            let sub = clean.dropFirst(3)
+            if sub.hasPrefix("037F") && sub.dropFirst(6).hasPrefix("78") { return true }
+        }
+        if len >= 16 && len <= 24 && len % 2 == 0, let firstByte = clean.utf8.first, firstByte == 0x30 || firstByte == 0x31 {
+            let sub = clean.dropFirst(8)
+            if sub.hasPrefix("037F") && sub.dropFirst(6).hasPrefix("78") { return true }
+        }
+        if len >= 8 && len <= 16 && len % 2 == 0 && clean.hasPrefix("037F") {
+            if clean.dropFirst(6).hasPrefix("78") { return true }
+        }
+        return false
+    }
+
+    private static func isOnlyPending78Response(_ raw: String) -> Bool {
+        guard !raw.isEmpty else { return false }
+        let upper = raw.replacingOccurrences(of: ">", with: "").uppercased()
+        guard upper.contains("7F") && upper.contains("78") else { return false }
+        let lines = upper
+            .components(separatedBy: CharacterSet.newlines)
+            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+            .filter { !$0.isEmpty }
+        guard !lines.isEmpty else { return false }
+        var matchedAny = false
+        for line in lines {
+            let compact = String(line.unicodeScalars.filter { !CharacterSet.whitespaces.contains($0) })
+            if compact.isEmpty { continue }
+            if compact.hasPrefix("SEARCHING") || (compact.hasPrefix("BUSINIT") && compact.hasSuffix("OK")) {
+                continue
+            }
+            if !isSinglePending78Line(compact) {
+                return false
+            }
+            matchedAny = true
+        }
+        return matchedAny
+    }
+
+    private func decodeRxSlice(_ slice: Data) -> String {
+        let raw = String(data: slice, encoding: .utf8) ?? String(decoding: slice, as: UTF8.self)
+        return raw.trimmingCharacters(in: .whitespacesAndNewlines)
     }
 
     public func peripheral(_ peripheral: CBPeripheral, didUpdateValueFor characteristic: CBCharacteristic, error: Error?) {
@@ -1625,18 +1742,63 @@ public final class BleTransportManager: NSObject, CBCentralManagerDelegate, CBPe
             return
         }
 
-        if rxData.count + data.count > Self.maxRxBufferBytes {
-            rxData.removeAll(keepingCapacity: true)
+        let remainingCapacity = Self.maxRxBufferBytes - rxData.count
+        if remainingCapacity > 0 {
+            if data.count <= remainingCapacity {
+                rxData.append(data)
+            } else {
+                rxData.append(data.prefix(remainingCapacity))
+                if hasPrompt && !rxData.contains(0x3E) {
+                    rxData.append(0x3E)
+                }
+            }
+        } else if hasPrompt && !rxData.contains(0x3E) {
+            rxData.append(0x3E)
         }
-        rxData.append(data)
-        if hasPrompt {
+
+        if !hasPrompt {
+            if !current.isStream && rxData.count <= 96 && current.pending78Count < Self.maxPending78Extensions {
+                let partial = decodeRxSlice(rxData)
+                let compactLen = partial.unicodeScalars.filter { !CharacterSet.whitespacesAndNewlines.contains($0) }.count
+                if compactLen > current.pending78SeenLen && Self.isOnlyPending78Response(partial) {
+                    current.pending78Count += 1
+                    current.pending78Extended = true
+                    current.pending78SeenLen = compactLen
+                    scheduleCommandTimeoutLocked(current, timeoutMs: Self.responsePendingTimeoutMs)
+                    emitLog("info", "ЭБУ принял запрос (7F xx 78) и выполняет, ожидание до \(Self.responsePendingTimeoutMs) мс...")
+                }
+            }
+            return
+        }
+
+        while let promptIdx = rxData.firstIndex(of: 0x3E) {
+            let frameSlice = rxData.subdata(in: rxData.startIndex..<promptIdx)
+            let afterIdx = rxData.index(after: promptIdx)
+            let remainder = afterIdx < rxData.endIndex ? rxData.subdata(in: afterIdx..<rxData.endIndex) : Data()
+            let fullResponse = decodeRxSlice(frameSlice)
+
+            if !current.isStream && Self.isOnlyPending78Response(fullResponse) {
+                let canExtend = current.pending78Extended || current.pending78Count < Self.maxPending78Extensions
+                if canExtend {
+                    if !current.pending78Extended {
+                        current.pending78Count += 1
+                        scheduleCommandTimeoutLocked(current, timeoutMs: Self.responsePendingTimeoutMs)
+                        emitLog("info", "ЭБУ принял запрос (7F xx 78) и выполняет, ожидание до \(Self.responsePendingTimeoutMs) мс...")
+                    }
+                    current.pending78Extended = false
+                    current.pending78SeenLen = 0
+                    rxData = remainder
+                    continue
+                }
+            }
+
             current.settled = true
             current.timer?.cancel()
             current.timer = nil
             activeCommand = nil
             clearActiveChunkWriteLocked()
+            rxData.removeAll(keepingCapacity: true)
 
-            let fullResponse = decodeAndCleanRxDataLocked()
             let nowMono = monotonicNowMs()
             let rttMs = Int(nowMono &- current.startMonoMs)
 
@@ -1701,6 +1863,7 @@ public final class BleTransportManager: NSObject, CBCentralManagerDelegate, CBPe
                 comp?(.success((response: fullResponse, rttMs: rttMs, zeroRxTimeouts: 0)))
             }
             processQueueIfNeeded()
+            return
         }
     }
 }

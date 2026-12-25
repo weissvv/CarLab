@@ -12,7 +12,11 @@ import { SessionController } from './core/session-controller';
 import type { SessionProtocolLike, StreamableElmTransport } from './core/session-types';
 import type { CustomPidDef, VehicleProfile } from './core/types';
 import { VehicleProfileManager } from './core/vehicle-profiles';
-import { syncActiveRegulatorKey } from './features/actuators/index';
+import {
+  releaseRegulatorAction,
+  resetActuatorsFeatureState,
+  syncActiveRegulatorKey
+} from './features/actuators/index';
 import {
   evaluateAndStoreAdcHealth,
   initEuro2Mode,
@@ -40,7 +44,8 @@ import {
   showTripUnsavedBanner,
   syncLoggerUiFromLogger
 } from './features/dashboard/index';
-import { resetDtcErrorToIdle } from './features/dtc/index';
+import { resetDtcErrorToIdle, resetDtcFeatureState } from './features/dtc/index';
+import { resetPassportFeatureState } from './features/passport/index';
 import { feedSpeedTestSample, isSpeedTestActiveOrOpen } from './features/speed-test/index';
 import {
   appendTerminalEntry,
@@ -59,7 +64,7 @@ import {
   setPollHz,
   setStatusBanner
 } from './state/session';
-import { dtcCount, setPeakRpm, updateTelemetry } from './state/telemetry';
+import { dtcCount, resetAdcFrame, setPeakRpm, updateTelemetry } from './state/telemetry';
 import { RawCommandLogger } from './storage/raw-logger';
 import { TripLogger } from './storage/trip-logger';
 import { M73Native, NativeElm327BLE } from './transports/native-bridge';
@@ -94,7 +99,11 @@ function syncLoggerExtraColumns(
   profile: VehicleProfile,
   protocol: SessionProtocolLike
 ): void {
-  const isObd = Boolean(protocol.capabilities?.obd2);
+  const isPureObd =
+    typeof protocol.isPureObd2 === 'function'
+      ? protocol.isPureObd2()
+      : Boolean(protocol.capabilities?.obd2);
+  const isObd = isPureObd || Boolean(protocol._canDelegate || protocol.nativeUdsActive);
   if (!isObd) {
     logger.configureExtraColumns([]);
     return;
@@ -200,11 +209,14 @@ export function createCarLabRuntime(): CarLabRuntime {
           typeof activeProto?.getAdcProfile === 'function'
             ? activeProto.getAdcProfile()
             : 'm73_hfm5';
+        const frameSrc = activeProto || m73;
+        const delegateTs =
+          '_m73Delegate' in frameSrc ? frameSrc._m73Delegate?._lastFrame2101At : undefined;
         evaluateAndStoreAdcHealth(
           { adc: data.adc },
           {
             latestData: activeProto?.latestData ?? m73.latestData,
-            lastFrame2101At: activeProto?._lastFrame2101At ?? m73._lastFrame2101At,
+            lastFrame2101At: (delegateTs || frameSrc._lastFrame2101At) ?? null,
             adcProfile
           }
         );
@@ -228,6 +240,19 @@ export function createCarLabRuntime(): CarLabRuntime {
       onResetAdcPending: () => resetAdcPending(),
       onResetAdcWindow: () => resetAdcWindowState(),
       onResetDtcErrorToIdle: () => resetDtcErrorToIdle(),
+      onResetFeatureStatesOnDisconnect: () => {
+        resetActuatorsFeatureState();
+        resetAdcPending();
+        resetAdcFrame();
+      },
+      onResetFeatureStatesOnProfileChange: () => {
+        resetActuatorsFeatureState();
+        resetDtcFeatureState();
+        resetPassportFeatureState();
+        resetAdcPending();
+        resetAdcWindowState();
+        resetAdcFrame();
+      },
       onStopOscLoop: () => oscEngine.stopOscLoop(),
       onLoggerStateChanged: () => syncLoggerUiFromLogger(logger, session.currentTab),
       onTripSavedBanner: (trip) => showTripSavedBanner(trip),
@@ -254,6 +279,16 @@ export function createCarLabRuntime(): CarLabRuntime {
 
   const hosts = createCarLabHosts(session);
   hostsRef = hosts;
+
+  session.onReleaseRegulatorRequest = (key) => {
+    void releaseRegulatorAction(hosts.actuators, key);
+  };
+
+  if (isNative && typeof document !== 'undefined') {
+    document.documentElement?.classList?.add(
+      nativePlatform === 'android' ? 'native-android-app' : 'native-ios-app'
+    );
+  }
 
   setPlatformContext(isNative, elm.transportType || (isNative ? 'ble' : 'web-ble'));
   initEuro2Mode();
@@ -308,22 +343,35 @@ export function createCarLabRuntime(): CarLabRuntime {
       window.addEventListener('beforeunload', onPageHide);
     }
 
+    let disposed = false;
     const nativeListeners: Array<{ remove(): Promise<void> | void }> = [];
+    const registerNative = (
+      eventName: string,
+      handler: (ev: Record<string, unknown>) => void
+    ): void => {
+      void M73Native.addListener(eventName, handler)
+        .then((h) => {
+          if (!h) return;
+          if (disposed) {
+            void h.remove();
+            return;
+          }
+          nativeListeners.push(h);
+        })
+        .catch(() => {});
+    };
+
     if (isNative) {
-      void M73Native.addListener('appStateChange', (ev) => {
-        if (ev?.isActive === false) {
-          session.handleNativeAppBackground();
-        } else if (ev?.isActive === true) {
+      registerNative('appBackground', () => {
+        session.handleNativeAppBackground();
+      });
+      registerNative('appForeground', (ev) => {
+        if (session._nativeBgActive || session._nativeBgPendingResume || ev?.bgPollerRunning) {
           void session.triggerNativeForegroundResume();
         }
-      }).then((h) => {
-        if (h) nativeListeners.push(h);
       });
-
-      void M73Native.addListener('scanResult', (ev) => {
+      registerNative('scanResult', (ev) => {
         handleNativeScanResult(ev);
-      }).then((h) => {
-        if (h) nativeListeners.push(h);
       });
 
       void session.checkPendingNativeBackgroundLogs();
@@ -333,6 +381,7 @@ export function createCarLabRuntime(): CarLabRuntime {
     void refreshRawLogHistoryCount(hosts.terminal);
 
     return () => {
+      disposed = true;
       if (typeof document !== 'undefined') {
         document.removeEventListener('visibilitychange', onVisibility);
       }
@@ -344,6 +393,7 @@ export function createCarLabRuntime(): CarLabRuntime {
       for (const h of nativeListeners) {
         void h.remove();
       }
+      elm.destroyListeners?.();
     };
   };
 

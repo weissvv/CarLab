@@ -37,8 +37,17 @@ export interface ElmStateSummary {
   protocol: string | null;
   header: string | null;
   rxFilter: string | null;
+  canExtendedAddress?: string | null;
+  can29Priority?: string | null;
+  canMask?: string | null;
+  canFilter?: string | null;
+  canFlowControl?: boolean | null;
+  kwpBaudRate?: '10400' | '9600' | '4800' | null;
   unexpectedResetCount: number;
   badElmErrors: number;
+  lostCanMultiframeCount?: number;
+  noFinishCharErrors?: number;
+  wrongNewLineErrors?: number;
   failedCriticalAtCmds?: string[];
 }
 
@@ -53,11 +62,18 @@ export interface ElmStateProtocolLike {
   elmVersionNumber?: number | null;
   supportsST?: boolean;
   supportsVT?: boolean;
+  stnRxSeg?: boolean;
+  stnTxSeg?: boolean;
   unexpectedResetCount?: number;
   badElmErrors?: number;
+  lostCanMultiframeCount?: number;
+  noFinishCharErrors?: number;
+  wrongNewLineErrors?: number;
   unsupportedAtCmds?: Set<string>;
   failedCriticalAtCmds?: Set<string>;
   shouldSkipAtFi?(): boolean;
+  recordMultiframeLoss?(count?: number): void;
+  recordResponseQuality?(rawResp: string): void;
   reset(clearIdentity?: boolean): void;
   resetBusState(): void;
   updateFromCommand(cmd: string, resp: string): ElmCommandUpdateResult | unknown;

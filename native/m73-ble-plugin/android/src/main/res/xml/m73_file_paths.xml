@@ -1,5 +1,4 @@
 <?xml version="1.0" encoding="utf-8"?>
 <paths>
     <cache-path name="carlab_cache_exports" path="CarLab_Exports/" />
-    <files-path name="carlab_exports" path="CarLab_Exports/" />
 </paths>

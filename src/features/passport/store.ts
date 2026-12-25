@@ -7,6 +7,7 @@
  */
 
 import { batch, signal } from '@preact/signals';
+import { ensureDtcCatalogLoaded } from '../../core/dtc-catalog';
 import { VazBodyScanner } from '../../core/protocols/vaz';
 import type {
   DiscoveredEcu,
@@ -33,6 +34,7 @@ import {
 export type { PassportClearAction, PassportRow, PassportSection };
 
 export interface PassportProtocolLike {
+  isInitialized?: boolean;
   capabilities?: Partial<ProtocolCapabilities>;
   initEcu?(options?: unknown): Promise<unknown>;
   readEcuInfo?(): Promise<EcuInfo>;
@@ -52,7 +54,10 @@ export interface PassportHost {
   isPollingOrShouldBeConnected(): boolean;
   beginBusyOperation(): void;
   stopPolling(): Promise<void>;
-  finishBusy(prevPolling: boolean): Promise<void>;
+  finishBusy(
+    prevPolling: boolean,
+    options?: { forceRestartPolling?: boolean } | null
+  ): Promise<void>;
   showToast(message: string, durationMs?: number): void;
   showConfirm(message: string, options?: ConfirmOptions): Promise<boolean>;
 }
@@ -139,6 +144,7 @@ export async function runVazBodyScanAction(host: PassportHost): Promise<void> {
   await host.stopPolling();
 
   try {
+    await ensureDtcCatalogLoaded();
     const results = await VazBodyScanner.scanAllBodyModules(elm);
     setSections(buildVazBodySections(results));
   } catch (err) {
@@ -146,13 +152,23 @@ export async function runVazBodyScanAction(host: PassportHost): Promise<void> {
     host.showToast(`Ошибка сканера кузова ВАЗ: ${msg}`);
     setSections([{ title: 'Сканер кузова ВАЗ', rows: [['Ошибка', msg]] }]);
   } finally {
+    let restored = true;
     if (elm.isConnected && !host.isDisconnectingOrReconnecting()) {
-      await host
-        .getActiveProtocol()
-        ?.initEcu?.()
-        .catch(() => {});
+      const proto = host.getActiveProtocol();
+      if (proto?.initEcu) {
+        try {
+          const res = await proto.initEcu();
+          if (res === false) {
+            proto.isInitialized = false;
+            restored = false;
+          }
+        } catch {
+          proto.isInitialized = false;
+          restored = false;
+        }
+      }
     }
-    await host.finishBusy(prevPolling);
+    await host.finishBusy(prevPolling, { forceRestartPolling: !restored });
   }
 }
 
@@ -170,6 +186,7 @@ export async function clearVazBodyModuleAction(
     danger: true
   });
   if (!confirmed) return;
+  if (!host.isEcuChannelReady() || host.isActuatorBusy()) return;
 
   host.beginBusyOperation();
   const prevPolling = host.isPollingOrShouldBeConnected();
@@ -184,13 +201,23 @@ export async function clearVazBodyModuleAction(
     const msg = err instanceof Error ? err.message : String(err);
     host.showToast(`Ошибка сброса DTC блока: ${msg}`);
   } finally {
+    let restored = true;
     if (elm.isConnected && !host.isDisconnectingOrReconnecting()) {
-      await host
-        .getActiveProtocol()
-        ?.initEcu?.()
-        .catch(() => {});
+      const proto = host.getActiveProtocol();
+      if (proto?.initEcu) {
+        try {
+          const res = await proto.initEcu();
+          if (res === false) {
+            proto.isInitialized = false;
+            restored = false;
+          }
+        } catch {
+          proto.isInitialized = false;
+          restored = false;
+        }
+      }
     }
-    await host.finishBusy(prevPolling);
+    await host.finishBusy(prevPolling, { forceRestartPolling: !restored });
   }
 }
 

@@ -11,7 +11,7 @@ Pod::Spec.new do |s|
   s.author = 'weissvv'
   s.source = { :git => 'https://github.com/weissvv/CarLab.git', :tag => s.version.to_s }
   s.source_files = 'ios/Sources/M73BlePlugin/**/*.swift'
-  s.ios.deployment_target = '14.0'
+  s.ios.deployment_target = '15.0'
   s.dependency 'Capacitor'
   s.swift_version = '5.9'
   s.frameworks = 'CoreBluetooth', 'AVFoundation', 'UIKit', 'Network'

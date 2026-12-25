@@ -3,7 +3,6 @@
  * Построены напрямую поверх TypeScript `SessionController` и Preact-срезов (`src/features/*`).
  */
 
-import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import vm from 'node:vm';
@@ -53,6 +52,7 @@ import {
 import { RawCommandLogger, RawLogStorage } from '../../src/storage/raw-logger.ts';
 import { TripLogger, TripStorage } from '../../src/storage/trip-logger.ts';
 import { M73Native, NativeElm327BLE } from '../../src/transports/native-bridge.ts';
+import { Elm327BLE } from '../../src/transports/web-ble.ts';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -679,6 +679,7 @@ function loadAppContext(extraGlobals = {}) {
     speedTest: SpeedTestFeature
   };
 
+  win.Elm327BLE = Elm327BLE;
   win.M73Native = M73Native;
   win.NativeElm327BLE = NativeElm327BLE;
   win.TripStorage = TripStorage;
@@ -687,10 +688,6 @@ function loadAppContext(extraGlobals = {}) {
   win.RawCommandLogger = RawCommandLogger;
 
   const ctx = vm.createContext(win);
-  for (const file of ['src/elm327.js']) {
-    const src = fs.readFileSync(path.join(ROOT, file), 'utf8');
-    vm.runInContext(src, ctx, { filename: file });
-  }
 
   const env = { ctx, doc, win, listeners, getOrCreateEl, elements, makeElement };
   win.M73Application = function TestM73Application() {

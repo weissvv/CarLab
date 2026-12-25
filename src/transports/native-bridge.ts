@@ -4,6 +4,7 @@
  */
 
 import { Capacitor, type PluginListenerHandle } from '@capacitor/core';
+import { ElmState } from '../core/elm-state';
 import {
   isOnlyPending78Response,
   MAX_PENDING78_EXTENSIONS,
@@ -148,7 +149,6 @@ interface GlobalCapacitorLike {
 interface GlobalBridgeContext {
   Capacitor?: GlobalCapacitorLike;
   localStorage?: Storage;
-  ElmState?: new () => ElmStateLike;
   M73App?: {
     pickNativeBleDevice?: (transport: NativeElm327BLE) => Promise<NativeConnectTarget | null>;
   };
@@ -310,8 +310,11 @@ export const M73Native = {
   async startPollingStream(config?: Record<string, unknown>): Promise<boolean> {
     const p = getPlugin();
     if (!p || typeof p.startPollingStream !== 'function') return false;
-    await p.startPollingStream(config || {});
-    return true;
+    const res = (await p.startPollingStream(config || {})) as
+      | { started?: boolean }
+      | null
+      | undefined;
+    return res?.started !== false;
   },
 
   async stopPollingStream(): Promise<void> {
@@ -554,11 +557,11 @@ export class NativeElm327BLE implements ElmTransport {
   _listenerGen = 0;
   _listenerHandles: PluginListenerHandle[] = [];
   _sendQueue: Promise<unknown> = Promise.resolve();
+  private _waitResponseUnsupported = false;
   state: ElmStateLike | null;
 
   constructor() {
-    const globalCtx = getGlobalContext();
-    this.state = typeof globalCtx.ElmState === 'function' ? new globalCtx.ElmState() : null;
+    this.state = new ElmState();
     this._ensurePluginListeners();
   }
 
@@ -614,6 +617,7 @@ export class NativeElm327BLE implements ElmTransport {
       this._connGen += 1;
       this.isConnected = false;
       this.consecutiveZeroRxTimeouts = 0;
+      this._sendQueue = Promise.resolve();
       if (this.state) this.state.reset(true);
       if (this.device?.gatt) {
         this.device.gatt.connected = false;
@@ -779,6 +783,7 @@ export class NativeElm327BLE implements ElmTransport {
     this.isConnected = false;
     this.transportType = kind;
     this.consecutiveZeroRxTimeouts = 0;
+    this._sendQueue = Promise.resolve();
     if (this.state) this.state.reset(true);
     if (this.device?.gatt) {
       this.device.gatt.connected = false;
@@ -881,29 +886,56 @@ export class NativeElm327BLE implements ElmTransport {
       let rttMs = res && typeof res.rttMs === 'number' ? res.rttMs : undefined;
 
       // Если нативный плагин вернул отдельный кадр 7F xx 78 без финальных данных —
-      // продлеваем ожидание до 5000 мс (с уведомлением UI и защитой от обрыва)
+      // продлеваем ожидание до 5000 мс через waitResponse (без повторной отправки <CR>)
       let pendingExtensions = 0;
+      const plugin = getPlugin();
       while (
+        !this._waitResponseUnsupported &&
         isOnlyPending78Response(resp) &&
         pendingExtensions < MAX_PENDING78_EXTENSIONS &&
         this.isConnected &&
-        sendGen === this._connGen
+        sendGen === this._connGen &&
+        plugin &&
+        typeof plugin.waitResponse === 'function'
       ) {
         pendingExtensions++;
-        this.log(
-          'info',
-          `ЭБУ принял запрос (7F xx 78) и выполняет, ожидание до ${RESPONSE_PENDING_TIMEOUT_MS} мс...`,
-          { pending78: true }
-        );
-        this.onStatus?.(RESPONSE_PENDING_STATUS_TEXT, 'info');
-        const plugin = getPlugin();
-        res =
-          plugin && typeof plugin.waitResponse === 'function'
-            ? await plugin.waitResponse({ timeoutMs: RESPONSE_PENDING_TIMEOUT_MS })
-            : await M73Native.send('', RESPONSE_PENDING_TIMEOUT_MS);
+        let waitSettled = false;
+        let statusNotified = false;
+        const notifyPending = (): void => {
+          if (statusNotified) return;
+          statusNotified = true;
+          this.log(
+            'info',
+            `ЭБУ принял запрос (7F xx 78) и выполняет, ожидание до ${RESPONSE_PENDING_TIMEOUT_MS} мс...`,
+            { pending78: true }
+          );
+          this.onStatus?.(RESPONSE_PENDING_STATUS_TEXT, 'info');
+        };
+        const statusTimer = setTimeout(() => {
+          if (!waitSettled && this.isConnected && sendGen === this._connGen) {
+            notifyPending();
+          }
+        }, 0);
+        try {
+          res = await plugin.waitResponse({ timeoutMs: RESPONSE_PENDING_TIMEOUT_MS });
+          waitSettled = true;
+          clearTimeout(statusTimer);
+        } catch (waitErr) {
+          waitSettled = true;
+          clearTimeout(statusTimer);
+          const waitErrObj = waitErr as { code?: unknown; message?: unknown } | null;
+          const waitCode = typeof waitErrObj?.code === 'string' ? waitErrObj.code : '';
+          const waitMsg = typeof waitErrObj?.message === 'string' ? waitErrObj.message : '';
+          if (waitCode === 'UNIMPLEMENTED' || /not\s+implemented|UNIMPLEMENTED/i.test(waitMsg)) {
+            this._waitResponseUnsupported = true;
+            break;
+          }
+          throw waitErr;
+        }
         if (!this.isConnected || sendGen !== this._connGen) {
           throw new Error('Адаптер не подключен');
         }
+        notifyPending();
         resp = res && typeof res.response === 'string' ? res.response : '';
         if (res && typeof res.rttMs === 'number') {
           rttMs = (rttMs ?? 0) + res.rttMs;

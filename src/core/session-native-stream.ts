@@ -9,16 +9,17 @@ export function canUseNativeStream(ctx: SessionInternalContext): boolean {
   const usesM73Pipe = ctx.usesM73Pipeline ? ctx.usesM73Pipeline() : !ctx.isObd2Mode();
   if (!usesM73Pipe) return false;
   if (!isDefaultElmOptions(getActiveElmOptions())) return false;
+  const activeM73 = ctx.protocol?._m73Delegate || ctx.m73;
   return Boolean(
     ctx.isNativeApp &&
       ctx.elm &&
       typeof ctx.elm.supportsPollingStream === 'function' &&
       ctx.elm.supportsPollingStream() &&
-      ctx.m73 &&
-      ctx.m73.singleFrameSuffixSupported !== null &&
-      !ctx.m73._headersFallbackActive &&
-      !ctx.m73._busConfigDirty &&
-      !ctx.m73._regulatorBusActive &&
+      activeM73 &&
+      activeM73.singleFrameSuffixSupported !== null &&
+      !activeM73._headersFallbackActive &&
+      !activeM73._busConfigDirty &&
+      !activeM73._regulatorBusActive &&
       !ctx._needsAtSt10Restore &&
       !ctx.isActuatorBusy &&
       ctx.getVisibilityState() !== 'hidden' &&
@@ -32,7 +33,8 @@ export async function runNativeStreamSession(
   tabId: SessionTabId,
   onGoodFrame: () => void
 ): Promise<{ unsupported?: boolean; error?: Record<string, unknown> } | null> {
-  const suffix = Boolean(ctx.m73.singleFrameSuffixSupported);
+  const activeM73 = ctx.protocol?._m73Delegate || ctx.m73;
+  const suffix = Boolean(activeM73.singleFrameSuffixSupported);
   const isAdc = tabId === 'tab-adc';
   const cfg = isAdc
     ? {
@@ -43,7 +45,7 @@ export async function runNativeStreamSession(
         syncCmd: suffix ? '21011' : '2101',
         syncTarget: '2101',
         syncHeader: '6101',
-        syncMinHexLen: 148,
+        syncMinHexLen: 130,
         syncIntervalMs: 2800,
         timeoutMs: 1200,
         allowCrRepeat: true
@@ -52,7 +54,7 @@ export async function runNativeStreamSession(
         primaryCmd: suffix ? '21011' : '2101',
         primaryTarget: '2101',
         expectedHeader: '6101',
-        minHexLen: 148,
+        minHexLen: 130,
         syncIntervalMs: 0,
         timeoutMs: 1200,
         allowCrRepeat: true
@@ -87,15 +89,15 @@ export async function runNativeStreamSession(
       }
       const target = ev?.target === '2103' ? '2103' : '2101';
       const raw = typeof ev?.response === 'string' ? ev.response : '';
-      const clean = ctx.m73.cleanRawHex(raw);
+      const clean = activeM73.cleanRawHex(raw);
       let parsed = null;
       if (target === '2103') {
-        parsed = ctx.m73.parseFrame2103(raw, clean);
+        parsed = activeM73.parseFrame2103(raw, clean);
       } else {
-        parsed = ctx.m73.parseFrame2101(raw, clean);
+        parsed = activeM73.parseFrame2101(raw, clean);
         if (parsed) {
-          ctx.m73._lastFrame2101At = Date.now();
-          ctx.m73.latestData.timestamp = ctx.m73._lastFrame2101At;
+          activeM73._lastFrame2101At = Date.now();
+          activeM73.latestData.timestamp = activeM73._lastFrame2101At;
         }
       }
       if (!parsed) {
@@ -108,6 +110,10 @@ export async function runNativeStreamSession(
           }
         });
         return;
+      }
+      if (ctx.protocol && ctx.protocol !== (activeM73 as unknown)) {
+        ctx.protocol.latestData = activeM73.latestData;
+        ctx.protocol._lastFrame2101At = activeM73._lastFrame2101At;
       }
       if (tabId === 'tab-dashboard') {
         ctx.dispatchDashboardFrame(parsed);

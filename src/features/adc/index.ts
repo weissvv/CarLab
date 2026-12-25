@@ -2,7 +2,6 @@
  * Публичная точка входа вертикального среза «Проверка датчиков (АЦП)».
  */
 
-import { h, render } from 'preact';
 import { AdcReferenceModal } from './AdcReferenceModal';
 import { AdcTab, type AdcTabProps } from './AdcTab';
 import {
@@ -26,25 +25,6 @@ import {
   supportsAdc,
   toggleEuro2Mode
 } from './store';
-
-export interface MountedAdcFeature {
-  unmount(): void;
-}
-
-export function mountAdcTab(
-  container: HTMLElement | null | undefined,
-  host: AdcHost
-): MountedAdcFeature {
-  if (!container || typeof container.insertBefore !== 'function') {
-    return { unmount() {} };
-  }
-  render(h(AdcTab, { host }), container);
-  return {
-    unmount() {
-      render(null, container);
-    }
-  };
-}
 
 export type { AdcChannelKey, AdcChannelMeta, AdcHost, AdcTabProps };
 export {

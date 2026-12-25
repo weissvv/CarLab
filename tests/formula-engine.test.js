@@ -70,6 +70,6 @@ test('Core sensors registry and BaseProtocol capabilities schema act as single s
   const m73 = new ItelmaM73Protocol(makeFakeElm());
   assert.ok(m73 instanceof BaseProtocol, 'ItelmaM73Protocol must extend BaseProtocol');
   assert.strictEqual(m73.capabilities.adc, true);
-  assert.strictEqual(m73.capabilities.vazBodyScan, false);
+  assert.strictEqual(m73.capabilities.vazBodyScan, true);
   assert.strictEqual(m73.capabilities.vagTp20, false);
 });

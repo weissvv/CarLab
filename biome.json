@@ -50,13 +50,55 @@
   },
   "overrides": [
     {
-      "includes": [
-        "src/*.js",
-        "src/styles.css",
-        "vite.config.js",
-        "scripts/*.mjs",
-        "tests/**/*.js"
-      ],
+      "includes": ["vite.config.js", "scripts/*.mjs"],
+      "formatter": {
+        "enabled": false
+      },
+      "assist": {
+        "enabled": false
+      },
+      "linter": {
+        "rules": {
+          "complexity": {
+            "noUselessContinue": "off",
+            "useArrowFunction": "off",
+            "useLiteralKeys": "off",
+            "useOptionalChain": "off",
+            "useSimpleNumberKeys": "off"
+          },
+          "style": {
+            "useConst": "off",
+            "useExponentiationOperator": "off",
+            "useNodejsImportProtocol": "off",
+            "useTemplate": "off"
+          }
+        }
+      }
+    },
+    {
+      "includes": ["src/styles.css"],
+      "formatter": {
+        "enabled": false
+      },
+      "assist": {
+        "enabled": false
+      },
+      "linter": {
+        "rules": {
+          "suspicious": {
+            "noDuplicateProperties": "off"
+          },
+          "complexity": {
+            "noImportantStyles": "off"
+          },
+          "style": {
+            "noDescendingSpecificity": "off"
+          }
+        }
+      }
+    },
+    {
+      "includes": ["tests/**/*.js"],
       "formatter": {
         "enabled": false
       },

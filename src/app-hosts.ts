@@ -2,17 +2,23 @@
  * Фабрика типизированных Host-адаптеров для всех вертикальных срезов CarLab.
  */
 
+import { UnitConverter } from './core/formula-engine';
 import type { SessionController } from './core/session-controller';
 import type { SessionBannerLevel, SessionTabId } from './core/session-types';
 import type { ElmStateSummary, ElmTransportLike, UnitPreferences } from './core/types';
 import type { ActuatorsHost, ActuatorsProtocolLike } from './features/actuators/index';
-import type { AdcHost } from './features/adc/index';
-import { type ConnectionHost, setDockDtcBadgeCount } from './features/connection/index';
+import { type AdcHost, initEuro2Mode } from './features/adc/index';
+import {
+  type ConnectionHost,
+  initElmConnectionOptions,
+  setDockDtcBadgeCount
+} from './features/connection/index';
 import {
   type DashboardLoggerHost,
   isEditMode,
   oscEngine,
   refreshDashboardUnits,
+  reloadFlagsLayoutFromStorage,
   toggleEditMode
 } from './features/dashboard/index';
 import type { DtcHost, DtcProtocolLike } from './features/dtc/index';
@@ -21,12 +27,19 @@ import {
   type PassportHost,
   type PassportProtocolLike
 } from './features/passport/index';
-import { openVehicleProfileModal, type ProfilesHost } from './features/profiles/index';
-import { openSpeedTestModal } from './features/speed-test/index';
+import {
+  loadEngineParams,
+  openVehicleProfileModal,
+  type ProfilesHost
+} from './features/profiles/index';
+import {
+  openSpeedTestModal,
+  speedTestEngine,
+  speedTestSnapshot
+} from './features/speed-test/index';
 import type { TerminalHost, TerminalProtocolLike } from './features/terminal/index';
 import { openAlert, openConfirm, showToast } from './state/modals';
-import { setPeakRpm } from './state/telemetry';
-import { M73Native } from './transports/native-bridge';
+import { dtcCount, setPeakRpm } from './state/telemetry';
 
 export interface CarLabHosts {
   connection: ConnectionHost;
@@ -53,7 +66,7 @@ export function createCarLabHosts(session: SessionController): CarLabHosts {
     isPollingOrShouldBeConnected: () => session.isPolling || session.shouldBeConnected,
     beginBusyOperation: () => session.beginBusyOperation(false),
     stopPolling: () => session.stopPolling(),
-    finishBusy: (prevPolling) => session.finishBusy(prevPolling),
+    finishBusy: (prevPolling, opts) => session.finishBusy(prevPolling, opts),
     showToast: (msg, durationMs) => showToast(msg, durationMs),
     showConfirm: showConfirmBool
   };
@@ -110,13 +123,20 @@ export function createCarLabHosts(session: SessionController): CarLabHosts {
     },
     isNativeApp: () => session.isNativeApp,
     getNativePlatform: () => session.nativePlatform,
-    setNativeAudioKeepAlive: async (enabled) => {
-      session.setNativeBgAudioEnabled(enabled);
-      if (session.isNativeApp) {
-        await M73Native.setAudioKeepAlive(enabled);
-      }
+    setNativeAudioKeepAlive: (enabled) => session.setNativeBgAudioEnabled(enabled),
+    syncNativeBgConfig: () => {
+      void session.syncNativeBgConfig();
     },
-    syncNativeBgConfig: () => session.syncNativeBgConfig(),
+    startLogging: () => session.startLogging(),
+    stopLogging: () => session.stopLogging(),
+    toggleLogging: () => session.toggleLogging(),
+    clearLastAutoSavedTrip: () => {
+      session.lastAutoSavedTrip = null;
+    },
+    getLastAutoSavedTrip: () => session.lastAutoSavedTrip,
+    isStoppingLogging: () => Boolean(session._stoppingLog),
+    retrySaveUnsavedTrip: () => session.retrySaveUnsavedTrip(),
+    exportLastAutoSavedTrip: () => session.exportLastAutoSavedTrip(),
     logSys: (type, msg) => session.logSys(type, msg),
     showToast: (msg, durationMs) => showToast(msg, durationMs),
     showConfirm: showConfirmBool,
@@ -132,9 +152,12 @@ export function createCarLabHosts(session: SessionController): CarLabHosts {
     isPollingOrShouldBeConnected: () => session.isPolling || session.shouldBeConnected,
     beginBusyOperation: () => session.beginBusyOperation(false),
     stopPolling: () => session.stopPolling(),
-    finishBusy: (prevPolling) => session.finishBusy(prevPolling),
+    finishBusy: (prevPolling, opts) => session.finishBusy(prevPolling, opts),
     readFresh2101ForSafety: (opts) => session.readFresh2101ForSafety(opts),
-    updateDockDtcBadge: (count) => setDockDtcBadgeCount(count),
+    updateDockDtcBadge: (count) => {
+      setDockDtcBadgeCount(count);
+      dtcCount.value = Math.max(0, Number(count) || 0);
+    },
     openEcuPassportModal: openPassport,
     logSys: (type, msg) => session.logSys(type, msg),
     showToast: (msg, durationMs) => showToast(msg, durationMs),
@@ -154,9 +177,10 @@ export function createCarLabHosts(session: SessionController): CarLabHosts {
     getLatestFrame2101: () => {
       const proto = session.getActiveProtocol();
       const src = proto && proto !== (session.m73 as unknown) ? proto : session.m73;
+      const delegateTs = '_m73Delegate' in src ? src._m73Delegate?._lastFrame2101At : undefined;
       return {
         latestData: src.latestData,
-        lastFrame2101At: src._lastFrame2101At ?? session.m73._lastFrame2101At,
+        lastFrame2101At: (delegateTs || src._lastFrame2101At) ?? null,
         latestAdc: src.latestData?.adc ?? null
       };
     },
@@ -177,7 +201,7 @@ export function createCarLabHosts(session: SessionController): CarLabHosts {
       if (proto && typeof proto.runActuatorTest === 'function') {
         return proto as unknown as ActuatorsProtocolLike;
       }
-      return session.m73 as unknown as ActuatorsProtocolLike;
+      return session.usesM73Pipeline() ? (session.m73 as unknown as ActuatorsProtocolLike) : null;
     },
     getActiveEcuFamily: () => {
       const proto = session.getActiveProtocol();
@@ -234,6 +258,7 @@ export function createCarLabHosts(session: SessionController): CarLabHosts {
       session._resettingEcu = flag;
     },
     disconnectAfterEcuReset: async () => {
+      session._connectSeq++;
       session.shouldBeConnected = false;
       session.userExplicitDisconnect = true;
       session._disconnecting = true;
@@ -242,10 +267,12 @@ export function createCarLabHosts(session: SessionController): CarLabHosts {
         await session.elm.disconnect();
       } catch {
         // ignore disconnect errors during reset
+      }
+      try {
+        await session.handleDisconnectedState();
       } finally {
         session._disconnecting = false;
       }
-      await session.handleDisconnectedState();
     },
     stopPolling: () => session.stopPolling(),
     finishBusy: (prevPolling) => session.finishBusy(prevPolling),
@@ -298,7 +325,23 @@ export function createCarLabHosts(session: SessionController): CarLabHosts {
       session._terminalDirtySession = true;
       if (needsReinitAfter) session._terminalNeedsFullReinit = true;
       if (isSetHeaderCmd) session._lastTerminalHeaderCmd = cmd;
-      if (session.m73) session.m73._busConfigDirty = true;
+      const activeProto = session.getActiveProtocol() as {
+        _busConfigDirty?: boolean;
+        _canDelegate?: { _busConfigDirty?: boolean } | null;
+        _m73Delegate?: { _busConfigDirty?: boolean } | null;
+      } | null;
+      if (activeProto && '_busConfigDirty' in activeProto) {
+        activeProto._busConfigDirty = true;
+      }
+      if (activeProto?._canDelegate && '_busConfigDirty' in activeProto._canDelegate) {
+        activeProto._canDelegate._busConfigDirty = true;
+      }
+      if (activeProto?._m73Delegate) {
+        activeProto._m73Delegate._busConfigDirty = true;
+      }
+      if (session.m73 && session.usesM73Pipeline()) {
+        session.m73._busConfigDirty = true;
+      }
     },
     beginBusyOperation: (resetCancelFlags) => session.beginBusyOperation(Boolean(resetCancelFlags)),
     stopPolling: () => session.stopPolling(),
@@ -332,7 +375,27 @@ export function createCarLabHosts(session: SessionController): CarLabHosts {
     onEngineParamsChanged: (params) => {
       session.setEngineParams(params);
     },
+    onSettingsBackupRestored: async () => {
+      initElmConnectionOptions();
+      const prefs = UnitConverter.getPreferences();
+      refreshDashboardUnits(prefs);
+      const eng = loadEngineParams();
+      session.setEngineParams(eng);
+      reloadFlagsLayoutFromStorage();
+      initEuro2Mode();
+      speedTestEngine.reloadFromStorage();
+      speedTestSnapshot.value = speedTestEngine.getSnapshot();
+      if (session.profileManager) {
+        const restoredProfile = session.profileManager.reloadFromStorage();
+        await session.selectVehicleProfile(restoredProfile.id);
+      }
+      oscEngine.syncChannelsForProfile(
+        session.activeProfile,
+        session.getActiveProtocol() as unknown as import('./features/dashboard/index').OscProtocolHint
+      );
+    },
     showToast: (msg, durationMs) => showToast(msg, durationMs),
+    showConfirm: showConfirmBool,
     showAlert: (msg, opts) => openAlert(msg, opts)
   };
 

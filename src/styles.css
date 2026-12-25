@@ -2508,22 +2508,6 @@ body.keyboard-open .dock-peek-handle {
   transition: transform 0.15s cubic-bezier(0.2, 0, 0, 1), box-shadow 0.15s ease !important;
 }
 
-.widget-leaving {
-  transition: all 0.2s ease !important;
-  transform: scale(0.7) !important;
-  opacity: 0 !important;
-}
-
-.widget-entering,
-.dashboard-grid.edit-mode .dashboard-widget.widget-entering {
-  animation: widgetPop 0.25s cubic-bezier(0.2, 0, 0, 1) forwards;
-}
-
-@keyframes widgetPop {
-  0% { transform: scale(0.8); opacity: 0; }
-  100% { transform: scale(1); opacity: 1; }
-}
-
 /* Виджет ДК1 (Осциллограф) */
 .o2-oscilloscope-tile {
   padding-bottom: 8px !important;
@@ -3416,12 +3400,6 @@ body.keyboard-open .dock-peek-handle {
   box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.08);
 }
 
-.act-icon-box.sm {
-  width: 28px;
-  height: 28px;
-  border-radius: 8px;
-}
-
 .act-icon-fan1 { color: #64D2FF; background: rgba(100, 210, 255, 0.08); border-color: rgba(100, 210, 255, 0.2); }
 .act-icon-fan2 { color: #0A84FF; background: rgba(10, 132, 255, 0.1); border-color: rgba(10, 132, 255, 0.25); }
 .act-icon-pump { color: #30D158; background: rgba(48, 209, 88, 0.09); border-color: rgba(48, 209, 88, 0.22); }
@@ -3885,8 +3863,7 @@ body.keyboard-open .dock-peek-handle {
   transition: opacity 0.22s ease, transform 0.28s cubic-bezier(0.22, 1, 0.36, 1);
 }
 
-.app-toast.visible,
-.app-toast.show {
+.app-toast.visible {
   opacity: 1;
   transform: translate3d(-50%, 0, 0) scale(1);
 }
@@ -4346,10 +4323,6 @@ input:focus-visible {
   font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
 }
 
-.obd-mode-hidden {
-  display: none !important;
-}
-
 /* Единицы измерения, параметры ДВС и модуль замера динамики (SpeedTest) */
 .profile-units-card {
   border-top: 1px solid rgba(255, 255, 255, 0.1);
@@ -4644,7 +4617,7 @@ input:focus-visible {
   border: 1px solid rgba(255, 255, 255, 0.14);
   background: rgba(20, 24, 34, 0.85);
   color: var(--text-primary);
-  font-size: 0.8rem;
+  font-size: 16px;
 }
 
 .body-scan-status {
@@ -4892,4 +4865,214 @@ input:focus-visible {
   font-size: 0.7rem;
   font-family: var(--font-mono);
   align-self: flex-start;
+}
+
+/* ---------- Предупреждения классификатора Bluetooth-адаптеров ---------- */
+.ble-device-row-wrong {
+  opacity: 0.72;
+  border-color: rgba(255, 159, 10, 0.25);
+}
+
+.ble-warn-badge {
+  font-size: 0.65rem;
+  font-weight: 600;
+  padding: 2px 6px;
+  border-radius: 999px;
+  background: rgba(255, 159, 10, 0.18);
+  color: var(--apple-amber);
+  white-space: nowrap;
+}
+
+.ble-warn-badge-wrong {
+  background: rgba(255, 69, 58, 0.16);
+  color: var(--apple-rose);
+}
+
+/* ---------- Встроенный просмотрщик графиков поездок (TripViewerModal) ---------- */
+.trip-viewer-sheet {
+  max-width: 680px;
+}
+
+.trip-viewer-sub {
+  font-size: 0.73rem;
+  color: var(--text-secondary);
+  margin-top: 2px;
+}
+
+.trip-viewer-body {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  max-height: 72vh;
+  overflow-y: auto;
+}
+
+.trip-viewer-presets {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.trip-viewer-preset-btn {
+  font-size: 0.74rem;
+}
+
+.trip-viewer-canvas-wrap {
+  width: 100%;
+  height: 230px;
+  border-radius: 14px;
+  background: rgba(10, 14, 22, 0.68);
+  border: 1px solid rgba(255, 255, 255, 0.09);
+  overflow: hidden;
+  touch-action: none;
+}
+
+.trip-viewer-canvas {
+  display: block;
+  width: 100%;
+  height: 100%;
+  cursor: crosshair;
+}
+
+.trip-viewer-readout {
+  padding: 8px 10px;
+  border-radius: 12px;
+  background: rgba(255, 255, 255, 0.04);
+  border: 1px solid rgba(255, 255, 255, 0.08);
+  font-size: 0.76rem;
+}
+
+.trip-viewer-readout-time {
+  font-family: var(--font-mono);
+  font-weight: 600;
+  color: var(--text-primary);
+  margin-bottom: 4px;
+}
+
+.trip-viewer-flag-pills {
+  color: var(--apple-amber);
+  font-weight: 500;
+}
+
+.trip-viewer-readout-values {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px 12px;
+}
+
+.trip-viewer-readout-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  color: var(--text-secondary);
+}
+
+.trip-viewer-readout-chip strong {
+  color: var(--text-primary);
+  font-family: var(--font-mono);
+}
+
+.trip-viewer-readout-hint {
+  color: var(--text-secondary);
+  font-size: 0.74rem;
+}
+
+.trip-viewer-dot {
+  display: inline-block;
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  flex-shrink: 0;
+}
+
+.trip-viewer-zoom-bar {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.trip-viewer-zoom-btns {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.trip-viewer-pan-slider {
+  width: 100%;
+  accent-color: var(--apple-blue);
+}
+
+.trip-viewer-stats-grid {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 8px 10px;
+  border-radius: 12px;
+  background: rgba(255, 255, 255, 0.03);
+  border: 1px solid rgba(255, 255, 255, 0.07);
+}
+
+.trip-viewer-stat-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 0.74rem;
+  flex-wrap: wrap;
+}
+
+.trip-viewer-stat-name {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--text-primary);
+  font-weight: 600;
+}
+
+.trip-viewer-stat-vals {
+  font-family: var(--font-mono);
+  color: var(--text-secondary);
+  font-size: 0.72rem;
+}
+
+.trip-viewer-channels-label {
+  font-size: 0.74rem;
+  color: var(--text-secondary);
+  font-weight: 600;
+}
+
+.trip-viewer-channels-list {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.trip-viewer-ch-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 5px 9px;
+  border-radius: 999px;
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  background: rgba(255, 255, 255, 0.04);
+  color: var(--text-secondary);
+  font-size: 0.72rem;
+  font-weight: 500;
+  cursor: pointer;
+}
+
+.trip-viewer-ch-chip.active {
+  background: rgba(10, 132, 255, 0.2);
+  border-color: rgba(10, 132, 255, 0.55);
+  color: var(--text-primary);
+  font-weight: 600;
+}
+
+/* ---------- Бэкап настроек в VehicleProfileModal ---------- */
+.profile-backup-card {
+  margin-top: 12px;
+}
+
+.profile-backup-actions {
+  margin-top: 8px;
 }

@@ -241,7 +241,7 @@ class BackgroundLogStore(private val context: Context) {
                     activeEventCount += 1
                     activeFileBytes += bytes.size.toLong()
                     eventsSinceSync += 1
-                    if (eventsSinceSync >= 5 || level == "error") {
+                    if (eventsSinceSync >= 5 || level == "error" || level == "err") {
                         eventsSinceSync = 0
                         fos.flush()
                         try {
@@ -411,7 +411,9 @@ class BackgroundLogStore(private val context: Context) {
         activeStream = null
         activeFileName = null
         framesSinceSync = 0
+        eventsSinceSync = 0
         activeFrameCount = 0
+        activeEventCount = 0
         activeFileBytes = 0L
         limitReachedLogged = false
     }

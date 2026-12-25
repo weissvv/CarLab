@@ -4,7 +4,7 @@
 
 import { useEffect } from 'preact/hooks';
 import { ensureDtcCatalogLoaded, lookupFtbSymptom, splitDtcCode } from '../../core/dtc-catalog';
-import { activeTab, isConnected } from '../../state/session';
+import { activeTab, capabilities, isConnected } from '../../state/session';
 import { BodyModulesPanel } from './BodyModulesPanel';
 import {
   clearDtcAction,
@@ -31,6 +31,7 @@ export function DtcTab({ host }: DtcTabProps) {
   const subtitle = dtcPanelSubtitle.value;
   const connected = isConnected.value;
   const isTabOpen = activeTab.value === 'tab-dtc';
+  const canScanBody = Boolean(capabilities.value.vazBodyScan);
 
   useEffect(() => {
     if (isTabOpen) {
@@ -236,7 +237,7 @@ export function DtcTab({ host }: DtcTabProps) {
         </div>
       </div>
 
-      <BodyModulesPanel host={host} />
+      {canScanBody ? <BodyModulesPanel host={host} /> : null}
     </div>
   );
 }

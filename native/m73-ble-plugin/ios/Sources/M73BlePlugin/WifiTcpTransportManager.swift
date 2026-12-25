@@ -13,6 +13,8 @@ public final class WifiTcpTransportManager: ElmTransport {
 
     private static let maxRxBufferBytes = 65536
     private static let timeoutResyncDelayMs = 200
+    private static let responsePendingTimeoutMs = 5000
+    private static let maxPending78Extensions = 4
 
     private let queue = DispatchQueue(label: "io.github.weissvv.carlab.wifi.tcp", qos: .userInitiated)
     private let callbackQueue = DispatchQueue(label: "io.github.weissvv.carlab.wifi.callback", qos: .userInitiated)
@@ -47,6 +49,9 @@ public final class WifiTcpTransportManager: ElmTransport {
         let completion: (ElmCommandResult) -> Void
         var timeoutWorkItem: DispatchWorkItem?
         var receivedAnyBytes = false
+        var pending78Count = 0
+        var pending78Extended = false
+        var pending78SeenLen = 0
         var settled = false
 
         init(
@@ -135,6 +140,7 @@ public final class WifiTcpTransportManager: ElmTransport {
             tcpOptions.keepaliveInterval = 5
             tcpOptions.keepaliveCount = 3
             let params = NWParameters(tls: nil, tcp: tcpOptions)
+            params.requiredInterfaceType = .wifi
             let nwHost = NWEndpoint.Host(cleanHost)
             let conn = NWConnection(host: nwHost, port: nwPort, using: params)
 
@@ -212,6 +218,110 @@ public final class WifiTcpTransportManager: ElmTransport {
         }
     }
 
+    private static func isHexString(_ str: String) -> Bool {
+        guard !str.isEmpty else { return false }
+        for b in str.utf8 {
+            let isHex = (b >= 0x30 && b <= 0x39) || (b >= 0x41 && b <= 0x46)
+            if !isHex { return false }
+        }
+        return true
+    }
+
+    private static func isSinglePending78Line(_ compactHex: String) -> Bool {
+        var clean = compactHex
+        while clean.count > 6 && clean.hasPrefix("FF") {
+            clean = String(clean.dropFirst(2))
+        }
+        guard isHexString(clean) else { return false }
+        let len = clean.count
+        if len >= 6 && len % 6 == 0 {
+            var allPlain = true
+            var idx = clean.startIndex
+            while idx < clean.endIndex {
+                let end = clean.index(idx, offsetBy: 6)
+                let part = clean[idx..<end]
+                if !part.hasPrefix("7F") || !part.hasSuffix("78") {
+                    allPlain = false
+                    break
+                }
+                idx = end
+            }
+            if allPlain { return true }
+        }
+        if len == 14 && clean.hasPrefix("83") {
+            let sub = clean.dropFirst(6)
+            if sub.hasPrefix("7F") && sub.dropFirst(4).hasPrefix("78") { return true }
+        }
+        if len == 16 && clean.hasPrefix("80") {
+            let sub = clean.dropFirst(6)
+            if sub.hasPrefix("037F") && sub.dropFirst(6).hasPrefix("78") { return true }
+        }
+        if len >= 11 && len <= 19 && len % 2 == 1, let firstByte = clean.utf8.first, firstByte >= 0x30 && firstByte <= 0x37 {
+            let sub = clean.dropFirst(3)
+            if sub.hasPrefix("037F") && sub.dropFirst(6).hasPrefix("78") { return true }
+        }
+        if len >= 16 && len <= 24 && len % 2 == 0, let firstByte = clean.utf8.first, firstByte == 0x30 || firstByte == 0x31 {
+            let sub = clean.dropFirst(8)
+            if sub.hasPrefix("037F") && sub.dropFirst(6).hasPrefix("78") { return true }
+        }
+        if len >= 8 && len <= 16 && len % 2 == 0 && clean.hasPrefix("037F") {
+            if clean.dropFirst(6).hasPrefix("78") { return true }
+        }
+        return false
+    }
+
+    private static func isOnlyPending78Response(_ raw: String) -> Bool {
+        guard !raw.isEmpty else { return false }
+        let upper = raw.replacingOccurrences(of: ">", with: "").uppercased()
+        guard upper.contains("7F") && upper.contains("78") else { return false }
+        let lines = upper
+            .components(separatedBy: CharacterSet.newlines)
+            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+            .filter { !$0.isEmpty }
+        guard !lines.isEmpty else { return false }
+        var matchedAny = false
+        for line in lines {
+            let compact = String(line.unicodeScalars.filter { !CharacterSet.whitespaces.contains($0) })
+            if compact.isEmpty { continue }
+            if compact.hasPrefix("SEARCHING") || (compact.hasPrefix("BUSINIT") && compact.hasSuffix("OK")) {
+                continue
+            }
+            if !isSinglePending78Line(compact) {
+                return false
+            }
+            matchedAny = true
+        }
+        return matchedAny
+    }
+
+    private func scheduleCommandTimeout(_ next: PendingWifiCommand, timeoutMs: Int) {
+        next.timeoutWorkItem?.cancel()
+        let timer = DispatchWorkItem { [weak self] in
+            guard let self = self, self.pendingCommand === next, !next.settled else { return }
+            next.settled = true
+            self.pendingCommand = nil
+            self.rxBuffer.removeAll(keepingCapacity: true)
+            self.needsResync = true
+
+            self.stateLock.lock()
+            if !next.receivedAnyBytes && next.pending78Count == 0 {
+                self._zeroRxTimeouts += 1
+            } else {
+                self._zeroRxTimeouts = 0
+            }
+            let zCount = self._zeroRxTimeouts
+            self.stateLock.unlock()
+
+            let err = M73BleError.timeout(next.command, zCount)
+            self.callbackQueue.async { next.completion(.failure(err)) }
+            if !self.commandQueue.isEmpty {
+                self.scheduleResyncDrain()
+            }
+        }
+        next.timeoutWorkItem = timer
+        queue.asyncAfter(deadline: .now() + .milliseconds(max(200, timeoutMs)), execute: timer)
+    }
+
     private func handleIncomingData(_ chunk: Data) {
         if let active = pendingCommand {
             active.receivedAnyBytes = true
@@ -229,6 +339,23 @@ public final class WifiTcpTransportManager: ElmTransport {
                     break
                 }
                 if let active = pendingCommand, !active.settled {
+                    let text = (String(data: rxBuffer, encoding: .isoLatin1) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+                    rxBuffer.removeAll(keepingCapacity: true)
+
+                    if Self.isOnlyPending78Response(text) {
+                        let canExtend = active.pending78Extended || active.pending78Count < Self.maxPending78Extensions
+                        if canExtend {
+                            if !active.pending78Extended {
+                                active.pending78Count += 1
+                                scheduleCommandTimeout(active, timeoutMs: Self.responsePendingTimeoutMs)
+                                emitLog("info", "ЭБУ принял запрос (7F xx 78) и выполняет, ожидание до \(Self.responsePendingTimeoutMs) мс...")
+                            }
+                            active.pending78Extended = false
+                            active.pending78SeenLen = 0
+                            continue
+                        }
+                    }
+
                     active.settled = true
                     active.timeoutWorkItem?.cancel()
                     active.timeoutWorkItem = nil
@@ -238,8 +365,6 @@ public final class WifiTcpTransportManager: ElmTransport {
                     let startNs = active.startTime.uptimeNanoseconds
                     let elapsedNs = nowNs >= startNs ? (nowNs &- startNs) : 0
                     let rttMs = max(1, Int(elapsedNs / 1_000_000))
-                    let text = (String(data: rxBuffer, encoding: .isoLatin1) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
-                    rxBuffer.removeAll(keepingCapacity: true)
 
                     stateLock.lock()
                     _zeroRxTimeouts = 0
@@ -255,6 +380,22 @@ public final class WifiTcpTransportManager: ElmTransport {
                 }
             } else if pendingCommand != nil && !drainingBgTransition && rxBuffer.count < Self.maxRxBufferBytes {
                 rxBuffer.append(byte)
+            }
+        }
+        if !shouldDrainAfterLoop,
+           let active = pendingCommand,
+           !active.settled,
+           !drainingBgTransition,
+           rxBuffer.count <= 96,
+           active.pending78Count < Self.maxPending78Extensions {
+            let partial = (String(data: rxBuffer, encoding: .isoLatin1) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            let compactLen = partial.unicodeScalars.filter { !CharacterSet.whitespacesAndNewlines.contains($0) }.count
+            if compactLen > active.pending78SeenLen && Self.isOnlyPending78Response(partial) {
+                active.pending78Count += 1
+                active.pending78Extended = true
+                active.pending78SeenLen = compactLen
+                scheduleCommandTimeout(active, timeoutMs: Self.responsePendingTimeoutMs)
+                emitLog("info", "ЭБУ принял запрос (7F xx 78) и выполняет, ожидание до \(Self.responsePendingTimeoutMs) мс...")
             }
         }
         if shouldDrainAfterLoop {
@@ -306,16 +447,23 @@ public final class WifiTcpTransportManager: ElmTransport {
         fromBackground: Bool = true
     ) -> ElmCommandResult {
         let sem = DispatchSemaphore(value: 0)
+        let lock = NSLock()
         var out: ElmCommandResult = .failure(M73BleError.notConnected)
         send(command: command, timeoutMs: timeoutMs, fromBackground: fromBackground) { res in
+            lock.lock()
             out = res
+            lock.unlock()
             sem.signal()
         }
-        let waitResult = sem.wait(timeout: .now() + .milliseconds(max(2000, timeoutMs + 2500)))
+        let maxWaitMs = max(2000, timeoutMs + (Self.maxPending78Extensions * Self.responsePendingTimeoutMs) + 3000)
+        let waitResult = sem.wait(timeout: .now() + .milliseconds(maxWaitMs))
         if waitResult == .timedOut {
             return .failure(M73BleError.timeout(command))
         }
-        return out
+        lock.lock()
+        let result = out
+        lock.unlock()
+        return result
     }
 
     public func setBackgroundSessionActive(_ active: Bool) {
@@ -455,33 +603,12 @@ public final class WifiTcpTransportManager: ElmTransport {
             return
         }
         next.startTime = .now()
+        next.pending78Count = 0
+        next.pending78Extended = false
+        next.pending78SeenLen = 0
         pendingCommand = next
         rxBuffer.removeAll(keepingCapacity: true)
-
-        let timer = DispatchWorkItem { [weak self] in
-            guard let self = self, self.pendingCommand === next, !next.settled else { return }
-            next.settled = true
-            self.pendingCommand = nil
-            self.rxBuffer.removeAll(keepingCapacity: true)
-            self.needsResync = true
-
-            self.stateLock.lock()
-            if !next.receivedAnyBytes {
-                self._zeroRxTimeouts += 1
-            } else {
-                self._zeroRxTimeouts = 0
-            }
-            let zCount = self._zeroRxTimeouts
-            self.stateLock.unlock()
-
-            let err = M73BleError.timeout(next.command, zCount)
-            self.callbackQueue.async { next.completion(.failure(err)) }
-            if !self.commandQueue.isEmpty {
-                self.scheduleResyncDrain()
-            }
-        }
-        next.timeoutWorkItem = timer
-        queue.asyncAfter(deadline: .now() + .milliseconds(next.timeoutMs), execute: timer)
+        scheduleCommandTimeout(next, timeoutMs: next.timeoutMs)
 
         let wire = (next.command + "\r").data(using: .utf8) ?? Data([0x0D])
         conn.send(content: wire, completion: .contentProcessed { [weak self, weak conn] sendErr in

@@ -3,6 +3,11 @@
  */
 
 import { batch, computed, signal } from '@preact/signals';
+import {
+  getActiveElmOptions,
+  getSpacesAtCommand,
+  resolveElmPollingTiming
+} from '../../core/elm-options';
 import type { ElmTransportLike, ProtocolCapabilities } from '../../core/types';
 import type { AlertOptions, ConfirmOptions } from '../../state/modals';
 import { closeModal, openModal, openModals } from '../../state/modals';
@@ -24,10 +29,12 @@ export const RAW_LOG_REASON_LABELS: Readonly<Record<string, string>> = Object.fr
   ble_disconnect: 'Обрыв BLE',
   zombie_ble: 'Зависший BLE',
   ecu_no_response: 'Нет ответа ЭБУ',
+  adapter_no_response: 'Нет ответа ELM327',
   reg_hold_fail: 'Сбой регулятора',
   regulator_error: 'Ошибка уставки',
   actuator_error: 'Ошибка теста ИМ',
   ecu_reset_failed: 'Сбой сброса ЭБУ',
+  ecu_reset_conf_failed: 'Сбой сброса конф.',
   background_hidden: 'Уход в фон',
   pagehide: 'Закрытие',
   js_error: 'JS ошибка',
@@ -36,9 +43,15 @@ export const RAW_LOG_REASON_LABELS: Readonly<Record<string, string>> = Object.fr
 
 export interface TerminalProtocolLike {
   isInitialized?: boolean;
+  _headersFallbackActive?: boolean;
   capabilities?: Partial<ProtocolCapabilities> | null;
+  latestData?: { speed: number; rpm: number } | null;
+  getKlineReinitConfig?: () => { iiaCmd: string; initHeader: string } | null;
   restoreBusConfig?: () => Promise<unknown>;
   pollCycle?: (sensorIds?: string[]) => Promise<{ speed: number; rpm: number } | null>;
+  readMeasuringGroup?: (
+    groupNum: number
+  ) => Promise<{ group: number; cells: Array<{ value: number }> } | null>;
 }
 
 export interface TerminalHost {
@@ -259,7 +272,17 @@ export async function sendManualTerminalCommand(
   explicitCmd?: string
 ): Promise<void> {
   const rawInput = explicitCmd !== undefined ? explicitCmd : terminalInputValue.value;
-  const cmd = String(rawInput || '').trim();
+  const rawStr = String(rawInput ?? '');
+  if (/[\r\n]/.test(rawStr)) {
+    appendTerminalEntry(
+      host.getRawLogger(),
+      'warn',
+      'Команда отклонена: многострочные команды (CR/LF) запрещены в целях безопасности.',
+      host.getCurrentTab()
+    );
+    return;
+  }
+  const cmd = rawStr.trim();
   if (!cmd) return;
 
   const elm = host.getElm();
@@ -329,26 +352,73 @@ export async function sendManualTerminalCommand(
       const protoCaps = activeProto.capabilities || {};
       let freshData: { speed: number; rpm: number } | null = null;
 
-      if (protoCaps.obd2) {
+      if (protoCaps.vagTp20) {
         if (host.isTerminalDirty() && typeof activeProto.restoreBusConfig === 'function') {
           await activeProto.restoreBusConfig().catch(() => {});
         }
-        freshData =
-          typeof activeProto.pollCycle === 'function'
-            ? await activeProto.pollCycle(['speed', 'rpm']).catch(() => null)
-            : null;
+        if (typeof activeProto.readMeasuringGroup === 'function') {
+          const g1 = await activeProto.readMeasuringGroup(1).catch(() => null);
+          const g5 = await activeProto.readMeasuringGroup(5).catch(() => null);
+          const rpm = g1?.cells?.[0]?.value;
+          const speed = g5?.cells?.[2]?.value;
+          if (
+            typeof speed === 'number' &&
+            Number.isFinite(speed) &&
+            typeof rpm === 'number' &&
+            Number.isFinite(rpm)
+          ) {
+            freshData = { speed: Math.round(speed), rpm: Math.round(rpm) };
+          }
+        }
+      } else if (protoCaps.obd2) {
+        if (host.isTerminalDirty() && typeof activeProto.restoreBusConfig === 'function') {
+          await activeProto.restoreBusConfig().catch(() => {});
+        }
+        if (typeof activeProto.pollCycle === 'function') {
+          const prevLatest = activeProto.latestData;
+          const savedSpeed = prevLatest ? prevLatest.speed : undefined;
+          const savedRpm = prevLatest ? prevLatest.rpm : undefined;
+          if (prevLatest) {
+            prevLatest.speed = Number.NaN;
+            prevLatest.rpm = Number.NaN;
+          }
+          try {
+            const polled = await activeProto.pollCycle(['speed', 'rpm']).catch(() => null);
+            if (polled) {
+              freshData = { speed: polled.speed, rpm: polled.rpm };
+            }
+          } finally {
+            if (prevLatest) {
+              if (!Number.isFinite(prevLatest.speed) && savedSpeed !== undefined) {
+                prevLatest.speed = savedSpeed;
+              }
+              if (!Number.isFinite(prevLatest.rpm) && savedRpm !== undefined) {
+                prevLatest.rpm = savedRpm;
+              }
+            }
+          }
+        }
       } else {
         // Если в терминале ранее меняли AT E1/H1/L1/S1/SH/ST — временно возвращаем штатный формат для чтения 21 01
         if (host.isTerminalDirty()) {
-          const stRestore = host.useStableSuffixTiming() ? 'AT ST 19' : 'AT ST 10';
+          const elmOpts = getActiveElmOptions();
+          const spacesCmd = getSpacesAtCommand(elmOpts);
+          const timing = resolveElmPollingTiming(elmOpts, {
+            atCmd: host.useStableSuffixTiming() ? 'AT AT 0' : 'AT AT 2',
+            stCmd: host.useStableSuffixTiming() ? 'AT ST 19' : 'AT ST 10',
+            fixedAutoStCmd: 'AT ST 32'
+          });
+          const hdrCmd = activeProto._headersFallbackActive ? 'AT H1' : 'AT H0';
+          const initHeader = activeProto.getKlineReinitConfig?.()?.initHeader || 'AT SH 81 10 F1';
           for (const restoreCmd of [
             'AT E0',
             'AT L0',
-            'AT S0',
+            spacesCmd,
             'AT AL',
-            stRestore,
-            'AT H0',
-            'AT SH 81 10 F1'
+            timing.atCmd,
+            timing.stCmd,
+            hdrCmd,
+            initHeader
           ]) {
             await elm.send(restoreCmd, 500).catch(() => {});
           }
@@ -357,7 +427,7 @@ export async function sendManualTerminalCommand(
       }
 
       if (host.isManualCommandAborted()) return;
-      if (!freshData) {
+      if (!freshData || !Number.isFinite(freshData.speed)) {
         appendTerminalEntry(
           rawLogger,
           'warn',
@@ -367,7 +437,7 @@ export async function sendManualTerminalCommand(
         pendingAlert = `Не удалось считать актуальную скорость автомобиля. В целях безопасности отправка команды «${cmd}» заблокирована.`;
         return;
       }
-      if (freshData.speed > 0) {
+      if (freshData.speed !== 0) {
         appendTerminalEntry(
           rawLogger,
           'warn',
@@ -377,28 +447,39 @@ export async function sendManualTerminalCommand(
         pendingAlert = `Команда «${cmd}» относится к опасным сервисным командам KWP2000 и заблокирована во время движения (${freshData.speed} км/ч).`;
         return;
       }
-      if (info.requiresEngineOff && freshData.rpm > 0) {
+      if (info.requiresEngineOff && (!Number.isFinite(freshData.rpm) || freshData.rpm > 0)) {
+        const rpmText = Number.isFinite(freshData.rpm)
+          ? `${freshData.rpm} об/мин`
+          : 'обороты не определены';
         appendTerminalEntry(
           rawLogger,
           'warn',
-          `Команда "${cmd}" заблокирована при работающем двигателе (${freshData.rpm} об/мин)`,
+          `Команда "${cmd}" заблокирована при работающем двигателе (${rpmText})`,
           host.getCurrentTab()
         );
-        pendingAlert = `Команда «${cmd}» запрещена при работающем двигателе (${freshData.rpm} об/мин). Заглушите двигатель, включите зажигание и повторите.`;
+        pendingAlert = `Команда «${cmd}» запрещена при работающем двигателе (${rpmText}). Заглушите двигатель, включите зажигание и повторите.`;
         return;
       }
       if (host.isManualCommandAborted()) return;
 
+      const lastHeader = host.getLastTerminalHeaderCmd();
+      if (lastHeader) {
+        const hdrResp = await elm.send(lastHeader, 500);
+        const cleanHdr = String(hdrResp || '')
+          .replace(/[\s\r\n>]/g, '')
+          .toUpperCase();
+        if (!cleanHdr.includes('OK') || /ERROR|\?/.test(cleanHdr)) {
+          throw new Error(
+            `Адаптер не подтвердил заголовок ${lastHeader} (${hdrResp || 'нет ответа'}) — отправка ${cmd} отменена`
+          );
+        }
+      }
       terminalInputValue.value = '';
       host.markTerminalCommandSent({
         needsReinitAfter: info.needsReinitAfter,
         isSetHeaderCmd: false,
         cmd
       });
-      const lastHeader = host.getLastTerminalHeaderCmd();
-      if (lastHeader) {
-        await elm.send(lastHeader, 500).catch(() => {});
-      }
       await elm.send(cmd, 2500);
     } catch (err) {
       const message = err instanceof Error ? err.message : String(err);

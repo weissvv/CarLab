@@ -92,6 +92,8 @@ function postSyncIos({ iosDir }) {
     if (!podText.includes('M73BlePlugin') && !podText.includes('m73-ble-plugin')) {
       throw new Error(`В ${podfilePath} не подключён локальный pod M73BlePlugin`);
     }
+  } else {
+    throw new Error(`Не найден ни ${capSpmPath}, ни ${podfilePath} — невозможно проверить подключение плагина M73BlePlugin`);
   }
 
   if (!fs.existsSync(plistPath)) {

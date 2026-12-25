@@ -24,7 +24,6 @@ export {
   bondedSppDevices,
   type ConnectionHost,
   closeNativeBlePicker,
-  connectActionDisabled,
   connectButtonLabel,
   dockDtcBadgeCount,
   dockHidden,

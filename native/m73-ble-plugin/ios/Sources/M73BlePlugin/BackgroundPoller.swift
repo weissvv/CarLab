@@ -619,6 +619,7 @@ public actor BackgroundPoller {
         pollTask = nil
         sessionTransportBox = nil
         transportBox.value.setBackgroundSessionActive(false)
+        _ = logStoreBox.value.closeActiveSession()
         await endBackgroundTaskIfNeeded(for: token)
     }
 
@@ -766,6 +767,37 @@ public actor BackgroundPoller {
         await sleepInterruptible(transportBox: transportBox, totalMs: sleepMs, token: token)
     }
 
+    private func try4ByteReleaseFallback(
+        transportBox: SendableBox<ElmTransport>,
+        idUpper: String,
+        token: UInt64
+    ) async -> Bool {
+        guard !idUpper.isEmpty, canContinue(token: token, transport: transportBox.value) else { return false }
+        let hdrRes = await sendAsync(
+            transportBox: transportBox,
+            command: BackgroundConfig.defaultReleaseFallbackHeaderCommand(),
+            timeoutMs: 800,
+            fromBackground: true
+        )
+        guard isSessionAlive(token: token), isAtOk(hdrRes), canContinue(token: token, transport: transportBox.value) else {
+            return false
+        }
+        let res4 = await sendAsync(
+            transportBox: transportBox,
+            command: BackgroundConfig.defaultReleaseFallbackCommand(idUpper: idUpper),
+            timeoutMs: 1200,
+            fromBackground: true
+        )
+        guard isSessionAlive(token: token) else { return false }
+        if case .success(let val4) = res4 {
+            let stripped4 = stripPending78(cleanHex(val4.response), serviceHex: "30")
+            if stripped4.hasPrefix("70") || stripped4.contains("70\(idUpper)") {
+                return true
+            }
+        }
+        return false
+    }
+
     private func releaseRegulatorInBackground(
         transportBox: SendableBox<ElmTransport>,
         cfg: BackgroundConfig,
@@ -791,11 +823,23 @@ public actor BackgroundPoller {
                 if isAt {
                     if !isAtOk(res) {
                         allAtOk = false
+                        if compactUpper(cmd).hasPrefix("ATSH") {
+                            break
+                        }
                     }
                 } else {
                     sawEcuCmd = true
-                    if case .success(let val) = res, isPositiveReleaseResponse(cmd: cmd, rawResponse: val.response, idUpper: idUpper) {
-                        confirmedReleased = true
+                    if case .success(let val) = res {
+                        if isPositiveReleaseResponse(cmd: cmd, rawResponse: val.response, idUpper: idUpper) {
+                            confirmedReleased = true
+                        } else if !confirmedReleased && !idUpper.isEmpty && cleanHex(cmd) == "30\(idUpper)00" {
+                            let stripped = stripPending78(cleanHex(val.response), serviceHex: "30")
+                            if stripped.hasPrefix("7F") || stripped.contains("7F30") {
+                                if await try4ByteReleaseFallback(transportBox: transportBox, idUpper: idUpper, token: token) {
+                                    confirmedReleased = true
+                                }
+                            }
+                        }
                     }
                 }
             }
@@ -803,43 +847,31 @@ public actor BackgroundPoller {
                 confirmedReleased = true
             }
         } else if !idUpper.isEmpty {
+            var headerReady = true
             for preCmd in BackgroundConfig.defaultReleasePreCommands() {
                 guard canContinue(token: token, transport: transportBox.value) else { return }
-                let preTimeout = preCmd.uppercased().hasPrefix("AT SH") ? 800 : 500
-                _ = await sendAsync(transportBox: transportBox, command: preCmd, timeoutMs: preTimeout, fromBackground: true)
+                let isHeader = compactUpper(preCmd).hasPrefix("ATSH")
+                let preTimeout = isHeader ? 800 : 500
+                let preRes = await sendAsync(transportBox: transportBox, command: preCmd, timeoutMs: preTimeout, fromBackground: true)
                 guard isSessionAlive(token: token) else { return }
+                if isHeader && !isAtOk(preRes) {
+                    headerReady = false
+                    break
+                }
             }
             guard canContinue(token: token, transport: transportBox.value) else { return }
 
-            let primaryCmd = BackgroundConfig.defaultReleasePrimaryCommand(idUpper: idUpper)
-            let res3 = await sendAsync(transportBox: transportBox, command: primaryCmd, timeoutMs: 1200, fromBackground: true)
-            guard isSessionAlive(token: token) else { return }
-            if case .success(let val) = res3 {
-                let stripped = stripPending78(cleanHex(val.response), serviceHex: "30")
-                if stripped.hasPrefix("70") || stripped.contains("70\(idUpper)") {
-                    confirmedReleased = true
-                } else if stripped.hasPrefix("7F") || stripped.contains("7F30") {
-                    if canContinue(token: token, transport: transportBox.value) {
-                        _ = await sendAsync(
-                            transportBox: transportBox,
-                            command: BackgroundConfig.defaultReleaseFallbackHeaderCommand(),
-                            timeoutMs: 800,
-                            fromBackground: true
-                        )
-                        if canContinue(token: token, transport: transportBox.value) {
-                            let res4 = await sendAsync(
-                                transportBox: transportBox,
-                                command: BackgroundConfig.defaultReleaseFallbackCommand(idUpper: idUpper),
-                                timeoutMs: 1200,
-                                fromBackground: true
-                            )
-                            guard isSessionAlive(token: token) else { return }
-                            if case .success(let val4) = res4 {
-                                let stripped4 = stripPending78(cleanHex(val4.response), serviceHex: "30")
-                                if stripped4.hasPrefix("70") || stripped4.contains("70\(idUpper)") {
-                                    confirmedReleased = true
-                                }
-                            }
+            if headerReady {
+                let primaryCmd = BackgroundConfig.defaultReleasePrimaryCommand(idUpper: idUpper)
+                let res3 = await sendAsync(transportBox: transportBox, command: primaryCmd, timeoutMs: 1200, fromBackground: true)
+                guard isSessionAlive(token: token) else { return }
+                if case .success(let val) = res3 {
+                    let stripped = stripPending78(cleanHex(val.response), serviceHex: "30")
+                    if stripped.hasPrefix("70") || stripped.contains("70\(idUpper)") {
+                        confirmedReleased = true
+                    } else if stripped.hasPrefix("7F") || stripped.contains("7F30") {
+                        if await try4ByteReleaseFallback(transportBox: transportBox, idUpper: idUpper, token: token) {
+                            confirmedReleased = true
                         }
                     }
                 }
@@ -876,8 +908,7 @@ public actor BackgroundPoller {
         for cmd in cmds {
             guard canContinue(token: token, transport: transportBox.value) else { return }
             let isAt = isAtCommand(cmd)
-            let upper = cmd.trimmingCharacters(in: .whitespacesAndNewlines).uppercased()
-            let timeoutMs = upper.hasPrefix("AT SH") ? 800 : (isAt ? 500 : 1200)
+            let timeoutMs = compactUpper(cmd).hasPrefix("ATSH") ? 800 : (isAt ? 500 : 1200)
             let res = await sendAsync(transportBox: transportBox, command: cmd, timeoutMs: timeoutMs, fromBackground: true)
             guard isSessionAlive(token: token) else { return }
             let ok: Bool
@@ -975,7 +1006,7 @@ public actor BackgroundPoller {
                 return false
             }
             let compact = compactUpper(cmd)
-            let isFastInit = (compact == "ATFI" || compact == "ATSI")
+            let isFastInit = (compact == "ATFI" || compact == "ATSI" || compact == "81")
             let isReset = (compact == "ATZ" || compact == "ATWS")
             let isAt = isAtCommand(cmd)
             let timeoutMs: Int
@@ -1223,7 +1254,8 @@ public actor BackgroundPoller {
         if clean.isEmpty { return false }
         if clean.contains("ERROR") || clean.contains("NODATA") || clean.contains("UNABLE") ||
            clean.contains("FAILED") || clean.contains("?") || clean.contains("CANBUS") ||
-           clean.contains("BUSBUSY") || clean.contains("FBERROR") || clean.contains("DATAERROR") {
+           clean.contains("BUSBUSY") || clean.contains("FBERROR") || clean.contains("DATAERROR") ||
+           clean.contains("STOPPED") {
             return false
         }
         return clean.contains("BUSINIT:OK") || clean.contains("BUSINITOK") || clean.contains("C1") || clean.contains("8110F1") || clean.contains("OK")

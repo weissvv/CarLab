@@ -93,13 +93,25 @@ export function closeFlagsModal(): void {
   closeModal('flagsEditor');
 }
 
-export function moveFlag(flagId: string, delta: -1 | 1): void {
+export function moveFlag(flagId: string, delta: -1 | 1, group?: ProfileGroup): void {
   const current = flagsLayout.value;
   const enabled = current.filter((x) => x.enabled);
   const disabled = current.filter((x) => !x.enabled);
   const idx = enabled.findIndex((x) => x.id === flagId);
-  const targetIdx = idx + delta;
-  if (idx === -1 || targetIdx < 0 || targetIdx >= enabled.length) return;
+  if (idx === -1) return;
+
+  const allowedIds = group ? new Set(getSupportedFlagsCatalog(group).map((f) => f.id)) : null;
+  let targetIdx = idx + delta;
+  while (
+    allowedIds &&
+    targetIdx >= 0 &&
+    targetIdx < enabled.length &&
+    !allowedIds.has(enabled[targetIdx].id)
+  ) {
+    targetIdx += delta;
+  }
+  if (targetIdx < 0 || targetIdx >= enabled.length) return;
+
   [enabled[idx], enabled[targetIdx]] = [enabled[targetIdx], enabled[idx]];
   const next = [...enabled, ...disabled];
   flagsLayout.value = next;

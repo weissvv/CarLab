@@ -5,6 +5,7 @@ public final class SilentAudioKeeper: NSObject, AVAudioPlayerDelegate {
 
     private var player: AVAudioPlayer?
     private var shouldBeActive = false
+    private var isInterrupted = false
     private var observersRegistered = false
 
     public func start() {
@@ -63,6 +64,7 @@ public final class SilentAudioKeeper: NSObject, AVAudioPlayerDelegate {
     private func stopOnMain() {
         let wasActive = shouldBeActive || player != nil
         shouldBeActive = false
+        isInterrupted = false
         player?.stop()
         player = nil
         if wasActive {
@@ -98,12 +100,17 @@ public final class SilentAudioKeeper: NSObject, AVAudioPlayerDelegate {
     @objc private func handleInterruption(_ notification: Notification) {
         let rawType = notification.userInfo?[AVAudioSessionInterruptionTypeKey] as? UInt
         DispatchQueue.main.async {
-            guard self.shouldBeActive,
-                  let raw = rawType,
+            guard let raw = rawType,
                   let type = AVAudioSession.InterruptionType(rawValue: raw) else {
                 return
             }
+            if type == .began {
+                self.isInterrupted = true
+                return
+            }
             if type == .ended {
+                self.isInterrupted = false
+                guard self.shouldBeActive else { return }
                 self.startOnMain(forceRecreate: false)
             }
         }
@@ -111,7 +118,7 @@ public final class SilentAudioKeeper: NSObject, AVAudioPlayerDelegate {
 
     @objc private func handleRouteChange(_ notification: Notification) {
         DispatchQueue.main.async {
-            guard self.shouldBeActive else { return }
+            guard self.shouldBeActive, !self.isInterrupted else { return }
             if self.player == nil || self.player?.isPlaying == false {
                 self.startOnMain(forceRecreate: false)
             }
@@ -121,6 +128,7 @@ public final class SilentAudioKeeper: NSObject, AVAudioPlayerDelegate {
     @objc private func handleMediaServicesReset(_ notification: Notification) {
         DispatchQueue.main.async {
             self.player = nil
+            self.isInterrupted = false
             guard self.shouldBeActive else { return }
             self.startOnMain(forceRecreate: true)
         }

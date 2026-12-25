@@ -69,7 +69,7 @@ export function FlagsEditorModal() {
                       data-flag-id={item.id}
                       title="Поднять выше"
                       disabled={idx === 0}
-                      onClick={() => moveFlag(item.id, -1)}
+                      onClick={() => moveFlag(item.id, -1, group)}
                     >
                       ↑
                     </button>
@@ -80,7 +80,7 @@ export function FlagsEditorModal() {
                       data-flag-id={item.id}
                       title="Опустить ниже"
                       disabled={idx === enabled.length - 1}
-                      onClick={() => moveFlag(item.id, 1)}
+                      onClick={() => moveFlag(item.id, 1, group)}
                     >
                       ↓
                     </button>

@@ -41,6 +41,7 @@ import {
   isDesyncResponseForRequest,
   looksLikeKwpHeaderedFrame,
   parseKwpFrame,
+  sendWithBusyRetry,
   stripDataErrorTail
 } from './kwp-frame';
 import {
@@ -162,11 +163,26 @@ function _s16be(hi: number, lo: number): number {
   return v > 32767 ? v - 65536 : v;
 }
 
+function _isAtOk(resp: string | null | undefined): boolean {
+  const clean = String(resp || '')
+    .replace(/[\s\r\n>]/g, '')
+    .toUpperCase();
+  return clean.includes('OK') && !/ERROR|\?/.test(clean);
+}
+
+function _stripLeadingPending78(hex: string, reqSidHex: string): string {
+  if (!hex) return '';
+  const sid = reqSidHex.slice(0, 2).toUpperCase();
+  return hex.replace(new RegExp(`^(?:7F${sid}78)+`), '');
+}
+
 function _cleanHex(raw: string | null | undefined): string {
   return String(raw || '')
-    .replace(/SEARCHING\.\.\./gi, '')
-    .replace(/BUS\s*INIT:[^\r\n]*/gi, '')
-    .replace(/OK|NO\s*DATA|ERROR|\?|>/gi, '')
+    .replace(/SEARCHING\.*/gi, '')
+    .replace(
+      /(?:ELM327[^\r\n]*|BUS\s*INIT\s*:?[^\r\n]*|UNABLE\s*TO\s*CONNECT|BUFFER\s*FULL|LV\s*RESET|NO\s*DATA|BUS\s*ERROR|BUS\s*BUSY|CAN\s*ERROR|FB\s*ERROR|DATA\s*ERROR|STOPPED|\bERROR\b|\bOK\b|\?|>)/gi,
+      ''
+    )
     .replace(/[^0-9A-Fa-f]/g, '')
     .toUpperCase();
 }
@@ -225,9 +241,10 @@ function _extractKwpPayload(
   positiveSidByte: number,
   requireHeadered = false
 ): Uint8Array | null {
+  const minLen = positiveSidByte === 0x54 ? 1 : 2;
   if (requireHeadered) {
     const parsed = parseKwpFrame(rawResp);
-    if (!parsed.ok || parsed.payloadBytes.length < 2) return null;
+    if (!parsed.ok || parsed.payloadBytes.length < minLen) return null;
     if (parsed.payloadBytes[0] !== positiveSidByte) return null;
     return parsed.payloadBytes;
   }
@@ -235,13 +252,17 @@ function _extractKwpPayload(
   const { text: stripped, hadDataError } = stripDataErrorTail(rawResp);
   if (hadDataError && looksLikeKwpHeaderedFrame(rawResp)) {
     const parsed = parseKwpFrame(rawResp);
-    if (!parsed.ok || parsed.payloadBytes.length < 2) return null;
+    if (!parsed.ok || parsed.payloadBytes.length < minLen) return null;
     if (parsed.payloadBytes[0] !== positiveSidByte) return null;
     return parsed.payloadBytes;
   }
 
-  const clean = _cleanHex(stripped);
-  if (!clean || clean.length < 4) return null;
+  let clean = _cleanHex(stripped);
+  if (positiveSidByte >= 0x40) {
+    const reqSidHex = (positiveSidByte - 0x40).toString(16).toUpperCase().padStart(2, '0');
+    clean = _stripLeadingPending78(clean, reqSidHex);
+  }
+  if (!clean || clean.length < minLen * 2 || clean.startsWith('7F')) return null;
   const sidHex = positiveSidByte.toString(16).toUpperCase().padStart(2, '0');
   // Ищем SID строго по чётным границам байтов, чтобы шум/префикс на нечётном смещении не давал ложный null
   for (let pos = 0; pos + 1 < clean.length; pos += 2) {
@@ -257,15 +278,16 @@ function _parseKwpDtcs(
   ecuName: string,
   lookupFn: (code: string) => string,
   requireHeadered = false
-): DtcCode[] {
+): DtcCode[] | null {
   const bytes =
     _extractKwpPayload(rawResp, 0x58, requireHeadered) ||
     _extractKwpPayload(rawResp, 0x57, requireHeadered);
-  if (!bytes || bytes.length < 2) return [];
+  if (!bytes || bytes.length < 2) return null;
   const count = bytes[1];
+  if (count === 0) return [];
   const dtcs: DtcCode[] = [];
   // Формат KWP2000 58 <count> [HI LO STATUS] × count
-  for (let i = 2; i + 2 < bytes.length && dtcs.length < Math.max(count, 16); i += 3) {
+  for (let i = 2; i + 2 < bytes.length && dtcs.length < count; i += 3) {
     const b1 = bytes[i];
     const b2 = bytes[i + 1];
     const st = bytes[i + 2];
@@ -643,7 +665,6 @@ export class VazExtendedProtocol extends BaseProtocol {
   _legacyDelegate: VazLegacyKlineProtocol | null = null;
   _m73Delegate: ItelmaM73Protocol | null = null;
   _sharedM73: ItelmaM73Protocol | null = null;
-  _m73Parser: ItelmaM73Protocol | null = null;
   _lastFrame2101At = 0;
   latestRecorder: Recorder2105Data | null = null;
   private _abortActuatorFlag = false;
@@ -873,7 +894,16 @@ export class VazExtendedProtocol extends BaseProtocol {
       if (this._isKlineBusInitError(resp)) {
         return null;
       }
-      const b = _hexToBytes(stripDataErrorTail(resp).text);
+      let b: Uint8Array;
+      if (this._headersFallbackActive) {
+        const parsedId = parseKwpFrame(resp);
+        if (!parsedId.ok) continue;
+        b = parsedId.payloadBytes;
+      } else {
+        b = _hexToBytes(
+          _stripLeadingPending78(_cleanHex(stripDataErrorTail(resp).text), q.slice(0, 2))
+        );
+      }
       if (b.length > 4 && (b[0] === 0x5a || b[0] === 0x61)) {
         const ascii = _bytesToAscii(b, 2);
         if (ascii.length >= 3) {
@@ -930,7 +960,6 @@ export class VazExtendedProtocol extends BaseProtocol {
     this._canDelegate = null;
     this._legacyDelegate = null;
     this._m73Delegate = null;
-    this._m73Parser = null;
     this.detectedFamily = null;
     this.detectedMatch = null;
     this.detectedFirmware = '';
@@ -1100,15 +1129,15 @@ export class VazExtendedProtocol extends BaseProtocol {
       m73._lastParsedProbe = null;
       m73._regulatorBusActive = false;
       m73._busConfigDirty = false;
-      m73._headersFallbackActive = false;
+      m73._headersFallbackActive = this._headersFallbackActive;
       m73._desyncResponseCount = 0;
       const m73Timing = this._getKlineTimingCmds('AT ST 10');
-      for (const fastCmd of ['AT SW 00', 'AT H0', m73Timing.atCmd, m73Timing.stCmd]) {
+      const m73HdrCmd = this._headersFallbackActive ? 'AT H1' : 'AT H0';
+      for (const fastCmd of ['AT SW 00', m73HdrCmd, m73Timing.atCmd, m73Timing.stCmd]) {
         await this.elm.send(fastCmd, 500).catch(() => {});
       }
       m73.isInitialized = true;
       this._m73Delegate = m73;
-      this._m73Parser = m73;
       this.latestData = m73.latestData;
       this.capabilities = BaseProtocol.createDefaultCapabilities({
         ...m73.capabilities,
@@ -1126,7 +1155,10 @@ export class VazExtendedProtocol extends BaseProtocol {
         elmOptions: this._elmOptionsOverride
       });
       legacy.delay = this.delay.bind(this);
-      await legacy.initEcu({ skipFastInit: true });
+      await legacy.initEcu({
+        skipFastInit: true,
+        initialHeadersFallback: this._headersFallbackActive
+      });
       this._legacyDelegate = legacy;
       this.latestData = legacy.latestData;
       this.capabilities = BaseProtocol.createDefaultCapabilities({
@@ -1217,8 +1249,14 @@ export class VazExtendedProtocol extends BaseProtocol {
       return ok;
     }
     if (this._m73Delegate) return this._m73Delegate.checkEcuAlive();
+    if (this._regulatorBusActive) {
+      await this.restoreBusConfig();
+    }
     try {
-      const r = await this.elm.send('3E', 600);
+      const r = await sendWithBusyRetry(this.elm, '3E', 600, {
+        reqSidHex: '3E',
+        delayFn: (ms) => this.delay(ms)
+      });
       await this._trackDesyncAndMaybeEnableHeaders(r, '3E');
       if (this._headersFallbackActive) {
         const parsed = parseKwpFrame(r);
@@ -1252,10 +1290,19 @@ export class VazExtendedProtocol extends BaseProtocol {
     }
     if (this._m73Delegate) {
       const d = await this._m73Delegate.pollCycle();
-      if (d) this.latestData = this._m73Delegate.latestData;
+      if (d) {
+        this.latestData = this._m73Delegate.latestData;
+        this._lastFrame2101At = this._m73Delegate._lastFrame2101At || Date.now();
+      }
       return d;
     }
-    const raw = await this.elm.send('2101', 1200);
+    if (this._regulatorBusActive) {
+      await this.restoreBusConfig();
+    }
+    const raw = await sendWithBusyRetry(this.elm, '2101', 1200, {
+      reqSidHex: '21',
+      delayFn: (ms) => this.delay(ms)
+    });
     await this._trackDesyncAndMaybeEnableHeaders(raw, '21');
 
     let frameInput = raw;
@@ -1278,18 +1325,12 @@ export class VazExtendedProtocol extends BaseProtocol {
 
     const famId = this.detectedFamily?.id || this.ecuFamily;
     let parsed: TelemetryData | null = null;
-    if (famId === 'vaz_j72') {
-      parsed = VazFrameParsers.parseJ72Frame2101(frameInput, this.latestData);
-    } else if (famId === 'vaz_b797') {
+    if (famId === 'vaz_b797') {
       parsed = VazFrameParsers.parseBosch797Frame2101(frameInput, this.latestData);
     } else if (famId === 'vaz_me1797' || famId === 'uaz_me1797') {
       parsed = VazFrameParsers.parseMe1797KlineFrame2101(frameInput, this.latestData);
     } else if (famId === 'vaz_m73') {
-      if (!this._m73Parser) {
-        this._m73Parser = new ItelmaM73Protocol(this.elm);
-      }
-      parsed = this._m73Parser.parseFrame2101(frameInput);
-      if (parsed) Object.assign(this.latestData, parsed);
+      parsed = ItelmaM73Protocol.parseSharedFrame2101(frameInput, this.latestData);
     } else {
       parsed = VazFrameParsers.parseM74KlineFrame2101(frameInput, this.latestData);
     }
@@ -1300,14 +1341,12 @@ export class VazExtendedProtocol extends BaseProtocol {
       // Периодическое чтение пропусков по цилиндрам раз в 4 цикла (без просадки FPS, с автоотключением при 7F 21)
       if (this._supportsMisfireFrame !== false && this._pollTick % 4 === 0) {
         const isM74Kline =
-          famId !== 'vaz_j72' &&
           famId !== 'vaz_b797' &&
           famId !== 'vaz_m73' &&
           famId !== 'vaz_me1797' &&
           famId !== 'uaz_me1797';
-        if (isM74Kline || famId === 'vaz_j72') {
-          const misCmd = famId === 'vaz_j72' ? '2104' : '2102';
-          const rawMis = await this.elm.send(misCmd, 1100).catch(() => '');
+        if (isM74Kline) {
+          const rawMis = await this.elm.send('2102', 1100).catch(() => '');
           let misInput = rawMis;
           if (this._headersFallbackActive) {
             const parsedHdr = parseKwpFrame(rawMis);
@@ -1322,9 +1361,7 @@ export class VazExtendedProtocol extends BaseProtocol {
             }
           }
           const misParsed = misInput
-            ? famId === 'vaz_j72'
-              ? VazFrameParsers.parseJ72Frame2104(misInput, this.latestData)
-              : VazFrameParsers.parseM74KlineFrame2102(misInput, this.latestData)
+            ? VazFrameParsers.parseM74KlineFrame2102(misInput, this.latestData)
             : null;
           if (misParsed) {
             this._supportsMisfireFrame = true;
@@ -1386,12 +1423,25 @@ export class VazExtendedProtocol extends BaseProtocol {
       }
       const ecuLabel = this.detectedMatch?.name || this.detectedFamily?.name || 'ВАЗ ЭБУ';
       const brand = this.detectedMatch?.brand || this.detectedFamily?.brand || 'vaz';
-      return _parseKwpDtcs(
+      const parsed = _parseKwpDtcs(
         raw,
         ecuLabel,
         (c) => lookupCatalogDtc(c, { system: 'engine', brand }),
         this._headersFallbackActive
       );
+      if (parsed === null) {
+        const nrc = _checkKwpNegativeNrc(raw, '18');
+        if (nrc) {
+          throw new Error(`ЭБУ ВАЗ отклонил запрос ошибок (7F 18 ${nrc})`);
+        }
+        if (!raw || /NO\s*DATA|ERROR|UNABLE|STOPPED|\?/i.test(raw)) {
+          throw new Error('ЭБУ ВАЗ не ответил на запрос ошибок (проверьте зажигание)');
+        }
+        throw new Error(
+          `Некорректный ответ ЭБУ ВАЗ на запрос ошибок: ${String(raw).slice(0, 32) || 'пусто'}`
+        );
+      }
+      return parsed;
     } finally {
       await this.restoreBusConfig();
     }
@@ -1402,10 +1452,10 @@ export class VazExtendedProtocol extends BaseProtocol {
     if (this._legacyDelegate) return this._legacyDelegate.clearDtcCodes();
     if (this._m73Delegate) return this._m73Delegate.clearDtcCodes();
     await this.elm.send('AT AT 0', 500).catch(() => {});
-    await this.elm.send('AT ST 40', 500).catch(() => {});
+    await this.elm.send('AT ST FF', 500).catch(() => {});
     await this.elm.send('AT SH 83 10 F1', 500).catch(() => {});
     try {
-      const raw = await this.elm.send('14FF00', 2500);
+      const raw = await this.elm.send('14FF00', 3500);
       return _extractKwpPayload(raw, 0x54, this._headersFallbackActive) !== null;
     } finally {
       await this.restoreBusConfig();
@@ -1607,7 +1657,11 @@ export class VazExtendedProtocol extends BaseProtocol {
     cmdHex: string,
     timeoutMs = 1500
   ): Promise<{ ok: boolean; raw: string; nrc: string | null }> {
-    await this.elm.send(this._klineHeaderForCmd(cmdHex), 500).catch(() => '');
+    const hdrCmd = this._klineHeaderForCmd(cmdHex);
+    const shResp = await this.elm.send(hdrCmd, 500);
+    if (!_isAtOk(shResp)) {
+      throw new Error(`Адаптер не подтвердил заголовок ${hdrCmd} (${shResp || 'пусто'})`);
+    }
     const raw = await this.elm.send(cmdHex, timeoutMs);
     const nrc = _checkKwpNegativeNrc(raw, '30');
     if (nrc) {
@@ -1665,6 +1719,9 @@ export class VazExtendedProtocol extends BaseProtocol {
     }
 
     // K-Line М74 / М74K / М75 / Bosch ME17.9.7: периодическая подсинхронизация 21 01 + кадр АЦП 21 03
+    if (this._regulatorBusActive) {
+      await this.restoreBusConfig();
+    }
     const sinceMain = this._lastFrame2101At
       ? Date.now() - this._lastFrame2101At
       : Number.POSITIVE_INFINITY;
@@ -1675,7 +1732,10 @@ export class VazExtendedProtocol extends BaseProtocol {
       }
     }
 
-    const raw = await this.elm.send('2103', 1200);
+    const raw = await sendWithBusyRetry(this.elm, '2103', 1200, {
+      reqSidHex: '21',
+      delayFn: (ms) => this.delay(ms)
+    });
     await this._trackDesyncAndMaybeEnableHeaders(raw, '21');
 
     let frameInput = raw;
@@ -2012,7 +2072,8 @@ export class VazExtendedProtocol extends BaseProtocol {
     try {
       await this.elm.send('AT AT 0', 500).catch(() => '');
       await this.elm.send('AT ST FF', 500).catch(() => '');
-      await this.elm.send('AT SH 82 10 F1', 500).catch(() => '');
+      const shResp = await this.elm.send('AT SH 82 10 F1', 500);
+      if (!_isAtOk(shResp)) return 'failed';
 
       const sendOne = async (sub: '01' | '90') => {
         dispatched = true;
@@ -2042,8 +2103,19 @@ export class VazExtendedProtocol extends BaseProtocol {
         return second.status;
       }
       return 'failed';
-    } catch {
-      return dispatched && wasInitialized ? 'uncertain' : 'failed';
+    } catch (err) {
+      const isBgHandoff = Boolean(
+        err &&
+          typeof err === 'object' &&
+          'isBgHandoff' in err &&
+          (err as { isBgHandoff?: unknown }).isBgHandoff
+      );
+      if (isBgHandoff) return 'failed';
+      if (dispatched && wasInitialized) {
+        this.isInitialized = false;
+        return 'uncertain';
+      }
+      return 'failed';
     } finally {
       if (this.elm?.isConnected) {
         await this.restoreBusConfig().catch(() => {});

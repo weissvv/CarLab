@@ -16,6 +16,7 @@ export type ElmStatusHandler = (text: string, level?: ElmStatusLevel) => void;
 
 export interface ElmStateLike {
   unexpectedResetCount?: number;
+  shouldSkipAtFi?(): boolean;
   reset(clearIdentity?: boolean): void;
   resetBusState?(): void;
   updateFromCommand(cmd: string, resp: string): unknown;

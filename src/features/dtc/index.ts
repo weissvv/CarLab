@@ -2,7 +2,6 @@
  * Публичная точка входа вертикального среза «Ошибки двигателя (DTC)».
  */
 
-import { h, render } from 'preact';
 import { BodyModulesPanel, type BodyModulesPanelProps } from './BodyModulesPanel';
 import { DtcTab, type DtcTabProps } from './DtcTab';
 import {
@@ -42,25 +41,6 @@ import {
   selectBodyGroupAction,
   selectBodyModuleAction
 } from './store';
-
-export interface MountedDtcFeature {
-  unmount(): void;
-}
-
-export function mountDtcTab(
-  container: HTMLElement | null | undefined,
-  host: DtcHost
-): MountedDtcFeature {
-  if (!container || typeof container.insertBefore !== 'function') {
-    return { unmount() {} };
-  }
-  render(h(DtcTab, { host }), container);
-  return {
-    unmount() {
-      render(null, container);
-    }
-  };
-}
 
 export type { BodyModulesPanelProps, DtcHost, DtcProtocolLike, DtcTabProps, DtcViewMode };
 export {

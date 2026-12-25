@@ -49,8 +49,13 @@ function _readU16LE(bytes: Uint8Array, offset: number, maxLen = bytes.length): n
 
 function _cleanHex(str: string | null | undefined): string {
   return String(str || '')
-    .toUpperCase()
-    .replace(/[^0-9A-F]/g, '');
+    .replace(/SEARCHING\.*/gi, '')
+    .replace(
+      /(?:ELM327[^\r\n]*|BUS\s*INIT\s*:?[^\r\n]*|UNABLE\s*TO\s*CONNECT|BUFFER\s*FULL|LV\s*RESET|NO\s*DATA|BUS\s*ERROR|BUS\s*BUSY|CAN\s*ERROR|FB\s*ERROR|DATA\s*ERROR|STOPPED|\bERROR\b|\bOK\b|\?|>)/gi,
+      ''
+    )
+    .replace(/[^0-9A-Fa-f]/g, '')
+    .toUpperCase();
 }
 
 function _hexToBytes(hex: string, startIndex = 0, maxBytes = 96): Uint8Array {

@@ -22,6 +22,7 @@ function resolveActiveM73Protocol(ctx: SessionInternalContext): ItelmaM73Protoco
 export function shouldArmNativeBg(ctx: SessionInternalContext): boolean {
   const isBleTransport = !ctx.elm?.transportType || ctx.elm.transportType === 'ble';
   const activeM73 = resolveActiveM73Protocol(ctx);
+  if (getActiveElmOptions().interCommandDelayMs > 0) return false;
   return Boolean(
     ctx.isNativeApp &&
       ctx.nativeBridge &&
@@ -40,8 +41,8 @@ export function shouldArmNativeBg(ctx: SessionInternalContext): boolean {
   );
 }
 
-export function syncNativeBgConfig(ctx: SessionInternalContext): void {
-  if (!ctx.isNativeApp || !ctx.nativeBridge) return;
+export function syncNativeBgConfig(ctx: SessionInternalContext): Promise<void> {
+  if (!ctx.isNativeApp || !ctx.nativeBridge) return Promise.resolve();
   const armed = shouldArmNativeBg(ctx);
   const activeM73 = resolveActiveM73Protocol(ctx) || ctx.m73;
   const pollCmd = activeM73?.singleFrameSuffixSupported === false ? '2101' : '21011';
@@ -56,11 +57,11 @@ export function syncNativeBgConfig(ctx: SessionInternalContext): void {
   const atCmd = timing.atCmd;
   const stCmd = timing.stCmd;
   const spacesCmd = getSpacesAtCommand(elmOpts);
-  void ctx.nativeBridge.configureBackgroundPolling({
+  return ctx.nativeBridge.configureBackgroundPolling({
     armed,
     pollCmd,
     expectedHeader: '6101',
-    minHexLen: 148,
+    minHexLen: 130,
     activeRegulatorId,
     tripId: ctx.logger?.isRecording && ctx.logger.currentTripId ? ctx.logger.currentTripId : 0,
     tripStartedAt:
@@ -72,7 +73,11 @@ export function syncNativeBgConfig(ctx: SessionInternalContext): void {
       'AT AT 0',
       'AT ST 40',
       'AT SH 81 10 F1',
-      'ATFI',
+      ...(elmOpts.bypassKlineInit
+        ? ['AT BI', '81']
+        : ctx.elm?.state?.shouldSkipAtFi?.()
+          ? ['81']
+          : ['ATFI']),
       'AT E0',
       'AT L0',
       'AT AL',
@@ -157,11 +162,14 @@ export async function resumeFromNativeBackground(ctx: SessionInternalContext): P
       for (let fi = 0; fi < frames.length; fi++) {
         const fr = frames[fi];
         if (!fr?.hex) continue;
-        const parsed = activeM73.parseFrame2101(fr.hex);
+        const parsed = activeM73.parseFrame2101(fr.hex, null, { stateless: true });
         if (!parsed) continue;
         lastParsed = parsed;
         if (fr.timestampMs) {
           activeM73._lastFrame2101At = Math.max(activeM73._lastFrame2101At || 0, fr.timestampMs);
+          if (ctx.protocol && ctx.protocol !== (activeM73 as unknown)) {
+            ctx.protocol._lastFrame2101At = activeM73._lastFrame2101At;
+          }
         }
         if (parsed.rpm > (ctx.peakRpm || 0)) {
           ctx.peakRpm = parsed.rpm;
@@ -212,6 +220,14 @@ export async function resumeFromNativeBackground(ctx: SessionInternalContext): P
       }
 
       if (lastParsed) {
+        if (activeM73.latestData?.adc && !lastParsed.adc) {
+          lastParsed.adc = activeM73.latestData.adc;
+        }
+        activeM73.latestData = lastParsed;
+        if (ctx.protocol && ctx.protocol !== (activeM73 as unknown)) {
+          ctx.protocol.latestData = lastParsed;
+          ctx.protocol._lastFrame2101At = activeM73._lastFrame2101At;
+        }
         try {
           ctx.dispatchDashboardFrame(lastParsed);
         } catch {
@@ -289,7 +305,9 @@ export async function resumeFromNativeBackground(ctx: SessionInternalContext): P
       (ctx.usesM73Pipeline ? ctx.usesM73Pipeline() : !ctx.isObd2Mode()) &&
       activeM73?._busConfigDirty &&
       ctx.elm.isConnected &&
-      !ctx.activeRegulator
+      !ctx.activeRegulator &&
+      !ctx.isActuatorBusy &&
+      !ctx._terminalDirtySession
     ) {
       await activeM73.restoreBusConfig().catch(() => {});
     }

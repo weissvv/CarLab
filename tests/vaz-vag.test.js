@@ -2532,3 +2532,124 @@ test('Modern VAZ CAN subfamilies: M86/CNG (22 00 0B, extra DIDs, 22 00 04/0C, 11
   assert.strictEqual(await me17.runActuatorTest('adapt_throttle', { durationMs: 100 }), true);
   assert.ok(sentMe17.includes('2F005006FF'), 'ME17.9.7 CAN must activate adapt_throttle via 2F 00 50 06 FF');
 });
+
+test('Expanded DTC catalog & firmware registry: extended VAZ body/chassis/powertrain, lazy SAE J2012, text hygiene, and Mikas 12 / M74M MAP', async () => {
+  await ensureDtcCatalogLoaded();
+
+  // 1) Новые заводские коды ДВС ВАЗ (Е-газ мониторинг и АМТ на ЭСУД)
+  for (const code of ['P1120', 'P1388', 'P1389', 'P1390', 'P1391', 'P1733', 'P1734', 'P173D', 'P1740', 'P1799']) {
+    const res = lookupDtcDetail(code, { system: 'engine', brand: 'vaz' });
+    assert.strictEqual(res.found, true, `Expected VAZ engine code ${code}`);
+    assert.strictEqual(res.source, 'vaz_engine');
+  }
+
+  // 2) Расширенные коды кузовных и шасси подсистем
+  const subsystemChecks = [
+    ['C0001', 'abs', 'АБС:'],
+    ['C1152', 'abs', 'АБС:'],
+    ['C1A60', 'abs', 'АБС:'],
+    ['U1701', 'abs', 'АБС:'],
+    ['C1121', 'eps', 'ЭУР:'],
+    ['C1631', 'eps', 'ЭУР:'],
+    ['U122C', 'eps', 'ЭУР:'],
+    ['B0092', 'srs', 'SRS:'],
+    ['B1014', 'srs', 'SRS:'],
+    ['B10B5', 'srs', 'SRS:'],
+    ['B0001', 'bcm', 'ЦБКЭ:'],
+    ['B1029', 'bcm', 'ЦБКЭ:'],
+    ['U1047', 'bcm', 'ЦБКЭ:'],
+    ['B1103', 'climate', 'Климат:'],
+    ['B1311', 'climate', 'Климат:'],
+    ['B1331', 'climate', 'Климат:'],
+    ['P062F', 'amt', 'АМТ / АКПП:'],
+    ['P0731', 'amt', 'АМТ / АКПП:'],
+    ['P17A0', 'amt', 'АМТ / АКПП:'],
+    ['U1117', 'amt', 'АМТ / АКПП:']
+  ];
+  for (const [code, system, prefix] of subsystemChecks) {
+    const res = lookupDtcDetail(code, { system, brand: 'vaz' });
+    assert.strictEqual(res.found, true, `Expected ${system} code ${code}`);
+    assert.strictEqual(res.source, 'system', `Expected system source for ${system} ${code}`);
+    assert.ok(res.description.startsWith(prefix), `Expected "${prefix}" for ${system} ${code}, got: ${res.description}`);
+  }
+
+  // Коллизия B0001: в SRS -> подушка водителя, в BCM -> указатель поворотов, в сводном VAZ_BODY_DTC_DICT -> SRS
+  assert.ok(lookupDtc('B0001', { system: 'srs', brand: 'vaz' }).startsWith('SRS:'));
+  assert.ok(lookupDtc('B0001', { system: 'bcm', brand: 'vaz' }).startsWith('ЦБКЭ:'));
+  assert.ok(VAZ_BODY_DTC_DICT.B0001.startsWith('SRS:'));
+
+  // 3) Расширенные ленивые чанки SAE J2012 (P0/P2/P3/C0/B0/U0/U3) + чистота текстов
+  for (const code of ['P000A', 'P003A', 'P200C', 'P3405', 'C0012', 'B0003', 'U0003', 'U3003']) {
+    const res = lookupDtcDetail(code, { brand: 'generic' });
+    assert.strictEqual(res.found, true, `Expected extended SAE code ${code}`);
+    assert.strictEqual(res.source, 'sae_extended');
+  }
+
+  const [vazPowertrain, vazBodyChassis, saeP0, saeP2P3, saeCbu] = await Promise.all([
+    import('../src/core/dtc-catalog/vaz-powertrain.ts'),
+    import('../src/core/dtc-catalog/vaz-body-chassis.ts'),
+    import('../src/core/dtc-catalog/sae-p0.ts'),
+    import('../src/core/dtc-catalog/sae-p2-p3.ts'),
+    import('../src/core/dtc-catalog/sae-c-b-u.ts')
+  ]);
+
+  assert.ok(Object.keys(saeP0.SAE_P0_DTC_DICT).length >= 1800, 'Expected expanded SAE P0 dictionary');
+  assert.ok(Object.keys(saeP2P3.SAE_P2_P3_DTC_DICT).length >= 1100, 'Expected expanded SAE P2/P3 dictionary');
+  assert.ok(Object.keys(saeCbu.SAE_C_B_U_DTC_DICT).length >= 1100, 'Expected expanded SAE C/B/U dictionary');
+
+  // Проверка гигиены описаний: без XML-сущностей, без смешанных кириллица+латиница омоглифов внутри слов
+  const allDicts = [
+    vazPowertrain.VAZ_ENGINE_EXTRA_DTC_DICT,
+    vazBodyChassis.VAZ_ABS_DTC_DICT,
+    vazBodyChassis.VAZ_EPS_DTC_DICT,
+    vazBodyChassis.VAZ_SRS_DTC_DICT,
+    vazBodyChassis.VAZ_BCM_DTC_DICT,
+    vazBodyChassis.VAZ_CLIMATE_DTC_DICT,
+    vazBodyChassis.VAZ_AMT_DTC_DICT,
+    saeP0.SAE_P0_DTC_DICT,
+    saeP2P3.SAE_P2_P3_DTC_DICT,
+    saeCbu.SAE_C_B_U_DTC_DICT
+  ];
+  for (const dict of allDicts) {
+    for (const [k, v] of Object.entries(dict)) {
+      assert.ok(!/&(?:gt|lt|quot|amp);|\\'|\(Subfault\)/i.test(v), `Dirty entity in ${k}: ${v}`);
+      for (const tok of v.split(/[^A-Za-zА-Яа-яЁё]+/)) {
+        assert.ok(
+          !(/[А-Яа-яЁё]/.test(tok) && /[A-Za-z]/.test(tok)),
+          `Mixed-script token "${tok}" in ${k}: ${v}`
+        );
+      }
+    }
+  }
+
+  // 4) Новые правила реестра прошивок: Микас 12 / 12.3 / 12.48 и М74М (CAN, MAP)
+  const mikas12Cases = [
+    { sw: 'UE09002_05', busHint: 'KLINE', familyId: 'mikas_12', brand: 'gaz', nameIncludes: 'Микас 12' },
+    { sw: 'UE2014_12', busHint: 'KLINE', familyId: 'mikas_12', brand: 'gaz', nameIncludes: 'Микас 12' },
+    { sw: 'M12448', busHint: 'KLINE', familyId: 'mikas_12', brand: 'gaz', nameIncludes: '12.48' },
+    { sw: 'M124152GA294060', busHint: 'KLINE', familyId: 'mikas_12', brand: 'gaz', nameIncludes: '12.3' },
+    { sw: 'I545GDC1', busHint: 'CAN', familyId: 'vaz_m74m', brand: 'vaz', nameIncludes: 'MAP' },
+    { sw: 'I565AH06', busHint: 'CAN', familyId: 'vaz_m74m', brand: 'vaz', nameIncludes: 'MAP' }
+  ];
+  for (const c of mikas12Cases) {
+    const res = identifyEcuFirmware({ softwareId: c.sw, busHint: c.busHint });
+    assert.ok(res, `Must identify ${c.sw}`);
+    assert.strictEqual(res.familyId, c.familyId);
+    assert.strictEqual(res.brand, c.brand);
+    assert.ok(res.name.includes(c.nameIncludes), `Expected "${c.nameIncludes}" in "${res.name}"`);
+    assert.strictEqual(res.confidence, 'high');
+  }
+
+  for (const hw of ['9815.3763001-01', '9867.3763004-01', '9865.3763001-01', '42164.3763000-01']) {
+    const res = identifyEcuFirmware({ hardwareId: hw, busHint: 'KLINE' });
+    assert.ok(res, `Must identify hardwareId ${hw}`);
+    assert.strictEqual(res.familyId, 'mikas_12');
+    assert.strictEqual(res.brand, 'gaz');
+    assert.strictEqual(res.confidence, 'medium');
+  }
+
+  const m74mMapHw = identifyEcuFirmware({ hardwareId: '8450106850', busHint: 'CAN' });
+  assert.ok(m74mMapHw);
+  assert.strictEqual(m74mMapHw.familyId, 'vaz_m74m');
+  assert.ok(m74mMapHw.name.includes('MAP'));
+});

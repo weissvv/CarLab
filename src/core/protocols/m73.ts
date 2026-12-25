@@ -159,7 +159,8 @@ export class ItelmaM73Protocol extends BaseProtocol {
       actuators: true,
       regulators: true,
       resetWithInit: true,
-      recorder2105: true
+      recorder2105: true,
+      vazBodyScan: true
     });
     this.latestData.flags.idle = true;
   }
@@ -1313,23 +1314,6 @@ export class ItelmaM73Protocol extends BaseProtocol {
     return out.trim();
   }
 
-  _readU32BE(bytes: Uint8Array, offset: number, maxLen = bytes.length): number | null {
-    const limit = Math.min(bytes.length, maxLen);
-    if (offset + 3 >= limit) return null;
-    const val =
-      (bytes[offset] * 16777216 +
-        ((bytes[offset + 1] << 16) | (bytes[offset + 2] << 8) | bytes[offset + 3])) >>>
-      0;
-    return val === 0xffffffff ? null : val;
-  }
-
-  _readU16BE(bytes: Uint8Array, offset: number, maxLen = bytes.length): number | null {
-    const limit = Math.min(bytes.length, maxLen);
-    if (offset + 1 >= limit) return null;
-    const val = ((bytes[offset] << 8) | bytes[offset + 1]) & 0xffff;
-    return val === 0xffff ? null : val;
-  }
-
   /**
    * Разбор кадра сервисных записей / регистратора М73 (21 05, ответ 61 05).
    * Содержит паспортные поля (VIN, ДВС, прошивка, дата) и накопленные счётчики «чёрного ящика» (Little-Endian).
@@ -2203,12 +2187,14 @@ export class ItelmaM73Protocol extends BaseProtocol {
         const resp = await this.elm.send('1101', 3500);
         const { hadPending78, hex: clean } = this._cleanServiceResp(resp, '11');
         if (clean.startsWith('5101') || clean.includes('5101')) {
+          this.isInitialized = false;
           return 'ok';
         }
         if (
           (clean.includes('NODATA') || (!clean && hadPending78) || clean === '7F1178') &&
           wasInitialized
         ) {
+          this.isInitialized = false;
           return 'uncertain';
         }
         if (
@@ -2226,6 +2212,7 @@ export class ItelmaM73Protocol extends BaseProtocol {
         }
         // Команда 1101 уже была передана в очередь BLE на активной сессии — даже при обрыве BLE ЭБУ мог перезагрузиться
         if (resetCmdDispatched && wasInitialized) {
+          this.isInitialized = false;
           return 'uncertain';
         }
         return 'failed';

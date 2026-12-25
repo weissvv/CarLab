@@ -40,6 +40,9 @@ class BluetoothSppTransportManager(private val appContext: Context) : ElmTranspo
         val SPP_UUID: UUID = UUID.fromString("00001101-0000-1000-8000-00805F9B34FB")
         private val OBD_NAME_REGEX = Regex("OBD|ELM|V-?LINK|VGATE|KONNWEI|VEEPEAK|IOS|CAR|ECU|DIAG|STN|SCAN|BT", RegexOption.IGNORE_CASE)
         private const val MAX_RX_BUFFER_BYTES = 65536
+        private const val RESPONSE_PENDING_TIMEOUT_MS = 5000L
+        private const val MAX_PENDING78_EXTENSIONS = 4
+        private const val TIMEOUT_RESYNC_DELAY_MS = 220L
     }
 
     @Volatile
@@ -381,7 +384,10 @@ class BluetoothSppTransportManager(private val appContext: Context) : ElmTranspo
             out = res
             latch.countDown()
         }
-        val waitMs = maxOf(2000, timeoutMs + 2500).toLong()
+        val waitMs = maxOf(
+            2000L,
+            timeoutMs.coerceAtLeast(200).toLong() + MAX_PENDING78_EXTENSIONS.toLong() * RESPONSE_PENDING_TIMEOUT_MS + 3000L
+        )
         val ok = try {
             latch.await(waitMs, TimeUnit.MILLISECONDS)
         } catch (_: InterruptedException) {
@@ -431,6 +437,9 @@ class BluetoothSppTransportManager(private val appContext: Context) : ElmTranspo
                 // Ожидание дренажа при смене FG↔BG и очистка остаточного мусора из RX-буфера
                 var handoffCancelled = false
                 synchronized(rxLock) {
+                    if (rxEof || !connectedFlag.get()) {
+                        throw IOException("BT Classic SPP поток закрыт адаптером")
+                    }
                     if (fromBackground != backgroundSessionActive || handoffGen != myHandoffGen) {
                         handoffCancelled = true
                     } else if (drainUntilMonoMs > 0L) {
@@ -445,12 +454,12 @@ class BluetoothSppTransportManager(private val appContext: Context) : ElmTranspo
                                 drainUntilMonoMs = 0L
                                 break
                             }
+                            if (rxEof || !connectedFlag.get()) {
+                                throw IOException("BT Classic SPP поток закрыт адаптером")
+                            }
                             if (fromBackground != backgroundSessionActive || handoffGen != myHandoffGen) {
                                 handoffCancelled = true
                                 break
-                            }
-                            if (rxEof || !connectedFlag.get()) {
-                                throw IOException("BT Classic SPP поток закрыт адаптером")
                             }
                             val remainDrain = drainUntilMonoMs - SystemClock.elapsedRealtime()
                             if (remainDrain <= 0L) {
@@ -467,7 +476,7 @@ class BluetoothSppTransportManager(private val appContext: Context) : ElmTranspo
                         }
                     }
                     if (!handoffCancelled) {
-                        if (rxEof) {
+                        if (rxEof || !connectedFlag.get()) {
                             throw IOException("BT Classic SPP поток закрыт адаптером")
                         }
                         rxRing.clear()
@@ -481,7 +490,7 @@ class BluetoothSppTransportManager(private val appContext: Context) : ElmTranspo
                 }
 
                 val startMono = SystemClock.elapsedRealtime()
-                val deadline = startMono + timeoutMs.coerceIn(200, 15000).toLong()
+                var deadline = startMono + timeoutMs.coerceIn(200, 15000).toLong()
 
                 outSt.write(payload)
                 outSt.flush()
@@ -489,9 +498,16 @@ class BluetoothSppTransportManager(private val appContext: Context) : ElmTranspo
                 val acc = ByteArrayOutputStream(256)
                 var gotPrompt = false
                 var receivedAny = false
+                var pending78Count = 0
+                var pending78Extended = false
+                var pending78SeenLen = 0
+                var finalResponse = ""
 
                 synchronized(rxLock) {
                     while (true) {
+                        if (rxEof || !connectedFlag.get()) {
+                            throw IOException("BT Classic SPP поток закрыт адаптером")
+                        }
                         if (fromBackground != backgroundSessionActive || handoffGen != myHandoffGen) {
                             rxRing.clear()
                             handoffCancelled = true
@@ -501,6 +517,22 @@ class BluetoothSppTransportManager(private val appContext: Context) : ElmTranspo
                             val b = rxRing.removeFirst()
                             receivedAny = true
                             if (b == 0x3E.toByte()) {
+                                val candidate = acc.toString("ISO-8859-1").trim()
+                                acc.reset()
+                                if (BleTransportManager.isOnlyPending78Response(candidate)) {
+                                    val canExtend = pending78Extended || pending78Count < MAX_PENDING78_EXTENSIONS
+                                    if (canExtend) {
+                                        if (!pending78Extended) {
+                                            pending78Count += 1
+                                            deadline = SystemClock.elapsedRealtime() + RESPONSE_PENDING_TIMEOUT_MS
+                                            emitLog("info", "ЭБУ принял запрос (7F xx 78) и выполняет, ожидание до ${RESPONSE_PENDING_TIMEOUT_MS} мс...")
+                                        }
+                                        pending78Extended = false
+                                        pending78SeenLen = 0
+                                        continue
+                                    }
+                                }
+                                finalResponse = candidate
                                 gotPrompt = true
                                 break
                             }
@@ -509,6 +541,17 @@ class BluetoothSppTransportManager(private val appContext: Context) : ElmTranspo
                             }
                         }
                         if (gotPrompt) break
+                        if (acc.size() in 6..256 && pending78Count < MAX_PENDING78_EXTENSIONS) {
+                            val partial = acc.toString("ISO-8859-1").trim()
+                            val compactLen = partial.count { !it.isWhitespace() }
+                            if (compactLen > pending78SeenLen && BleTransportManager.isOnlyPending78Response(partial)) {
+                                pending78Count += 1
+                                pending78Extended = true
+                                pending78SeenLen = compactLen
+                                deadline = SystemClock.elapsedRealtime() + RESPONSE_PENDING_TIMEOUT_MS
+                                emitLog("info", "ЭБУ принял запрос (7F xx 78) и выполняет, ожидание до ${RESPONSE_PENDING_TIMEOUT_MS} мс...")
+                            }
+                        }
                         if (rxEof || !connectedFlag.get()) {
                             throw IOException("BT Classic SPP поток закрыт адаптером")
                         }
@@ -530,7 +573,14 @@ class BluetoothSppTransportManager(private val appContext: Context) : ElmTranspo
 
                 val rtt = (SystemClock.elapsedRealtime() - startMono).toInt().coerceAtLeast(1)
                 if (!gotPrompt) {
-                    val zCount = if (!receivedAny) {
+                    synchronized(rxLock) {
+                        rxRing.clear()
+                        drainUntilMonoMs = maxOf(
+                            drainUntilMonoMs,
+                            SystemClock.elapsedRealtime() + TIMEOUT_RESYNC_DELAY_MS
+                        )
+                    }
+                    val zCount = if (!receivedAny && pending78Count == 0) {
                         zeroRxCounter.incrementAndGet()
                     } else {
                         zeroRxCounter.set(0)
@@ -541,8 +591,7 @@ class BluetoothSppTransportManager(private val appContext: Context) : ElmTranspo
                 }
 
                 zeroRxCounter.set(0)
-                val text = acc.toString("ISO-8859-1").trim()
-                dispatchResult(completion, Result.success(CommandResponse(response = text, rttMs = rtt, zeroRxTimeouts = 0)))
+                dispatchResult(completion, Result.success(CommandResponse(response = finalResponse, rttMs = rtt, zeroRxTimeouts = 0)))
             } catch (e: IOException) {
                 closeResources(explicit = false, notify = true)
                 dispatchResult(completion, Result.failure(M73BleError.Disconnected()))

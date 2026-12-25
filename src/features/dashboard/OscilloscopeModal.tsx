@@ -132,7 +132,7 @@ export function OscilloscopeModal({ engine = oscEngine }: OscilloscopeModalProps
               id="btnOscPause"
               class={
                 isPaused
-                  ? 'glass-btn osc-btn osc-btn-pause active'
+                  ? 'glass-btn osc-btn osc-btn-pause is-paused'
                   : 'glass-btn osc-btn osc-btn-pause'
               }
               type="button"

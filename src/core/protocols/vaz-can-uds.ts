@@ -23,7 +23,7 @@
 
 import type { AdcProfileKind } from '../adc-evaluator';
 import { formatDtcWithSymptom, lookupFtbSymptom, normalizeFtbHex } from '../dtc-catalog/index';
-import { getActiveElmOptions, getSpacesAtCommand } from '../elm-options';
+import { getActiveElmOptions, getSpacesAtCommand, resolveElmPollingTiming } from '../elm-options';
 import type {
   ActuatorDef,
   CatalystWearInfo,
@@ -120,21 +120,6 @@ function _u16be(hi: number, lo: number): number {
 function _s16be(hi: number, lo: number): number {
   const v = _u16be(hi, lo);
   return v > 32767 ? v - 65536 : v;
-}
-function _u16le(bytes: Uint8Array, offset: number): number | null {
-  if (offset + 1 >= bytes.length) return null;
-  const val = (bytes[offset] & 0xff) | ((bytes[offset + 1] & 0xff) << 8);
-  return val === 0xffff ? null : val;
-}
-function _u32le(bytes: Uint8Array, offset: number): number | null {
-  if (offset + 3 >= bytes.length) return null;
-  const val =
-    ((bytes[offset] & 0xff) |
-      ((bytes[offset + 1] & 0xff) << 8) |
-      ((bytes[offset + 2] & 0xff) << 16) |
-      ((bytes[offset + 3] & 0xff) << 24)) >>>
-    0;
-  return val === 0xffffffff ? null : val;
 }
 
 function _decodeAscii(bytes: Uint8Array, start: number, len: number): string {
@@ -245,9 +230,12 @@ function _hasResponsePending78(rawResp: string | null | undefined, reqSidHex: st
 }
 
 function _isBgHandoffError(err: unknown): boolean {
-  const rec = err as { code?: unknown; message?: unknown } | null;
+  const rec = err as { isBgHandoff?: boolean; code?: unknown; message?: unknown } | null;
   return Boolean(
-    rec && (rec.code === 'BG_HANDOFF' || String(rec.message || '').includes('BG_HANDOFF'))
+    rec &&
+      (rec.isBgHandoff ||
+        rec.code === 'BG_HANDOFF' ||
+        String(rec.message || '').includes('BG_HANDOFF'))
   );
 }
 
@@ -1071,7 +1059,13 @@ export class VazCanUdsProtocol extends BaseProtocol {
    * Настраивает CAN 11-bit (`AT SP 6`, `7E0 -> 7E8`) с явным Flow Control ВАЗ.
    */
   async configureCanBus(timeoutCmd = 'AT ST 32'): Promise<void> {
-    const spacesCmd = getSpacesAtCommand(getActiveElmOptions());
+    const elmOpts = getActiveElmOptions();
+    const spacesCmd = getSpacesAtCommand(elmOpts);
+    const timing = resolveElmPollingTiming(elmOpts, {
+      atCmd: 'AT AT 1',
+      stCmd: timeoutCmd,
+      fixedAutoStCmd: timeoutCmd
+    });
     const cmds = [
       'AT E0',
       'AT L0',
@@ -1086,8 +1080,8 @@ export class VazCanUdsProtocol extends BaseProtocol {
       'AT FCSM 1',
       'AT CRA 7E8',
       'AT CAF 1',
-      'AT AT 1',
-      timeoutCmd
+      timing.atCmd,
+      timing.stCmd
     ];
     for (const cmd of cmds) {
       await this.elm.send(cmd, 500).catch(() => '');
@@ -1182,7 +1176,13 @@ export class VazCanUdsProtocol extends BaseProtocol {
         udsScan: true,
         vazBodyScan: true
       });
-      await this.elm.send('AT ST 32', 500).catch(() => '');
+      const pollTiming = resolveElmPollingTiming(getActiveElmOptions(), {
+        atCmd: 'AT AT 1',
+        stCmd: 'AT ST 32',
+        fixedAutoStCmd: 'AT ST 32'
+      });
+      await this.elm.send(pollTiming.atCmd, 500).catch(() => '');
+      await this.elm.send(pollTiming.stCmd, 500).catch(() => '');
       this.isInitialized = true;
       this.elm.log(
         'info',
@@ -1199,8 +1199,18 @@ export class VazCanUdsProtocol extends BaseProtocol {
     );
     const fallback = this._createObdDelegate();
     await fallback.initEcu();
-    for (const fcCmd of ['AT D0', 'AT FCSH 7E0', 'AT FCSD 30 00 01', 'AT FCSM 1']) {
-      await this.elm.send(fcCmd, 500).catch(() => '');
+    if (fallback.busFormat === 'CAN_11BIT') {
+      const fbHeader = String(fallback.profile?.defaultHeader || '')
+        .replace(/\s+/g, '')
+        .toUpperCase();
+      if (fbHeader && fbHeader !== '7DF' && fbHeader !== '18DB33F1') {
+        for (const fcCmd of ['AT D0', `AT FCSH ${fbHeader}`, 'AT FCSD 30 00 01', 'AT FCSM 1']) {
+          await fallback._sendAt(fcCmd, 500).catch(() => '');
+        }
+      } else {
+        await fallback._sendAt('AT D0', 500).catch(() => '');
+        await fallback._sendAt('AT FCSM 0', 500).catch(() => '');
+      }
     }
     this._obdFallback = fallback;
     this.nativeUdsActive = false;
@@ -1265,6 +1275,9 @@ export class VazCanUdsProtocol extends BaseProtocol {
       return this._obdFallback.checkEcuAlive();
     }
     if (!this.elm?.isConnected) return false;
+    if (this._busConfigDirty || this._regulatorBusActive) {
+      await this.restoreBusConfig();
+    }
     try {
       const raw = await this._sendUds('3E00', 800);
       if (_extractUdsPayload(raw, '3E', 0x7e) !== null) return true;
@@ -1289,6 +1302,9 @@ export class VazCanUdsProtocol extends BaseProtocol {
       const d = await this._obdFallback.pollCycle(activeSensorIds);
       if (d) this.latestData = d;
       return d;
+    }
+    if (this._busConfigDirty || this._regulatorBusActive) {
+      await this.restoreBusConfig();
     }
 
     const raw = await this._sendUds('220001', 1400);
@@ -1361,6 +1377,9 @@ export class VazCanUdsProtocol extends BaseProtocol {
 
   async pollAdcCycle(): Promise<TelemetryData | null> {
     if (!this.nativeUdsActive) return null;
+    if (this._busConfigDirty || this._regulatorBusActive) {
+      await this.restoreBusConfig();
+    }
     const sinceMain = this._lastFrame2101At
       ? Date.now() - this._lastFrame2101At
       : Number.POSITIVE_INFINITY;
@@ -1480,6 +1499,9 @@ export class VazCanUdsProtocol extends BaseProtocol {
 
       for (const cmd of ['1902FF', '190209']) {
         const raw = await this.elm.send(cmd, 2200).catch(() => '');
+        if (/CAN\s*ERROR|BUS\s*ERROR|UNABLE\s*TO\s*CONNECT|FB\s*ERROR/i.test(String(raw || ''))) {
+          throw new Error(`Ошибка шины CAN при чтении DTC (${String(raw).trim().slice(0, 40)})`);
+        }
         const payload = _extractUdsPayload(raw, '19', 0x59, 0x02);
         if (payload) {
           return VazCanFrameParsers.parseUdsDtcs5902(payload, ecuLabel, brand);
@@ -1622,7 +1644,11 @@ export class VazCanUdsProtocol extends BaseProtocol {
   /**
    * Внутренняя safety-проверка состояния ДВС по свежему кадру `22 00 01`.
    */
-  private async _readFreshSafetyState(): Promise<{ speed: number; rpm: number } | null> {
+  private async _readFreshSafetyState(): Promise<{
+    speed: number;
+    rpm: number;
+    flags?: TelemetryData['flags'];
+  } | null> {
     for (let i = 0; i < 2; i++) {
       if (!this.elm?.isConnected) return null;
       const raw = await this.elm.send('220001', 1200).catch(() => '');
@@ -1632,7 +1658,7 @@ export class VazCanUdsProtocol extends BaseProtocol {
       });
       if (parsed) {
         this._lastFrame2101At = Date.now();
-        return { speed: parsed.speed, rpm: parsed.rpm };
+        return { speed: parsed.speed, rpm: parsed.rpm, flags: parsed.flags };
       }
       if (i === 0) await this.delay(80);
     }
@@ -1845,8 +1871,14 @@ export class VazCanUdsProtocol extends BaseProtocol {
         if (holdDurationMs - afterElapsed <= 150) break;
         try {
           if (onSample) {
-            const sample = await this.pollCycle();
+            const sampleRaw = await this._sendUds('220001', 1200);
+            const sample = VazCanFrameParsers.parseFrame220001(sampleRaw, this.latestData, {
+              familyId: this.ecuFamily,
+              isMap: this.isMapVariant
+            });
+            this._flushIsoTpWarnings();
             if (sample) {
+              this._lastFrame2101At = Date.now();
               const keepGoing = onSample(sample);
               if (keepGoing === false) {
                 this._abortActuatorTest = true;
@@ -2014,11 +2046,15 @@ export class VazCanUdsProtocol extends BaseProtocol {
       const subFnNum = Number.parseInt(subFnHex, 16);
       const okBytes = _extractUdsPayload(raw, '11', 0x51);
       if (okBytes && (okBytes.length === 1 || okBytes[1] === subFnNum)) {
+        this.isInitialized = false;
         return 'ok';
       }
       const neg = _extractNegativeResponse(raw, '11');
       if (neg) {
-        if (neg.nrc === 0x78 && wasInitialized) return 'uncertain';
+        if (neg.nrc === 0x78 && wasInitialized) {
+          this.isInitialized = false;
+          return 'uncertain';
+        }
         this.elm.log('err', `[CAN UDS] ${label} отклонён ЭБУ (${neg.rawHex})`);
         return 'failed';
       }
@@ -2026,12 +2062,16 @@ export class VazCanUdsProtocol extends BaseProtocol {
         (IsoTpParser.isNegativeOrEmpty(raw) || _hasResponsePending78(raw, '11')) &&
         wasInitialized
       ) {
+        this.isInitialized = false;
         return 'uncertain';
       }
       return 'failed';
     } catch (e) {
       if (_isBgHandoffError(e)) return 'failed';
-      if (dispatched && wasInitialized) return 'uncertain';
+      if (dispatched && wasInitialized) {
+        this.isInitialized = false;
+        return 'uncertain';
+      }
       return 'failed';
     } finally {
       if (this.elm?.isConnected) {
@@ -2062,26 +2102,34 @@ export class VazCanUdsProtocol extends BaseProtocol {
   }
 
   async readReadinessMonitors(): Promise<ReadinessResult> {
-    const res = await this._getObdAuxHelper().readReadinessMonitors();
-    await this.restoreBusConfig();
-    return res;
+    try {
+      return await this._getObdAuxHelper().readReadinessMonitors();
+    } finally {
+      await this.restoreBusConfig();
+    }
   }
 
   async readMode06Tests(): Promise<Mode06TestResult[]> {
-    const res = await this._getObdAuxHelper().readMode06Tests();
-    await this.restoreBusConfig();
-    return res;
+    try {
+      return await this._getObdAuxHelper().readMode06Tests();
+    } finally {
+      await this.restoreBusConfig();
+    }
   }
 
   async readFreezeFrame(): Promise<FreezeFrameResult> {
-    const res = await this._getObdAuxHelper().readFreezeFrame();
-    await this.restoreBusConfig();
-    return res;
+    try {
+      return await this._getObdAuxHelper().readFreezeFrame();
+    } finally {
+      await this.restoreBusConfig();
+    }
   }
 
   async scanSupportedEcus(): Promise<DiscoveredEcu[]> {
-    const res = await this._getObdAuxHelper().scanSupportedEcus();
-    await this.restoreBusConfig();
-    return res;
+    try {
+      return await this._getObdAuxHelper().scanSupportedEcus();
+    } finally {
+      await this.restoreBusConfig();
+    }
   }
 }

@@ -286,7 +286,7 @@ export const SENSOR_DEFINITIONS: readonly SensorDefinition[] = [
       channelId: 'temp',
       shortTitle: 'Темп. ОЖ',
       color: '#FF9F0A',
-      min: 0,
+      min: -40,
       max: 120,
       refLine: 90,
       refLabel: '90°C',

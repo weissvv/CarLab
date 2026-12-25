@@ -12,6 +12,7 @@ import {
   historyError,
   historyTrips
 } from './logger-store';
+import { openTripViewerAction } from './trip-viewer-store';
 
 export interface TripHistoryModalProps {
   host: DashboardLoggerHost;
@@ -67,6 +68,18 @@ export function TripHistoryModal({ host }: TripHistoryModalProps) {
                   </span>
                 </div>
                 <div class="history-actions">
+                  <button
+                    type="button"
+                    class="glass-btn btn-glass-secondary btn-compact"
+                    data-trip-action="view"
+                    data-trip-id={String(t.id)}
+                    title="Открыть график поездки"
+                    onClick={() => {
+                      void openTripViewerAction(host, t.id);
+                    }}
+                  >
+                    График
+                  </button>
                   <button
                     type="button"
                     class="glass-btn btn-primary-glass btn-compact"

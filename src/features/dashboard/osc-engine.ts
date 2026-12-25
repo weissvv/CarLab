@@ -5,7 +5,7 @@
  *  - Совместимые ключи localStorage: `carlab_osc_channel`, `carlab_osc_points`, `carlab_osc_autoscale`
  */
 
-import { batch, computed, signal } from '@preact/signals';
+import { batch, computed, effect, signal, untracked } from '@preact/signals';
 import { UnitConverter } from '../../core/formula-engine';
 import { OSC_CHANNELS } from '../../core/sensors';
 import type {
@@ -47,6 +47,8 @@ export class OscilloscopeEngine {
   private _modalCtx: CanvasRenderingContext2D | null = null;
   private _renderer = new OscCanvasRenderer();
   private _getUnitPrefs: () => UnitPreferences;
+  private _disposeModalEffect: (() => void) | null = null;
+  private _wasModalOpen = false;
 
   readonly channelsSignal = signal<Record<string, OscChannelDefinition>>({ ...OSC_CHANNELS });
   readonly activeChannelIdSignal = signal<string>('o2Volt');
@@ -74,6 +76,17 @@ export class OscilloscopeEngine {
     this.maxPointsSignal.value = this.maxOscPoints;
     this.isAutoScaleSignal.value = this.isOscAutoScale;
     this._resetHudDisplays();
+    this._wasModalOpen = this.isModalOpenSignal.peek();
+    this._disposeModalEffect = effect(() => {
+      const open = this.isModalOpenSignal.value;
+      const wasOpen = this._wasModalOpen;
+      this._wasModalOpen = open;
+      if (wasOpen && !open) {
+        untracked(() => {
+          this.drawOscilloscope();
+        });
+      }
+    });
   }
 
   setUnitPrefsProvider(fn: () => UnitPreferences): void {
@@ -240,7 +253,23 @@ export class OscilloscopeEngine {
   }
 
   closeModal(): void {
+    const wasOpen = this.isModalOpenSignal.peek();
     closeModal('oscilloscope');
+    if (wasOpen && !this._disposeModalEffect) {
+      this.drawOscilloscope();
+    }
+  }
+
+  destroy(): void {
+    this.stopOscLoop();
+    if (this._disposeModalEffect) {
+      this._disposeModalEffect();
+      this._disposeModalEffect = null;
+    }
+    this._tileCanvas = null;
+    this._tileCtx = null;
+    this._modalCanvas = null;
+    this._modalCtx = null;
   }
 
   feed(data: Partial<TelemetryData> & Record<string, unknown>): void {
@@ -339,7 +368,12 @@ export class OscilloscopeEngine {
       displayUnit: this.getDisplayUnit(ch),
       convertValue: (c: OscChannelDefinition, rawVal: number) => this.convertValue(c, rawVal)
     };
-    if (activeTab.value === 'tab-dashboard' && this._tileCanvas?.isConnected && this._tileCtx) {
+    if (
+      !this.isModalOpenSignal.value &&
+      activeTab.value === 'tab-dashboard' &&
+      this._tileCanvas?.isConnected &&
+      this._tileCtx
+    ) {
       this._renderer.drawWave({
         ...shared,
         canvas: this._tileCanvas,

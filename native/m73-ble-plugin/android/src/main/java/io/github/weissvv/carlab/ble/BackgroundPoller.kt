@@ -564,6 +564,16 @@ class BackgroundPoller(
         val idUpper = idHex?.trim()?.uppercase(Locale.US).orEmpty()
         var confirmedReleased = false
 
+        fun try4ByteReleaseFallback(): Boolean {
+            if (idUpper.isEmpty() || shouldStop() || !transport.isConnected) return false
+            val hdrRes = transport.sendSync(BackgroundConfig.defaultReleaseFallbackHeaderCommand(), 800, true)
+            if (!isAtOk(hdrRes) || shouldStop() || !transport.isConnected) return false
+            val res4 = transport.sendSync(BackgroundConfig.defaultReleaseFallbackCommand(idUpper), 1200, true)
+            val val4 = res4.getOrNull() ?: return false
+            val stripped4 = stripPending78(cleanHex(val4.response), "30")
+            return stripped4.startsWith("70") || stripped4.contains("70$idUpper")
+        }
+
         if (cfg.releaseCommands.isNotEmpty()) {
             var sawEcuCmd = false
             var allAtOk = true
@@ -571,16 +581,28 @@ class BackgroundPoller(
                 if (shouldStop() || !transport.isConnected) return
                 val cmd = if (idUpper.isNotEmpty()) rawCmd.replace("{id}", idUpper) else rawCmd
                 val isAt = isAtCommand(cmd)
+                val upperCmd = cmd.trim().uppercase(Locale.US)
                 val timeoutMs = if (isAt) 800 else 1200
                 val res = transport.sendSync(cmd, timeoutMs, true)
                 if (isAt) {
                     if (!isAtOk(res)) {
                         allAtOk = false
+                        if (upperCmd.startsWith("AT SH")) {
+                            break
+                        }
                     }
                 } else {
                     sawEcuCmd = true
-                    if (isPositiveReleaseResponse(cmd, res.getOrNull()?.response, idUpper)) {
+                    val respText = res.getOrNull()?.response
+                    if (isPositiveReleaseResponse(cmd, respText, idUpper)) {
                         confirmedReleased = true
+                    } else if (!confirmedReleased && idUpper.isNotEmpty() && cleanHex(cmd) == "30${idUpper}00" && respText != null) {
+                        val stripped = stripPending78(cleanHex(respText), "30")
+                        if (stripped.startsWith("7F") || stripped.contains("7F30")) {
+                            if (try4ByteReleaseFallback()) {
+                                confirmedReleased = true
+                            }
+                        }
                     }
                 }
             }
@@ -588,30 +610,29 @@ class BackgroundPoller(
                 confirmedReleased = true
             }
         } else if (idUpper.isNotEmpty()) {
+            var headerReady = true
             for (preCmd in BackgroundConfig.defaultReleasePreCommands()) {
                 if (shouldStop() || !transport.isConnected) return
-                val preTimeout = if (preCmd.uppercase(Locale.US).startsWith("AT SH")) 800 else 500
-                transport.sendSync(preCmd, preTimeout, true)
+                val isHeader = preCmd.uppercase(Locale.US).startsWith("AT SH")
+                val preTimeout = if (isHeader) 800 else 500
+                val preRes = transport.sendSync(preCmd, preTimeout, true)
+                if (isHeader && !isAtOk(preRes)) {
+                    headerReady = false
+                    break
+                }
             }
             if (shouldStop() || !transport.isConnected) return
 
-            val primaryCmd = BackgroundConfig.defaultReleasePrimaryCommand(idUpper)
-            val res3 = transport.sendSync(primaryCmd, 1200, true)
-            res3.onSuccess { val3 ->
-                val stripped = stripPending78(cleanHex(val3.response), "30")
-                if (stripped.startsWith("70") || stripped.contains("70$idUpper")) {
-                    confirmedReleased = true
-                } else if (stripped.startsWith("7F") || stripped.contains("7F30")) {
-                    if (!shouldStop() && transport.isConnected) {
-                        transport.sendSync(BackgroundConfig.defaultReleaseFallbackHeaderCommand(), 800, true)
-                        if (!shouldStop() && transport.isConnected) {
-                            val res4 = transport.sendSync(BackgroundConfig.defaultReleaseFallbackCommand(idUpper), 1200, true)
-                            res4.onSuccess { val4 ->
-                                val stripped4 = stripPending78(cleanHex(val4.response), "30")
-                                if (stripped4.startsWith("70") || stripped4.contains("70$idUpper")) {
-                                    confirmedReleased = true
-                                }
-                            }
+            if (headerReady) {
+                val primaryCmd = BackgroundConfig.defaultReleasePrimaryCommand(idUpper)
+                val res3 = transport.sendSync(primaryCmd, 1200, true)
+                res3.onSuccess { val3 ->
+                    val stripped = stripPending78(cleanHex(val3.response), "30")
+                    if (stripped.startsWith("70") || stripped.contains("70$idUpper")) {
+                        confirmedReleased = true
+                    } else if (stripped.startsWith("7F") || stripped.contains("7F30")) {
+                        if (try4ByteReleaseFallback()) {
+                            confirmedReleased = true
                         }
                     }
                 }
@@ -722,7 +743,7 @@ class BackgroundPoller(
                 return false
             }
             val compact = cmd.filterNot { it.isWhitespace() }.uppercase(Locale.US)
-            val isFastInit = compact == "ATFI" || compact == "ATSI"
+            val isFastInit = compact == "ATFI" || compact == "ATSI" || compact == "81"
             val isReset = compact == "ATZ" || compact == "ATWS"
             val isAt = isAtCommand(cmd)
             val timeoutMs = when {
@@ -951,7 +972,8 @@ class BackgroundPoller(
         if (clean.isEmpty()) return false
         if (clean.contains("ERROR") || clean.contains("NODATA") || clean.contains("UNABLE") ||
             clean.contains("FAILED") || clean.contains("?") || clean.contains("CANBUS") ||
-            clean.contains("BUSBUSY") || clean.contains("FBERROR") || clean.contains("DATAERROR")
+            clean.contains("BUSBUSY") || clean.contains("FBERROR") || clean.contains("DATAERROR") ||
+            clean.contains("STOPPED")
         ) {
             return false
         }

@@ -16,6 +16,7 @@ export interface ConnectHost extends ReconnectHost {
   bgKeeper: { start(): void; stop(): void; resumeIfNeeded(): void };
   startLogging(): void;
   stopLogging(): Promise<unknown>;
+  resetTripFuelTracker?(): void;
 }
 
 export async function toggleConnectionImpl(ctx: ConnectHost): Promise<void> {
@@ -127,6 +128,12 @@ export async function toggleConnectionImpl(ctx: ConnectHost): Promise<void> {
       await ctx.handleDisconnectedState().catch(() => {});
     } finally {
       if (ctx.m73) ctx.m73._abortActuatorTest = false;
+      if (ctx.protocol) {
+        ctx.protocol._abortActuatorTest = false;
+        if (ctx.protocol._canDelegate) ctx.protocol._canDelegate._abortActuatorTest = false;
+        if (ctx.protocol._legacyDelegate) ctx.protocol._legacyDelegate._abortActuatorTest = false;
+        if (ctx.protocol._m73Delegate) ctx.protocol._m73Delegate._abortActuatorTest = false;
+      }
       ctx._disconnecting = false;
     }
     return;
@@ -323,6 +330,9 @@ export async function handleDisconnectedStateImpl(ctx: ConnectHost): Promise<voi
   }
   if (ctx.protocol && ctx.protocol !== (ctx.m73 as unknown)) {
     ctx.protocol.isInitialized = false;
+    ctx.protocol._abortActuatorTest = false;
+    if (ctx.protocol._canDelegate) ctx.protocol._canDelegate._abortActuatorTest = false;
+    if (ctx.protocol._legacyDelegate) ctx.protocol._legacyDelegate._abortActuatorTest = false;
     if (ctx.protocol._m73Delegate && ctx.protocol._m73Delegate !== ctx.m73) {
       ctx.protocol._m73Delegate.isInitialized = false;
       ctx.protocol._m73Delegate._abortActuatorTest = false;
@@ -330,6 +340,7 @@ export async function handleDisconnectedStateImpl(ctx: ConnectHost): Promise<voi
       ctx.protocol._m73Delegate._busConfigDirty = false;
     }
   }
+  ctx.resetTripFuelTracker?.();
   ctx.clearActiveRegulatorLocal();
   ctx._cancelRegulatorRequested = false;
 
@@ -367,6 +378,7 @@ export async function handleDisconnectedStateImpl(ctx: ConnectHost): Promise<voi
     })
     .catch(() => {});
   ctx.callbacks.onResetAdcWindow?.();
+  ctx.callbacks.onResetFeatureStatesOnDisconnect?.();
   if (disconnectSeq !== ctx._connectSeq) return;
   ctx.callbacks.onStopOscLoop?.();
   ctx.callbacks.onConnectionPhase?.('disconnected', ctx.elm.transportType);

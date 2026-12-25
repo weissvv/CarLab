@@ -69,6 +69,7 @@ export async function runPollLoop(ctx: SessionInternalContext): Promise<void> {
     busWatchdogFailures: 0
   };
   let adcTick = 0;
+  let regSafetyTick = 0;
   let prefetched: { target: '2101' | '2103'; promise: Promise<string> } | null = null;
 
   const drainPrefetched = async (): Promise<void> => {
@@ -227,6 +228,7 @@ export async function runPollLoop(ctx: SessionInternalContext): Promise<void> {
 
       try {
         if (ctx.currentTab !== 'tab-adc') adcTick = 0;
+        if (ctx.currentTab !== 'tab-actuators' || !ctx.activeRegulator) regSafetyTick = 0;
 
         if (
           ctx.currentTab === 'tab-dtc' ||
@@ -239,6 +241,63 @@ export async function runPollLoop(ctx: SessionInternalContext): Promise<void> {
               ctx._forceRegulatorSend = false;
               if (ctx.activeRegulator) {
                 const regProto = getActiveRegulatorProto();
+                const activeProtoForGuard = ctx.getActiveProtocol();
+                const isCanUdsReg = Boolean(
+                  activeProtoForGuard?.nativeUdsActive ||
+                    activeProtoForGuard?._canDelegate?.nativeUdsActive
+                );
+                if (!isCanUdsReg && regSafetyTick >= 3) {
+                  regSafetyTick = 0;
+                  let fresh: TelemetryData | null = null;
+                  try {
+                    if (usesM73Pipeline()) {
+                      const activeM73Guard = getActiveM73();
+                      fresh = await activeM73Guard.pollCycle();
+                      if (fresh && ctx.protocol && ctx.protocol !== (activeM73Guard as unknown)) {
+                        ctx.protocol.latestData = activeM73Guard.latestData;
+                        ctx.protocol._lastFrame2101At = activeM73Guard._lastFrame2101At;
+                      }
+                    } else if (typeof regProto.pollCycle === 'function') {
+                      fresh = await regProto.pollCycle();
+                    }
+                  } catch (safetyErr) {
+                    const sErr = safetyErr as PollError | null;
+                    if (sErr?.isBgHandoff || sErr?.isSecurityAccessDenied) {
+                      throw safetyErr;
+                    }
+                    fresh = null;
+                  }
+                  if (
+                    !ctx.activeRegulator ||
+                    ctx._cancelRegulatorRequested ||
+                    !ctx.isPolling ||
+                    !ctx.elm.isConnected
+                  ) {
+                    await ctx.delay(120);
+                    continue;
+                  }
+                  if (!fresh || !Number.isFinite(fresh.speed) || fresh.speed > 0) {
+                    const failedReg = ctx.activeRegulator;
+                    ctx._regHoldFailCount = 0;
+                    ctx.activeRegulator = null;
+                    ctx.callbacks.onActiveRegulatorSync?.(null);
+                    try {
+                      await regProto.releaseActuatorControl?.(failedReg.idHex);
+                    } catch {
+                      // ignore release error
+                    }
+                    const reason =
+                      fresh && Number.isFinite(fresh.speed) && fresh.speed > 0
+                        ? `Началось движение (${fresh.speed} км/ч) — управление регулятором возвращено ЭБУ`
+                        : 'Не удалось подтвердить скорость 0 км/ч (21 01) — управление регулятором возвращено ЭБУ';
+                    ctx.elm.log('warn', reason);
+                    ctx.callbacks.showToast?.(reason, 4000);
+                    void ctx.saveRawLogSnapshot('reg_moving_guard', { minIntervalMs: 20000 });
+                    state.lastTesterPresent = Date.now();
+                    await ctx.delay(120);
+                    continue;
+                  }
+                }
                 try {
                   const sent = regProto.setActuatorSetpoint
                     ? await regProto.setActuatorSetpoint(
@@ -258,6 +317,7 @@ export async function runPollLoop(ctx: SessionInternalContext): Promise<void> {
                     await ctx.delay(120);
                     continue;
                   }
+                  if (!isCanUdsReg) regSafetyTick++;
                   ctx._regHoldFailCount = 0;
                   markRecoveredIfNeeded();
                   resetHealthyCounters();
@@ -301,7 +361,11 @@ export async function runPollLoop(ctx: SessionInternalContext): Promise<void> {
             let alive = false;
             try {
               alive = await ctx.getActiveProtocol().checkEcuAlive();
-            } catch {
+            } catch (keepAliveErr) {
+              const kaErr = keepAliveErr as PollError | null;
+              if (kaErr?.isBgHandoff || kaErr?.isSecurityAccessDenied) {
+                throw keepAliveErr;
+              }
               alive = false;
             }
             if (!alive) {
@@ -327,7 +391,10 @@ export async function runPollLoop(ctx: SessionInternalContext): Promise<void> {
           await drainPrefetched();
           const streamRes = await ctx.runNativeStreamSession(ctx.currentTab, () => {
             markRecoveredIfNeeded();
-            if (ctx.m73 && !ctx.connecting && !ctx.isReconnecting) ctx.m73.isInitialized = true;
+            const activeM73 = getActiveM73();
+            if (activeM73 && !ctx.connecting && !ctx.isReconnecting) {
+              activeM73.isInitialized = true;
+            }
             syncSuffixIfReady();
             resetHealthyCounters();
           });
@@ -403,7 +470,16 @@ export async function runPollLoop(ctx: SessionInternalContext): Promise<void> {
             }
           } else {
             if (Date.now() - state.lastTesterPresent > 1800) {
-              const alive = await ctx.protocol.checkEcuAlive().catch(() => false);
+              let alive = false;
+              try {
+                alive = await ctx.protocol.checkEcuAlive();
+              } catch (keepAliveErr) {
+                const kaErr = keepAliveErr as PollError | null;
+                if (kaErr?.isBgHandoff || kaErr?.isSecurityAccessDenied) {
+                  throw keepAliveErr;
+                }
+                alive = false;
+              }
               if (!alive) {
                 const keepAliveCmd = getKeepAliveLabel();
                 throw new Error(
@@ -447,6 +523,7 @@ export async function runPollLoop(ctx: SessionInternalContext): Promise<void> {
           if (data) {
             if (ctx.protocol && ctx.protocol !== (m73Dash as unknown)) {
               ctx.protocol.latestData = m73Dash.latestData;
+              ctx.protocol._lastFrame2101At = m73Dash._lastFrame2101At;
             }
             try {
               ctx.dispatchDashboardFrame(data);
@@ -517,6 +594,7 @@ export async function runPollLoop(ctx: SessionInternalContext): Promise<void> {
           if (parsedData) {
             if (ctx.protocol && ctx.protocol !== (m73Adc as unknown)) {
               ctx.protocol.latestData = m73Adc.latestData;
+              ctx.protocol._lastFrame2101At = m73Adc._lastFrame2101At;
             }
             adcTick = nextAdcTick;
             if (wantTarget === '2103') {

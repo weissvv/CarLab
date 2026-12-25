@@ -122,6 +122,9 @@ export function logElmCloneWarningIfNeeded(
 export class ElmState implements ElmStateProtocolLike {
   unexpectedResetCount = 0;
   badElmErrors = 0;
+  lostCanMultiframeCount = 0;
+  noFinishCharErrors = 0;
+  wrongNewLineErrors = 0;
   unsupportedAtCmds = new Set<string>();
   failedCriticalAtCmds = new Set<string>();
 
@@ -135,8 +138,14 @@ export class ElmState implements ElmStateProtocolLike {
   capabilitiesDetected = false;
 
   header: string | null = null;
-  // undefined = неизвестно (неизвестно, активен ли фильтр); '' = явно сброшен через AT CRA
+  // undefined = неизвестно (неизвестно, активен ли фильтр); '' = явно сброшен через AT CRA / AT AR
   rxFilter: string | undefined = undefined;
+  canMask: string | null = null;
+  canFilter: string | null = null;
+  canExtendedAddress: string | null = null;
+  can29Priority: string | null = null;
+  canFlowControl: boolean | null = null;
+  kwpBaudRate: '10400' | '9600' | '4800' | null = null;
   protocol: string | null = null;
   adaptiveTiming: number | null = null;
   timeoutHex: string | null = null;
@@ -150,6 +159,7 @@ export class ElmState implements ElmStateProtocolLike {
   flowControlData: string | null = null;
   flowControlMode: string | null = null;
   stFlowControlPairs = new Set<string>();
+  vtFlowControlPairs = new Set<string>();
   stnRxSeg = false;
   stnTxSeg = false;
 
@@ -161,6 +171,9 @@ export class ElmState implements ElmStateProtocolLike {
     this.resetBusState();
     this.unexpectedResetCount = 0;
     this.badElmErrors = 0;
+    this.lostCanMultiframeCount = 0;
+    this.noFinishCharErrors = 0;
+    this.wrongNewLineErrors = 0;
     this.unsupportedAtCmds = new Set();
     this.failedCriticalAtCmds = new Set();
     if (clearIdentity) {
@@ -175,6 +188,24 @@ export class ElmState implements ElmStateProtocolLike {
     }
   }
 
+  recordMultiframeLoss(count = 1): void {
+    const n = Number(count);
+    if (Number.isFinite(n) && n > 0) {
+      this.lostCanMultiframeCount += Math.round(n);
+    }
+  }
+
+  recordResponseQuality(rawResp: string): void {
+    if (typeof rawResp !== 'string' || rawResp.length === 0) return;
+    if (rawResp.includes('\r\r\r')) {
+      this.wrongNewLineErrors += 1;
+    }
+    // Проверяем отсутствие '>' только если ответ явно похож на сырой фрейм с переводами строк
+    if (rawResp.includes('\r') && !rawResp.trimEnd().endsWith('>')) {
+      this.noFinishCharErrors += 1;
+    }
+  }
+
   shouldSkipAtFi(): boolean {
     return evaluateElmCloneCompatibility(this).skipAtFi;
   }
@@ -182,6 +213,12 @@ export class ElmState implements ElmStateProtocolLike {
   resetBusState(): void {
     this.header = null;
     this.rxFilter = undefined;
+    this.canMask = null;
+    this.canFilter = null;
+    this.canExtendedAddress = null;
+    this.can29Priority = null;
+    this.canFlowControl = null;
+    this.kwpBaudRate = null;
     this.protocol = null;
     this.adaptiveTiming = null;
     this.timeoutHex = null;
@@ -195,6 +232,7 @@ export class ElmState implements ElmStateProtocolLike {
     this.flowControlData = null;
     this.flowControlMode = null;
     this.stFlowControlPairs = new Set();
+    this.vtFlowControlPairs = new Set();
     this.stnRxSeg = false;
     this.stnTxSeg = false;
   }
@@ -262,11 +300,19 @@ export class ElmState implements ElmStateProtocolLike {
     if (norm === 'ATPC') {
       this.header = null;
       this.rxFilter = undefined;
+      this.canMask = null;
+      this.canFilter = null;
+      this.canExtendedAddress = null;
       this.flowControlHeader = null;
       this.flowControlData = null;
       this.flowControlMode = null;
       this.stFlowControlPairs.clear();
+      this.vtFlowControlPairs.clear();
       return { unexpectedReset: false };
+    }
+
+    if (rawResp.includes('\r\r\r')) {
+      this.wrongNewLineErrors += 1;
     }
 
     const isAtOrSt = norm.startsWith('AT') || norm.startsWith('ST') || norm.startsWith('VT');
@@ -307,27 +353,55 @@ export class ElmState implements ElmStateProtocolLike {
     else if (norm === 'ATH0') this.headersOn = false;
     else if (norm === 'ATH1') this.headersOn = true;
     else if (norm === 'ATAL') this.allowLong = true;
+    else if (norm === 'ATNL') this.allowLong = false;
     else if (norm === 'ATCAF0') this.canAutoFormat = false;
     else if (norm === 'ATCAF1') this.canAutoFormat = true;
+    else if (norm === 'ATCFC0') this.canFlowControl = false;
+    else if (norm === 'ATCFC1') this.canFlowControl = true;
+    else if (norm === 'ATIB10') this.kwpBaudRate = '10400';
+    else if (norm === 'ATIB96') this.kwpBaudRate = '9600';
+    else if (norm === 'ATIB48') this.kwpBaudRate = '4800';
     else if (/^ATAT[012]$/.test(norm)) this.adaptiveTiming = Number.parseInt(norm[4], 10);
     else if (/^ATST[0-9A-F]{2}$/.test(norm)) this.timeoutHex = norm.slice(4, 6);
     else if (/^ATSP[A0-9A-C]{1,2}$/.test(norm) || /^ATTP[A0-9A-C]{1,2}$/.test(norm)) {
       this.protocol = norm.slice(4);
-      // Смена протокола на строгих ELM327 сбрасывает заголовок, RX-фильтр и Flow Control
+      // Смена протокола на строгих ELM327 сбрасывает заголовок, RX-фильтр, маску и Flow Control
       this.header = null;
       this.rxFilter = undefined;
+      this.canMask = null;
+      this.canFilter = null;
+      this.canExtendedAddress = null;
       this.flowControlHeader = null;
       this.flowControlData = null;
       this.flowControlMode = null;
       this.stFlowControlPairs.clear();
+      this.vtFlowControlPairs.clear();
       this.stnRxSeg = false;
       this.stnTxSeg = false;
     } else if (/^ATSH[0-9A-F]{3,8}$/.test(norm)) {
       this.header = norm.slice(4);
-    } else if (norm === 'ATCRA') {
+    } else if (norm === 'ATCRA' || norm === 'ATAR') {
       this.rxFilter = '';
+      this.canMask = null;
+      this.canFilter = null;
     } else if (/^ATCRA[0-9A-F]{3,8}$/.test(norm)) {
       this.rxFilter = norm.slice(5);
+      this.canMask = null;
+      this.canFilter = null;
+    } else if (/^ATCM[0-9A-F]{3,8}$/.test(norm)) {
+      this.canMask = norm.slice(4);
+      this.rxFilter = undefined;
+    } else if (/^ATCF[0-9A-F]{3,8}$/.test(norm)) {
+      this.canFilter = norm.slice(4);
+      this.rxFilter = undefined;
+    } else if (norm === 'ATCEA' || norm === 'STCAF0') {
+      this.canExtendedAddress = '';
+    } else if (/^ATCEA[0-9A-F]{2}$/.test(norm)) {
+      this.canExtendedAddress = norm.slice(5, 7);
+    } else if (/^STCAF1,[0-9A-F]{2}$/.test(norm)) {
+      this.canExtendedAddress = norm.slice(7, 9);
+    } else if (/^ATCP[0-9A-F]{2}$/.test(norm)) {
+      this.can29Priority = norm.slice(4, 6);
     } else if (/^ATIIA[0-9A-F]{2}$/.test(norm)) {
       this.header = null;
     } else if (/^ATFCSH[0-9A-F]{3,8}$/.test(norm)) {
@@ -348,6 +422,10 @@ export class ElmState implements ElmStateProtocolLike {
       this.stFlowControlPairs.clear();
     } else if (norm.startsWith('STCFCPA')) {
       this.stFlowControlPairs.add(norm.slice(7));
+    } else if (norm === 'VTFCTRC') {
+      this.vtFlowControlPairs.clear();
+    } else if (norm.startsWith('VTFCTRA')) {
+      this.vtFlowControlPairs.add(norm.slice(7));
     }
 
     return { unexpectedReset: false };
@@ -364,14 +442,28 @@ export class ElmState implements ElmStateProtocolLike {
     if (norm === 'ATH0') return this.headersOn === false;
     if (norm === 'ATH1') return this.headersOn === true;
     if (norm === 'ATAL') return this.allowLong === true;
+    if (norm === 'ATNL') return this.allowLong === false;
     if (norm === 'ATCAF0') return this.canAutoFormat === false;
     if (norm === 'ATCAF1') return this.canAutoFormat === true;
+    if (norm === 'ATCFC0') return this.canFlowControl === false;
+    if (norm === 'ATCFC1') return this.canFlowControl === true;
+    if (norm === 'ATIB10') return this.kwpBaudRate === '10400';
+    if (norm === 'ATIB96') return this.kwpBaudRate === '9600';
+    if (norm === 'ATIB48') return this.kwpBaudRate === '4800';
     if (/^ATAT[012]$/.test(norm)) return this.adaptiveTiming === Number.parseInt(norm[4], 10);
     if (/^ATST[0-9A-F]{2}$/.test(norm)) return this.timeoutHex === norm.slice(4, 6);
     if (/^ATSP[A0-9A-C]{1,2}$/.test(norm)) return this.protocol === norm.slice(4);
     if (/^ATSH[0-9A-F]{3,8}$/.test(norm)) return this.header === norm.slice(4);
-    if (norm === 'ATCRA') return this.rxFilter === '';
+    if (norm === 'ATCRA' || norm === 'ATAR') {
+      return this.rxFilter === '' && this.canMask === null && this.canFilter === null;
+    }
     if (/^ATCRA[0-9A-F]{3,8}$/.test(norm)) return this.rxFilter === norm.slice(5);
+    if (/^ATCM[0-9A-F]{3,8}$/.test(norm)) return this.canMask === norm.slice(4);
+    if (/^ATCF[0-9A-F]{3,8}$/.test(norm)) return this.canFilter === norm.slice(4);
+    if (norm === 'ATCEA' || norm === 'STCAF0') return this.canExtendedAddress === '';
+    if (/^ATCEA[0-9A-F]{2}$/.test(norm)) return this.canExtendedAddress === norm.slice(5, 7);
+    if (/^STCAF1,[0-9A-F]{2}$/.test(norm)) return this.canExtendedAddress === norm.slice(7, 9);
+    if (/^ATCP[0-9A-F]{2}$/.test(norm)) return this.can29Priority === norm.slice(4, 6);
     if (/^ATFCSH[0-9A-F]{3,8}$/.test(norm)) return this.flowControlHeader === norm.slice(6);
     if (/^ATFCSD[0-9A-F]{2,16}$/.test(norm)) return this.flowControlData === norm.slice(6);
     if (/^ATFCSM[012]$/.test(norm)) return this.flowControlMode === norm.slice(6);
@@ -494,6 +586,21 @@ export class ElmState implements ElmStateProtocolLike {
       }
     }
 
+    if (this.supportsVT && rx) {
+      const pairKey = `${tx},${rx}`;
+      if (!this.vtFlowControlPairs.has(pairKey)) {
+        const vtResp = await elm.send(`VTFCTRA ${tx},${rx}`, 500).catch(() => '');
+        if (!elm || elm.state !== this) {
+          this.updateFromCommand(`VTFCTRA ${tx},${rx}`, vtResp);
+        }
+        if (ElmState.isOkResponse(vtResp)) {
+          return true;
+        }
+      } else {
+        return true;
+      }
+    }
+
     await this.sendIfChanged(elm, `AT FCSH ${tx}`, 500).catch(() => {});
     await this.sendIfChanged(elm, `AT FCSD ${fcData}`, 500).catch(() => {});
     const fcsm = await this.sendIfChanged(elm, 'AT FCSM 1', 500).catch(() => '');
@@ -512,8 +619,17 @@ export class ElmState implements ElmStateProtocolLike {
       protocol: this.protocol,
       header: this.header,
       rxFilter: this.rxFilter || null,
+      canExtendedAddress: this.canExtendedAddress || null,
+      can29Priority: this.can29Priority || null,
+      canMask: this.canMask || null,
+      canFilter: this.canFilter || null,
+      canFlowControl: this.canFlowControl,
+      kwpBaudRate: this.kwpBaudRate,
       unexpectedResetCount: this.unexpectedResetCount,
       badElmErrors: this.badElmErrors,
+      lostCanMultiframeCount: this.lostCanMultiframeCount,
+      noFinishCharErrors: this.noFinishCharErrors,
+      wrongNewLineErrors: this.wrongNewLineErrors,
       failedCriticalAtCmds: Array.from(this.failedCriticalAtCmds)
     };
   }

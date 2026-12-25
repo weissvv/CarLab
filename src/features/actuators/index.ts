@@ -2,7 +2,6 @@
  * Публичная точка входа вертикального среза «Исполнительные механизмы и управление М73».
  */
 
-import { h, render } from 'preact';
 import { ActuatorsTab, type ActuatorsTabProps } from './ActuatorsTab';
 import {
   type ActuatorTestId,
@@ -77,25 +76,6 @@ import {
   type VibroTapGeometry,
   type VibroTapHandlers
 } from './vibroTap';
-
-export interface MountedActuatorsFeature {
-  unmount(): void;
-}
-
-export function mountActuatorsTab(
-  container: HTMLElement | null | undefined,
-  host: ActuatorsHost
-): MountedActuatorsFeature {
-  if (!container || typeof container.insertBefore !== 'function') {
-    return { unmount() {} };
-  }
-  render(h(ActuatorsTab, { host }), container);
-  return {
-    unmount() {
-      render(null, container);
-    }
-  };
-}
 
 export type {
   ActiveRegulatorState,

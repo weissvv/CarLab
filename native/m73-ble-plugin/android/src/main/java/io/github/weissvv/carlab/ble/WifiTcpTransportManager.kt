@@ -41,6 +41,9 @@ class WifiTcpTransportManager(private val appContext: Context) : ElmTransport {
         private const val MAX_RX_BUFFER_BYTES = 65536
         private const val MAX_DRAIN_BYTES = 4096
         private const val MAX_DRAIN_MS = 120L
+        private const val RESPONSE_PENDING_TIMEOUT_MS = 5000L
+        private const val MAX_PENDING78_EXTENSIONS = 4
+        private const val TIMEOUT_RESYNC_DELAY_MS = 220L
     }
 
     @Volatile
@@ -136,6 +139,7 @@ class WifiTcpTransportManager(private val appContext: Context) : ElmTransport {
             val cm = appContext.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager ?: return
             val req = NetworkRequest.Builder()
                 .addTransportType(NetworkCapabilities.TRANSPORT_WIFI)
+                .removeCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
                 .build()
             val cb = object : ConnectivityManager.NetworkCallback() {
                 override fun onLost(network: Network) {
@@ -314,7 +318,10 @@ class WifiTcpTransportManager(private val appContext: Context) : ElmTransport {
             out = res
             latch.countDown()
         }
-        val waitMs = maxOf(2000, timeoutMs + 2500).toLong()
+        val waitMs = maxOf(
+            2000L,
+            timeoutMs.coerceAtLeast(200).toLong() + MAX_PENDING78_EXTENSIONS.toLong() * RESPONSE_PENDING_TIMEOUT_MS + 3000L
+        )
         val ok = try {
             latch.await(waitMs, TimeUnit.MILLISECONDS)
         } catch (_: InterruptedException) {
@@ -371,12 +378,12 @@ class WifiTcpTransportManager(private val appContext: Context) : ElmTransport {
                     val trashBuf = ByteArray(256)
                     var sawPrompt = false
                     while (SystemClock.elapsedRealtime() < targetDrainUntil) {
+                        if (!connectedFlag.get()) {
+                            throw IOException("Wi-Fi TCP соединение закрыто адаптером")
+                        }
                         if (isHandoffCancelled(fromBackground, myHandoffGen)) {
                             dispatchResult(completion, Result.failure(M73BleError.BgHandoff()))
                             return@safeExecuteIo
-                        }
-                        if (!connectedFlag.get()) {
-                            throw IOException("Wi-Fi TCP соединение закрыто адаптером")
                         }
                         val remainDrain = (targetDrainUntil - SystemClock.elapsedRealtime()).toInt().coerceIn(20, 80)
                         sock.soTimeout = remainDrain
@@ -402,6 +409,9 @@ class WifiTcpTransportManager(private val appContext: Context) : ElmTransport {
                     }
                 }
 
+                if (!connectedFlag.get()) {
+                    throw IOException("Wi-Fi TCP соединение закрыто адаптером")
+                }
                 if (isHandoffCancelled(fromBackground, myHandoffGen)) {
                     dispatchResult(completion, Result.failure(M73BleError.BgHandoff()))
                     return@safeExecuteIo
@@ -420,6 +430,9 @@ class WifiTcpTransportManager(private val appContext: Context) : ElmTransport {
 
                 var cancelledBeforeWrite = false
                 synchronized(handoffLock) {
+                    if (!connectedFlag.get()) {
+                        throw IOException("Wi-Fi TCP соединение закрыто адаптером")
+                    }
                     if (fromBackground != backgroundSessionActive || handoffGen != myHandoffGen) {
                         cancelledBeforeWrite = true
                     } else {
@@ -433,7 +446,7 @@ class WifiTcpTransportManager(private val appContext: Context) : ElmTransport {
                 }
 
                 val startMono = SystemClock.elapsedRealtime()
-                val deadline = startMono + timeoutMs.coerceIn(200, 15000).toLong()
+                var deadline = startMono + timeoutMs.coerceIn(200, 15000).toLong()
 
                 outSt.write(payload)
                 outSt.flush()
@@ -442,8 +455,15 @@ class WifiTcpTransportManager(private val appContext: Context) : ElmTransport {
                 val buf = ByteArray(256)
                 var gotPrompt = false
                 var receivedAny = false
+                var pending78Count = 0
+                var pending78Extended = false
+                var pending78SeenLen = 0
+                var finalResponse = ""
 
                 while (SystemClock.elapsedRealtime() < deadline) {
+                    if (!connectedFlag.get()) {
+                        throw IOException("Wi-Fi TCP соединение закрыто адаптером")
+                    }
                     if (isHandoffCancelled(fromBackground, myHandoffGen)) {
                         dispatchResult(completion, Result.failure(M73BleError.BgHandoff()))
                         return@safeExecuteIo
@@ -455,6 +475,9 @@ class WifiTcpTransportManager(private val appContext: Context) : ElmTransport {
                         if (n < 0) {
                             throw IOException("Wi-Fi TCP соединение закрыто адаптером")
                         }
+                        if (!connectedFlag.get()) {
+                            throw IOException("Wi-Fi TCP соединение закрыто адаптером")
+                        }
                         if (isHandoffCancelled(fromBackground, myHandoffGen)) {
                             dispatchResult(completion, Result.failure(M73BleError.BgHandoff()))
                             return@safeExecuteIo
@@ -464,6 +487,22 @@ class WifiTcpTransportManager(private val appContext: Context) : ElmTransport {
                             for (i in 0 until n) {
                                 val b = buf[i]
                                 if (b == 0x3E.toByte()) {
+                                    val candidate = acc.toString("ISO-8859-1").trim()
+                                    acc.reset()
+                                    if (BleTransportManager.isOnlyPending78Response(candidate)) {
+                                        val canExtend = pending78Extended || pending78Count < MAX_PENDING78_EXTENSIONS
+                                        if (canExtend) {
+                                            if (!pending78Extended) {
+                                                pending78Count += 1
+                                                deadline = SystemClock.elapsedRealtime() + RESPONSE_PENDING_TIMEOUT_MS
+                                                emitLog("info", "ЭБУ принял запрос (7F xx 78) и выполняет, ожидание до ${RESPONSE_PENDING_TIMEOUT_MS} мс...")
+                                            }
+                                            pending78Extended = false
+                                            pending78SeenLen = 0
+                                            continue
+                                        }
+                                    }
+                                    finalResponse = candidate
                                     gotPrompt = true
                                     break
                                 }
@@ -472,8 +511,22 @@ class WifiTcpTransportManager(private val appContext: Context) : ElmTransport {
                                 }
                             }
                             if (gotPrompt) break
+                            if (acc.size() in 6..256 && pending78Count < MAX_PENDING78_EXTENSIONS) {
+                                val partial = acc.toString("ISO-8859-1").trim()
+                                val compactLen = partial.count { !it.isWhitespace() }
+                                if (compactLen > pending78SeenLen && BleTransportManager.isOnlyPending78Response(partial)) {
+                                    pending78Count += 1
+                                    pending78Extended = true
+                                    pending78SeenLen = compactLen
+                                    deadline = SystemClock.elapsedRealtime() + RESPONSE_PENDING_TIMEOUT_MS
+                                    emitLog("info", "ЭБУ принял запрос (7F xx 78) и выполняет, ожидание до ${RESPONSE_PENDING_TIMEOUT_MS} мс...")
+                                }
+                            }
                         }
                     } catch (_: SocketTimeoutException) {
+                        if (!connectedFlag.get()) {
+                            throw IOException("Wi-Fi TCP соединение закрыто адаптером")
+                        }
                         if (isHandoffCancelled(fromBackground, myHandoffGen)) {
                             dispatchResult(completion, Result.failure(M73BleError.BgHandoff()))
                             return@safeExecuteIo
@@ -482,6 +535,9 @@ class WifiTcpTransportManager(private val appContext: Context) : ElmTransport {
                     }
                 }
 
+                if (!connectedFlag.get()) {
+                    throw IOException("Wi-Fi TCP соединение закрыто адаптером")
+                }
                 if (isHandoffCancelled(fromBackground, myHandoffGen)) {
                     dispatchResult(completion, Result.failure(M73BleError.BgHandoff()))
                     return@safeExecuteIo
@@ -489,7 +545,13 @@ class WifiTcpTransportManager(private val appContext: Context) : ElmTransport {
 
                 val rtt = (SystemClock.elapsedRealtime() - startMono).toInt().coerceAtLeast(1)
                 if (!gotPrompt) {
-                    val zCount = if (!receivedAny) {
+                    synchronized(handoffLock) {
+                        drainUntilMonoMs = maxOf(
+                            drainUntilMonoMs,
+                            SystemClock.elapsedRealtime() + TIMEOUT_RESYNC_DELAY_MS
+                        )
+                    }
+                    val zCount = if (!receivedAny && pending78Count == 0) {
                         zeroRxCounter.incrementAndGet()
                     } else {
                         zeroRxCounter.set(0)
@@ -500,8 +562,7 @@ class WifiTcpTransportManager(private val appContext: Context) : ElmTransport {
                 }
 
                 zeroRxCounter.set(0)
-                val text = acc.toString("ISO-8859-1").trim()
-                dispatchResult(completion, Result.success(CommandResponse(response = text, rttMs = rtt, zeroRxTimeouts = 0)))
+                dispatchResult(completion, Result.success(CommandResponse(response = finalResponse, rttMs = rtt, zeroRxTimeouts = 0)))
             } catch (e: IOException) {
                 closeResources(explicit = false, notify = true)
                 dispatchResult(completion, Result.failure(M73BleError.Disconnected()))

@@ -198,8 +198,22 @@ function _resolveBaseDtc(
     if (OBD2_DTC_DICTIONARY[baseCode]) {
       return { description: OBD2_DTC_DICTIONARY[baseCode], found: true, source: 'obd2_base' };
     }
+  } else if (brand === 'generic') {
+    // Generic OBD-II: только стандартный OBD-II -> расширенный SAE J2012 -> fallback
+    if (OBD2_DTC_DICTIONARY[baseCode]) {
+      return { description: OBD2_DTC_DICTIONARY[baseCode], found: true, source: 'obd2_base' };
+    }
+    const extendedDesc = _lookupExtendedSae(baseCode);
+    if (extendedDesc) {
+      return { description: extendedDesc, found: true, source: 'sae_extended' };
+    }
+    return {
+      description: _fallbackDescription(baseCode, context),
+      found: false,
+      source: 'fallback'
+    };
   } else {
-    // Generic / без явной марки: сначала стандартный OBD-II, затем ВАЗ и кузовные словари
+    // Без явной марки: сначала стандартный OBD-II, затем ВАЗ и кузовные словари
     if (OBD2_DTC_DICTIONARY[baseCode]) {
       return { description: OBD2_DTC_DICTIONARY[baseCode], found: true, source: 'obd2_base' };
     }

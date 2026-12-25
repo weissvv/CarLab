@@ -2,14 +2,17 @@
  * Модальное окно выбора нативного адаптера ELM327 (BLE / BT Classic SPP на Android / Wi-Fi TCP).
  */
 
+import { classifyBluetoothDevice } from '../../core/adapter-detector';
 import { type ElmAtstMode, isDefaultElmOptions } from '../../core/elm-options';
 import { M73Native } from '../../transports/native-bridge';
 import {
+  autoDetectNativeAdapter,
   bondedSppDevices,
   closeNativeBlePicker,
   elmOptions,
   elmOptionsExpanded,
   isAdapterPickerOpen,
+  pickerAutoDetecting,
   pickerErrorText,
   pickerScanning,
   pickerShowAllBle,
@@ -18,6 +21,7 @@ import {
   resetElmOptions,
   restartNativeScan,
   scannedBleDevices,
+  selectPickerDeviceWithCheck,
   submitWifiConnect,
   switchNativePickerTransport,
   updateElmOptions,
@@ -31,6 +35,7 @@ export function AdapterPickerModal() {
   const isAndroid = M73Native.getPlatform() === 'android';
   const showAll = pickerShowAllBle.value;
   const scanning = pickerScanning.value;
+  const autoDetecting = pickerAutoDetecting.value;
   const statusText = pickerStatusText.value;
   const bleItems = scannedBleDevices.value;
   const sppItems = bondedSppDevices.value;
@@ -196,34 +201,52 @@ export function AdapterPickerModal() {
                     настройках Bluetooth Android (PIN 1234 / 0000).
                   </div>
                 ) : (
-                  sppItems.map((item) => (
-                    <button
-                      key={item.id}
-                      type="button"
-                      class="ble-device-row"
-                      data-ble-id={item.id}
-                      data-ble-name={item.name}
-                      data-transport="spp"
-                      onClick={() =>
-                        closeNativeBlePicker({
-                          id: item.id,
-                          name: item.name,
-                          transport: 'spp'
-                        })
-                      }
-                    >
-                      <div class="ble-device-main">
-                        <div class="ble-device-name">{item.name}</div>
-                        <div class="ble-device-sub">{`SPP • ${item.id}`}</div>
-                      </div>
-                      <div class="ble-device-badges">
-                        {lastDev?.transport === 'spp' && lastDev.id === item.id ? (
-                          <span class="ble-last-badge">Последний</span>
-                        ) : null}
-                        <span class="ble-rssi-badge">BT SPP</span>
-                      </div>
-                    </button>
-                  ))
+                  sppItems.map((item) => {
+                    const cls = classifyBluetoothDevice(item.name);
+                    return (
+                      <button
+                        key={item.id}
+                        type="button"
+                        class={
+                          cls.isWrongDevice
+                            ? 'ble-device-row ble-device-row-wrong'
+                            : 'ble-device-row'
+                        }
+                        data-ble-id={item.id}
+                        data-ble-name={item.name}
+                        data-transport="spp"
+                        onClick={() => {
+                          void selectPickerDeviceWithCheck({
+                            id: item.id,
+                            name: item.name,
+                            transport: 'spp'
+                          });
+                        }}
+                      >
+                        <div class="ble-device-main">
+                          <div class="ble-device-name">{item.name}</div>
+                          <div class="ble-device-sub">{`SPP • ${item.id}`}</div>
+                        </div>
+                        <div class="ble-device-badges">
+                          {cls.badgeText ? (
+                            <span
+                              class={
+                                cls.isWrongDevice
+                                  ? 'ble-warn-badge ble-warn-badge-wrong'
+                                  : 'ble-warn-badge'
+                              }
+                            >
+                              {cls.badgeText}
+                            </span>
+                          ) : null}
+                          {lastDev?.transport === 'spp' && lastDev.id === item.id ? (
+                            <span class="ble-last-badge">Последний</span>
+                          ) : null}
+                          <span class="ble-rssi-badge">BT SPP</span>
+                        </div>
+                      </button>
+                    );
+                  })
                 )
               ) : bleItems.length === 0 ? (
                 <div class="empty-state-card">
@@ -232,33 +255,49 @@ export function AdapterPickerModal() {
                     : 'OBD адаптеры пока не найдены. Включите «Все BLE» при нестандартном имени.'}
                 </div>
               ) : (
-                bleItems.map((item) => (
-                  <button
-                    key={item.id}
-                    type="button"
-                    class="ble-device-row"
-                    data-ble-id={item.id}
-                    data-ble-name={item.name}
-                    onClick={() =>
-                      closeNativeBlePicker({
-                        id: item.id,
-                        name: item.name,
-                        transport: 'ble'
-                      })
-                    }
-                  >
-                    <div class="ble-device-main">
-                      <div class="ble-device-name">{item.name}</div>
-                      <div class="ble-device-sub">{item.id}</div>
-                    </div>
-                    <div class="ble-device-badges">
-                      {lastDev?.id === item.id ? (
-                        <span class="ble-last-badge">Последний</span>
-                      ) : null}
-                      <span class="ble-rssi-badge">{`${item.rssi} dBm`}</span>
-                    </div>
-                  </button>
-                ))
+                bleItems.map((item) => {
+                  const cls = classifyBluetoothDevice(item.name);
+                  return (
+                    <button
+                      key={item.id}
+                      type="button"
+                      class={
+                        cls.isWrongDevice ? 'ble-device-row ble-device-row-wrong' : 'ble-device-row'
+                      }
+                      data-ble-id={item.id}
+                      data-ble-name={item.name}
+                      onClick={() => {
+                        void selectPickerDeviceWithCheck({
+                          id: item.id,
+                          name: item.name,
+                          transport: 'ble'
+                        });
+                      }}
+                    >
+                      <div class="ble-device-main">
+                        <div class="ble-device-name">{item.name}</div>
+                        <div class="ble-device-sub">{item.id}</div>
+                      </div>
+                      <div class="ble-device-badges">
+                        {cls.badgeText ? (
+                          <span
+                            class={
+                              cls.isWrongDevice
+                                ? 'ble-warn-badge ble-warn-badge-wrong'
+                                : 'ble-warn-badge'
+                            }
+                          >
+                            {cls.badgeText}
+                          </span>
+                        ) : null}
+                        {lastDev?.id === item.id ? (
+                          <span class="ble-last-badge">Последний</span>
+                        ) : null}
+                        <span class="ble-rssi-badge">{`${item.rssi} dBm`}</span>
+                      </div>
+                    </button>
+                  );
+                })
               )}
             </div>
           </>
@@ -403,6 +442,50 @@ export function AdapterPickerModal() {
                 </div>
               </div>
 
+              <div class="elm-option-row">
+                <label class="elm-option-switch-row" htmlFor="elmOptMode22Multi">
+                  <span>Пакетный UDS Mode 22 (автообучение)</span>
+                  <span class="auto-rec-label">
+                    <input
+                      type="checkbox"
+                      id="elmOptMode22Multi"
+                      checked={opts.mode22MultiPid}
+                      onChange={(e) => {
+                        updateElmOptions({
+                          mode22MultiPid: (e.currentTarget as HTMLInputElement).checked
+                        });
+                      }}
+                    />
+                    <span class="switch-slider" />
+                  </span>
+                </label>
+                <div class="elm-option-hint">
+                  Склеивает профильные UDS 22 PID в один CAN-кадр после запоминания длины ответа.
+                </div>
+              </div>
+
+              <div class="elm-option-row">
+                <label class="elm-option-switch-row" htmlFor="elmOptManualCanFc">
+                  <span>Ручной ISO-TP Flow Control (AT CAF0/CFC0)</span>
+                  <span class="auto-rec-label">
+                    <input
+                      type="checkbox"
+                      id="elmOptManualCanFc"
+                      checked={opts.manualCanFlowControl}
+                      onChange={(e) => {
+                        updateElmOptions({
+                          manualCanFlowControl: (e.currentTarget as HTMLInputElement).checked
+                        });
+                      }}
+                    />
+                    <span class="switch-slider" />
+                  </span>
+                </label>
+                <div class="elm-option-hint">
+                  Включите, если клон ELM327 теряет длинные многокадровые ответы на CAN-шине.
+                </div>
+              </div>
+
               <div class="elm-options-actions">
                 <button
                   type="button"
@@ -427,16 +510,28 @@ export function AdapterPickerModal() {
           >
             Отмена
           </button>
+          <button
+            id="btnAutoDetectAdapter"
+            class="glass-btn btn-glass-secondary btn-compact"
+            type="button"
+            disabled={autoDetecting}
+            onClick={() => {
+              void autoDetectNativeAdapter();
+            }}
+          >
+            {autoDetecting ? 'Поиск…' : 'Автопоиск'}
+          </button>
           {transport !== 'wifi' ? (
             <button
               id="btnRescanBle"
               class="glass-btn btn-primary-glass btn-compact"
               type="button"
+              disabled={autoDetecting}
               onClick={() => {
                 void restartNativeScan();
               }}
             >
-              Обновить поиск
+              Обновить
             </button>
           ) : null}
         </div>

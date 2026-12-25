@@ -8,6 +8,8 @@
  *  - Чтение паспорта (1A 9B), групп измерений (21 <group>, декодер формул VAG), DTC (18 02 FF 00) и сброс (14 FF 00)
  */
 
+import { lookupDtcDetail } from '../dtc-catalog';
+import { getActiveElmOptions, getSpacesAtCommand, resolveElmPollingTiming } from '../elm-options';
 import type {
   DtcCode,
   EcuInfo,
@@ -143,7 +145,7 @@ export function decodeVagCell(k: number, a: number, b: number): VagMeasuringCell
     case 0x03:
       return { value: _round1(0.002 * a * b), unit: '°' };
     case 0x04:
-      return { value: _round1(Math.abs(b - 127) * 0.01 * a), unit: '°' };
+      return { value: _round1((b - 127) * 0.01 * a), unit: '°' };
     case 0x05:
       return { value: _round1(a * (b - 100) * 0.1), unit: '°C' };
     case 0x06:
@@ -404,6 +406,14 @@ export class VagTp20Protocol extends BaseProtocol {
         if (pciType === 0x00 || pciType === 0x10 || pciType === 0x20 || pciType === 0x30) {
           sawDataInRound = true;
           this.rxSeq = seq;
+          if (finished && assembled.length >= 3 && assembled[0] === 0x7f && assembled[2] === 0x78) {
+            // Предыдущий пакет в том же окне был 7F <SID> 78 — сбрасываем буфер под финальный ответ
+            assembled.length = 0;
+            expectedKwpLen = -1;
+            firstDataSeen = false;
+            finished = false;
+            needAckSeq = -1;
+          }
           if (!firstDataSeen && b.length >= 3) {
             expectedKwpLen = ((b[1] & 0x0f) << 8) | b[2];
             for (let i = 3; i < b.length; i++) assembled.push(b[i]);
@@ -471,6 +481,13 @@ export class VagTp20Protocol extends BaseProtocol {
 
     this.lastKeepAliveAt = Date.now();
     if (assembled.length === 0) return null;
+    if (expectedKwpLen > 0 && assembled.length < expectedKwpLen) {
+      this.elm.log(
+        'warn',
+        `VAG TP 2.0 truncated KWP response: заявлено ${expectedKwpLen} байт, получено ${assembled.length} байт`
+      );
+      return null;
+    }
     const finalLen =
       expectedKwpLen > 0 && expectedKwpLen <= assembled.length ? expectedKwpLen : assembled.length;
     return new Uint8Array(assembled.slice(0, finalLen));
@@ -492,16 +509,23 @@ export class VagTp20Protocol extends BaseProtocol {
     await this.elm.send('AT Z', 1500).catch(() => {});
     await this.delay(100);
 
-    // Используем AT AT 0 + AT ST 32 (~200 мс), чтобы ELM327 не обрывал приём после раннего кадра ACK (B1) до прихода данных
+    const elmOpts = getActiveElmOptions();
+    const spacesCmd = getSpacesAtCommand(elmOpts);
+    const timing = resolveElmPollingTiming(elmOpts, {
+      atCmd: 'AT AT 0',
+      stCmd: 'AT ST 32',
+      fixedAutoStCmd: 'AT ST 32'
+    });
+    // Используем AT AT 0 + AT ST 32 (~200 мс) по умолчанию, чтобы ELM327 не обрывал приём после раннего кадра ACK (B1) до прихода данных
     for (const cmd of [
       'AT E0',
       'AT L0',
-      'AT S0',
+      spacesCmd,
       'AT H1',
       'AT AL',
       'AT CAF 0',
-      'AT AT 0',
-      'AT ST 32',
+      timing.atCmd,
+      timing.stCmd,
       'AT SP 6'
     ]) {
       const r = await this.elm.send(cmd, 600).catch(() => '');
@@ -547,10 +571,17 @@ export class VagTp20Protocol extends BaseProtocol {
 
   async restoreBusConfig(): Promise<boolean> {
     if (!this.elm?.isConnected) return false;
+    const elmOpts = getActiveElmOptions();
+    const timing = resolveElmPollingTiming(elmOpts, {
+      atCmd: 'AT AT 0',
+      stCmd: 'AT ST 32',
+      fixedAutoStCmd: 'AT ST 32'
+    });
+    await this._sendAt(getSpacesAtCommand(elmOpts), 500).catch(() => {});
     await this._sendAt('AT H1', 500).catch(() => {});
     await this._sendAt('AT CAF 0', 500).catch(() => {});
-    await this._sendAt('AT AT 0', 500).catch(() => {});
-    await this._sendAt('AT ST 32', 500).catch(() => {});
+    await this._sendAt(timing.atCmd, 500).catch(() => {});
+    await this._sendAt(timing.stCmd, 500).catch(() => {});
     if (this.txCanId) await this._sendAt(`AT SH ${this.txCanId}`, 500).catch(() => {});
     if (this.rxCanId) await this._sendAt(`AT CRA ${this.rxCanId}`, 500).catch(() => {});
     return true;
@@ -657,7 +688,16 @@ export class VagTp20Protocol extends BaseProtocol {
 
   async readDtcCodes(): Promise<DtcCode[]> {
     const resp = await this.sendKwpRequest('1802FF00', 2200);
-    if (!resp || resp.length < 2 || resp[0] !== 0x58) return [];
+    if (!resp) {
+      throw new Error('ЭБУ VAG не ответил на запрос ошибок (18 02 FF 00)');
+    }
+    if (resp[0] === 0x7f) {
+      const nrc = (resp[2] ?? 0).toString(16).toUpperCase().padStart(2, '0');
+      throw new Error(`ЭБУ VAG отклонил запрос ошибок (7F 18 ${nrc})`);
+    }
+    if (resp.length < 2 || resp[0] !== 0x58) {
+      throw new Error(`Некорректный ответ ЭБУ VAG на запрос ошибок (${_bytesToHex(resp)})`);
+    }
     const count = resp[1];
     if (count === 0) return [];
     const maxEntries = Math.min(count, 64);
@@ -670,11 +710,13 @@ export class VagTp20Protocol extends BaseProtocol {
       const rawCode = (b1 << 8) | b2;
       const obdCode = _formatDtc2Bytes(b1, b2);
       const vagCode = String(rawCode).padStart(5, '0');
-      const hasObdMatch = Boolean(OBD2_DTC_DICTIONARY[obdCode]);
-      const displayCode = hasObdMatch || rawCode >= 0x4000 ? obdCode : `VAG ${vagCode}`;
-      const desc = hasObdMatch
-        ? OBD2_DTC_DICTIONARY[obdCode]
-        : `Код неисправности VAG (${vagCode} / ${obdCode})`;
+      const hasBaseObdMatch = Boolean(OBD2_DTC_DICTIONARY[obdCode]);
+      const detail = lookupDtcDetail(obdCode, { system: 'engine', brand: 'generic' });
+      const displayCode = hasBaseObdMatch || rawCode >= 0x4000 ? obdCode : `VAG ${vagCode}`;
+      const desc =
+        hasBaseObdMatch || (rawCode >= 0x4000 && detail.found)
+          ? detail.description
+          : `Код неисправности VAG (${vagCode} / ${obdCode})`;
       const isActive = (st & 0x60) !== 0;
       list.push({
         code: displayCode,

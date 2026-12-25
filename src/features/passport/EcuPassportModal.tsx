@@ -5,7 +5,7 @@
  */
 
 import { isModalOpen } from '../../state/modals';
-import { activeProfile, capabilities } from '../../state/session';
+import { capabilities } from '../../state/session';
 import {
   clearVazBodyModuleAction,
   closeEcuPassportModalAction,
@@ -30,11 +30,10 @@ export function EcuPassportModal({ host }: EcuPassportModalProps) {
   const viewMode = passportViewMode.value;
   const message = passportMessage.value;
   const sections = passportSections.value;
-  const prof = activeProfile.value;
   const caps = capabilities.value;
   const proto = host.getActiveProtocol();
 
-  const isVazProfile = prof.protocolType === 'm73' || prof.protocolType === 'vaz_ext';
+  const isVazProfile = Boolean(caps.vazBodyScan);
   const showReadiness = Boolean(
     caps.readiness && typeof proto?.readReadinessMonitors === 'function'
   );

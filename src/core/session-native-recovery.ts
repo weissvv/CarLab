@@ -87,7 +87,8 @@ export async function checkPendingNativeBackgroundLogs(ctx: SessionInternalConte
       ctx.logger.buildTuple(
         parsed as unknown as import('../storage/trip-logger').TripTelemetryParams,
         elapsedSec,
-        intervalMs
+        intervalMs,
+        true
       )
     );
   }
@@ -130,7 +131,8 @@ export async function checkPendingNativeBackgroundLogs(ctx: SessionInternalConte
       finalMaxRpm,
       baseTripId,
       false,
-      fromIndex
+      fromIndex,
+      TripLogger.COLUMNS
     );
     await ctx.nativeBridge.clearPendingBackgroundLog(pending.sessionFile);
     if (saved) {

@@ -52,6 +52,12 @@ class M73ForegroundService : Service() {
         private var currentTransportKind: String = "ble"
 
         @Volatile
+        private var desiredRecordingState: Boolean = false
+
+        @Volatile
+        private var desiredTransportKind: String = "ble"
+
+        @Volatile
         private var startRequested: Boolean = false
 
         fun statusSummary(): String {
@@ -86,6 +92,8 @@ class M73ForegroundService : Service() {
             val existing: M73ForegroundService?
             synchronized(stateLock) {
                 startRequested = true
+                desiredRecordingState = isRecording
+                desiredTransportKind = cleanTransport
                 existing = if (isServiceRunning) activeInstance else null
                 if (existing != null && existing.wakeLock?.isHeld == true && currentRecordingState == isRecording && currentTransportKind == cleanTransport) {
                     return
@@ -122,7 +130,13 @@ class M73ForegroundService : Service() {
                 // в гонке (риск ForegroundServiceDidNotStartInTimeException на Android 8-11): onStartCommand сам
                 // вызовет обязательный startForeground() и немедленно завершится через stopSelf(startId).
                 shouldCallStopService = isServiceRunning
-                if (!isServiceRunning && !wasRequested) {
+                if (isServiceRunning) {
+                    // Снимаем флаги ДО stopService(), чтобы немедленный start() всегда вызвал startForegroundService()
+                    // и не опирался на умирающий экземпляр службы
+                    isServiceRunning = false
+                    activeInstance = null
+                }
+                if (!shouldCallStopService && !wasRequested) {
                     return
                 }
             }
@@ -159,9 +173,17 @@ class M73ForegroundService : Service() {
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
-        val isRecording = intent?.getBooleanExtra(EXTRA_IS_RECORDING, false) ?: false
-        val transportKind = intent?.getStringExtra(EXTRA_TRANSPORT_KIND) ?: currentTransportKind
         val isStopAction = (intent?.action == ACTION_STOP)
+        val (isRecording, transportKind) = synchronized(stateLock) {
+            if (startRequested && !isStopAction) {
+                Pair(desiredRecordingState, desiredTransportKind)
+            } else {
+                Pair(
+                    intent?.getBooleanExtra(EXTRA_IS_RECORDING, false) ?: false,
+                    intent?.getStringExtra(EXTRA_TRANSPORT_KIND) ?: currentTransportKind
+                )
+            }
+        }
         ensureChannel()
         val notification = buildNotification(isRecording, transportKind)
         try {

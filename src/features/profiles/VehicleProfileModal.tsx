@@ -17,7 +17,9 @@ import {
   closeVehicleProfileModal,
   deleteCustomProfileAction,
   engineParamsSignal,
+  exportSettingsBackupAction,
   getProfileCategory,
+  importSettingsBackupAction,
   importVehicleProfileAction,
   type ProfilesHost,
   profileImportName,
@@ -57,6 +59,7 @@ export function VehicleProfileModal({ host }: VehicleProfileModalProps) {
   void profilesVersion.value;
 
   const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const backupFileInputRef = useRef<HTMLInputElement | null>(null);
   const mgr = host.getProfileManager();
   const allProfiles = mgr ? mgr.getAllProfiles() : [];
   const builtinProfiles = allProfiles.filter((p) => p.builtin);
@@ -389,6 +392,58 @@ export function VehicleProfileModal({ host }: VehicleProfileModalProps) {
                   }}
                 />
               </label>
+            </div>
+          </div>
+
+          <div class="profile-units-card profile-backup-card">
+            <div class="profile-import-title">Резервная копия и перенос настроек</div>
+            <p class="profile-import-hint">
+              Сохраняет все раскладки панели, флаги, загруженные профили, опции ELM327, единицы
+              измерения и историю замеров в один JSON-файл.
+            </p>
+            <input
+              ref={backupFileInputRef}
+              type="file"
+              id="settingsBackupFileInput"
+              accept=".json"
+              style={{ display: 'none' }}
+              onChange={(e) => {
+                const input = e.currentTarget;
+                const file = input.files?.[0];
+                if (!file) return;
+                if (file.size > 5 * 1024 * 1024) {
+                  host.showToast('Файл бэкапа слишком большой (максимум 5 МБ)');
+                  input.value = '';
+                  return;
+                }
+                const reader = new FileReader();
+                reader.onload = () => {
+                  const text = String(reader.result || '');
+                  void importSettingsBackupAction(host, text);
+                };
+                reader.readAsText(file, 'utf-8');
+                input.value = '';
+              }}
+            />
+            <div class="profile-import-actions profile-backup-actions">
+              <button
+                id="btnExportSettingsBackup"
+                class="glass-btn btn-primary-glass btn-compact"
+                type="button"
+                onClick={() => {
+                  void exportSettingsBackupAction(host);
+                }}
+              >
+                Экспорт JSON
+              </button>
+              <button
+                id="btnImportSettingsBackup"
+                class="glass-btn btn-glass-secondary btn-compact"
+                type="button"
+                onClick={() => backupFileInputRef.current?.click()}
+              >
+                Восстановить из файла
+              </button>
             </div>
           </div>
         </div>

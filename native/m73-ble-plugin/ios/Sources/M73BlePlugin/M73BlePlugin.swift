@@ -6,6 +6,7 @@ import UIKit
 private actor PluginState {
     private(set) var activeTransportKind: String = "ble" // "ble" | "wifi"
     private(set) var audioEnabled: Bool = true
+    private(set) var switchingTransport: Bool = false
 
     func setActiveTransportKind(_ kind: String) {
         activeTransportKind = (kind == "wifi") ? "wifi" : "ble"
@@ -13,6 +14,59 @@ private actor PluginState {
 
     func setAudioEnabled(_ enabled: Bool) {
         audioEnabled = enabled
+    }
+
+    func setSwitchingTransport(_ switching: Bool) {
+        switchingTransport = switching
+    }
+
+    func activeKindIfNotSwitching() -> String? {
+        guard !switchingTransport else { return nil }
+        return activeTransportKind
+    }
+}
+
+/// Синхронный координатор отмены активного подключения без блокировки `sessionExecutor`.
+private final class ConnectCancellationGate: @unchecked Sendable {
+    private let lock = NSLock()
+    private var opGen: UInt64 = 0
+    private var inFlight = false
+
+    func beginRequest(abortInFlight: () -> Void) -> UInt64 {
+        lock.lock()
+        opGen &+= 1
+        let gen = opGen
+        let shouldAbort = inFlight
+        lock.unlock()
+        if shouldAbort {
+            abortInFlight()
+        }
+        return gen
+    }
+
+    func tryStartConnect(expectedGen: UInt64, start: () -> Void) -> Bool {
+        lock.lock()
+        guard opGen == expectedGen else {
+            lock.unlock()
+            return false
+        }
+        inFlight = true
+        lock.unlock()
+        start()
+        return true
+    }
+
+    func finishConnect() {
+        lock.lock()
+        inFlight = false
+        lock.unlock()
+    }
+
+    func isCurrent(_ gen: UInt64) -> Bool {
+        lock.lock()
+        let ok = (opGen == gen)
+        lock.unlock()
+        return ok
     }
 }
 
@@ -125,6 +179,7 @@ public class M73BlePlugin: CAPPlugin, CAPBridgedPlugin {
 
     private let state = PluginState()
     private let sessionExecutor = SerialTaskExecutor()
+    private let connectGate = ConnectCancellationGate()
 
     private static func prepareTransportSwitch(
         kind: String,
@@ -379,12 +434,23 @@ public class M73BlePlugin: CAPPlugin, CAPBridgedPlugin {
         let poller = bgPoller
         let bleBox = SendableBox(transport)
         let wifiBox = SendableBox(wifiTransport)
+        let gate = connectGate
+
+        let myGen = gate.beginRequest {
+            bleBox.value.disconnect(completion: nil)
+            wifiBox.value.disconnect(completion: nil)
+        }
 
         sessionExecutor.enqueue {
             guard weakSelf.value != nil else {
                 callBox.value.reject("Плагин недоступен")
                 return
             }
+            guard gate.isCurrent(myGen) else {
+                callBox.value.reject("Подключение отменено")
+                return
+            }
+            await state.setSwitchingTransport(true)
             await Self.prepareTransportSwitch(
                 kind: "ble",
                 state: state,
@@ -392,18 +458,34 @@ public class M73BlePlugin: CAPPlugin, CAPBridgedPlugin {
                 bleBox: bleBox,
                 wifiBox: wifiBox
             )
-            wifiBox.value.disconnect(completion: nil)
-            bleBox.value.connect(deviceId: deviceId, timeoutMs: timeoutMs) { result in
-                switch result {
-                case .success(let info):
-                    callBox.value.resolve([
-                        "id": info.id,
-                        "name": info.name,
-                        "transport": "ble"
-                    ])
-                case .failure(let err):
-                    callBox.value.reject(err.localizedDescription)
+            let wifiDiscTask = Task {
+                await Self.disconnectWifiAsync(wifiBox)
+            }
+            await BackgroundPoller.waitForTask(wifiDiscTask, timeoutMs: 1500)
+            await state.setSwitchingTransport(false)
+
+            let result: Result<(id: String, name: String), Error> = await withCheckedContinuation { continuation in
+                let started = gate.tryStartConnect(expectedGen: myGen) {
+                    bleBox.value.connect(deviceId: deviceId, timeoutMs: timeoutMs) { res in
+                        gate.finishConnect()
+                        continuation.resume(returning: res)
+                    }
                 }
+                if !started {
+                    continuation.resume(returning: .failure(M73BleError.scanError("Подключение отменено")))
+                } else if !gate.isCurrent(myGen) {
+                    bleBox.value.disconnect(completion: nil)
+                }
+            }
+            switch result {
+            case .success(let info):
+                callBox.value.resolve([
+                    "id": info.id,
+                    "name": info.name,
+                    "transport": "ble"
+                ])
+            case .failure(let err):
+                callBox.value.reject(err.localizedDescription)
             }
         }
     }
@@ -429,12 +511,23 @@ public class M73BlePlugin: CAPPlugin, CAPBridgedPlugin {
         let poller = bgPoller
         let bleBox = SendableBox(transport)
         let wifiBox = SendableBox(wifiTransport)
+        let gate = connectGate
+
+        let myGen = gate.beginRequest {
+            bleBox.value.disconnect(completion: nil)
+            wifiBox.value.disconnect(completion: nil)
+        }
 
         sessionExecutor.enqueue {
             guard weakSelf.value != nil else {
                 callBox.value.reject("Плагин недоступен")
                 return
             }
+            guard gate.isCurrent(myGen) else {
+                callBox.value.reject("Подключение Wi-Fi TCP отменено")
+                return
+            }
+            await state.setSwitchingTransport(true)
             await Self.prepareTransportSwitch(
                 kind: "wifi",
                 state: state,
@@ -443,20 +536,36 @@ public class M73BlePlugin: CAPPlugin, CAPBridgedPlugin {
                 wifiBox: wifiBox
             )
             bleBox.value.stopPollingStream(completion: nil)
-            bleBox.value.disconnect(completion: nil)
-            wifiBox.value.connect(host: host, port: port, timeoutMs: timeoutMs) { result in
-                switch result {
-                case .success(let info):
-                    callBox.value.resolve([
-                        "id": info.id,
-                        "name": info.name,
-                        "host": info.host,
-                        "port": info.port,
-                        "transport": "wifi"
-                    ])
-                case .failure(let err):
-                    callBox.value.reject(err.localizedDescription)
+            let bleDiscTask = Task {
+                await Self.disconnectBleAsync(bleBox)
+            }
+            await BackgroundPoller.waitForTask(bleDiscTask, timeoutMs: 1500)
+            await state.setSwitchingTransport(false)
+
+            let boxedResult: SendableBox<Result<WifiDeviceInfo, Error>> = await withCheckedContinuation { continuation in
+                let started = gate.tryStartConnect(expectedGen: myGen) {
+                    wifiBox.value.connect(host: host, port: port, timeoutMs: timeoutMs) { res in
+                        gate.finishConnect()
+                        continuation.resume(returning: SendableBox(res))
+                    }
                 }
+                if !started {
+                    continuation.resume(returning: SendableBox(.failure(M73BleError.portDiscoveryFailed("Подключение Wi-Fi TCP отменено"))))
+                } else if !gate.isCurrent(myGen) {
+                    wifiBox.value.disconnect(completion: nil)
+                }
+            }
+            switch boxedResult.value {
+            case .success(let info):
+                callBox.value.resolve([
+                    "id": info.id,
+                    "name": info.name,
+                    "host": info.host,
+                    "port": info.port,
+                    "transport": "wifi"
+                ])
+            case .failure(let err):
+                callBox.value.reject(err.localizedDescription)
             }
         }
     }
@@ -468,8 +577,16 @@ public class M73BlePlugin: CAPPlugin, CAPBridgedPlugin {
         let poller = bgPoller
         let bleBox = SendableBox(transport)
         let wifiBox = SendableBox(wifiTransport)
+        let audioBox = SendableBox(audioKeeper)
+        let gate = connectGate
+
+        _ = gate.beginRequest {
+            bleBox.value.disconnect(completion: nil)
+            wifiBox.value.disconnect(completion: nil)
+        }
 
         sessionExecutor.enqueue {
+            audioBox.value.stop()
             await poller.configure(BackgroundConfig())
             guard weakSelf.value != nil else {
                 callBox.value.resolve()
@@ -522,13 +639,12 @@ public class M73BlePlugin: CAPPlugin, CAPBridgedPlugin {
         let bleBox = SendableBox(transport)
 
         Task(priority: .userInitiated) {
-            let kind = await state.activeTransportKind
-            guard kind == "ble" else {
-                callBox.value.resolve()
+            guard await state.activeKindIfNotSwitching() == "ble" else {
+                callBox.value.resolve(["started": false])
                 return
             }
-            bleBox.value.startPollingStream(config: cfgBox.value)
-            callBox.value.resolve()
+            let started = bleBox.value.startPollingStream(config: cfgBox.value)
+            callBox.value.resolve(["started": started])
         }
     }
 
@@ -574,7 +690,10 @@ public class M73BlePlugin: CAPPlugin, CAPBridgedPlugin {
         }
 
         Task(priority: .userInitiated) {
-            let kind = await state.activeTransportKind
+            guard let kind = await state.activeKindIfNotSwitching() else {
+                handleSend(.failure(M73BleError.notConnected))
+                return
+            }
             if kind == "wifi" {
                 wifiBox.value.send(command: cmd, timeoutMs: timeoutMs, fromBackground: false, completion: handleSend)
             } else {

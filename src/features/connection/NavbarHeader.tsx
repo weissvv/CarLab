@@ -13,7 +13,6 @@ import {
 import { handleVersionBadgeClick, pwaUpdateReady, showCadenceInfo } from './pwa-updater';
 import {
   type ConnectionHost,
-  connectActionDisabled,
   connectButtonLabel,
   connectionLinkStatus,
   isDashboardTabActive
@@ -34,7 +33,6 @@ export function NavbarHeader({ host, isEditMode }: NavbarHeaderProps) {
   const showCustomize = isDashboardTabActive.value;
   const hasUpdate = pwaUpdateReady.value;
   const btnLabel = connectButtonLabel.value;
-  const btnDisabled = connectActionDisabled.value;
 
   const indicatorClass = linkView.indicatorClass;
   const indicatorTitle = linkView.indicatorTitle;
@@ -92,7 +90,6 @@ export function NavbarHeader({ host, isEditMode }: NavbarHeaderProps) {
             type="button"
             class="cadence-pill"
             title={`Частота опроса K-Line: Турбо + Конвейер ${APP_VERSION}`}
-            style={{ border: 'none' }}
             onClick={() => showCadenceInfo(host)}
           >
             <span class="cadence-dot" aria-hidden="true" />
@@ -161,7 +158,6 @@ export function NavbarHeader({ host, isEditMode }: NavbarHeaderProps) {
                 : 'glass-btn btn-connect-compact'
             }
             type="button"
-            disabled={btnDisabled}
             onClick={() => {
               void host.toggleConnection();
             }}
