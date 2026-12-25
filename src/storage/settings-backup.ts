@@ -97,7 +97,7 @@ function resolveStorage(storage?: KeyValueStorage | null): KeyValueStorage | nul
  */
 export function exportSettingsBackup(
   storage?: KeyValueStorage | null,
-  appVersion = '61.6.0'
+  appVersion = '61.7.0'
 ): CarLabSettingsBackup {
   const st = resolveStorage(storage);
   const entries: Record<string, string> = {};

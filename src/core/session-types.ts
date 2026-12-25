@@ -10,7 +10,7 @@ import type { ItelmaM73Protocol } from './protocols/m73';
 import type { ProtocolCapabilities, TelemetryData, VehicleProfile } from './types';
 import type { VehicleProfileManager } from './vehicle-profiles';
 
-export const APP_VERSION = 'v61.6';
+export const APP_VERSION = 'v61.7';
 
 export type SessionTabId =
   'tab-dashboard' | 'tab-dtc' | 'tab-adc' | 'tab-actuators' | 'tab-terminal';
@@ -126,6 +126,7 @@ export interface SessionProtocolLike {
   supportedMode01Pids?: Set<string>;
   customPids?: unknown[];
   _canDelegate?: SessionProtocolLike | null;
+  _ems31xxDelegate?: SessionProtocolLike | null;
   _obdFallback?: { resetTripFuelStats?(): void } | null;
   _legacyDelegate?: SessionProtocolLike | null;
   _m73Delegate?: ItelmaM73Protocol | null;

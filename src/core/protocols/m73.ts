@@ -27,7 +27,7 @@ import {
   isLegacyElmV13,
   probeKlineBusActivity,
   sendFinalAtReset,
-  tryBadKwp2000Fallback
+  tryNonstandardKwpFallback
 } from './kline-helpers';
 import {
   hasStoppedToken,
@@ -536,10 +536,10 @@ export class ItelmaM73Protocol extends BaseProtocol {
         throw new Error('Связь с Bluetooth адаптером разорвана во время инициализации');
       }
       // Fallback для нестандартного KWP2000 после провала AT FI и 81
-      const badKwp = await tryBadKwp2000Fallback(this.elm, '10');
-      if (badKwp.ok) {
-        session = { clean: badKwp.raw, ok: true };
-        if (badKwp.badKwp2000) {
+      const fallbackKwp = await tryNonstandardKwpFallback(this.elm, '10');
+      if (fallbackKwp.ok) {
+        session = { clean: fallbackKwp.raw, ok: true };
+        if (fallbackKwp.nonstandardKwp) {
           this._headersFallbackActive = true;
         }
       }

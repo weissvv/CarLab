@@ -1118,6 +1118,7 @@ export interface ProfileGroupProtocolHint {
   detectedFamily?: { id?: string } | null;
   detectedBus?: string;
   _canDelegate?: unknown;
+  _ems31xxDelegate?: unknown;
   nativeUdsActive?: boolean;
 }
 
@@ -1133,6 +1134,13 @@ export function resolveProfileGroup(
     if (protocol?.isInitialized) {
       const famId = protocol.detectedFamily?.id;
       if (famId === 'vaz_m73' || famId === 'vaz_b797') return 'm73';
+      const emsDelegate = protocol._ems31xxDelegate as
+        | { telemetryMode?: string; detectedBus?: string }
+        | null
+        | undefined;
+      if (emsDelegate) {
+        return emsDelegate.telemetryMode === 'obd2_fallback' ? 'obd2' : 'vaz_kline';
+      }
       const canDelegate = protocol._canDelegate as { nativeUdsActive?: boolean } | null | undefined;
       const isNativeCanUds = Boolean(protocol.nativeUdsActive || canDelegate?.nativeUdsActive);
       if (isNativeCanUds) return 'm73';
@@ -1145,7 +1153,8 @@ export function resolveProfileGroup(
       fam === 'vaz_m74_can' ||
       fam === 'vaz_m74_can_map' ||
       fam === 'vaz_m75' ||
-      fam === 'vaz_m86'
+      fam === 'vaz_m86' ||
+      fam === 'vaz_ems31xx'
     ) {
       return 'obd2';
     }

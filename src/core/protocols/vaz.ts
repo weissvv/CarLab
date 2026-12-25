@@ -34,7 +34,7 @@ import {
   isLegacyElmV13,
   probeKlineBusActivity,
   sendFinalAtReset,
-  tryBadKwp2000Fallback
+  tryNonstandardKwpFallback
 } from './kline-helpers';
 import {
   hasStoppedToken,
@@ -60,6 +60,9 @@ import {
   type VazBodyActuatorRunOptions,
   type VazBodyActuatorRunResult,
   type VazBodyBrand,
+  type VazBodyBus,
+  type VazBodyBusFilter,
+  type VazBodyDtcProtocol,
   VazBodyFrameParsers,
   type VazBodyGroup,
   type VazBodyLiveData,
@@ -70,6 +73,19 @@ import {
   type VazBodyScanResult
 } from './vaz-body-modules';
 import { VazCanFrameParsers, type VazCanResetResult, VazCanUdsProtocol } from './vaz-can-uds';
+import {
+  classifyEms31xxVariant,
+  EMS3120_ACTUATOR_MAP,
+  EMS3132_ACTUATOR_MAP,
+  type Ems31xxConcreteVariant,
+  Ems31xxFrameParsers,
+  type Ems31xxIdentInfo,
+  type Ems31xxResetResult,
+  type Ems31xxTelemetryMode,
+  type Ems31xxTransportMode,
+  type Ems31xxVariant,
+  VazEms31xxProtocol
+} from './vaz-ems31xx';
 import {
   type DetectedVazBus,
   detectVazFamilyByFirmware,
@@ -99,6 +115,12 @@ export type {
   EcuBrand,
   EcuEuroClass,
   EcuThrottleType,
+  Ems31xxConcreteVariant,
+  Ems31xxIdentInfo,
+  Ems31xxResetResult,
+  Ems31xxTelemetryMode,
+  Ems31xxTransportMode,
+  Ems31xxVariant,
   FirmwareIdentification,
   IdentificationConfidence,
   IdentifyFirmwareInput,
@@ -106,6 +128,9 @@ export type {
   VazBodyActuatorRunOptions,
   VazBodyActuatorRunResult,
   VazBodyBrand,
+  VazBodyBus,
+  VazBodyBusFilter,
+  VazBodyDtcProtocol,
   VazBodyGroup,
   VazBodyLiveData,
   VazBodyModule,
@@ -116,7 +141,11 @@ export type {
   VazEcuFamily
 };
 export {
+  classifyEms31xxVariant,
   detectVazFamilyByFirmware,
+  EMS3120_ACTUATOR_MAP,
+  EMS3132_ACTUATOR_MAP,
+  Ems31xxFrameParsers,
   FIRMWARE_IDENT_RULES,
   HARDWARE_IDENT_RULES,
   identifyEcuFirmware,
@@ -128,6 +157,7 @@ export {
   VazBodyScanner,
   VazCanFrameParsers,
   VazCanUdsProtocol,
+  VazEms31xxProtocol,
   VazLegacyKlineProtocol,
   VazLegacyParsers
 };
@@ -662,6 +692,7 @@ export class VazExtendedProtocol extends BaseProtocol {
   detectedHardwareId = '';
   detectedBus: DetectedVazBus = 'KLINE';
   _canDelegate: VazCanUdsProtocol | null = null;
+  _ems31xxDelegate: VazEms31xxProtocol | null = null;
   _legacyDelegate: VazLegacyKlineProtocol | null = null;
   _m73Delegate: ItelmaM73Protocol | null = null;
   _sharedM73: ItelmaM73Protocol | null = null;
@@ -684,11 +715,28 @@ export class VazExtendedProtocol extends BaseProtocol {
     const next = Boolean(flag);
     this._abortActuatorFlag = next;
     if (this._canDelegate) this._canDelegate._abortActuatorTest = next;
+    if (this._ems31xxDelegate) this._ems31xxDelegate._abortActuatorTest = next;
     if (this._legacyDelegate) this._legacyDelegate._abortActuatorTest = next;
     if (this._m73Delegate) this._m73Delegate._abortActuatorTest = next;
   }
 
   private _createInitialCapabilities(ecuFamily: string): ProtocolCapabilities {
+    if (ecuFamily === 'vaz_ems31xx') {
+      return BaseProtocol.createDefaultCapabilities({
+        adc: false,
+        actuators: true,
+        regulators: false,
+        resetWithInit: false,
+        recorder2105: false,
+        freezeFrame: true,
+        readiness: true,
+        mode06: true,
+        canScan: true,
+        obd2: true,
+        udsScan: true,
+        vazBodyScan: true
+      });
+    }
     const fam = ecuFamily && ecuFamily !== 'auto' ? VAZ_ECU_FAMILIES[ecuFamily] : null;
     const isLegacy = isLegacyVazFamily(ecuFamily);
     const isCan = fam?.bus === 'CAN';
@@ -875,17 +923,22 @@ export class VazExtendedProtocol extends BaseProtocol {
     }
 
     if (!this._isKlineInitResponseOk(initResp, targetAddr)) {
-      const badKwp = await tryBadKwp2000Fallback(this.elm, targetAddr);
-      if (!badKwp.ok) {
+      const fallbackKwp = await tryNonstandardKwpFallback(this.elm, targetAddr);
+      if (!fallbackKwp.ok) {
         return null;
       }
-      if (badKwp.badKwp2000) {
+      if (fallbackKwp.nonstandardKwp) {
         this._headersFallbackActive = true;
       }
-      if (badKwp.firmware) {
-        return { bus: 'KLINE', firmware: badKwp.firmware, raw: badKwp.raw, radr: targetAddr };
+      if (fallbackKwp.firmware) {
+        return {
+          bus: 'KLINE',
+          firmware: fallbackKwp.firmware,
+          raw: fallbackKwp.raw,
+          radr: targetAddr
+        };
       }
-      initResp = badKwp.raw;
+      initResp = fallbackKwp.raw;
     }
     for (const q of ['1A91', '1A9A', '1A80', '2180']) {
       const resp = await this.elm.send(q, 1200).catch(() => '');
@@ -934,7 +987,7 @@ export class VazExtendedProtocol extends BaseProtocol {
     ]) {
       await this.elm.send(cmd, 500).catch(() => '');
     }
-    for (const q of ['220091', '22009A', '0904']) {
+    for (const q of ['220091', '22009A', '0904', '22F194', '22F187', '22F191', '2180']) {
       const resp = await this.elm.send(q, 1400).catch(() => '');
       if (!resp) continue;
       // При CAN ERROR мгновенно пропускаем оставшиеся CAN-запросы
@@ -942,6 +995,15 @@ export class VazExtendedProtocol extends BaseProtocol {
         return null;
       }
       if (/NO\s*DATA|ERROR|UNABLE|\?/i.test(resp)) continue;
+      if (q === '2180') {
+        const parsed2180 = Ems31xxFrameParsers.parseIdent2180(resp, 'CAN');
+        const fw =
+          parsed2180?.asciiIdent || parsed2180?.softwareNumber || parsed2180?.partNumber || '';
+        if (fw.length >= 3) {
+          return { bus: 'CAN', firmware: fw, raw: resp };
+        }
+        continue;
+      }
       const map = IsoTpParser.parse(resp, 'CAN_11BIT', q.slice(0, 2));
       for (const bytes of map.values()) {
         if (bytes.length > 4 && (bytes[0] === 0x62 || bytes[0] === 0x49)) {
@@ -958,6 +1020,7 @@ export class VazExtendedProtocol extends BaseProtocol {
   async initEcu(): Promise<boolean> {
     this.isInitialized = false;
     this._canDelegate = null;
+    this._ems31xxDelegate = null;
     this._legacyDelegate = null;
     this._m73Delegate = null;
     this.detectedFamily = null;
@@ -980,6 +1043,36 @@ export class VazExtendedProtocol extends BaseProtocol {
 
     const requested =
       this.ecuFamily && this.ecuFamily !== 'auto' ? VAZ_ECU_FAMILIES[this.ecuFamily] : null;
+
+    if (requested?.id === 'vaz_ems31xx') {
+      const ems = new VazEms31xxProtocol(this.elm, {
+        id: this.profile.id,
+        name: this.profile.name,
+        ecuFamily: 'vaz_ems31xx',
+        customPids: this.profile.customPids || [],
+        elmOptions: this._elmOptionsOverride
+      });
+      ems.delay = this.delay.bind(this);
+      await ems.initEcu({ skipAtZ: true });
+      this._ems31xxDelegate = ems;
+      this.detectedFamily = requested;
+      this.detectedBus = ems.detectedBus;
+      this.detectedFirmware = ems.detectedFirmware;
+      this.detectedHardwareId = ems.detectedHardwareId;
+      this.detectedMatch = ems.detectedMatch;
+      this.latestData = ems.latestData;
+      this._lastFrame2101At = ems._lastFrame2101At;
+      this.capabilities = BaseProtocol.createDefaultCapabilities({
+        ...ems.capabilities,
+        vazBodyScan: true
+      });
+      this.isInitialized = true;
+      this.elm.log(
+        'info',
+        `ВАЗ ЭБУ определён: ${ems.getDisplayName()} [${this.detectedBus}] прошивка: ${this.detectedFirmware || '—'}`
+      );
+      return true;
+    }
 
     if (requested && requested.bus === 'CAN') {
       const canId = await this._tryCanIdent();
@@ -1042,6 +1135,23 @@ export class VazExtendedProtocol extends BaseProtocol {
       if (!ident && !requested) {
         ident = await this._tryKlineIdent('11', klineDiag);
       }
+      if (!ident && !requested) {
+        const emsProbe = await VazEms31xxProtocol.probeKline0x7A(this.elm, {
+          elmOptions: this._elmOptionsOverride,
+          delayFn: (ms) => this.delay(ms)
+        });
+        if (emsProbe) {
+          ident = {
+            bus: 'KLINE',
+            firmware: emsProbe.firmware,
+            raw: emsProbe.raw,
+            radr: '7A'
+          };
+          if (emsProbe.hardwareId) {
+            this.detectedHardwareId = emsProbe.hardwareId;
+          }
+        }
+      }
       if (!ident) {
         let diagHint = 'Проверьте зажигание.';
         if (klineDiag.busInitErrorCount >= 3) {
@@ -1049,16 +1159,29 @@ export class VazExtendedProtocol extends BaseProtocol {
           diagHint = probe.hint;
         }
         throw new Error(
-          `ЭБУ ВАЗ/LADA не обнаружен ни по K-Line (10/11/F1), ни по CAN (7E0/7E8). ${diagHint}`
+          `ЭБУ ВАЗ/LADA не обнаружен ни по K-Line (10/11/7A/F1), ни по CAN (7E0/7E8). ${diagHint}`
         );
       }
       this.detectedBus = ident.bus;
       this.detectedFirmware = ident.firmware || '';
       const registryMatch = identifyEcuFirmware({
         softwareId: ident.firmware,
+        hardwareId: this.detectedHardwareId,
         busHint: ident.bus
       });
-      if (registryMatch && VAZ_ECU_FAMILIES[registryMatch.familyId]) {
+      if (ident.radr === '7A' && VAZ_ECU_FAMILIES.vaz_ems31xx) {
+        this.detectedFamily = VAZ_ECU_FAMILIES.vaz_ems31xx;
+        this.detectedMatch = registryMatch || {
+          familyId: 'vaz_ems31xx',
+          brand: 'vaz',
+          name: 'Sirius EMS3132',
+          bus: 'KLINE',
+          euroClass: 'E3/E4',
+          throttleType: 'mechanical',
+          confidence: 'medium',
+          matchedBy: 'busFallback'
+        };
+      } else if (registryMatch && VAZ_ECU_FAMILIES[registryMatch.familyId]) {
         this.detectedMatch = registryMatch;
         this.detectedFamily = VAZ_ECU_FAMILIES[registryMatch.familyId];
       } else {
@@ -1083,9 +1206,40 @@ export class VazExtendedProtocol extends BaseProtocol {
       }
     }
 
-    // Для CAN-блоков ВАЗ (М74 CAN / MAP, М86, М75 CAN, ME17.9.7 CAN) поднимаем нативный VazCanUdsProtocol
-    // (с зондированием 22 00 01 и прозрачным fallback на Obd2Protocol)
-    if (this.detectedBus === 'CAN') {
+    // Для семейства Renault / Continental EMS3132 / EMS3120 / EMS3125 делегируем в VazEms31xxProtocol
+    if (this.detectedFamily.id === 'vaz_ems31xx') {
+      const ems = new VazEms31xxProtocol(this.elm, {
+        id: this.detectedFamily.id,
+        name: this.detectedFamily.name,
+        ecuFamily: 'vaz_ems31xx',
+        firmwareId: this.detectedFirmware,
+        hardwareId: this.detectedHardwareId,
+        detectedMatch: this.detectedMatch,
+        busHint: this.detectedBus,
+        customPids: this.profile.customPids || [],
+        elmOptions: this._elmOptionsOverride
+      });
+      ems.delay = this.delay.bind(this);
+      await ems.initEcu({
+        skipAtZ: true,
+        skipBusInit: this.detectedBus === 'KLINE',
+        initialBus: this.detectedBus,
+        initialFirmware: this.detectedFirmware,
+        initialHardwareId: this.detectedHardwareId,
+        initialHeadersFallback: this._headersFallbackActive
+      });
+      this._ems31xxDelegate = ems;
+      this.detectedBus = ems.detectedBus;
+      this.detectedFirmware = ems.detectedFirmware || this.detectedFirmware;
+      this.detectedHardwareId = ems.detectedHardwareId || this.detectedHardwareId;
+      this.detectedMatch = ems.detectedMatch || this.detectedMatch;
+      this.latestData = ems.latestData;
+      this._lastFrame2101At = ems._lastFrame2101At;
+      this.capabilities = BaseProtocol.createDefaultCapabilities({
+        ...ems.capabilities,
+        vazBodyScan: true
+      });
+    } else if (this.detectedBus === 'CAN') {
       this._canDelegate = new VazCanUdsProtocol(this.elm, {
         id: this.detectedFamily.id,
         name: this.detectedFamily.name,
@@ -1195,11 +1349,15 @@ export class VazExtendedProtocol extends BaseProtocol {
     if (this._canDelegate) {
       this._canDelegate.setEngineParams(params);
     }
+    if (this._ems31xxDelegate) {
+      this._ems31xxDelegate.setEngineParams(params);
+    }
   }
 
   async stopSession(): Promise<boolean> {
     this.isInitialized = false;
     if (this._canDelegate) return this._canDelegate.stopSession();
+    if (this._ems31xxDelegate) return this._ems31xxDelegate.stopSession();
     if (this._legacyDelegate) return this._legacyDelegate.stopSession();
     if (this._m73Delegate) {
       await this._m73Delegate.stopSession();
@@ -1214,16 +1372,19 @@ export class VazExtendedProtocol extends BaseProtocol {
 
   override isPureObd2(): boolean {
     if (this._canDelegate) return this._canDelegate.isPureObd2();
+    if (this._ems31xxDelegate) return this._ems31xxDelegate.isPureObd2();
     return false;
   }
 
   override isNativeKline(): boolean {
+    if (this._ems31xxDelegate) return this._ems31xxDelegate.isNativeKline();
     if (this._canDelegate || this.detectedBus === 'CAN') return false;
     return true;
   }
 
   override getKeepAliveCommand(): string {
     if (this._canDelegate) return this._canDelegate.getKeepAliveCommand();
+    if (this._ems31xxDelegate) return this._ems31xxDelegate.getKeepAliveCommand();
     if (this._legacyDelegate) return this._legacyDelegate.getKeepAliveCommand();
     if (this._m73Delegate) return this._m73Delegate.getKeepAliveCommand();
     return '3E';
@@ -1231,11 +1392,13 @@ export class VazExtendedProtocol extends BaseProtocol {
 
   override getDisplayName(): string {
     if (this._canDelegate) return this._canDelegate.getDisplayName();
+    if (this._ems31xxDelegate) return this._ems31xxDelegate.getDisplayName();
     if (this._legacyDelegate) return this._legacyDelegate.getDisplayName();
     return this.detectedMatch?.name || this.detectedFamily?.name || this.protocolName;
   }
 
   override getKlineReinitConfig(): { iiaCmd: string; initHeader: string } | null {
+    if (this._ems31xxDelegate) return this._ems31xxDelegate.getKlineReinitConfig();
     if (this._canDelegate || this.detectedBus === 'CAN') return null;
     if (this._legacyDelegate) return this._legacyDelegate.getKlineReinitConfig();
     return { iiaCmd: 'AT IIA 10', initHeader: 'AT SH 81 10 F1' };
@@ -1243,6 +1406,7 @@ export class VazExtendedProtocol extends BaseProtocol {
 
   async checkEcuAlive(): Promise<boolean> {
     if (this._canDelegate) return this._canDelegate.checkEcuAlive();
+    if (this._ems31xxDelegate) return this._ems31xxDelegate.checkEcuAlive();
     if (this._legacyDelegate) {
       const ok = await this._legacyDelegate.checkEcuAlive();
       this._headersFallbackActive = this._legacyDelegate._headersFallbackActive;
@@ -1276,6 +1440,14 @@ export class VazExtendedProtocol extends BaseProtocol {
       if (d) {
         this.latestData = d;
         this._lastFrame2101At = this._canDelegate._lastFrame2101At || Date.now();
+      }
+      return d;
+    }
+    if (this._ems31xxDelegate) {
+      const d = await this._ems31xxDelegate.pollCycle(activeSensorIds);
+      if (d) {
+        this.latestData = d;
+        this._lastFrame2101At = this._ems31xxDelegate._lastFrame2101At || Date.now();
       }
       return d;
     }
@@ -1381,6 +1553,9 @@ export class VazExtendedProtocol extends BaseProtocol {
     if (this._canDelegate) {
       return this._canDelegate.restoreBusConfig();
     }
+    if (this._ems31xxDelegate) {
+      return this._ems31xxDelegate.restoreBusConfig();
+    }
     if (this._legacyDelegate) {
       return this._legacyDelegate.restoreBusConfig();
     }
@@ -1398,6 +1573,7 @@ export class VazExtendedProtocol extends BaseProtocol {
 
   async readDtcCodes(): Promise<DtcCode[]> {
     if (this._canDelegate) return this._canDelegate.readDtcCodes();
+    if (this._ems31xxDelegate) return this._ems31xxDelegate.readDtcCodes();
     if (this._legacyDelegate) {
       const dtcs = await this._legacyDelegate.readDtcCodes();
       this._headersFallbackActive = this._legacyDelegate._headersFallbackActive;
@@ -1449,6 +1625,7 @@ export class VazExtendedProtocol extends BaseProtocol {
 
   async clearDtcCodes(): Promise<boolean> {
     if (this._canDelegate) return this._canDelegate.clearDtcCodes();
+    if (this._ems31xxDelegate) return this._ems31xxDelegate.clearDtcCodes();
     if (this._legacyDelegate) return this._legacyDelegate.clearDtcCodes();
     if (this._m73Delegate) return this._m73Delegate.clearDtcCodes();
     await this.elm.send('AT AT 0', 500).catch(() => {});
@@ -1481,6 +1658,9 @@ export class VazExtendedProtocol extends BaseProtocol {
         }) ||
         undefined;
       return info;
+    }
+    if (this._ems31xxDelegate) {
+      return this._ems31xxDelegate.readEcuInfo();
     }
     if (this._legacyDelegate) {
       return this._legacyDelegate.readEcuInfo();
@@ -1603,6 +1783,7 @@ export class VazExtendedProtocol extends BaseProtocol {
 
   getAdcProfile(): AdcProfileKind {
     if (this._canDelegate) return this._canDelegate.getAdcProfile();
+    if (this._ems31xxDelegate) return this._ems31xxDelegate.getAdcProfile();
     if (this._legacyDelegate) return this._legacyDelegate.getAdcProfile();
     if (this._m73Delegate) return 'm73_hfm5';
     const fam = this.detectedFamily?.id || this.ecuFamily;
@@ -1627,6 +1808,7 @@ export class VazExtendedProtocol extends BaseProtocol {
 
   getActuatorFamilyId(): string {
     if (this._canDelegate) return this._canDelegate.getActuatorFamilyId();
+    if (this._ems31xxDelegate) return this._ems31xxDelegate.getActuatorFamilyId();
     if (this._legacyDelegate) return this._legacyDelegate.getActuatorFamilyId();
     return this.detectedFamily?.id || this.ecuFamily || 'vaz_m73';
   }
@@ -1700,6 +1882,9 @@ export class VazExtendedProtocol extends BaseProtocol {
         this._lastFrame2101At = this._canDelegate._lastFrame2101At;
       }
       return d;
+    }
+    if (this._ems31xxDelegate) {
+      return null;
     }
     if (this._legacyDelegate) {
       const d = await this._legacyDelegate.pollAdcCycle();
@@ -1813,6 +1998,10 @@ export class VazExtendedProtocol extends BaseProtocol {
     if (this._canDelegate?.nativeUdsActive) {
       this._canDelegate._abortActuatorTest = this._abortActuatorFlag;
       return this._canDelegate.runActuatorTest(testType, options);
+    }
+    if (this._ems31xxDelegate) {
+      this._ems31xxDelegate._abortActuatorTest = this._abortActuatorFlag;
+      return this._ems31xxDelegate.runActuatorTest(testType, options);
     }
     if (this._legacyDelegate) {
       this._legacyDelegate._abortActuatorTest = this._abortActuatorFlag;
@@ -2053,6 +2242,9 @@ export class VazExtendedProtocol extends BaseProtocol {
     if (this._canDelegate?.nativeUdsActive) {
       return this._canDelegate.restoreRegulatorBusConfig();
     }
+    if (this._ems31xxDelegate) {
+      return this._ems31xxDelegate.restoreRegulatorBusConfig();
+    }
     if (this._legacyDelegate) {
       return this._legacyDelegate.restoreRegulatorBusConfig();
     }
@@ -2127,6 +2319,9 @@ export class VazExtendedProtocol extends BaseProtocol {
     if (this._canDelegate?.nativeUdsActive) {
       return this._canDelegate.resetController();
     }
+    if (this._ems31xxDelegate) {
+      return this._ems31xxDelegate.resetController();
+    }
     if (this._legacyDelegate) {
       return this._legacyDelegate.resetWithInit();
     }
@@ -2176,21 +2371,25 @@ export class VazExtendedProtocol extends BaseProtocol {
 
   async readReadinessMonitors(): Promise<ReadinessResult> {
     if (this._canDelegate) return this._canDelegate.readReadinessMonitors();
+    if (this._ems31xxDelegate) return this._ems31xxDelegate.readReadinessMonitors();
     throw new Error('Мониторы готовности OBD-II (01 01) доступны для CAN-блоков ВАЗ');
   }
 
   async readMode06Tests(): Promise<Mode06TestResult[]> {
     if (this._canDelegate) return this._canDelegate.readMode06Tests();
+    if (this._ems31xxDelegate) return this._ems31xxDelegate.readMode06Tests();
     throw new Error('Тесты Mode 06 доступны для CAN-блоков ВАЗ');
   }
 
   async readFreezeFrame(): Promise<FreezeFrameResult> {
     if (this._canDelegate) return this._canDelegate.readFreezeFrame();
+    if (this._ems31xxDelegate) return this._ems31xxDelegate.readFreezeFrame();
     throw new Error('Стоп-кадр OBD-II (Mode 02) доступен для CAN-блоков ВАЗ');
   }
 
   async scanSupportedEcus(): Promise<DiscoveredEcu[]> {
     if (this._canDelegate) return this._canDelegate.scanSupportedEcus();
+    if (this._ems31xxDelegate) return this._ems31xxDelegate.scanSupportedEcus();
     return [];
   }
 }

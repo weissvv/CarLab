@@ -168,6 +168,19 @@ export const BUILTIN_PROFILES: VehicleProfile[] = [
     builtin: true
   },
   {
+    id: 'vaz_ems31xx',
+    name: 'Renault / Continental EMS3132 / EMS3120 / EMS3125',
+    shortBadge: 'EMS31',
+    category: 'vaz',
+    group: 'ВАЗ / LADA',
+    description:
+      'LADA Largus (EMS3132 K-Line / EMS3120 CAN), Vesta и XRAY (EMS3125 CAN): паспорт 21 80 / UDS, телеметрия с OBD-II fallback, ошибки и тесты ИМ.',
+    protocolType: 'vaz_ext',
+    ecuFamily: 'vaz_ems31xx',
+    protocolCode: '6',
+    builtin: true
+  },
+  {
     id: 'vaz_j5',
     name: 'Январь 5.1 / VS 5.1 / Bosch M1.5.4',
     shortBadge: 'Я5.1',
@@ -201,7 +214,7 @@ export const BUILTIN_PROFILES: VehicleProfile[] = [
     group: 'ГАЗ / УАЗ / ЗАЗ (Микас)',
     recommended: true,
     description:
-      'Автоопределение ЭБУ ГАЗ, УАЗ и ЗАЗ по K-Line (Микас 7.6, 10.3 / 11.3 / 11.4+, Микас 11 / VS8 / 11CR / 11MT / 11ET).',
+      'Автоопределение ЭБУ ГАЗ, УАЗ и ЗАЗ по K-Line (Микас 7.6, 10.3 / 11.3 / 11.4+, Микас 11 / VS8 / 11CR / 11MT / 11ET, Микас 12 / 12.3 / 12.48).',
     protocolType: 'mikas_kwp',
     ecuFamily: 'auto',
     protocolCode: '5',
@@ -282,6 +295,45 @@ export const BUILTIN_PROFILES: VehicleProfile[] = [
       'Газель (ЗМЗ-40524) с электронным дросселем: параметры 21 07 / 21 01, АЦП 21 03, ошибки и ИМ.',
     protocolType: 'mikas_kwp',
     ecuFamily: 'mikas_11_et',
+    protocolCode: '5',
+    builtin: true
+  },
+  {
+    id: 'mikas_12',
+    name: 'Микас 12 (ГАЗ: УМЗ-4216 / EvoTech A274 / ГБО)',
+    shortBadge: 'М12',
+    category: 'gaz',
+    group: 'ГАЗ / УАЗ / ЗАЗ (Микас)',
+    description:
+      'ГАЗель Бизнес / Next (УМЗ-421647, EvoTech A274, в т.ч. битопливные CNG/LPG): параметры 21 07 / 21 09, АЦП 21 03, пропуски 21 04, регистратор 21 05, ИМ и сброс.',
+    protocolType: 'mikas_kwp',
+    ecuFamily: 'mikas_12',
+    protocolCode: '5',
+    builtin: true
+  },
+  {
+    id: 'mikas_12_3',
+    name: 'Микас 12.3 (ГАЗ: УМЗ-42164, е-газ)',
+    shortBadge: 'М12.3',
+    category: 'gaz',
+    group: 'ГАЗ / УАЗ / ЗАЗ (Микас)',
+    description:
+      'ГАЗель Бизнес (УМЗ-42164, Евро-4): телеметрия 21 E1, АЦП 21 F0 / 21 03, ошибки DTC, тесты ИМ и регуляторы ХХ/РХХ/КПА.',
+    protocolType: 'mikas_kwp',
+    ecuFamily: 'mikas_12_3',
+    protocolCode: '5',
+    builtin: true
+  },
+  {
+    id: 'mikas_12_48',
+    name: 'Микас 12.48 (ГАЗ: ЗМЗ-405 / 409, е-газ)',
+    shortBadge: 'М12.48',
+    category: 'gaz',
+    group: 'ГАЗ / УАЗ / ЗАЗ (Микас)',
+    description:
+      'ГАЗель / Соболь (ЗМЗ-405 / 409 / УМЗ-4216, Евро-4/5): параметры 21 07 / 21 09, АЦП 21 03, пропуски 21 04, регистратор 21 05, ИМ и сброс.',
+    protocolType: 'mikas_kwp',
+    ecuFamily: 'mikas_12_48',
     protocolCode: '5',
     builtin: true
   },

@@ -7,6 +7,7 @@
 
 import assert from 'node:assert';
 import { describe, test } from 'vitest';
+import { computeKwpChecksum } from '../src/core/protocols/kwp-frame.ts';
 import {
   detectKwpSecurityAccessDenied,
   MikasFrameParsers,
@@ -14,6 +15,7 @@ import {
   MikasSecurityAccessError
 } from '../src/core/protocols/mikas-kwp.ts';
 import { VazExtendedProtocol } from '../src/core/protocols/vaz.ts';
+import { identifyEcuFirmware } from '../src/core/protocols/vaz-firmware-registry.ts';
 import {
   getLegacyVazBusConfig,
   VazLegacyKlineProtocol,
@@ -836,5 +838,549 @@ describe('Этап 5: ГАЗ / УАЗ / ЗАЗ Микас KWP2000 (7.6, 10.3/11.
       }
     );
     assert.strictEqual(j5.capabilities.recorder2105, false);
+  });
+
+  test('Микас 12 (УМЗ-421647 / EvoTech A274 / битопливный CNG/LPG): автоопределение, 61 07 / 61 09 / 61 03 / 61 04 / 61 05, ИМ и safety', async () => {
+    // Кадр 61 07 Микас 12 (Little-Endian, 89 байт)
+    const m12 = new Uint8Array(89);
+    m12[0] = 0x61;
+    m12[1] = 0x07;
+    writeU16LE(m12, 2, 1640); // rpm = 820
+    writeS16LE(m12, 4, 88 * 128); // temp = 88.0°C
+    writeS16LE(m12, 6, 30 * 128); // intakeTemp = 30.0°C
+    writeU16LE(m12, 8, Math.round(3.5 * 128)); // throttle = 3.5%
+    writeU16LE(m12, 10, 4608); // injTime = 4.50 ms
+    writeU16LE(m12, 12, 240); // maf = 15.0 kg/h
+    writeU16LE(m12, 14, 2000); // cycleAir = 125.0
+    writeU16LE(m12, 16, 0); // speed = 0 km/h
+    writeU16LE(m12, 18, 2820); // voltage = 14.10V
+    writeU16LE(m12, 20, 320); // fuelRate = 1.25 l/h
+    writeU16LE(m12, 22, 0); // fuelInst100 = 0
+    writeU16LE(m12, 24, 8192); // lambdaCorr = 1.000
+    writeU16LE(m12, 26, 32 * 128); // iacSteps = 32
+    m12[30] = 1; // fuelPump
+    m12[31] = 1; // fan1
+    m12[32] = 0; // mil
+    m12[33] = 1; // acAllowed
+    m12[34] = 1; // purgeActive
+    writeU16LE(m12, 35, 240); // purgeRate = 15.0
+    writeU16LE(m12, 37, 1640); // idleTarget = 820
+    writeS16LE(m12, 39, 11 * 16); // spark = 11.0°
+    writeU16LE(m12, 41, 0); // loadWord = 0
+    m12[43] = 0; // fullLoad
+    writeS16LE(m12, 44, 480); // o2Volt = 0.469V
+    writeS16LE(m12, 46, 82); // multAdapt ≈ 1.010
+    writeS16LE(m12, 48, -41); // addAdapt ≈ -0.005
+    m12[52] = 2; // mode = 2 (idle)
+    writeU16BE(m12, 60, 0x1234);
+    m12[64] = 1; // dtcCount = 1
+    m12[65] = 0x19; // lambda(1) + o2Ready(8) + o2_2_ready(16)
+    writeS16LE(m12, 67, 512); // o2Volt2 = 0.500V
+    writeU16LE(m12, 79, Math.round(38.5 * 64)); // mapKpa = 38.5 kPa
+    writeU16LE(m12, 81, Math.round(100.5 * 64)); // baroKpa = 100.5 kPa
+    m12[88] = 0x01; // fan2
+
+    // Битопливный кадр 61 09 (CNG/LPG)
+    const m12Gas = new Uint8Array(36);
+    m12Gas[0] = 0x61;
+    m12Gas[1] = 0x09;
+    writeS16LE(m12Gas, 16, 42 * 128); // gasTemp = 42.0°C
+    writeU16LE(m12Gas, 18, 600); // gasPressure = 600 / 4 = 150.0 kPa
+    m12Gas[20] = 1; // fuelMode = 1 (газ)
+    m12Gas[21] = 0x04; // fuelRequest = газ
+    m12Gas[22] = 140; // gasLevel = 70.0%
+    writeU16LE(m12Gas, 24, 384); // gasRate = 1.50
+    writeU16LE(m12Gas, 30, 704); // gasInj = 5.50 ms
+    m12Gas[32] = 1; // gasValve1
+    m12Gas[33] = 1; // gasValve2
+    m12Gas[34] = 0; // gasValve3
+
+    // АЦП 61 03 Микас 12 (36 байт, LE)
+    const m12Adc = new Uint8Array(36);
+    m12Adc[0] = 0x61;
+    m12Adc[1] = 0x03;
+    writeU16LE(m12Adc, 2, 3610); // volt = 14.10V
+    writeU16LE(m12Adc, 4, 160); // temp ≈ 0.781V
+    writeU16LE(m12Adc, 6, 128); // tps ≈ 0.625V
+    writeU16LE(m12Adc, 8, 256); // maf/map ≈ 1.250V
+    writeU16LE(m12Adc, 10, 320); // airTemp ≈ 1.563V
+    writeU16LE(m12Adc, 12, 92); // o2 ≈ 0.449V
+    writeU16LE(m12Adc, 14, 30); // o2Resist1 = 120 Ohm
+    writeU16LE(m12Adc, 16, 102); // o2_2 ≈ 0.498V
+    writeU16LE(m12Adc, 18, 35); // o2Resist2 = 140 Ohm
+    writeU16LE(m12Adc, 20, 48); // knock ≈ 0.234V
+    writeU16LE(m12Adc, 22, 896); // tps2 ≈ 4.375V
+    writeU16LE(m12Adc, 24, 154); // pedal1 ≈ 0.752V
+    writeU16LE(m12Adc, 26, 77); // pedal2 ≈ 0.376V
+
+    // Пропуски 61 04 Микас 12 (54 байта, LE)
+    const m12Mis = new Uint8Array(54);
+    m12Mis[0] = 0x61;
+    m12Mis[1] = 0x04;
+    writeU16LE(m12Mis, 30, 12); // total
+    writeU16LE(m12Mis, 46, 3); // cyl1
+    writeU16LE(m12Mis, 48, 0); // cyl2
+    writeU16LE(m12Mis, 50, 7); // cyl3
+    writeU16LE(m12Mis, 52, 2); // cyl4
+
+    const recHex = buildM73Frame2105({
+      vin: 'X96A21R22H2681234',
+      engineCode: 'A27400',
+      firmwareId: 'UE1008',
+      prodDate: '2017-06',
+      totalMileageKm: 98450.5,
+      totalFuelLiters: 11200.25,
+      totalEngineTimeMin: 4200,
+      engineStartsCount: 2800,
+      recorderActive: true
+    });
+
+    const sent: string[] = [];
+    const elmM12 = makeFakeElm((cmd) => {
+      const up = cmd.replace(/\s+/g, '').toUpperCase();
+      sent.push(up);
+      if (up === 'ATFI') return 'BUS INIT: OK';
+      if (up === '1A91')
+        return `5A91${Buffer.from('9867.3763001-01').toString('hex').toUpperCase()}`;
+      if (up === '1A9A') return `5A9A${Buffer.from('UE1008_14').toString('hex').toUpperCase()}`;
+      if (up === '2107') return toHex(m12);
+      if (up === '2109') return toHex(m12Gas);
+      if (up === '2103') return toHex(m12Adc);
+      if (up === '2104') return toHex(m12Mis);
+      if (up === '2105') return recHex;
+      if (up === '1800FF00') return '5801013460'; // P0134
+      if (up === '14FF00') return '54FF00';
+      if (up.startsWith('30')) return `70${up.slice(2, 6)}`;
+      if (up === '1101') return '5101';
+      return 'OK';
+    });
+
+    const proto = new MikasKwpProtocol(elmM12, {
+      id: 'mikas_auto',
+      name: 'Авто Микас',
+      ecuFamily: 'auto'
+    });
+    proto.delay = async () => {};
+    await proto.initEcu();
+    assert.strictEqual(proto.activeFamily.id, 'mikas_12');
+    assert.strictEqual(proto.detectedHardware, '9867.3763001-01');
+    assert.strictEqual(proto.detectedFirmware, 'UE1008_14');
+    assert.strictEqual(proto.capabilities.recorder2105, true);
+
+    const live = await proto.pollCycle();
+    assert.ok(live);
+    assert.strictEqual(live.rpm, 820);
+    assert.strictEqual(live.temp, 88);
+    assert.strictEqual(live.intakeTemp, 30);
+    assert.strictEqual(live.throttle, 3.5);
+    assert.strictEqual(live.injTime, 4.5);
+    assert.strictEqual(live.maf, 15);
+    assert.strictEqual(live.voltage, 14.1);
+    assert.strictEqual(live.spark, 11);
+    assert.strictEqual(live.o2Volt, 0.469);
+    assert.strictEqual(live.o2Volt2, 0.5);
+    assert.strictEqual(live.mapKpa, 38.5);
+    assert.strictEqual(live.baroKpa, 100.5);
+    assert.strictEqual(live.dtcCount, 1);
+    assert.strictEqual(live.flags.idle, true);
+    assert.strictEqual(live.flags.fuelPump, true);
+    assert.strictEqual(live.flags.fan1, true);
+    assert.strictEqual(live.flags.fan2, true);
+    assert.strictEqual(live.flags.lambda, true);
+    assert.strictEqual(live.flags.o2Ready, true);
+
+    const gas = await proto.pollBifuelCycle();
+    assert.ok(gas);
+    assert.strictEqual(gas.customSensors.mikas12_gas_temp, 42);
+    assert.strictEqual(gas.customSensors.mikas12_gas_pressure_kpa, 150);
+    assert.strictEqual(gas.fuelPressureKpa, 150);
+    assert.strictEqual(gas.customSensors.mikas12_fuel_mode, 1);
+    assert.strictEqual(gas.customSensors.mikas12_gas_inj_ms, 5.5);
+    assert.strictEqual(gas.customSensors.mikas12_gas_valve_1, 1);
+
+    const adc = await proto.pollAdcCycle();
+    assert.ok(adc);
+    assert.strictEqual(adc.adc.volt, 14.1);
+    assert.strictEqual(adc.adc.o2Resist1, 120);
+    assert.strictEqual(adc.adc.o2Resist2, 140);
+    assert.strictEqual(adc.customSensors.adc_tps2, 4.375);
+
+    const mis = await proto.pollMisfiresCycle();
+    assert.ok(mis);
+    assert.strictEqual(mis.misfires.cyl1, 3);
+    assert.strictEqual(mis.misfires.cyl3, 7);
+    assert.strictEqual(mis.misfires.cyl4, 2);
+    assert.strictEqual(mis.misfires.total, 12);
+
+    const info = await proto.readEcuInfo();
+    assert.strictEqual(info.vin, 'X96A21R22H2681234');
+    assert.strictEqual(info.recorder?.totalMileageKm, 98450.5);
+
+    const dtcs = await proto.readDtcCodes();
+    assert.strictEqual(dtcs.length, 1);
+    assert.strictEqual(dtcs[0].code, 'P0134');
+    assert.strictEqual(await proto.clearDtcCodes(), true);
+
+    // --- Safety-проверки CarLab на работающем двигателе (rpm = 820, speed = 0) ---
+    assert.strictEqual(await proto.runActuatorTest('fan1_on'), true);
+    assert.strictEqual(await proto.runActuatorTest('fan2_on'), true);
+    assert.strictEqual(await proto.runActuatorTest('mil_test'), true);
+    assert.ok(sent.includes('300D06FF')); // Вентилятор 2 (Микас 12 IOControl)
+
+    // Опасные ИМ и E-Gas дроссель и сброс заблокированы при rpm > 0
+    await assert.rejects(() => proto.runActuatorTest('pump_on'), /двигатель работает/i);
+    await assert.rejects(() => proto.runActuatorTest('starter_on'), /двигатель работает/i);
+    await assert.rejects(() => proto.runActuatorTest('inj1_test'), /двигатель работает/i);
+    await assert.rejects(() => proto.setActuatorSetpoint('55', 15), /двигатель работает/i);
+    await assert.rejects(() => proto.resetWithInit(), /заглушенном двигателе/i);
+
+    // Баланс цилиндров на ХХ разрешён при allowIdleCylinderBalance + idle === true + 500..1500 rpm
+    assert.strictEqual(
+      await proto.runActuatorTest('inj1_test', { allowIdleCylinderBalance: true, durationMs: 10 }),
+      true
+    );
+
+    // При скорости > 0 заблокировано всё, включая вентилятор и регуляторы
+    proto.latestData.speed = 12;
+    await assert.rejects(() => proto.runActuatorTest('fan1_on'), /в движении/i);
+    await assert.rejects(() => proto.setActuatorSetpoint('42', 90), /в движении/i);
+
+    // При 0 км/ч и 0 об/мин все опасные ИМ, E-Gas, ГБО и сброс 11 01 разрешены
+    proto.latestData.speed = 0;
+    proto.latestData.rpm = 0;
+    assert.strictEqual(await proto.runActuatorTest('starter_on'), true);
+    assert.ok(sent.includes('300E06FF'));
+    assert.strictEqual(await proto.runActuatorTest('intake_valve_on'), true);
+    assert.ok(sent.includes('301006FF'));
+    assert.strictEqual(await proto.runActuatorTest('gas_inj1_test'), true);
+    assert.ok(sent.includes('307106FF'));
+    assert.strictEqual(await proto.setActuatorSetpoint('55', 20), true);
+    assert.ok(sent.includes('30C10714')); // 20 = 0x14 -> E-Gas C1
+    assert.strictEqual(await proto.setActuatorSetpoint('42', 90), true);
+    assert.ok(sent.includes('3042075A')); // 90 = 0x5A (900 об/мин)
+    assert.strictEqual(await proto.resetWithInit(), 'ok');
+  });
+
+  test('Микас 12.3 (УМЗ-42164) и Микас 12.48 (ЗМЗ-405/409): парсинг 61 E1 / 61 F0 / 61 07 (-2 байта), ИМ (01) и 7F xx 33', async () => {
+    // 1) Микас 12.3: кадр 61 E1 (Big-Endian, 109 байт)
+    const m123 = new Uint8Array(109);
+    m123[0] = 0x61;
+    m123[1] = 0xe1;
+    writeU16BE(m123, 2, 840); // rpm = 840
+    writeU16BE(m123, 4, 42); // throttle = 4.2%
+    writeS16BE(m123, 6, 125); // spark = 12.5°
+    writeU16BE(m123, 10, 850); // idleTarget = 850
+    writeU16BE(m123, 14, 3000); // map = 300.0 mmHg -> 40.0 kPa
+    writeU16BE(m123, 16, 102); // o2Volt = 102*5/1024 ≈ 0.498V
+    writeU16BE(m123, 18, 43500); // injTime = 4.35 ms
+    m123[20] = 127; // temp = 87°C
+    m123[21] = 68; // intakeTemp = 28°C
+    m123[24] = 0x1a; // idle(0x02) + o2Ready(0x08) + lambda(0x10)
+    m123[25] = 0x0c; // fuelPump(0x04) + fan1(0x08)
+    writeU16BE(m123, 58, 72); // iacSteps = 72
+    m123[64] = 0x40; // mil(0x40)
+    m123[66] = 139; // voltage = 13.9V
+    writeU16BE(m123, 72, 118); // fuelRate = 1.18 l/h
+    writeU16BE(m123, 92, 145); // maf = 14.5 kg/h
+    m123[98] = 0; // speed = 0
+    writeU16BE(m123, 99, 92); // o2Volt2 ≈ 0.449V
+    writeU16BE(m123, 105, 102); // lambdaCorr = 1.02
+    m123[108] = 1; // dtcCount = 1
+
+    // Динамический АЦП 61 F0 Микас 12.3 (Big-Endian)
+    const m123Adc = new Uint8Array(16);
+    m123Adc[0] = 0x61;
+    m123Adc[1] = 0xf0;
+    writeU16BE(m123Adc, 2, 160); // temp ≈ 0.781V
+    writeU16BE(m123Adc, 4, 100); // tps ≈ 0.488V
+    writeU16BE(m123Adc, 6, 205); // maf/map ≈ 1.001V
+    writeU16BE(m123Adc, 8, 300); // airTemp ≈ 1.465V
+    writeU16BE(m123Adc, 10, 92); // o2 ≈ 0.449V
+    writeU16BE(m123Adc, 12, 102); // o2_2 ≈ 0.498V
+    writeU16BE(m123Adc, 14, 712); // volt = 712*20/1024 ≈ 13.91V
+
+    const sent123: string[] = [];
+    const elm123 = makeFakeElm((cmd) => {
+      const up = cmd.replace(/\s+/g, '').toUpperCase();
+      sent123.push(up);
+      if (up === 'ATFI') return 'BUS INIT: OK';
+      if (up === '1A91')
+        return `5A91${Buffer.from('42164.3763001-01').toString('hex').toUpperCase()}`;
+      if (up === '1A9A')
+        return `5A9A${Buffer.from('M124152GA294060').toString('hex').toUpperCase()}`;
+      if (up === '21E1') return toHex(m123);
+      if (up.startsWith('2CF080')) return '6CF0';
+      if (up === '21F0') return toHex(m123Adc);
+      if (up.startsWith('30')) return `70${up.slice(2, 6)}`;
+      if (up === '1101') return '5101';
+      return 'OK';
+    });
+
+    const proto123 = new MikasKwpProtocol(elm123, {
+      id: 'mikas_auto',
+      name: 'Авто Микас',
+      ecuFamily: 'auto'
+    });
+    proto123.delay = async () => {};
+    await proto123.initEcu();
+    assert.strictEqual(proto123.activeFamily.id, 'mikas_12_3');
+
+    const d123 = await proto123.pollCycle();
+    assert.ok(d123);
+    assert.strictEqual(d123.rpm, 840);
+    assert.strictEqual(d123.throttle, 4.2);
+    assert.strictEqual(d123.spark, 12.5);
+    assert.strictEqual(d123.mapKpa, 40);
+    assert.strictEqual(d123.injTime, 4.35);
+    assert.strictEqual(d123.temp, 87);
+    assert.strictEqual(d123.voltage, 13.9);
+    assert.strictEqual(d123.o2Volt, 0.498);
+    assert.strictEqual(d123.o2Volt2, 0.449);
+    assert.strictEqual(d123.flags.idle, true);
+    assert.strictEqual(d123.flags.fuelPump, true);
+    assert.strictEqual(d123.flags.fan1, true);
+    assert.strictEqual(d123.flags.mil, true);
+
+    const adc123 = await proto123.pollAdcCycle();
+    assert.ok(adc123);
+    assert.strictEqual(adc123.adc.temp, 0.781);
+    assert.strictEqual(adc123.adc.volt, 13.91);
+
+    // ИМ Микас 12.3: байт включения 01 + 2-байтные BE регуляторы
+    proto123.latestData.rpm = 0;
+    assert.strictEqual(await proto123.runActuatorTest('coil1_test'), true);
+    assert.ok(sent123.includes('30110601'));
+    assert.ok(sent123.includes('30110600'));
+    assert.strictEqual(await proto123.runActuatorTest('starter_on'), true);
+    assert.ok(sent123.includes('301B0601'));
+    assert.strictEqual(await proto123.setActuatorSetpoint('42', 90), true);
+    assert.ok(sent123.includes('3042070384')); // 900 rpm BE
+    assert.strictEqual(await proto123.setActuatorSetpoint('43', 20), true);
+    assert.ok(sent123.includes('30510700C8')); // 20% * 10 = 200 = 0x00C8
+
+    // 2) Микас 12.48: сдвиг -2 байта после байта 32 + АЦП + 7F xx 33
+    const m1248 = new Uint8Array(68);
+    m1248[0] = 0x61;
+    m1248[1] = 0x07;
+    writeU16LE(m1248, 2, 1600); // rpm = 800
+    writeS16LE(m1248, 4, 85 * 128); // temp = 85°C
+    m1248[30] = 1; // fuelPump
+    m1248[31] = 0; // fan1
+    m1248[32] = 1; // mil
+    writeU16LE(m1248, 33, 160); // purgeRate = 10.0 (-2 shift)
+    writeU16LE(m1248, 35, 1600); // idleTarget = 800 (-2 shift)
+    writeS16LE(m1248, 37, 13 * 16); // spark = 13.0° (-2 shift)
+    writeS16LE(m1248, 42, 460); // o2Volt ≈ 0.449V (-2 shift)
+    m1248[50] = 2; // mode = idle (-2 shift)
+    m1248[62] = 3; // dtcCount = 3 (-2 shift)
+    writeS16LE(m1248, 64, 512); // o2Volt2 = 0.500V (-2 shift)
+
+    const parsed1248 = MikasFrameParsers.parseMikas12Frame2107(toHex(m1248), {
+      m12Variant: 'mikas12_48'
+    });
+    assert.ok(parsed1248);
+    assert.strictEqual(parsed1248.rpm, 800);
+    assert.strictEqual(parsed1248.purgeRate, 10);
+    assert.strictEqual(parsed1248.idleTarget, 800);
+    assert.strictEqual(parsed1248.spark, 13);
+    assert.strictEqual(parsed1248.o2Volt, 0.449);
+    assert.strictEqual(parsed1248.o2Volt2, 0.5);
+    assert.strictEqual(parsed1248.dtcCount, 3);
+    assert.strictEqual(parsed1248.flags.idle, true);
+
+    const m1248Adc = new Uint8Array(22);
+    m1248Adc[0] = 0x61;
+    m1248Adc[1] = 0x03;
+    writeU16LE(m1248Adc, 2, 3533); // volt = 13.80V
+    writeU16LE(m1248Adc, 12, 40); // knock
+    writeU16LE(m1248Adc, 14, 102); // o2 ≈ 0.498V
+    writeU16LE(m1248Adc, 16, 25); // o2Resist1 = 100
+    writeU16LE(m1248Adc, 18, 92); // o2_2 ≈ 0.449V
+    writeU16LE(m1248Adc, 20, 30); // o2Resist2 = 120
+    const parsed1248Adc = MikasFrameParsers.parseMikas12Frame2103(toHex(m1248Adc), {
+      m12Variant: 'mikas12_48'
+    });
+    assert.ok(parsed1248Adc);
+    assert.strictEqual(parsed1248Adc.adc.o2, 0.498);
+    assert.strictEqual(parsed1248Adc.adc.o2Resist1, 100);
+    assert.strictEqual(parsed1248Adc.adc.o2Resist2, 120);
+
+    // 7F xx 33 (SecurityAccessDenied) на Микас 12.48: не отправляет 27 01/02, выбрасывает MikasSecurityAccessError
+    const sentLocked: string[] = [];
+    const elmLocked12 = makeFakeElm((cmd) => {
+      const up = cmd.replace(/\s+/g, '').toUpperCase();
+      sentLocked.push(up);
+      if (up === 'ATFI') return 'BUS INIT: OK';
+      if (up === '1A91')
+        return `5A91${Buffer.from('9865.3763001-01').toString('hex').toUpperCase()}`;
+      if (up === '1A9A') return `5A9A${Buffer.from('M12448').toString('hex').toUpperCase()}`;
+      if (up === '2107' || up === '2105') return '7F 21 33';
+      if (up === '1101') return '7F 11 33';
+      return 'OK';
+    });
+    const protoLocked = new MikasKwpProtocol(elmLocked12, {
+      id: 'mikas_auto',
+      name: 'Авто Микас',
+      ecuFamily: 'auto'
+    });
+    protoLocked.delay = async () => {};
+    await protoLocked.initEcu();
+    assert.strictEqual(protoLocked.activeFamily.id, 'mikas_12_48');
+    await assert.rejects(
+      () => protoLocked.pollCycle(),
+      (err: unknown) => err instanceof MikasSecurityAccessError && err.serviceHex === '21'
+    );
+    await assert.rejects(
+      () => protoLocked.readRecorder2105(),
+      (err: unknown) => err instanceof MikasSecurityAccessError && err.serviceHex === '21'
+    );
+    await assert.rejects(
+      () => protoLocked.resetWithInit(),
+      (err: unknown) => err instanceof MikasSecurityAccessError && err.serviceHex === '11'
+    );
+    assert.ok(
+      !sentLocked.some((c) => c.startsWith('27')),
+      'Запрещено отправлять закрытые 27 01/02'
+    );
+  });
+
+  test('Микас 12 nonstandard KWP fallback (FF8383... / <DATA ERROR): инициализация, заголовки 81 10 80/84/85 и парсинг с AT H1', async () => {
+    const buildHeaderedKwp = (payload: Uint8Array): string => {
+      const hdr =
+        payload.length <= 63
+          ? Uint8Array.from([0x80 | payload.length, 0xf1, 0x10])
+          : Uint8Array.from([0x80, 0xf1, 0x10, payload.length]);
+      const frame = new Uint8Array(hdr.length + payload.length + 1);
+      frame.set(hdr, 0);
+      frame.set(payload, hdr.length);
+      frame[frame.length - 1] = computeKwpChecksum(frame, 0, frame.length - 1);
+      return `FF ${toHex(frame)} <DATA ERROR`;
+    };
+
+    const m12Payload = new Uint8Array(85);
+    m12Payload[0] = 0x61;
+    m12Payload[1] = 0x07;
+    writeU16LE(m12Payload, 2, 1760); // rpm = 880
+    writeS16LE(m12Payload, 4, 91 * 128); // temp = 91°C
+    writeU16LE(m12Payload, 18, 2800); // voltage = 14.0V
+    m12Payload[52] = 2; // idle
+
+    const sent: string[] = [];
+    const elmCompatKwp = makeFakeElm((cmd) => {
+      const up = cmd.replace(/\s+/g, '').toUpperCase();
+      sent.push(up);
+      if (up === 'ATFI') return 'BUS INIT: ERROR';
+      if (up === '84') return 'BUS INIT: OK\rFF 83 83 10 7F 84 11 <DATA ERROR';
+      if (up === '1A91') {
+        return `FF 80 F1 10 11 5A91${Buffer.from('9867.3763001-01').toString('hex').toUpperCase()} <DATA ERROR`;
+      }
+      if (up === '2107') return buildHeaderedKwp(m12Payload);
+      if (up.startsWith('30')) {
+        const ack = Uint8Array.from([0x70, Number.parseInt(up.slice(2, 4), 16), 0x06]);
+        return buildHeaderedKwp(ack);
+      }
+      return 'OK';
+    });
+
+    const proto = new MikasKwpProtocol(elmCompatKwp, {
+      id: 'mikas_auto',
+      name: 'Авто Микас',
+      ecuFamily: 'auto'
+    });
+    proto.delay = async () => {};
+    await proto.initEcu();
+    assert.strictEqual(proto._nonstandardKwpActive, true);
+    assert.strictEqual(proto._headersFallbackActive, true);
+    assert.strictEqual(proto.activeFamily.id, 'mikas_12');
+    assert.ok(sent.includes('ATSH811083'));
+    assert.ok(sent.includes('ATSH811092'));
+
+    const live = await proto.pollCycle();
+    assert.ok(live);
+    assert.strictEqual(live.rpm, 880);
+    assert.strictEqual(live.temp, 91);
+    assert.strictEqual(live.voltage, 14);
+    assert.ok(sent.includes('ATSH811080'));
+
+    assert.strictEqual(await proto.runActuatorTest('fan1_on'), true);
+    assert.ok(sent.includes('ATSH811084'));
+
+    assert.strictEqual(await proto.setActuatorSetpoint('42', 90), true);
+    assert.ok(sent.includes('ATSH811085'));
+  });
+
+  test('Профили, каталоги ИМ и уточнённый реестр прошивок Микас 12 / 12.3 / 12.48 / ВАЗ', () => {
+    const mgr = new VehicleProfileManager({ storage: null });
+    const ids = BUILTIN_PROFILES.map((p) => p.id);
+    for (const id of ['mikas_12', 'mikas_12_3', 'mikas_12_48']) {
+      assert.ok(ids.includes(id), `Профиль ${id} должен быть в BUILTIN_PROFILES`);
+      const prof = mgr.getProfileById(id);
+      assert.ok(prof);
+      assert.strictEqual(getProfileCategory(prof), 'gaz');
+      assert.strictEqual(resolveProfileGroup(prof), 'vaz_kline');
+      assert.ok(
+        mgr.createProtocolInstance(
+          makeFakeElm(() => 'OK'),
+          prof
+        ) instanceof MikasKwpProtocol
+      );
+    }
+
+    const m12Cat = getActuatorCatalogForFamily('mikas_12');
+    assert.ok(m12Cat.regulators.some((r) => r.key === 'throttleOpen'));
+    assert.ok(m12Cat.relays.some((r) => r.id === 'fan2_on'));
+    assert.ok(m12Cat.relays.some((r) => r.id === 'intake_valve_on'));
+    assert.strictEqual(m12Cat.coils.length, 4);
+
+    const m123Cat = getActuatorCatalogForFamily('mikas_12_3');
+    assert.ok(m123Cat.regulators.some((r) => r.key === 'rxx'));
+    assert.ok(m123Cat.relays.some((r) => r.id === 'starter_on'));
+    assert.ok(!m123Cat.relays.some((r) => r.id === 'fan2_on'));
+
+    const m1248Cat = getActuatorCatalogForFamily('mikas_12_48');
+    assert.ok(m1248Cat.regulators.some((r) => r.key === 'throttleOpen'));
+    assert.ok(m1248Cat.relays.some((r) => r.id === 'fan2_on'));
+
+    // Проверка уточнённых правил реестра прошивок и аппаратных номеров Микас / ВАЗ
+    const regCases: Array<{
+      sw?: string;
+      hw?: string;
+      busHint?: 'KLINE' | 'CAN';
+      familyId: string;
+      nameIncludes?: string;
+    }> = [
+      { sw: 'UE2214_15', busHint: 'KLINE', familyId: 'mikas_12', nameIncludes: 'Микас 12' },
+      { sw: 'UE4216_01', busHint: 'KLINE', familyId: 'mikas_12', nameIncludes: 'Микас 12' },
+      { sw: 'M12448', busHint: 'KLINE', familyId: 'mikas_12', nameIncludes: '12.48' },
+      { sw: 'M124152GA294060', busHint: 'KLINE', familyId: 'mikas_12', nameIncludes: '12.3' },
+      { hw: '9866.3763001-01', busHint: 'KLINE', familyId: 'mikas_12', nameIncludes: 'Микас 12' },
+      { hw: '9867.3763 001', busHint: 'KLINE', familyId: 'mikas_12', nameIncludes: 'Микас 12' },
+      { hw: '9893.3763001-01', busHint: 'KLINE', familyId: 'mikas_12', nameIncludes: 'Микас 12' },
+      { hw: '42164-3763001-01', busHint: 'KLINE', familyId: 'mikas_12', nameIncludes: '12.3' },
+      { hw: '4216.3763000-82', busHint: 'KLINE', familyId: 'mikas_10_3' },
+      { hw: 'TF698K-1411020-01', busHint: 'KLINE', familyId: 'mikas_10_3' },
+      { hw: '905.3761000-01', busHint: 'KLINE', familyId: 'mikas_11', nameIncludes: '11 ЕТ' },
+      { hw: '3163-3763011-00', busHint: 'KLINE', familyId: 'mikas_11' },
+      { sw: 'I455GDB1', busHint: 'CAN', familyId: 'vaz_m74_can', nameIncludes: 'MAP' },
+      { hw: '2130-1411020-02', busHint: 'KLINE', familyId: 'vaz_j72' },
+      { hw: '2360213763015-00', busHint: 'CAN', familyId: 'uaz_m86' }
+    ];
+    for (const c of regCases) {
+      const res = identifyEcuFirmware({
+        softwareId: c.sw,
+        hardwareId: c.hw,
+        busHint: c.busHint
+      });
+      assert.ok(res, `Должен распознаться ${c.sw || c.hw}`);
+      assert.strictEqual(res.familyId, c.familyId);
+      if (c.nameIncludes) {
+        assert.ok(
+          res.name.includes(c.nameIncludes),
+          `Ожидалось "${c.nameIncludes}" в "${res.name}"`
+        );
+      }
+    }
+    // Отсутствие ложных срабатываний на произвольной строке
+    assert.strictEqual(identifyEcuFirmware({ softwareId: 'UNKNOWN_9999' }), null);
   });
 });

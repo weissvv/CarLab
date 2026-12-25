@@ -427,7 +427,7 @@ describe('Settings JSON backup & restore', () => {
       unrelated_key: 'should_not_export'
     });
 
-    const backup = exportSettingsBackup(srcStorage, '61.6.0');
+    const backup = exportSettingsBackup(srcStorage, '61.7.0');
     expect(backup.format).toBe(SETTINGS_BACKUP_FORMAT);
     expect(backup.entries.carlab_active_profile_id_v1).toBe('vaz_m86');
     expect(backup.entries.m73_euro2_mode).toBe('true');

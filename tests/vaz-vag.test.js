@@ -882,6 +882,7 @@ test('Stage 2B DTC catalog: key integrity across all 5 modules, multi-module loo
     ['VAZ_EPS_DTC_DICT', vazBodyChassis.VAZ_EPS_DTC_DICT],
     ['VAZ_SRS_DTC_DICT', vazBodyChassis.VAZ_SRS_DTC_DICT],
     ['VAZ_BCM_DTC_DICT', vazBodyChassis.VAZ_BCM_DTC_DICT],
+    ['VAZ_BCM_CAN_DTC_DICT', vazBodyChassis.VAZ_BCM_CAN_DTC_DICT],
     ['VAZ_CLIMATE_DTC_DICT', vazBodyChassis.VAZ_CLIMATE_DTC_DICT],
     ['VAZ_AMT_DTC_DICT', vazBodyChassis.VAZ_AMT_DTC_DICT],
     ['VAZ_BODY_DTC_DICT', vazBodyChassis.VAZ_BODY_DTC_DICT],
@@ -1471,15 +1472,17 @@ test('Stage 6: K-Line body modules registry, ABS/EPS/Climate/BCM live param pars
     'АБС',
     'ЭУР',
     'SRS',
+    'КПП / Трансмиссия',
     'Климат / САУО',
     'Электропакет / ЦБКЭ'
   ]);
   const byGroup = VazBodyScanner.getModulesByGroup();
-  assert.ok(byGroup['АБС'].length >= 4, 'Must include Bosch 8.0/Largus, 5.3, 8.1, 9.0 K-Line');
-  assert.strictEqual(byGroup['ЭУР'].length, 6, 'Must include all 6 K-Line EPS modules');
-  assert.strictEqual(byGroup['SRS'].length, 2, 'Must include Autoliv ACU3 and Largus SRS');
-  assert.strictEqual(byGroup['Климат / САУО'].length, 5, 'Must include 4 VAZ + 1 UAZ K-Line climate modules');
-  assert.strictEqual(byGroup['Электропакет / ЦБКЭ'].length, 2, 'Must include Priora and Kalina Norma BCM');
+  assert.ok(byGroup['АБС'].length >= 6, 'Must include K-Line (8.0/5.3/8.1/9.0) and CAN (9.0/9.1, Vesta) ABS');
+  assert.strictEqual(byGroup['ЭУР'].length, 8, 'Must include 6 K-Line + 2 CAN (Vesta/XRay) EPS modules');
+  assert.strictEqual(byGroup['SRS'].length, 4, 'Must include K-Line (ACU3, Largus) and CAN (Takata, Vesta/XRay) SRS');
+  assert.strictEqual(byGroup['КПП / Трансмиссия'].length, 2, 'Must include AMT ZF and Jatco AY-K3 CAN');
+  assert.strictEqual(byGroup['Климат / САУО'].length, 8, 'Must include 5 K-Line + 3 CAN (Visteon Lux/SuperLux, Vesta) climate modules');
+  assert.strictEqual(byGroup['Электропакет / ЦБКЭ'].length, 3, 'Must include Priora, Kalina Norma (K-Line) and Granta/Priora 2 CAN BCM');
 
   const ccsUaz = VazBodyScanner.getModuleById('ccs_uaz');
   assert.ok(ccsUaz && ccsUaz.radr === '28' && ccsUaz.tadr === 'F0' && ccsUaz.tp === '3E01');
@@ -1700,7 +1703,10 @@ test('ADC and Actuator capabilities matrix across all BUILTIN_PROFILES + K-Line 
     'mikas_11_e2',
     'mikas_11_cr',
     'mikas_11_mt',
-    'mikas_11_et'
+    'mikas_11_et',
+    'mikas_12',
+    'mikas_12_3',
+    'mikas_12_48'
   ]);
   const expectedDisabledIds = new Set([
     'obd2_auto',
@@ -1732,6 +1738,27 @@ test('ADC and Actuator capabilities matrix across all BUILTIN_PROFILES + K-Line 
         ctx.CarLabFeatures.actuators.supportsResetWithInit.value,
         true,
         `${prof.id} must enable ResetWithInit immediately upon selection`
+      );
+    } else if (prof.id === 'vaz_ems31xx') {
+      assert.strictEqual(
+        ctx.CarLabFeatures.adc.supportsAdc.value,
+        false,
+        `${prof.id} must keep ADC tab disabled`
+      );
+      assert.strictEqual(
+        ctx.CarLabFeatures.actuators.supportsActuators.value,
+        true,
+        `${prof.id} must enable Actuators tab immediately upon selection`
+      );
+      assert.strictEqual(
+        ctx.CarLabFeatures.actuators.supportsRegulators.value,
+        false,
+        `${prof.id} must keep Regulators disabled (discrete Renault IOControl only)`
+      );
+      assert.strictEqual(
+        ctx.CarLabFeatures.actuators.supportsResetWithInit.value,
+        false,
+        `${prof.id} must keep Itelma ResetWithInit disabled`
       );
     } else if (expectedDisabledIds.has(prof.id)) {
       assert.strictEqual(
@@ -2604,6 +2631,7 @@ test('Expanded DTC catalog & firmware registry: extended VAZ body/chassis/powert
     vazBodyChassis.VAZ_EPS_DTC_DICT,
     vazBodyChassis.VAZ_SRS_DTC_DICT,
     vazBodyChassis.VAZ_BCM_DTC_DICT,
+    vazBodyChassis.VAZ_BCM_CAN_DTC_DICT,
     vazBodyChassis.VAZ_CLIMATE_DTC_DICT,
     vazBodyChassis.VAZ_AMT_DTC_DICT,
     saeP0.SAE_P0_DTC_DICT,

@@ -31,7 +31,7 @@ import {
   isLegacyElmV13,
   probeKlineBusActivity,
   sendFinalAtReset,
-  tryBadKwp2000Fallback
+  tryNonstandardKwpFallback
 } from './kline-helpers';
 import {
   hasStoppedToken,
@@ -965,13 +965,13 @@ export class VazLegacyKlineProtocol extends BaseProtocol {
       }
 
       if (!this._isInitOk(initResp)) {
-        const badKwp = await tryBadKwp2000Fallback(this.elm, this.busConfig.radr);
-        if (badKwp.ok) {
-          if (badKwp.badKwp2000) {
+        const fallbackKwp = await tryNonstandardKwpFallback(this.elm, this.busConfig.radr);
+        if (fallbackKwp.ok) {
+          if (fallbackKwp.nonstandardKwp) {
             this._headersFallbackActive = true;
           }
-          if (badKwp.firmware) {
-            this.detectedFirmware = badKwp.firmware;
+          if (fallbackKwp.firmware) {
+            this.detectedFirmware = fallbackKwp.firmware;
           }
         } else {
           let diagHint = '';

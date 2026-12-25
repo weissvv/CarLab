@@ -4,15 +4,21 @@
 
 import { BodyModulesPanel, type BodyModulesPanelProps } from './BodyModulesPanel';
 import { DtcTab, type DtcTabProps } from './DtcTab';
+import { PrioraBcmVisualPanel, type PrioraBcmVisualPanelProps } from './PrioraBcmVisualPanel';
 import {
+  BODY_LIVE_POLL_INTERVAL_MS,
   bodyActiveModuleId,
+  bodyBusManuallyChosen,
   bodyLiveBusy,
   bodyLiveData,
   bodyLiveError,
+  bodyLivePollingActive,
+  bodyLivePollingPaused,
   bodyRunningActuatorId,
   bodyScanBusy,
   bodyScanResults,
   bodyScanStatus,
+  bodySelectedBus,
   bodySelectedGroup,
   bodySelectedModuleId,
   clearBodyModuleDtcAction,
@@ -22,6 +28,7 @@ import {
   type DtcHost,
   type DtcProtocolLike,
   type DtcViewMode,
+  detectActiveEngineBus,
   dtcCleanSubtitle,
   dtcCleanTitle,
   dtcClearMuted,
@@ -31,6 +38,7 @@ import {
   dtcPanelSubtitle,
   dtcStore,
   dtcViewMode,
+  filterBodyModules,
   openBodyModuleDetailsAction,
   readBodyModuleParamsAction,
   readDtcAction,
@@ -38,21 +46,38 @@ import {
   resetDtcFeatureState,
   runBodyModuleActuatorAction,
   scanBodyModulesAction,
+  selectBodyBusAction,
   selectBodyGroupAction,
-  selectBodyModuleAction
+  selectBodyModuleAction,
+  startBodyModuleLivePollAction,
+  stopBodyModuleLivePollAction,
+  syncBodyBusWithActiveEngine,
+  toggleBodyModuleLivePollAction
 } from './store';
 
-export type { BodyModulesPanelProps, DtcHost, DtcProtocolLike, DtcTabProps, DtcViewMode };
+export type {
+  BodyModulesPanelProps,
+  DtcHost,
+  DtcProtocolLike,
+  DtcTabProps,
+  DtcViewMode,
+  PrioraBcmVisualPanelProps
+};
 export {
+  BODY_LIVE_POLL_INTERVAL_MS,
   BodyModulesPanel,
   bodyActiveModuleId,
+  bodyBusManuallyChosen,
   bodyLiveBusy,
   bodyLiveData,
   bodyLiveError,
+  bodyLivePollingActive,
+  bodyLivePollingPaused,
   bodyRunningActuatorId,
   bodyScanBusy,
   bodyScanResults,
   bodyScanStatus,
+  bodySelectedBus,
   bodySelectedGroup,
   bodySelectedModuleId,
   clearBodyModuleDtcAction,
@@ -60,6 +85,7 @@ export {
   closeBodyModuleDetailsAction,
   connectSingleBodyModuleAction,
   DtcTab,
+  detectActiveEngineBus,
   dtcCleanSubtitle,
   dtcCleanTitle,
   dtcClearMuted,
@@ -69,13 +95,20 @@ export {
   dtcPanelSubtitle,
   dtcStore,
   dtcViewMode,
+  filterBodyModules,
   openBodyModuleDetailsAction,
+  PrioraBcmVisualPanel,
   readBodyModuleParamsAction,
   readDtcAction,
   resetDtcErrorToIdle,
   resetDtcFeatureState,
   runBodyModuleActuatorAction,
   scanBodyModulesAction,
+  selectBodyBusAction,
   selectBodyGroupAction,
-  selectBodyModuleAction
+  selectBodyModuleAction,
+  startBodyModuleLivePollAction,
+  stopBodyModuleLivePollAction,
+  syncBodyBusWithActiveEngine,
+  toggleBodyModuleLivePollAction
 };

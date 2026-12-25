@@ -14,7 +14,12 @@ export type RelayActuatorTestId =
   | 'starter_on'
   | 'intake_valve_on'
   | 'lever_lock_on'
-  | 'adapt_throttle';
+  | 'adapt_throttle'
+  | 'purge_valve_on'
+  | 'o2_heater1_on'
+  | 'o2_heater2_on'
+  | 'iac_valve_on'
+  | 'overheat_lamp_on';
 
 export type InjectorActuatorTestId = 'inj1_test' | 'inj2_test' | 'inj3_test' | 'inj4_test';
 
@@ -231,6 +236,119 @@ export const ME17_ADAPT_THROTTLE_TEST: Readonly<RelayActuatorDef> = Object.freez
   iconTitle: 'Адаптация дросселя'
 });
 
+/** Тесты ИМ Renault / Siemens EMS3132 (K-Line 0x7A). */
+export const EMS3132_RELAY_ACTUATOR_TESTS: readonly RelayActuatorDef[] = Object.freeze([
+  {
+    id: 'pump_on',
+    title: 'Реле бензонасоса',
+    subtitle: 'Принудительная проверка насоса (ID 80 • строго 0 км/ч, 0 об/мин)',
+    iconClass: 'act-icon-pump',
+    iconTitle: 'Бензонасос'
+  },
+  {
+    id: 'purge_valve_on',
+    title: 'Клапан продувки адсорбера (КПА)',
+    subtitle: 'Проверка электромагнитного клапана (ID 86 • 3\u00A0сек)',
+    iconClass: 'act-icon-purge',
+    iconTitle: 'КПА'
+  },
+  {
+    id: 'o2_heater1_on',
+    title: 'Нагреватель ДК1 (до катализатора)',
+    subtitle: 'Проверка цепи подогрева ДК1 (ID 88 • 3.5\u00A0сек)',
+    iconClass: 'act-icon-mil',
+    iconTitle: 'Нагреватель ДК1'
+  },
+  {
+    id: 'o2_heater2_on',
+    title: 'Нагреватель ДК2 (после катализатора)',
+    subtitle: 'Проверка цепи подогрева ДК2 (ID A7 • 3.5\u00A0сек)',
+    iconClass: 'act-icon-mil',
+    iconTitle: 'Нагреватель ДК2'
+  },
+  {
+    id: 'fan1_on',
+    title: 'Вентилятор охлаждения (1\u00A0скорость)',
+    subtitle: 'Реле низкой скорости (ID 9F • строго 0 км/ч, 0 об/мин)',
+    iconClass: 'act-icon-fan1',
+    iconTitle: 'Вентилятор 1'
+  },
+  {
+    id: 'fan2_on',
+    title: 'Вентилятор охлаждения (2\u00A0скорость)',
+    subtitle: 'Реле высокой скорости (ID A0 • строго 0 км/ч, 0 об/мин)',
+    iconClass: 'act-icon-fan2',
+    iconTitle: 'Вентилятор 2'
+  },
+  {
+    id: 'mil_test',
+    title: 'Лампа «Check Engine» (MIL)',
+    subtitle: 'Проверка индикатора неисправности (ID 94 • 3.5\u00A0сек)',
+    iconClass: 'act-icon-mil',
+    iconTitle: 'Check Engine'
+  },
+  {
+    id: 'ac_on',
+    title: 'Муфта компрессора кондиционера',
+    subtitle: 'Проверка реле компрессора (ID 82 • 3.5\u00A0сек)',
+    iconClass: 'act-icon-ac',
+    iconTitle: 'Кондиционер'
+  },
+  {
+    id: 'iac_valve_on',
+    title: 'Клапан регулятора ХХ (РХХ)',
+    subtitle: 'Проверка клапана холостого хода (ID 83 • 3\u00A0сек)',
+    iconClass: 'act-icon-rxx',
+    iconTitle: 'Клапан РХХ'
+  },
+  {
+    id: 'overheat_lamp_on',
+    title: 'Лампа перегрева двигателя',
+    subtitle: 'Проверка индикатора перегрева ОЖ (ID 9E • 3.5\u00A0сек)',
+    iconClass: 'act-icon-mil',
+    iconTitle: 'Лампа перегрева'
+  }
+]);
+
+/** Тесты реле/клапанов Continental EMS3120 / EMS3125 (CAN 7E0/7E8). */
+export const EMS3120_RELAY_ACTUATOR_TESTS: readonly RelayActuatorDef[] = Object.freeze([
+  {
+    id: 'pump_on',
+    title: 'Топливный насос',
+    subtitle: 'Тест топливного насоса (ID 02 • строго 0 км/ч, 0 об/мин)',
+    iconClass: 'act-icon-pump',
+    iconTitle: 'Топливный насос'
+  },
+  {
+    id: 'fan1_on',
+    title: 'Вентилятор охлаждения (низкая скорость)',
+    subtitle: 'Тест реле низкой скорости (ID 03 • строго 0 км/ч, 0 об/мин)',
+    iconClass: 'act-icon-fan1',
+    iconTitle: 'Вентилятор 1'
+  },
+  {
+    id: 'fan2_on',
+    title: 'Вентилятор охлаждения (высокая скорость)',
+    subtitle: 'Тест реле высокой скорости (ID 04 • строго 0 км/ч, 0 об/мин)',
+    iconClass: 'act-icon-fan2',
+    iconTitle: 'Вентилятор 2'
+  },
+  {
+    id: 'purge_valve_on',
+    title: 'Клапан продувки адсорбера (КПА)',
+    subtitle: 'Тест э.м. клапана фильтра паров (ID 20 • 3\u00A0сек)',
+    iconClass: 'act-icon-purge',
+    iconTitle: 'КПА'
+  },
+  {
+    id: 'ac_on',
+    title: 'Реле компрессора кондиционера',
+    subtitle: 'Тест команды компрессора (ID 27 • 3.5\u00A0сек)',
+    iconClass: 'act-icon-ac',
+    iconTitle: 'Кондиционер'
+  }
+]);
+
 export const INJECTOR_ACTUATOR_TESTS: readonly CompactActuatorDef[] = Object.freeze([
   { id: 'inj1_test', title: 'Форсунка 1', subtitle: 'Проверка (2.5\u00A0сек)' },
   { id: 'inj2_test', title: 'Форсунка 2', subtitle: 'Проверка (2.5\u00A0сек)' },
@@ -249,6 +367,11 @@ export const ALL_ACTUATOR_TEST_IDS: readonly ActuatorTestId[] = Object.freeze([
   ...RELAY_ACTUATOR_TESTS.map((t) => t.id),
   ...M7489_EXTRA_RELAY_TESTS.map((t) => t.id),
   ME17_ADAPT_THROTTLE_TEST.id,
+  'purge_valve_on',
+  'o2_heater1_on',
+  'o2_heater2_on',
+  'iac_valve_on',
+  'overheat_lamp_on',
   ...INJECTOR_ACTUATOR_TESTS.map((t) => t.id),
   ...COIL_ACTUATOR_TESTS.map((t) => t.id)
 ]);
@@ -382,6 +505,44 @@ export function getActuatorCatalogForFamily(
   options?: ActuatorCatalogOptions | null
 ): FamilyActuatorCatalog {
   const fam = String(familyId || 'vaz_m73').toLowerCase();
+
+  if (
+    fam === 'vaz_ems3132' ||
+    fam === 'vaz_ems31xx' ||
+    fam === 'vaz_ems3120' ||
+    fam === 'vaz_ems3125'
+  ) {
+    const isKline3132 =
+      fam === 'vaz_ems3132' || (fam === 'vaz_ems31xx' && options?.bus === 'KLINE');
+    if (isKline3132) {
+      return {
+        familyId: 'vaz_ems3132',
+        familyLabel: 'Siemens EMS3132 (K-Line, Largus)',
+        isCanUds: false,
+        hasSeparateControllerReset: false,
+        regulators: [],
+        relays: EMS3132_RELAY_ACTUATOR_TESTS,
+        injectors: [],
+        coils: []
+      };
+    }
+    const label =
+      fam === 'vaz_ems3125'
+        ? 'Continental EMS3125 (CAN, Vesta / XRAY)'
+        : fam === 'vaz_ems3120'
+          ? 'Continental EMS3120 (CAN, Largus 2)'
+          : 'Continental EMS3120 / EMS3125 (CAN)';
+    return {
+      familyId: fam,
+      familyLabel: label,
+      isCanUds: true,
+      hasSeparateControllerReset: false,
+      regulators: [],
+      relays: EMS3120_RELAY_ACTUATOR_TESTS,
+      injectors: INJECTOR_ACTUATOR_TESTS,
+      coils: COIL_ACTUATOR_TESTS
+    };
+  }
 
   if (fam === 'vaz_me1797' || fam === 'uaz_me1797') {
     const isCanUds =
@@ -532,6 +693,34 @@ export function getActuatorCatalogForFamily(
       hasSeparateControllerReset: false,
       regulators: regs,
       relays: RELAY_ACTUATOR_TESTS.filter((r) => r.id !== 'fan2_on' && r.id !== 'starter_on'),
+      injectors: INJECTOR_ACTUATOR_TESTS,
+      coils: COIL_ACTUATOR_TESTS
+    };
+  }
+
+  if (fam === 'mikas_12' || fam === 'mikas_12_3' || fam === 'mikas_12_48') {
+    if (fam === 'mikas_12_3') {
+      return {
+        familyId: 'mikas_12_3',
+        familyLabel: 'Микас 12.3 (ГАЗ, УМЗ-42164)',
+        isCanUds: false,
+        hasSeparateControllerReset: false,
+        regulators: [REGULATOR_DEF_MAP.idleRpm, REGULATOR_DEF_MAP.rxx, REGULATOR_DEF_MAP.purge],
+        relays: RELAY_ACTUATOR_TESTS.filter((r) => r.id !== 'fan2_on'),
+        injectors: INJECTOR_ACTUATOR_TESTS,
+        coils: COIL_ACTUATOR_TESTS
+      };
+    }
+    const isM1248 = fam === 'mikas_12_48';
+    return {
+      familyId: fam,
+      familyLabel: isM1248 ? 'Микас 12.48 (ГАЗ, е-газ)' : 'Микас 12 (ГАЗ, е-газ)',
+      isCanUds: false,
+      hasSeparateControllerReset: false,
+      regulators: [REGULATOR_DEF_MAP.idleRpm, REGULATOR_DEF_MAP.purge, THROTTLE_REGULATOR_DEF],
+      relays: isM1248
+        ? RELAY_ACTUATOR_TESTS
+        : [...RELAY_ACTUATOR_TESTS, M7489_EXTRA_RELAY_TESTS[0]],
       injectors: INJECTOR_ACTUATOR_TESTS,
       coils: COIL_ACTUATOR_TESTS
     };

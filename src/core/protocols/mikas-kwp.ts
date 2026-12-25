@@ -4,10 +4,13 @@
  *  - Микас 10.3 / 11.3 / 11.4+ (ГАЗ / УАЗ / ЗАЗ)
  *  - Микас 11 / VS8 Евро-2 (ГАЗ / УАЗ)
  *  - Микас 11CR (Евро-3, Chrysler), Микас 11MT (Евро-3, мех. дроссель), Микас 11ET (Евро-3, е-газ)
+ *  - Микас 12 (УМЗ-421647 / EvoTech A274 / ЗМЗ-405/409, в т.ч. битопливные CNG/LPG)
+ *  - Микас 12.3 (УМЗ-42164, Евро-4, е-газ)
+ *  - Микас 12.48 (ЗМЗ-405 / 409 / УМЗ-4216, Евро-4/5, е-газ)
  *
- * Шина: AT SP 5, AT IIA 10, AT SH 81 10 F1, TP = 3E01.
+ * Шина: AT SP 5, AT IIA 10, AT SH 81 10 F1, TP = 3E01 (плюс fallback нестандартного KWP2000 для клонов ELM327).
  * Если конкретная прошивка Микас возвращает 7F xx 33 (SecurityAccessDenied),
- * протокол формирует понятную ошибку при отказе доступа.
+ * протокол выбрасывает MikasSecurityAccessError с понятным сообщением пользователю.
  */
 
 import type { AdcProfileKind } from '../adc-evaluator';
@@ -20,9 +23,22 @@ import {
   resolveElmPollingTiming
 } from '../elm-options';
 import { logElmCloneWarningIfNeeded } from '../elm-state';
-import type { DtcCode, EcuInfo, ElmTransportLike, TelemetryData, VehicleProfile } from '../types';
+import type {
+  DtcCode,
+  EcuInfo,
+  ElmTransportLike,
+  Recorder2105Data,
+  TelemetryData,
+  VehicleProfile
+} from '../types';
 import { BaseProtocol } from './base';
-import { isLegacyElmV13, sendFinalAtReset } from './kline-helpers';
+import {
+  isBusInitErrorResponse,
+  isLegacyElmV13,
+  probeKlineBusActivity,
+  sendFinalAtReset,
+  tryNonstandardKwpFallback
+} from './kline-helpers';
 import {
   hasStoppedToken,
   isDesyncResponseForRequest,
@@ -37,6 +53,7 @@ import {
   identifyEcuFirmware,
   VAZ_ECU_FAMILIES
 } from './vaz-firmware-registry';
+import { parseRecorder2105Frame } from './vaz-recorder';
 
 export type MikasFamilyId =
   | 'auto'
@@ -45,12 +62,17 @@ export type MikasFamilyId =
   | 'mikas_11_e2'
   | 'mikas_11_cr'
   | 'mikas_11_mt'
-  | 'mikas_11_et';
+  | 'mikas_11_et'
+  | 'mikas_12'
+  | 'mikas_12_3'
+  | 'mikas_12_48';
 
 export type Mikas103Variant = 'mikas76' | 'mikas103';
+export type Mikas12Variant = 'mikas12' | 'mikas12_48';
 
 export interface MikasParseOptions {
   variant?: Mikas103Variant;
+  m12Variant?: Mikas12Variant;
   target?: TelemetryData | null;
   requireHeadered?: boolean;
 }
@@ -92,11 +114,13 @@ interface MikasFamilyDescriptor {
   id: Exclude<MikasFamilyId, 'auto'>;
   name: string;
   brand: DtcBrand;
-  arch: 'mikas103' | 'mikas11';
+  arch: 'mikas103' | 'mikas11' | 'mikas12' | 'mikas12_3';
   m103Variant?: Mikas103Variant;
-  primaryPollCmd: '2101' | '2107';
-  adcCmd: '21E2' | '2103';
+  m12Variant?: Mikas12Variant;
+  primaryPollCmd: '2101' | '2107' | '21E1';
+  adcCmd: '21E2' | '2103' | '21F0';
   isElectronicThrottle?: boolean;
+  supportsRecorder2105?: boolean;
 }
 
 export const MIKAS_FAMILIES: Readonly<
@@ -152,8 +176,50 @@ export const MIKAS_FAMILIES: Readonly<
     primaryPollCmd: '2107',
     adcCmd: '2103',
     isElectronicThrottle: true
+  },
+  mikas_12: {
+    id: 'mikas_12',
+    name: 'Микас 12 (ГАЗ)',
+    brand: 'gaz',
+    arch: 'mikas12',
+    m12Variant: 'mikas12',
+    primaryPollCmd: '2107',
+    adcCmd: '2103',
+    isElectronicThrottle: true,
+    supportsRecorder2105: true
+  },
+  mikas_12_3: {
+    id: 'mikas_12_3',
+    name: 'Микас 12.3 (ГАЗ)',
+    brand: 'gaz',
+    arch: 'mikas12_3',
+    primaryPollCmd: '21E1',
+    adcCmd: '21F0',
+    isElectronicThrottle: true
+  },
+  mikas_12_48: {
+    id: 'mikas_12_48',
+    name: 'Микас 12.48 (ГАЗ)',
+    brand: 'gaz',
+    arch: 'mikas12',
+    m12Variant: 'mikas12_48',
+    primaryPollCmd: '2107',
+    adcCmd: '2103',
+    isElectronicThrottle: true,
+    supportsRecorder2105: true
   }
 });
+
+/** Безопасные ИМ на заведённом двигателе (строго при скорости 0 км/ч) */
+const ALLOWED_ON_RUNNING_MIKAS_ACTUATORS: ReadonlySet<string> = new Set([
+  'fan1_on',
+  'fan2_on',
+  'mil_test'
+]);
+
+/** Динамический список АЦП Микас 12.3 (KWP 2C F0 80 -> 21 F0, первые 7 каналов из открытой спецификации) */
+const MIKAS123_DYNAMIC_ADC_DEFINE_CMD =
+  '2CF08001010702010102020101120201010C02010104020101090201010A02';
 
 function _round1(v: number): number {
   return Math.round(v * 10) / 10;
@@ -545,11 +611,362 @@ export function parseMikas11Frame2103(
   return d;
 }
 
+/**
+ * Парсер основного кадра `21 07` (или `21 01`) -> `61 07` / `61 01` для Микас 12 и Микас 12.48 (Little-Endian).
+ * Учитывает сдвиг флагов после байта 32 на Микас 12.48 (`variant: 'mikas12_48'`, -2 байта).
+ */
+export function parseMikas12Frame2107(
+  rawResp: string,
+  options: MikasParseOptions | null = null
+): TelemetryData | null {
+  const b = _extractPayload(rawResp, 0x61, Boolean(options?.requireHeadered));
+  if (!b || b.length < 41 || (b[1] !== 0x07 && b[1] !== 0x01)) return null;
+
+  const isM1248 = options?.m12Variant === 'mikas12_48';
+  const shift = isM1248 ? -2 : 0;
+  const d = options?.target || BaseProtocol.createEmptyData();
+
+  d.rpm = Math.round(_u16le(b[2], b[3]) / 2);
+  d.temp = _round1(_s16le(b[4], b[5]) / 128.0);
+  d.intakeTemp = _round1(_s16le(b[6], b[7]) / 128.0);
+  d.throttle = _round1(_u16le(b[8], b[9]) / 128.0);
+  d.injTime = _round2(_u16le(b[10], b[11]) / 1024.0);
+  d.maf = _round1(_u16le(b[12], b[13]) / 16.0);
+  d.cycleAir = _round1(_u16le(b[14], b[15]) / 16.0);
+  d.speed = _round1(_u16le(b[16], b[17]) / 128.0);
+  d.voltage = _round2(_u16le(b[18], b[19]) / 200.0);
+  d.fuelRate = _round2(_u16le(b[20], b[21]) / 256.0);
+  d.fuelInst100 = _round1(_u16le(b[22], b[23]) / 16.0);
+  d.lambdaCorr = _round3(_u16le(b[24], b[25]) / 8192.0);
+  d.iacSteps = Math.round(_u16le(b[26], b[27]) / 128.0);
+
+  const purgeIdx = 35 + shift;
+  const idleTargetIdx = 37 + shift;
+  const sparkIdx = 39 + shift;
+  const loadIdx = 41 + shift;
+  const fullLoadIdx = 43 + shift;
+  const o2Idx = 44 + shift;
+  const multIdx = 46 + shift;
+  const addIdx = 48 + shift;
+  const modeIdx = 52 + shift;
+  const cksIdx = 60 + shift;
+  const dtcIdx = 64 + shift;
+  const flags65Idx = 65 + shift;
+  const o2_2Idx = isM1248 ? 64 : 67;
+
+  if (b.length > purgeIdx + 1) {
+    d.purgeRate = _round1(_u16le(b[purgeIdx], b[purgeIdx + 1]) / 16.0);
+  }
+  if (b.length > idleTargetIdx + 1) {
+    d.idleTarget = Math.round(_u16le(b[idleTargetIdx], b[idleTargetIdx + 1]) / 2.0);
+  }
+  if (b.length > sparkIdx + 1) {
+    d.spark = _round1(_s16le(b[sparkIdx], b[sparkIdx + 1]) / 16.0);
+  }
+  const loadWord = b.length > loadIdx + 1 ? _u16le(b[loadIdx], b[loadIdx + 1]) : 1;
+  if (b.length > o2Idx + 1) {
+    d.o2Volt = _round3(_s16le(b[o2Idx], b[o2Idx + 1]) / 1024.0);
+  }
+  if (b.length > multIdx + 1) {
+    d.multAdapt = _round3(1.0 + _s16le(b[multIdx], b[multIdx + 1]) / 8192.0);
+  }
+  if (b.length > addIdx + 1) {
+    d.addAdapt = _round3(_s16le(b[addIdx], b[addIdx + 1]) / 8192.0);
+  }
+  if (b.length > cksIdx + 1) {
+    d.ecuChecksum = _u16be(b[cksIdx], b[cksIdx + 1]);
+  }
+  if (b.length > dtcIdx) {
+    d.dtcCount = b[dtcIdx] || 0;
+  }
+  if (b.length > o2_2Idx + 1) {
+    d.o2Volt2 = _round3(_s16le(b[o2_2Idx], b[o2_2Idx + 1]) / 1024.0);
+  }
+  if (!isM1248 && b.length >= 81) {
+    // ДАД (кПа): байты 79..80 (/ 64.0)
+    d.mapKpa = _round1(_u16le(b[79], b[80]) / 64.0);
+  }
+  if (!isM1248 && b.length >= 83) {
+    d.baroKpa = _round1(_u16le(b[81], b[82]) / 64.0);
+  }
+
+  _computeDerivedMetrics(d);
+
+  if (d.flags) {
+    d.flags.fuelPump = (b[30] & 0x01) !== 0;
+    d.flags.fan1 = (b[31] & 0x01) !== 0;
+    d.flags.mil = (b[32] & 0x01) !== 0;
+    if (!isM1248) {
+      d.flags.acAllowed = (b[33] & 0x01) !== 0;
+      d.flags.purgeActive = (b[34] & 0x01) !== 0;
+    }
+    const mode = b.length > modeIdx ? b[modeIdx] & 0x07 : -1;
+    d.flags.idle = mode === 2 || (mode === -1 && d.rpm > 0 && loadWord === 0);
+    d.flags.fullLoad = (b.length > fullLoadIdx && (b[fullLoadIdx] & 0x01) !== 0) || mode === 4;
+    if (!isM1248 && b.length > flags65Idx) {
+      const f65 = b[flags65Idx];
+      d.flags.lambda = (f65 & 0x01) !== 0;
+      d.flags.o2Ready = (f65 & 0x08) !== 0;
+      d.flags.o2_2_ready = (f65 & 0x10) !== 0;
+      d.flags.fuelCut = (f65 & 0x20) !== 0;
+    } else if (isM1248 && b.length > 63) {
+      d.flags.lambda = (b[63] & 0x01) !== 0;
+    }
+    if (!isM1248 && b.length >= 89) {
+      d.flags.fan2 = (b[88] & 0x01) !== 0;
+    }
+  }
+
+  d.timestamp = Date.now();
+  return d;
+}
+
+/**
+ * Парсер битопливного кадра `21 09` -> `61 09` Микас 12 / 12.48 (CNG/LPG, Little-Endian).
+ * Заполняет давление/температуру газа, тип топлива (`0=бензин, 1=газ, 2=смесь`), впрыск и клапаны ГБО.
+ */
+export function parseMikas12Frame2109(
+  rawResp: string,
+  options: MikasParseOptions | null = null
+): TelemetryData | null {
+  const b = _extractPayload(rawResp, 0x61, Boolean(options?.requireHeadered));
+  if (!b || b.length < 22 || b[1] !== 0x09) return null;
+
+  const d = options?.target || BaseProtocol.createEmptyData();
+  const gasTempC = _round1(_s16le(b[16], b[17]) / 128.0);
+  // Давление газа (МПа -> кПа: u16le / 4000 * 1000 = u16le / 4)
+  const gasPressureKpa = _round1(_u16le(b[18], b[19]) / 4.0);
+  const fuelMode = b[20] & 0x03; // 0 = бензин, 1 = газ, 2 = смесь
+  const fuelRequest = (b[21] & 0x04) !== 0 ? 1 : 0;
+
+  d.customSensors.mikas12_gas_temp = gasTempC;
+  d.customSensors.mikas12_gas_pressure_kpa = gasPressureKpa;
+  d.customSensors.mikas12_fuel_mode = fuelMode;
+  d.customSensors.mikas12_fuel_request = fuelRequest;
+  if (gasPressureKpa > 0) {
+    d.fuelPressureKpa = gasPressureKpa;
+  }
+  if (b.length >= 23) {
+    d.customSensors.mikas12_gas_level = _round1(b[22] / 2.0);
+  }
+  if (b.length >= 26) {
+    d.customSensors.mikas12_gas_rate = _round2(_u16le(b[24], b[25]) / 256.0);
+  }
+  if (b.length >= 32) {
+    d.customSensors.mikas12_gas_inj_ms = _round2(_u16le(b[30], b[31]) / 128.0);
+  }
+  if (b.length >= 35) {
+    d.customSensors.mikas12_gas_valve_1 = (b[32] & 0x01) !== 0 ? 1 : 0;
+    d.customSensors.mikas12_gas_valve_2 = (b[33] & 0x01) !== 0 ? 1 : 0;
+    d.customSensors.mikas12_gas_valve_3 = (b[34] & 0x01) !== 0 ? 1 : 0;
+  }
+
+  d.timestamp = Date.now();
+  return d;
+}
+
+/**
+ * Парсер АЦП Микас 12 / 12.48 (`21 03` -> `61 03`, Little-Endian).
+ */
+export function parseMikas12Frame2103(
+  rawResp: string,
+  options: MikasParseOptions | null = null
+): TelemetryData | null {
+  const b = _extractPayload(rawResp, 0x61, Boolean(options?.requireHeadered));
+  if (!b || b.length < 14 || b[1] !== 0x03) return null;
+
+  const isM1248 = options?.m12Variant === 'mikas12_48';
+  const d = options?.target || BaseProtocol.createEmptyData();
+
+  d.adc.volt = _round2(_u16le(b[2], b[3]) / 256.0);
+  d.adc.temp = _round3((_u16le(b[4], b[5]) * 5.0) / 1024.0);
+  d.adc.tps = _round3((_u16le(b[6], b[7]) * 5.0) / 1024.0);
+  d.adc.maf = _round3((_u16le(b[8], b[9]) * 5.0) / 1024.0);
+  d.adc.airTemp = _round3((_u16le(b[10], b[11]) * 5.0) / 1024.0);
+
+  if (isM1248) {
+    d.knockVolt = _round3((_u16le(b[12], b[13]) * 5.0) / 1024.0);
+    d.adc.o2 = b.length >= 16 ? _round3((_u16le(b[14], b[15]) * 5.0) / 1024.0) : 0;
+    d.adc.o2Resist1 = b.length >= 18 ? _u16le(b[16], b[17]) * 4 : null;
+    d.adc.o2_2 = b.length >= 20 ? _round3((_u16le(b[18], b[19]) * 5.0) / 1024.0) : null;
+    d.adc.o2Resist2 = b.length >= 22 ? _u16le(b[20], b[21]) * 4 : null;
+  } else {
+    d.adc.o2 = _round3((_u16le(b[12], b[13]) * 5.0) / 1024.0);
+    d.adc.o2Resist1 = b.length >= 16 ? _u16le(b[14], b[15]) * 4 : null;
+    d.adc.o2_2 = b.length >= 18 ? _round3((_u16le(b[16], b[17]) * 5.0) / 1024.0) : null;
+    d.adc.o2Resist2 = b.length >= 20 ? _u16le(b[18], b[19]) * 4 : null;
+    if (b.length >= 22) {
+      d.knockVolt = _round3((_u16le(b[20], b[21]) * 5.0) / 1024.0);
+    }
+    if (b.length >= 24) {
+      d.customSensors.adc_tps2 = _round3((_u16le(b[22], b[23]) * 5.0) / 1024.0);
+    }
+    if (b.length >= 28) {
+      d.customSensors.adc_pedal1 = _round3((_u16le(b[24], b[25]) * 5.0) / 1024.0);
+      d.customSensors.adc_pedal2 = _round3((_u16le(b[26], b[27]) * 5.0) / 1024.0);
+    }
+  }
+
+  d.adc.roughRoad = null;
+  d.adc.roughRoadG = null;
+  d.adc.valvePurge = null;
+  d.timestamp = Date.now();
+  return d;
+}
+
+/**
+ * Парсер кадра пропусков воспламенения Микас 12 / 12.48 (`21 04` -> `61 04`, Little-Endian).
+ */
+export function parseMikas12Frame2104(
+  rawResp: string,
+  options: MikasParseOptions | null = null
+): TelemetryData | null {
+  const b = _extractPayload(rawResp, 0x61, Boolean(options?.requireHeadered));
+  if (!b || b.length < 32 || b[1] !== 0x04) return null;
+
+  const d = options?.target || BaseProtocol.createEmptyData();
+  const totalWord = _u16le(b[30], b[31]);
+  if (b.length >= 54) {
+    d.misfires.cyl1 = _u16le(b[46], b[47]);
+    d.misfires.cyl2 = _u16le(b[48], b[49]);
+    d.misfires.cyl3 = _u16le(b[50], b[51]);
+    d.misfires.cyl4 = _u16le(b[52], b[53]);
+    const sum = d.misfires.cyl1 + d.misfires.cyl2 + d.misfires.cyl3 + d.misfires.cyl4;
+    d.misfires.total = Math.max(totalWord, sum);
+  } else {
+    d.misfires.total = totalWord;
+  }
+  d.timestamp = Date.now();
+  return d;
+}
+
+/**
+ * Парсер основного кадра Микас 12.3 (`21 E1` -> `61 E1`, Big-Endian).
+ * При получении `61 01` автоматически делегирует в `parseMikas103Frame2101`.
+ */
+export function parseMikas123Frame21E1(
+  rawResp: string,
+  options: MikasParseOptions | null = null
+): TelemetryData | null {
+  const b = _extractPayload(rawResp, 0x61, Boolean(options?.requireHeadered));
+  if (!b || b.length < 26) return null;
+  if (b[1] === 0x01) {
+    return parseMikas103Frame2101(rawResp, { ...options, variant: 'mikas103' });
+  }
+  if (b[1] !== 0xe1) return null;
+
+  const d = options?.target || BaseProtocol.createEmptyData();
+  d.rpm = _u16be(b[2], b[3]);
+  d.throttle = _round1(_u16be(b[4], b[5]) / 10.0);
+  d.spark = _round1(_s16be(b[6], b[7]) / 10.0);
+  d.idleTarget = _u16be(b[10], b[11]);
+
+  const rawMap = _u16be(b[14], b[15]) / 10.0;
+  d.mapKpa = rawMap > 140 ? _round1(rawMap * 0.133322) : _round1(rawMap);
+  d.o2Volt = _round3((_u16be(b[16], b[17]) * 5.0) / 1024.0);
+
+  const injUsTenths = _u16be(b[18], b[19]);
+  d.injTime =
+    injUsTenths > 0
+      ? _round2(injUsTenths / 10000.0)
+      : _round2(Math.max(0, _s16be(b[8], b[9])) / 100.0);
+  d.temp = _round1(b[20] - 40);
+  d.intakeTemp = _round1(b[21] - 40);
+
+  if (b.length >= 60) {
+    d.iacSteps = _u16be(b[58], b[59]);
+  }
+  if (b.length >= 67) {
+    d.voltage = _round2(b[66] / 10.0);
+  }
+  if (b.length >= 74) {
+    d.fuelRate = _round2(_u16be(b[72], b[73]) / 100.0);
+  }
+  if (b.length >= 94) {
+    d.maf = _round1(_u16be(b[92], b[93]) / 10.0);
+  }
+  if (b.length >= 99) {
+    d.speed = b[98];
+  }
+  if (b.length >= 101) {
+    d.o2Volt2 = _round3((_u16be(b[99], b[100]) * 5.0) / 1024.0);
+  }
+  if (b.length >= 107) {
+    d.lambdaCorr = _round3(_u16be(b[105], b[106]) / 100.0);
+  }
+  if (b.length >= 109) {
+    d.dtcCount = b[108] || 0;
+  }
+
+  _computeDerivedMetrics(d);
+
+  if (d.flags) {
+    const f24 = b[24] || 0;
+    const f25 = b[25] || 0;
+    d.flags.fullLoad = (f24 & 0x01) !== 0;
+    d.flags.idle = (f24 & 0x02) !== 0;
+    d.flags.fuelCut = (f24 & 0x04) !== 0;
+    d.flags.o2Ready = (f24 & 0x08) !== 0;
+    d.flags.lambda = (f24 & 0x10) !== 0;
+    d.flags.knock = (f24 & 0x80) !== 0;
+    d.flags.fuelPump = (f25 & 0x04) !== 0;
+    d.flags.fan1 = (f25 & 0x08) !== 0;
+    d.flags.purgeActive = (f25 & 0x40) !== 0;
+    if (b.length >= 65) {
+      const f64 = b[64] || 0;
+      d.flags.acAllowed = (f64 & 0x20) !== 0;
+      d.flags.mil = (f64 & 0x40) !== 0;
+    }
+  }
+
+  d.timestamp = Date.now();
+  return d;
+}
+
+/**
+ * Парсер АЦП Микас 12.3 (`21 F0` -> `61 F0`, Big-Endian каналы `* 5 / 1024`;
+ * при получении `61 E2` / `61 03` делегирует в `parseMikas103FrameAdc`).
+ */
+export function parseMikas123FrameAdc(
+  rawResp: string,
+  options: MikasParseOptions | null = null
+): TelemetryData | null {
+  const b = _extractPayload(rawResp, 0x61, Boolean(options?.requireHeadered));
+  if (!b || b.length < 10) return null;
+  if (b[1] === 0xe2 || b[1] === 0x03) {
+    return parseMikas103FrameAdc(rawResp, options);
+  }
+  if (b[1] !== 0xf0) return null;
+
+  const d = options?.target || BaseProtocol.createEmptyData();
+  d.adc.temp = _round3((_u16be(b[2], b[3]) * 5.0) / 1024.0);
+  d.adc.tps = _round3((_u16be(b[4], b[5]) * 5.0) / 1024.0);
+  d.adc.maf = _round3((_u16be(b[6], b[7]) * 5.0) / 1024.0);
+  d.adc.airTemp = _round3((_u16be(b[8], b[9]) * 5.0) / 1024.0);
+  d.adc.o2 = b.length >= 12 ? _round3((_u16be(b[10], b[11]) * 5.0) / 1024.0) : 0;
+  d.adc.o2_2 = b.length >= 14 ? _round3((_u16be(b[12], b[13]) * 5.0) / 1024.0) : null;
+  d.adc.volt =
+    b.length >= 16 ? _round2((_u16be(b[14], b[15]) * 20.0) / 1024.0) : Math.max(d.voltage, 0);
+  d.adc.o2Resist1 = null;
+  d.adc.o2Resist2 = null;
+  d.adc.roughRoad = null;
+  d.adc.roughRoadG = null;
+  d.adc.valvePurge = null;
+  d.timestamp = Date.now();
+  return d;
+}
+
 export const MikasFrameParsers = {
   parseMikas103Frame2101,
   parseMikas103FrameAdc,
   parseMikas11Frame2101,
   parseMikas11Frame2103,
+  parseMikas12Frame2107,
+  parseMikas12Frame2109,
+  parseMikas12Frame2103,
+  parseMikas12Frame2104,
+  parseMikas123Frame21E1,
+  parseMikas123FrameAdc,
   detectKwpSecurityAccessDenied
 };
 
@@ -737,14 +1154,317 @@ const MIKAS11_ACTUATOR_MAP: Readonly<Record<string, MikasActuatorDef>> = Object.
   }
 });
 
+/** Таблица ИМ Микас 12 / 12.48 (KWP2000 IOControl 30 <ID> 06 FF / 00) */
+const MIKAS12_ACTUATOR_MAP: Readonly<Record<string, MikasActuatorDef>> = Object.freeze({
+  pump_on: {
+    id: '09',
+    name: 'Реле бензонасоса',
+    durationMs: 3000,
+    startCmd: '300906FF',
+    stopCmd: '30090600',
+    releaseCmd: '300900'
+  },
+  fan1_on: {
+    id: '0A',
+    name: 'Вентилятор охлаждения 1',
+    durationMs: 4000,
+    startCmd: '300A06FF',
+    stopCmd: '300A0600',
+    releaseCmd: '300A00'
+  },
+  fan2_on: {
+    id: '0D',
+    name: 'Вентилятор охлаждения 2',
+    durationMs: 4000,
+    startCmd: '300D06FF',
+    stopCmd: '300D0600',
+    releaseCmd: '300D00'
+  },
+  ac_on: {
+    id: '0B',
+    name: 'Реле кондиционера',
+    durationMs: 3500,
+    startCmd: '300B06FF',
+    stopCmd: '300B0600',
+    releaseCmd: '300B00'
+  },
+  mil_test: {
+    id: '0C',
+    name: 'Лампа Check Engine (MIL)',
+    durationMs: 3500,
+    startCmd: '300C06FF',
+    stopCmd: '300C0600',
+    releaseCmd: '300C00'
+  },
+  starter_on: {
+    id: '0E',
+    name: 'Реле блокировки стартера',
+    durationMs: 2500,
+    startCmd: '300E06FF',
+    stopCmd: '300E0600',
+    releaseCmd: '300E00'
+  },
+  intake_valve_on: {
+    id: '10',
+    name: 'Клапан впускного коллектора',
+    durationMs: 3000,
+    startCmd: '301006FF',
+    stopCmd: '30100600',
+    releaseCmd: '301000'
+  },
+  inj1_test: {
+    id: '01',
+    name: 'Форсунка 1',
+    durationMs: 2500,
+    startCmd: '300106FF',
+    stopCmd: '30010600',
+    releaseCmd: '300100'
+  },
+  inj2_test: {
+    id: '02',
+    name: 'Форсунка 2',
+    durationMs: 2500,
+    startCmd: '300206FF',
+    stopCmd: '30020600',
+    releaseCmd: '300200'
+  },
+  inj3_test: {
+    id: '03',
+    name: 'Форсунка 3',
+    durationMs: 2500,
+    startCmd: '300306FF',
+    stopCmd: '30030600',
+    releaseCmd: '300300'
+  },
+  inj4_test: {
+    id: '04',
+    name: 'Форсунка 4',
+    durationMs: 2500,
+    startCmd: '300406FF',
+    stopCmd: '30040600',
+    releaseCmd: '300400'
+  },
+  coil1_test: {
+    id: '05',
+    name: 'Катушка зажигания 1',
+    durationMs: 2500,
+    startCmd: '300506FF',
+    stopCmd: '30050600',
+    releaseCmd: '300500'
+  },
+  coil2_test: {
+    id: '06',
+    name: 'Катушка зажигания 2',
+    durationMs: 2500,
+    startCmd: '300606FF',
+    stopCmd: '30060600',
+    releaseCmd: '300600'
+  },
+  coil3_test: {
+    id: '07',
+    name: 'Катушка зажигания 3',
+    durationMs: 2500,
+    startCmd: '300706FF',
+    stopCmd: '30070600',
+    releaseCmd: '300700'
+  },
+  coil4_test: {
+    id: '08',
+    name: 'Катушка зажигания 4',
+    durationMs: 2500,
+    startCmd: '300806FF',
+    stopCmd: '30080600',
+    releaseCmd: '300800'
+  },
+  gas_inj1_test: {
+    id: '71',
+    name: 'Газовая форсунка 1',
+    durationMs: 2500,
+    startCmd: '307106FF',
+    stopCmd: '30710600',
+    releaseCmd: '307100'
+  },
+  gas_inj2_test: {
+    id: '72',
+    name: 'Газовая форсунка 2',
+    durationMs: 2500,
+    startCmd: '307206FF',
+    stopCmd: '30720600',
+    releaseCmd: '307200'
+  },
+  gas_inj3_test: {
+    id: '73',
+    name: 'Газовая форсунка 3',
+    durationMs: 2500,
+    startCmd: '307306FF',
+    stopCmd: '30730600',
+    releaseCmd: '307300'
+  },
+  gas_inj4_test: {
+    id: '74',
+    name: 'Газовая форсунка 4',
+    durationMs: 2500,
+    startCmd: '307406FF',
+    stopCmd: '30740600',
+    releaseCmd: '307400'
+  },
+  gas_valve1_on: {
+    id: '79',
+    name: 'Запорный газовый клапан 1',
+    durationMs: 3000,
+    startCmd: '307906FF',
+    stopCmd: '30790600',
+    releaseCmd: '307900'
+  },
+  gas_valve2_on: {
+    id: '80',
+    name: 'Запорный газовый клапан 2',
+    durationMs: 3000,
+    startCmd: '308006FF',
+    stopCmd: '30800600',
+    releaseCmd: '308000'
+  },
+  gas_valve3_on: {
+    id: '81',
+    name: 'Запорный газовый клапан 3',
+    durationMs: 3000,
+    startCmd: '308106FF',
+    stopCmd: '30810600',
+    releaseCmd: '308100'
+  }
+});
+
+/** Таблица ИМ Микас 12.3 (KWP2000 IOControl 30 <ID> 06 01 / 00) */
+const MIKAS123_ACTUATOR_MAP: Readonly<Record<string, MikasActuatorDef>> = Object.freeze({
+  pump_on: {
+    id: '09',
+    name: 'Реле бензонасоса',
+    durationMs: 3000,
+    startCmd: '30090601',
+    stopCmd: '30090600',
+    releaseCmd: '300900'
+  },
+  fan1_on: {
+    id: '0A',
+    name: 'Реле вентилятора',
+    durationMs: 4000,
+    startCmd: '300A0601',
+    stopCmd: '300A0600',
+    releaseCmd: '300A00'
+  },
+  ac_on: {
+    id: '0B',
+    name: 'Реле кондиционера',
+    durationMs: 3500,
+    startCmd: '300B0601',
+    stopCmd: '300B0600',
+    releaseCmd: '300B00'
+  },
+  mil_test: {
+    id: '0C',
+    name: 'Лампа Check Engine (MIL)',
+    durationMs: 3500,
+    startCmd: '300C0601',
+    stopCmd: '300C0600',
+    releaseCmd: '300C00'
+  },
+  starter_on: {
+    id: '1B',
+    name: 'Реле блокировки стартера',
+    durationMs: 2500,
+    startCmd: '301B0601',
+    stopCmd: '301B0600',
+    releaseCmd: '301B00'
+  },
+  inj1_test: {
+    id: '01',
+    name: 'Форсунка 1',
+    durationMs: 2500,
+    startCmd: '30010601',
+    stopCmd: '30010600',
+    releaseCmd: '300100'
+  },
+  inj2_test: {
+    id: '02',
+    name: 'Форсунка 2',
+    durationMs: 2500,
+    startCmd: '30020601',
+    stopCmd: '30020600',
+    releaseCmd: '300200'
+  },
+  inj3_test: {
+    id: '03',
+    name: 'Форсунка 3',
+    durationMs: 2500,
+    startCmd: '30030601',
+    stopCmd: '30030600',
+    releaseCmd: '300300'
+  },
+  inj4_test: {
+    id: '04',
+    name: 'Форсунка 4',
+    durationMs: 2500,
+    startCmd: '30040601',
+    stopCmd: '30040600',
+    releaseCmd: '300400'
+  },
+  coil1_test: {
+    id: '11',
+    name: 'Канал зажигания 1',
+    durationMs: 2500,
+    startCmd: '30110601',
+    stopCmd: '30110600',
+    releaseCmd: '301100'
+  },
+  coil2_test: {
+    id: '12',
+    name: 'Канал зажигания 2',
+    durationMs: 2500,
+    startCmd: '30120601',
+    stopCmd: '30120600',
+    releaseCmd: '301200'
+  },
+  coil3_test: {
+    id: '13',
+    name: 'Канал зажигания 3',
+    durationMs: 2500,
+    startCmd: '30130601',
+    stopCmd: '30130600',
+    releaseCmd: '301300'
+  },
+  coil4_test: {
+    id: '14',
+    name: 'Канал зажигания 4',
+    durationMs: 2500,
+    startCmd: '30140601',
+    stopCmd: '30140600',
+    releaseCmd: '301400'
+  }
+});
+
 function _resolveMikasFamilyFromMatch(
   match: FirmwareIdentification | null,
-  firmware: string
+  firmware: string,
+  hardware = ''
 ): Exclude<MikasFamilyId, 'auto'> | null {
-  const fw = firmware.toUpperCase();
-  if (/0799_|M11ET/i.test(fw)) return 'mikas_11_et';
-  if (/0800_|M11CR/i.test(fw)) return 'mikas_11_cr';
-  if (/M11MT|0798_/i.test(fw)) return 'mikas_11_mt';
+  const combined = `${firmware} ${hardware}`.toUpperCase();
+  if (/M12(?:\.48|448)|MIKAS\s*12\.48|9865\.3763/i.test(combined)) return 'mikas_12_48';
+  if (/42164[.-]3763|\bM124\d{2,}|MIKAS\s*12\.3/i.test(combined)) return 'mikas_12_3';
+  if (
+    /\bUE(?:09|10|20|21|22|23|42)\d*_\d+|98(?:15|66|67|93)\.3763|\bM125|MIKAS\s*12(?:\.5)?\b/i.test(
+      combined
+    )
+  ) {
+    return 'mikas_12';
+  }
+  if (/0799_|M11ET|371\.3763|905\.3761/i.test(combined)) return 'mikas_11_et';
+  if (/0800_|M11CR|581\.3763/i.test(combined)) return 'mikas_11_cr';
+  if (/M11MT|0798_|825\.3763|220695-3763011/i.test(combined)) return 'mikas_11_mt';
+  if (match?.familyId === 'mikas_12') {
+    if (/12\.48/i.test(match.name)) return 'mikas_12_48';
+    if (/12\.3/i.test(match.name)) return 'mikas_12_3';
+    return 'mikas_12';
+  }
   if (match?.familyId === 'zaz_mikas76') return 'zaz_mikas76';
   if (match?.familyId === 'mikas_10_3') return 'mikas_10_3';
   if (match?.familyId === 'mikas_11') {
@@ -765,14 +1485,20 @@ export class MikasKwpProtocol extends BaseProtocol {
   activeFamily: MikasFamilyDescriptor;
   detectedMatch: FirmwareIdentification | null = null;
   detectedFirmware = '';
+  detectedHardware = '';
+  latestRecorder: Recorder2105Data | null = null;
   securityAccessDenied = false;
   lastSecurityAccessMessage = '';
   _abortActuatorTest = false;
   _lastFrame2101At = 0;
   _headersFallbackActive = false;
+  _nonstandardKwpActive = false;
   _desyncResponseCount = 0;
   _mikas11FallbackTo2101 = false;
   _mikas103FallbackTo2103 = false;
+  _mikas123FallbackTo2101 = false;
+  _mikas123DynamicAdcReady = false;
+  _mikas123DynamicAdcFailed = false;
   _regulatorBusActive = false;
   private _adcTick = 0;
   private _elmOptionsOverride: Partial<ElmConnectionOptions> | null;
@@ -803,6 +1529,7 @@ export class MikasKwpProtocol extends BaseProtocol {
       actuators: true,
       regulators: true,
       resetWithInit: true,
+      recorder2105: Boolean(this.activeFamily.supportsRecorder2105),
       obd2: true,
       vazBodyScan: true
     });
@@ -823,12 +1550,41 @@ export class MikasKwpProtocol extends BaseProtocol {
   }
 
   private _headerForCmd(cmdHex: string): string {
+    const customHdr = this._nonstandardKwpHeaderForCmd(cmdHex);
+    if (customHdr) return customHdr;
     const byteLen = Math.max(
       1,
       Math.min(7, Math.floor(String(cmdHex || '').replace(/\s+/g, '').length / 2))
     );
     const fmt = (0x80 | byteLen).toString(16).toUpperCase();
     return `AT SH ${fmt} 10 F1`;
+  }
+
+  private _isMikas12Family(): boolean {
+    return this.activeFamily.arch === 'mikas12' || this.activeFamily.arch === 'mikas12_3';
+  }
+
+  /**
+   * В режиме совместимости нестандартного KWP2000 возвращает скорректированный заголовок
+   * `AT SH 81 10 <SRC>` для Микас 12 / 12.48 на адаптерах с некорректной КС.
+   */
+  private _nonstandardKwpHeaderForCmd(cmdHex: string): string | null {
+    if (!this._nonstandardKwpActive) return null;
+    const clean = String(cmdHex || '')
+      .replace(/\s+/g, '')
+      .toUpperCase();
+    if (this.activeFamily.arch === 'mikas12') {
+      const isM1248 = this.activeFamily.m12Variant === 'mikas12_48';
+      if (clean === '2107' || clean === '2101') return `AT SH 81 10 ${isM1248 ? 'CC' : '80'}`;
+      if (clean === '2103') return `AT SH 81 10 ${isM1248 ? '96' : 'A4'}`;
+      if (clean === '2104' || clean === '2105') return 'AT SH 81 10 80';
+      if (clean === '2109') return 'AT SH 81 10 B0';
+      if (clean.startsWith('30')) {
+        const subId = clean.slice(2, 4);
+        return `AT SH 81 10 ${subId === '42' || subId === '43' ? '85' : '84'}`;
+      }
+    }
+    return null;
   }
 
   private _isInitOk(resp: string | null | undefined): boolean {
@@ -897,18 +1653,25 @@ export class MikasKwpProtocol extends BaseProtocol {
   }
 
   /**
-   * Инициализация KWP2000 Fast Init для Микас (AT SP 5 + AT IIA 10 + AT SH 81 10 F1).
+   * Инициализация KWP2000 Fast Init для Микас (AT SP 5 + AT IIA 10 + AT SH 81 10 F1),
+   * включая fallback `tryNonstandardKwpFallback` для нестандартного KWP2000 на клонах ELM327.
    */
   async initEcu(): Promise<boolean> {
     this.isInitialized = false;
     this.detectedMatch = null;
     this.detectedFirmware = '';
+    this.detectedHardware = '';
+    this.latestRecorder = null;
     this.securityAccessDenied = false;
     this.lastSecurityAccessMessage = '';
     this._headersFallbackActive = false;
+    this._nonstandardKwpActive = false;
     this._desyncResponseCount = 0;
     this._mikas11FallbackTo2101 = false;
     this._mikas103FallbackTo2103 = false;
+    this._mikas123FallbackTo2101 = false;
+    this._mikas123DynamicAdcReady = false;
+    this._mikas123DynamicAdcFailed = false;
     this._regulatorBusActive = false;
     this._adcTick = 0;
     this.latestData = BaseProtocol.createEmptyData();
@@ -966,41 +1729,74 @@ export class MikasKwpProtocol extends BaseProtocol {
     }
 
     if (!this._isInitOk(initResp)) {
-      throw new Error(
-        `ЭБУ ${this.activeFamily.name} не ответил по K-Line (AT SP 5 / AT IIA 10 / AT FI). Проверьте зажигание.`
-      );
-    }
-
-    // Идентификация прошивки (1A 91 / 1A 9A / 1A 80 / 21 80)
-    for (const q of ['1A91', '1A9A', '1A80', '2180']) {
-      const resp = await this.elm.send(q, 1200).catch(() => '');
-      const cleanIdHex = _stripLeadingPending78(
-        _cleanHex(stripDataErrorTail(resp).text),
-        q.slice(0, 2)
-      );
-      const b = _hexToBytes(cleanIdHex);
-      if (b.length > 4 && (b[0] === 0x5a || b[0] === 0x61)) {
-        const ascii = _bytesToAscii(b, 2);
-        if (ascii.length >= 3) {
-          this.detectedFirmware = ascii;
-          break;
+      const fallbackKwp = await tryNonstandardKwpFallback(this.elm, '10');
+      if (fallbackKwp.ok) {
+        if (fallbackKwp.nonstandardKwp) {
+          this._nonstandardKwpActive = true;
+          this._headersFallbackActive = true;
         }
+        if (fallbackKwp.firmware) {
+          this.detectedFirmware = fallbackKwp.firmware;
+          this.detectedHardware = fallbackKwp.firmware;
+        }
+      } else {
+        let extraHint = 'Проверьте зажигание.';
+        if (isBusInitErrorResponse(initResp)) {
+          const probe = await probeKlineBusActivity(this.elm);
+          extraHint = `${probe.hint}.`;
+        }
+        throw new Error(
+          `ЭБУ ${this.activeFamily.name} не ответил по K-Line (AT SP 5 / AT IIA 10 / AT FI). ${extraHint}`
+        );
       }
     }
 
-    if (this.detectedFirmware) {
+    // Идентификация прошивки и аппаратного номера (1A 91 = hardware, 1A 9A = software, 1A 80 / 21 80 = паспорт)
+    if (!this._nonstandardKwpActive) {
+      const readIdentAscii = async (q: string): Promise<string> => {
+        const resp = await this.elm.send(q, 1200).catch(() => '');
+        const parsedHdr = this._headersFallbackActive ? parseKwpFrame(resp) : null;
+        const cleanIdHex = parsedHdr?.ok
+          ? parsedHdr.payloadHex
+          : _stripLeadingPending78(_cleanHex(stripDataErrorTail(resp).text), q.slice(0, 2));
+        const b = _hexToBytes(cleanIdHex);
+        if (b.length > 4 && (b[0] === 0x5a || b[0] === 0x61)) {
+          const ascii = _bytesToAscii(b, 2);
+          if (ascii.length >= 3) return ascii;
+        }
+        return '';
+      };
+
+      const id91 = await readIdentAscii('1A91');
+      const id9a = await readIdentAscii('1A9A');
+      let fallbackId = '';
+      if (!id91 && !id9a) {
+        fallbackId = (await readIdentAscii('1A80')) || (await readIdentAscii('2180'));
+      }
+      this.detectedHardware = id91;
+      this.detectedFirmware = id9a || id91 || fallbackId;
+    }
+
+    if (this.detectedFirmware || this.detectedHardware) {
       const match = identifyEcuFirmware({
         softwareId: this.detectedFirmware,
+        hardwareId: this.detectedHardware || this.detectedFirmware,
         busHint: 'KLINE'
       });
       this.detectedMatch = match;
       if (this.requestedFamily === 'auto') {
-        const resolved = _resolveMikasFamilyFromMatch(match, this.detectedFirmware);
+        const resolved = _resolveMikasFamilyFromMatch(
+          match,
+          this.detectedFirmware,
+          this.detectedHardware
+        );
         if (resolved && MIKAS_FAMILIES[resolved]) {
           this.activeFamily = MIKAS_FAMILIES[resolved];
         }
       }
     }
+
+    this.capabilities.recorder2105 = Boolean(this.activeFamily.supportsRecorder2105);
 
     const timing = this._getKlineTimingCmds();
     await this.elm.send(timing.atCmd, 500).catch(() => {});
@@ -1009,7 +1805,7 @@ export class MikasKwpProtocol extends BaseProtocol {
     this.isInitialized = true;
     this.elm.log(
       'info',
-      `ЭБУ Микас определён: ${this.detectedMatch?.name || this.activeFamily.name} (прошивка: ${this.detectedFirmware || '—'})`
+      `ЭБУ Микас определён: ${this.detectedMatch?.name || this.activeFamily.name} (прошивка: ${this.detectedFirmware || '—'}${this._nonstandardKwpActive ? ', совместимый KWP' : ''})`
     );
     return true;
   }
@@ -1054,7 +1850,11 @@ export class MikasKwpProtocol extends BaseProtocol {
     return { iiaCmd: 'AT IIA 10', initHeader: 'AT SH 81 10 F1' };
   }
 
-  private _sendKwp(cmd: string, timeoutMs = 1200): Promise<string> {
+  private async _sendKwp(cmd: string, timeoutMs = 1200): Promise<string> {
+    const customHdr = this._nonstandardKwpHeaderForCmd(cmd);
+    if (customHdr && this.elm?.isConnected) {
+      await this.elm.send(customHdr, 400).catch(() => {});
+    }
     return sendWithBusyRetry(this.elm, cmd, timeoutMs, {
       delayFn: (ms) => this.delay(ms)
     });
@@ -1087,12 +1887,19 @@ export class MikasKwpProtocol extends BaseProtocol {
     if (this._regulatorBusActive) {
       await this.restoreBusConfig();
     }
-    const cmd =
-      this.activeFamily.arch === 'mikas11' &&
+    const arch = this.activeFamily.arch;
+    let cmd: string;
+    if (arch === 'mikas12_3') {
+      cmd = this._mikas123FallbackTo2101 ? '2101' : '21E1';
+    } else if (
+      (arch === 'mikas12' || arch === 'mikas11') &&
       this.activeFamily.primaryPollCmd === '2107' &&
       !this._mikas11FallbackTo2101
-        ? '2107'
-        : '2101';
+    ) {
+      cmd = '2107';
+    } else {
+      cmd = '2101';
+    }
 
     let raw = await this._sendKwp(cmd, 1200);
     this._throwIfSecurityDenied(raw);
@@ -1104,22 +1911,72 @@ export class MikasKwpProtocol extends BaseProtocol {
         raw = await this._sendKwp('2101', 1200);
         this._throwIfSecurityDenied(raw);
       }
+    } else if (cmd === '21E1') {
+      const nrc = _extractNegativeNrc(raw, '21');
+      if (nrc === '11' || nrc === '12') {
+        this._mikas123FallbackTo2101 = true;
+        raw = await this._sendKwp('2101', 1200);
+        this._throwIfSecurityDenied(raw);
+      }
     }
 
     await this._trackDesyncAndMaybeEnableHeaders(raw, '21');
     const frameInput = this._extractResponseForParser(raw);
     if (!frameInput) return null;
 
-    const parsed =
-      this.activeFamily.arch === 'mikas11'
-        ? parseMikas11Frame2101(frameInput, { target: this.latestData })
-        : parseMikas103Frame2101(frameInput, {
-            variant: this.activeFamily.m103Variant || 'mikas103',
-            target: this.latestData
-          });
+    let parsed: TelemetryData | null;
+    if (arch === 'mikas12') {
+      parsed = parseMikas12Frame2107(frameInput, {
+        m12Variant: this.activeFamily.m12Variant || 'mikas12',
+        target: this.latestData
+      });
+    } else if (arch === 'mikas12_3') {
+      parsed = parseMikas123Frame21E1(frameInput, { target: this.latestData });
+    } else if (arch === 'mikas11') {
+      parsed = parseMikas11Frame2101(frameInput, { target: this.latestData });
+    } else {
+      parsed = parseMikas103Frame2101(frameInput, {
+        variant: this.activeFamily.m103Variant || 'mikas103',
+        target: this.latestData
+      });
+    }
     if (!parsed) return null;
     this._lastFrame2101At = Date.now();
     return this.latestData;
+  }
+
+  /**
+   * Опрос счётчиков пропусков воспламенения `21 04` -> `61 04` (Микас 12 / 12.48).
+   */
+  async pollMisfiresCycle(): Promise<TelemetryData | null> {
+    if (this.activeFamily.arch !== 'mikas12') return null;
+    if (this._regulatorBusActive) {
+      await this.restoreBusConfig();
+    }
+    const raw = await this._sendKwp('2104', 1200);
+    this._throwIfSecurityDenied(raw);
+    await this._trackDesyncAndMaybeEnableHeaders(raw, '21');
+    const frameInput = this._extractResponseForParser(raw);
+    if (!frameInput) return null;
+    const parsed = parseMikas12Frame2104(frameInput, { target: this.latestData });
+    return parsed ? this.latestData : null;
+  }
+
+  /**
+   * Опрос битопливного кадра ГБО `21 09` -> `61 09` (Микас 12 / 12.48 CNG/LPG).
+   */
+  async pollBifuelCycle(): Promise<TelemetryData | null> {
+    if (this.activeFamily.arch !== 'mikas12') return null;
+    if (this._regulatorBusActive) {
+      await this.restoreBusConfig();
+    }
+    const raw = await this._sendKwp('2109', 1200);
+    this._throwIfSecurityDenied(raw);
+    await this._trackDesyncAndMaybeEnableHeaders(raw, '21');
+    const frameInput = this._extractResponseForParser(raw);
+    if (!frameInput) return null;
+    const parsed = parseMikas12Frame2109(frameInput, { target: this.latestData });
+    return parsed ? this.latestData : null;
   }
 
   async pollAdcCycle(): Promise<TelemetryData | null> {
@@ -1134,6 +1991,59 @@ export class MikasKwpProtocol extends BaseProtocol {
       if (syncData) {
         this._adcTick = 0;
       }
+    }
+
+    if (this.activeFamily.arch === 'mikas12') {
+      const raw = await this._sendKwp('2103', 1200);
+      this._throwIfSecurityDenied(raw);
+      await this._trackDesyncAndMaybeEnableHeaders(raw, '21');
+      const frameInput = this._extractResponseForParser(raw);
+      if (!frameInput) return null;
+      const parsed = parseMikas12Frame2103(frameInput, {
+        m12Variant: this.activeFamily.m12Variant || 'mikas12',
+        target: this.latestData
+      });
+      if (!parsed) return null;
+      this._adcTick += 1;
+      return this.latestData;
+    }
+
+    if (this.activeFamily.arch === 'mikas12_3') {
+      if (!this._mikas123DynamicAdcFailed) {
+        if (!this._mikas123DynamicAdcReady) {
+          const defRaw = await this._sendKwp(MIKAS123_DYNAMIC_ADC_DEFINE_CMD, 1500);
+          this._throwIfSecurityDenied(defRaw);
+          if (_hasPositiveSid(defRaw, '2C', '6C', this._headersFallbackActive)) {
+            this._mikas123DynamicAdcReady = true;
+          } else {
+            this._mikas123DynamicAdcFailed = true;
+          }
+        }
+        if (this._mikas123DynamicAdcReady) {
+          const rawF0 = await this._sendKwp('21F0', 1200);
+          this._throwIfSecurityDenied(rawF0);
+          await this._trackDesyncAndMaybeEnableHeaders(rawF0, '21');
+          const frameInput = this._extractResponseForParser(rawF0);
+          if (frameInput) {
+            const parsed = parseMikas123FrameAdc(frameInput, { target: this.latestData });
+            if (parsed) {
+              this._adcTick += 1;
+              return this.latestData;
+            }
+          }
+          this._mikas123DynamicAdcFailed = true;
+        }
+      }
+
+      const raw = await this._sendKwp('2103', 1200);
+      this._throwIfSecurityDenied(raw);
+      await this._trackDesyncAndMaybeEnableHeaders(raw, '21');
+      const frameInput = this._extractResponseForParser(raw);
+      if (!frameInput) return null;
+      const parsed = parseMikas123FrameAdc(frameInput, { target: this.latestData });
+      if (!parsed) return null;
+      this._adcTick += 1;
+      return this.latestData;
     }
 
     if (this.activeFamily.arch === 'mikas11') {
@@ -1171,6 +2081,35 @@ export class MikasKwpProtocol extends BaseProtocol {
     if (!parsed) return null;
     this._adcTick += 1;
     return this.latestData;
+  }
+
+  /**
+   * Чтение сервисных записей (регистратора) `21 05` -> `61 05` на Микас 12 / 12.48.
+   */
+  async readRecorder2105(): Promise<Recorder2105Data> {
+    await this.elm.send('AT AT 0', 500).catch(() => {});
+    await this.elm.send('AT ST 60', 500).catch(() => {});
+    const hdr = this._nonstandardKwpHeaderForCmd('2105') || 'AT SH 81 10 F1';
+    await this.elm.send(hdr, 500).catch(() => {});
+    try {
+      const raw = await this.elm.send('2105', 2500);
+      this._throwIfSecurityDenied(raw);
+      await this._trackDesyncAndMaybeEnableHeaders(raw, '21');
+      const nrc = _extractNegativeNrc(raw, '21');
+      if (nrc) {
+        throw new Error(`ЭБУ Микас отклонил запрос регистратора 21 05 (7F 21 ${nrc})`);
+      }
+      const parsed = parseRecorder2105Frame(raw, {
+        requireHeadered: this._headersFallbackActive
+      });
+      if (!parsed) {
+        throw new Error('ЭБУ Микас не вернул корректный кадр сервисных записей 61 05');
+      }
+      this.latestRecorder = parsed;
+      return parsed;
+    } finally {
+      await this.restoreBusConfig();
+    }
   }
 
   async readDtcCodes(): Promise<DtcCode[]> {
@@ -1243,17 +2182,26 @@ export class MikasKwpProtocol extends BaseProtocol {
 
   async readEcuInfo(): Promise<EcuInfo> {
     const st = this.elm?.state ? this.elm.state.getSummary() : null;
+    let recorder: Recorder2105Data | undefined = this.latestRecorder || undefined;
+    if (!recorder && this.activeFamily.supportsRecorder2105 && this.elm?.isConnected) {
+      recorder = await this.readRecorder2105().catch(() => undefined);
+    }
     const regFamily =
       this.activeFamily.id === 'zaz_mikas76'
         ? VAZ_ECU_FAMILIES.zaz_mikas76
         : this.activeFamily.id === 'mikas_10_3'
           ? VAZ_ECU_FAMILIES.mikas_10_3
-          : VAZ_ECU_FAMILIES.mikas_11;
+          : this._isMikas12Family()
+            ? VAZ_ECU_FAMILIES.mikas_12
+            : VAZ_ECU_FAMILIES.mikas_11;
+    const calId = this.detectedFirmware || recorder?.firmwareId || '—';
     return {
       protocol: this.detectedMatch?.name || this.activeFamily.name,
-      bus: 'K-Line KWP2000 (Fast Init, RADR=0x10)',
-      vin: '—',
-      calibrationId: this.detectedFirmware || '—',
+      bus: this._nonstandardKwpActive
+        ? 'K-Line KWP2000 (совместимый режим, AT H1, RADR=0x10)'
+        : 'K-Line KWP2000 (Fast Init, RADR=0x10)',
+      vin: recorder?.vin || '—',
+      calibrationId: calId,
       ecuName: this.detectedMatch?.name || this.activeFamily.name,
       ecuMeta:
         this.detectedMatch ||
@@ -1269,6 +2217,7 @@ export class MikasKwpProtocol extends BaseProtocol {
               matchedBy: 'busFallback'
             }
           : undefined),
+      recorder,
       adapter: st
     };
   }
@@ -1279,6 +2228,13 @@ export class MikasKwpProtocol extends BaseProtocol {
 
   getActuatorFamilyId(): string {
     return this.activeFamily.id;
+  }
+
+  private _getActuatorMap(): Readonly<Record<string, MikasActuatorDef>> {
+    if (this.activeFamily.arch === 'mikas12') return MIKAS12_ACTUATOR_MAP;
+    if (this.activeFamily.arch === 'mikas12_3') return MIKAS123_ACTUATOR_MAP;
+    if (this.activeFamily.arch === 'mikas11') return MIKAS11_ACTUATOR_MAP;
+    return MIKAS103_ACTUATOR_MAP;
   }
 
   private async _delayInterruptible(totalMs: number): Promise<void> {
@@ -1300,11 +2256,40 @@ export class MikasKwpProtocol extends BaseProtocol {
       onSample?: (sample: TelemetryData) => boolean | undefined;
     } | null
   ): Promise<boolean> {
-    const map = this.activeFamily.arch === 'mikas11' ? MIKAS11_ACTUATOR_MAP : MIKAS103_ACTUATOR_MAP;
+    const map = this._getActuatorMap();
     const item = map[testType];
     if (!item) {
       throw new Error(`Механизм «${testType}» не поддерживается ЭБУ ${this.activeFamily.name}`);
     }
+
+    // Встроенные проверки безопасности CarLab (строго speed === 0, и rpm === 0 для опасных ИМ на Микас 12/12.3/12.48)
+    const speed = Number(this.latestData.speed || 0);
+    const rpm = Number(this.latestData.rpm || 0);
+    if (speed > 0) {
+      throw new Error(
+        `Тесты ИМ заблокированы: автомобиль в движении (${speed} км/ч). Разрешено строго на стоянке (0 км/ч).`
+      );
+    }
+    const isInjector = /^(?:gas_)?inj[1-4]_test$/.test(testType);
+    const allowIdleBalance = Boolean(options?.allowIdleCylinderBalance && isInjector);
+    const allowRunning = ALLOWED_ON_RUNNING_MIKAS_ACTUATORS.has(testType);
+    if (this._isMikas12Family()) {
+      if (allowIdleBalance) {
+        if (rpm < 500 || rpm > 1500) {
+          throw new Error(
+            `Баланс цилиндров заблокирован: обороты (${rpm} об/мин) вне диапазона ХХ 500–1500 об/мин.`
+          );
+        }
+        if (this.latestData.flags && this.latestData.flags.idle === false) {
+          throw new Error('Баланс цилиндров заблокирован: отсутствует признак холостого хода.');
+        }
+      } else if (!allowRunning && rpm > 0) {
+        throw new Error(
+          `Тест «${item.name}» заблокирован: двигатель работает (${rpm} об/мин). Разрешено только при заглушенном ДВС (0 об/мин).`
+        );
+      }
+    }
+
     const holdDurationMs =
       typeof options?.durationMs === 'number' && options.durationMs > 0
         ? options.durationMs
@@ -1347,7 +2332,9 @@ export class MikasKwpProtocol extends BaseProtocol {
           if (remaining <= 0) break;
           await this._delayInterruptible(Math.min(350, remaining));
           if (this._abortActuatorTest || !this.elm.isConnected) break;
-          await this.elm.send('AT SH 81 10 F1', 400).catch(() => '');
+          if (!this._nonstandardKwpActive) {
+            await this.elm.send('AT SH 81 10 F1', 400).catch(() => '');
+          }
           const sample = await this.pollCycle().catch(() => null);
           if (sample && onSample(sample) === false) {
             this._abortActuatorTest = true;
@@ -1387,8 +2374,8 @@ export class MikasKwpProtocol extends BaseProtocol {
       .padStart(2, '0');
     const val = Math.max(0, Math.round(rawByte));
 
-    if (this.activeFamily.arch === 'mikas103') {
-      // Микас 7.6 / 10.3 / 11.4+: 2-байтный Big-Endian (41=РХХ, 42=обороты ХХ напрямую RPM, 51=КПА * 10)
+    if (this.activeFamily.arch === 'mikas103' || this.activeFamily.arch === 'mikas12_3') {
+      // Микас 7.6 / 10.3 / 11.4+ / 12.3: 2-байтный BE (41=РХХ, 42=обороты ХХ, 51=КПА * 10)
       if (cleanId === '42') {
         const rpmVal = Math.min(0xffff, val * 10);
         return {
@@ -1410,6 +2397,14 @@ export class MikasKwpProtocol extends BaseProtocol {
       };
     }
 
+    if (this.activeFamily.arch === 'mikas12') {
+      // Микас 12 / 12.48: 1-байтные уставки IOControl 30 <ID> 07 <VAL>
+      // 41=шаговый мотор (%), 42=обороты ХХ (rawByte = rpm/10), 43=КПА (%), UI '55' -> 'C1' (дроссель E-Gas %)
+      const wireId = cleanId === '55' ? 'C1' : cleanId;
+      const byteHex = (val & 0xff).toString(16).toUpperCase().padStart(2, '0');
+      return { wireId, cmd: `30${wireId}07${byteHex}` };
+    }
+
     // Микас 11 (Евро-2 / Евро-3): 1-байтные уставки IOControl 30 <ID> 07 <val>
     // UI '41' (РХХ) -> 'C0' (РДВ %), UI '55' (дроссель E-Gas) -> 'C1'
     const wireId = cleanId === '41' ? 'C0' : cleanId === '55' ? 'C1' : cleanId;
@@ -1423,9 +2418,26 @@ export class MikasKwpProtocol extends BaseProtocol {
     options: M73SetpointOptions | null = null
   ): Promise<boolean> {
     if (options?.isCancelled?.()) return false;
+    const cleanId = String(idHex || '')
+      .replace(/[^0-9A-Fa-f]/g, '')
+      .toUpperCase()
+      .padStart(2, '0');
+    const speed = Number(this.latestData.speed || 0);
+    const rpm = Number(this.latestData.rpm || 0);
+    if (speed > 0) {
+      throw new Error(
+        `Регулировка ИМ заблокирована: автомобиль в движении (${speed} км/ч). Разрешено строго на стоянке (0 км/ч).`
+      );
+    }
+    if ((cleanId === '55' || cleanId === 'C1') && rpm > 0) {
+      throw new Error(
+        `Управление дроссельной заслонкой (E-Gas) заблокировано: двигатель работает (${rpm} об/мин). Разрешено только при 0 об/мин.`
+      );
+    }
+
     const { cmd } = this._buildRegulatorCmd(idHex, rawByte);
 
-    if (!this._regulatorBusActive) {
+    if (!this._regulatorBusActive || this._nonstandardKwpActive) {
       await this.elm.send('AT AT 0', 500).catch(() => {});
       await this.elm.send('AT ST 40', 500).catch(() => {});
       const regHdr = this._headerForCmd(cmd);
@@ -1461,15 +2473,19 @@ export class MikasKwpProtocol extends BaseProtocol {
       .toUpperCase()
       .padStart(2, '0');
     const wireId =
-      this.activeFamily.arch === 'mikas103'
+      this.activeFamily.arch === 'mikas103' || this.activeFamily.arch === 'mikas12_3'
         ? cleanId === '43'
           ? '51'
           : cleanId
-        : cleanId === '41'
-          ? 'C0'
-          : cleanId === '55'
+        : this.activeFamily.arch === 'mikas12'
+          ? cleanId === '55'
             ? 'C1'
-            : cleanId;
+            : cleanId
+          : cleanId === '41'
+            ? 'C0'
+            : cleanId === '55'
+              ? 'C1'
+              : cleanId;
     const cmd = `30${wireId}00`;
     await this.elm.send('AT AT 0', 500).catch(() => {});
     await this.elm.send('AT ST 40', 500).catch(() => {});
@@ -1490,6 +2506,15 @@ export class MikasKwpProtocol extends BaseProtocol {
 
   async resetWithInit(): Promise<M73ResetResult> {
     if (!this.elm?.isConnected) return 'failed';
+    if (this._isMikas12Family()) {
+      const speed = Number(this.latestData.speed || 0);
+      const rpm = Number(this.latestData.rpm || 0);
+      if (speed > 0 || rpm > 0) {
+        throw new Error(
+          `Сброс ЭБУ с инициализацией заблокирован: разрешено строго на стоянке при заглушенном двигателе (текущие: ${speed} км/ч, ${rpm} об/мин).`
+        );
+      }
+    }
     const wasInitialized = this.isInitialized;
     let dispatched = false;
     this._regulatorBusActive = false;

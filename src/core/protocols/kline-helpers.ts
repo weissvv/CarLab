@@ -1,7 +1,7 @@
 /**
  * Вспомогательные функции K-Line / ELM327 (ISO 14230-4):
  *  - probeKlineBusActivity(): AT MA на 1000 мс после 3 BUS INIT: ERROR (детектор БК Штат/Multitronics)
- *  - tryBadKwp2000Fallback(): fallback для нестандартного KWP2000 (AT H1 -> AT SH 81 <RADR> 83 -> 84)
+ *  - tryNonstandardKwpFallback(): fallback для нестандартного KWP2000 (AT H1 -> AT SH 81 <RADR> 83 -> 84)
  *  - sendFinalAtReset(): безопасный AT Z при штатном закрытии сессии
  *  - isLegacyElmV13(): проверка ELM327 v1.3 и ниже (пропуск AT FI, сразу 81)
  */
@@ -20,9 +20,9 @@ export interface KlineBusActivityResult {
   hint: string;
 }
 
-export interface BadKwp2000FallbackResult {
+export interface NonstandardKwpFallbackResult {
   ok: boolean;
-  badKwp2000: boolean;
+  nonstandardKwp: boolean;
   firmware: string;
   raw: string;
   radr: string;
@@ -134,7 +134,7 @@ function bytesToAsciiSimple(bytes: number[], offset = 2): string {
   return out.trim();
 }
 
-function extractBadKwpIdentAscii(raw: string, expectedPrefix: '5A91' | '5A9A'): string {
+function extractNonstandardKwpIdentAscii(raw: string, expectedPrefix: '5A91' | '5A9A'): string {
   const { text } = stripDataErrorTail(raw);
   const compact = text.replace(/[^0-9A-Fa-f]/g, '').toUpperCase();
   const idx = compact.indexOf(expectedPrefix);
@@ -153,10 +153,10 @@ function extractBadKwpIdentAscii(raw: string, expectedPrefix: '5A91' | '5A9A'): 
  * и чтение идентификации с нестандартным заголовком (AT SH 81 <RADR> 92 -> 1A91,
  * затем AT SH 81 <RADR> 8C -> 1A9A).
  */
-export async function tryBadKwp2000Fallback(
+export async function tryNonstandardKwpFallback(
   elm: ElmTransportLike | null | undefined,
   radr = '10'
-): Promise<BadKwp2000FallbackResult> {
+): Promise<NonstandardKwpFallbackResult> {
   const radrHex = String(radr || '10')
     .replace(/[^0-9A-Fa-f]/g, '')
     .toUpperCase()
@@ -164,7 +164,7 @@ export async function tryBadKwp2000Fallback(
     .slice(0, 2);
 
   if (!elm?.isConnected) {
-    return { ok: false, badKwp2000: false, firmware: '', raw: '', radr: radrHex };
+    return { ok: false, nonstandardKwp: false, firmware: '', raw: '', radr: radrHex };
   }
 
   const restoreDefault = async (): Promise<void> => {
@@ -177,30 +177,31 @@ export async function tryBadKwp2000Fallback(
   const resp84 = String((await elm.send('84', 2200).catch(() => '')) || '');
   const compact = resp84.replace(/[\s\r\n>]/g, '').toUpperCase();
   const hasBusInitOk = /BUS\s*INIT\s*:?.*OK/i.test(resp84);
-  const hasBadKwpSig = compact.includes(`FF8383${radrHex}7F84`) || compact.includes('FF8383107F84');
+  const hasNonstandardKwpSig =
+    compact.includes(`FF8383${radrHex}7F84`) || compact.includes('FF8383107F84');
 
-  if (hasBadKwpSig && !isBusInitErrorResponse(resp84)) {
+  if (hasNonstandardKwpSig && !isBusInitErrorResponse(resp84)) {
     elm.log(
       'warn',
-      `Обнаружен нестандартный («кривой») KWP2000 (RADR=0x${radrHex}, сигнатура FF8383${radrHex}7F84) — чтение идентификации с нестандартным заголовком...`,
-      { event: 'BAD_KWP2000_FALLBACK', radr: radrHex }
+      `Обнаружен нестандартный режим KWP2000 (RADR=0x${radrHex}, сигнатура FF8383${radrHex}7F84) — чтение идентификации с адаптивным заголовком...`,
+      { event: 'NONSTANDARD_KWP_FALLBACK', radr: radrHex }
     );
 
     let firmware = '';
     await elm.send(`AT SH 81 ${radrHex} 92`, 500).catch(() => '');
     const id91 = String((await elm.send('1A91', 1200).catch(() => '')) || '');
-    firmware = extractBadKwpIdentAscii(id91, '5A91');
+    firmware = extractNonstandardKwpIdentAscii(id91, '5A91');
 
     if (!firmware) {
       await elm.send(`AT SH 81 ${radrHex} 8C`, 500).catch(() => '');
       const id9a = String((await elm.send('1A9A', 1200).catch(() => '')) || '');
-      firmware = extractBadKwpIdentAscii(id9a, '5A9A');
+      firmware = extractNonstandardKwpIdentAscii(id9a, '5A9A');
     }
 
     await elm.send(`AT SH 81 ${radrHex} F1`, 500).catch(() => '');
     return {
       ok: true,
-      badKwp2000: true,
+      nonstandardKwp: true,
       firmware,
       raw: resp84,
       radr: radrHex
@@ -211,7 +212,7 @@ export async function tryBadKwp2000Fallback(
     await restoreDefault();
     return {
       ok: true,
-      badKwp2000: false,
+      nonstandardKwp: false,
       firmware: '',
       raw: resp84,
       radr: radrHex
@@ -221,7 +222,7 @@ export async function tryBadKwp2000Fallback(
   await restoreDefault();
   return {
     ok: false,
-    badKwp2000: false,
+    nonstandardKwp: false,
     firmware: '',
     raw: resp84,
     radr: radrHex

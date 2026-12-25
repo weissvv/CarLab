@@ -247,13 +247,20 @@ export function buildVazBodySections(results: VazBodyScanResult[]): PassportSect
   if (results.length === 0) {
     return [
       {
-        title: 'Кузовные блоки ВАЗ (K-Line)',
-        rows: [['Результат', 'Кузовные блоки на K-Line (01/04/22/28/2C/30/41/60/B1) не ответили']]
+        title: 'Кузовные и CAN-блоки ВАЗ',
+        rows: [['Результат', 'Кузовные и CAN-блоки на опрошенных адресах не ответили']]
       }
     ];
   }
   return results.map((item) => {
-    const rows: PassportRow[] = [['Идентификатор', item.ident || 'Ответил OK']];
+    const addrText =
+      item.module.bus === 'CAN'
+        ? `CAN ${(item.module.txId || item.module.radr).toUpperCase()}/${(item.module.rxId || item.module.tadr).toUpperCase()}`
+        : `K-Line 0x${item.module.radr}`;
+    const rows: PassportRow[] = [
+      ['Шина / Адрес', addrText],
+      ['Идентификатор', item.ident || 'Ответил OK']
+    ];
     let clearAction: PassportClearAction | undefined;
     if (!item.dtcs || item.dtcs.length === 0) {
       rows.push(['Ошибки DTC', 'Ошибок нет (0)']);
@@ -268,7 +275,7 @@ export function buildVazBodySections(results: VazBodyScanResult[]): PassportSect
       };
     }
     return {
-      title: `${item.module.name} (0x${item.module.radr})`,
+      title: `${item.module.name} (${addrText})`,
       rows,
       clearAction
     };

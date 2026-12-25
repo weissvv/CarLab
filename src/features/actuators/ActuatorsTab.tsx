@@ -218,6 +218,7 @@ function RelayIcon({ id }: { id: RelayActuatorTestId }) {
         </svg>
       );
     case 'intake_valve_on':
+    case 'purge_valve_on':
       return (
         <svg
           width="18"
@@ -236,7 +237,26 @@ function RelayIcon({ id }: { id: RelayActuatorTestId }) {
           <rect x="8.5" y="3" width="7" height="3.5" rx="1" />
         </svg>
       );
+    case 'o2_heater1_on':
+    case 'o2_heater2_on':
+    case 'overheat_lamp_on':
+      return (
+        <svg
+          width="18"
+          height="18"
+          viewBox="0 0 24 24"
+          fill="none"
+          stroke="currentColor"
+          strokeWidth="1.9"
+          strokeLinecap="round"
+          strokeLinejoin="round"
+          aria-hidden="true"
+        >
+          <path d="M14 14.76V3.5a2.5 2.5 0 0 0-5 0v11.26a4.5 4.5 0 1 0 5 0z" />
+        </svg>
+      );
     case 'adapt_throttle':
+    case 'iac_valve_on':
       return (
         <svg
           width="18"
@@ -499,7 +519,7 @@ export function ActuatorsTab({ host }: ActuatorsTabProps) {
       ) : null}
 
       {/* БЛОК 3: ФОРСУНКИ И КАТУШКИ ЗАЖИГАНИЯ (8 МЕХАНИЗМОВ В 2 КОЛОНКИ) */}
-      {canTestActuators ? (
+      {canTestActuators && (catalog.injectors.length > 0 || catalog.coils.length > 0) ? (
         <div class="glass-card mb-3">
           <div class="panel-header">
             <div>

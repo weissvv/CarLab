@@ -295,8 +295,8 @@ describe('src/features/actuators', () => {
     resetActuatorsFeatureState();
   });
 
-  test('exposes 17 actuator tests (14 base + M74.8/9 + ME17 throttle adapt), capability-based gating, and vibro-tap geometry rules', async () => {
-    expect(ALL_ACTUATOR_TEST_IDS).toHaveLength(17);
+  test('exposes 22 actuator tests (14 base + M74.8/9 + ME17 throttle adapt + EMS31xx), capability-based gating, and vibro-tap geometry rules', async () => {
+    expect(ALL_ACTUATOR_TEST_IDS).toHaveLength(22);
     expect(ALLOWED_ON_RUNNING_ENGINE.has('fan1_on')).toBe(true);
     expect(ALLOWED_ON_RUNNING_ENGINE.has('fan2_on')).toBe(true);
     expect(ALLOWED_ON_RUNNING_ENGINE.has('mil_test')).toBe(true);

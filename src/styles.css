@@ -4565,6 +4565,21 @@ input:focus-visible {
   gap: 12px;
 }
 
+.body-bus-pills {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  margin-bottom: 8px;
+}
+
+.body-bus-pills-label {
+  font-size: 0.72rem;
+  font-weight: 600;
+  color: var(--text-secondary);
+  margin-right: 2px;
+}
+
 .body-group-pills {
   display: flex;
   flex-wrap: wrap;
@@ -4648,6 +4663,38 @@ input:focus-visible {
   justify-content: space-between;
   align-items: flex-start;
   gap: 8px;
+}
+
+.body-module-title-row {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.body-bus-badge {
+  display: inline-flex;
+  align-items: center;
+  padding: 1px 6px;
+  border-radius: 6px;
+  font-size: 0.65rem;
+  font-weight: 700;
+  letter-spacing: 0.03em;
+  text-transform: uppercase;
+  font-family: var(--font-mono);
+  flex-shrink: 0;
+}
+
+.body-bus-badge-can {
+  background: rgba(10, 132, 255, 0.22);
+  border: 1px solid rgba(10, 132, 255, 0.52);
+  color: #64b5ff;
+}
+
+.body-bus-badge-kline {
+  background: rgba(255, 159, 10, 0.16);
+  border: 1px solid rgba(255, 159, 10, 0.44);
+  color: var(--apple-amber);
 }
 
 .body-module-title {
@@ -4810,6 +4857,307 @@ input:focus-visible {
 .body-actuator-info span {
   font-size: 0.71rem;
   color: var(--text-secondary);
+}
+
+/* ---------- Интерактивная SVG-схема ЦБКЭ Приора (bcm_41) ---------- */
+.btn-glass-live-active {
+  background: rgba(48, 209, 88, 0.2);
+  border: 1px solid rgba(48, 209, 88, 0.58);
+  color: #6ee794;
+}
+
+.btn-glass-live-active:hover:not(:disabled) {
+  background: rgba(48, 209, 88, 0.28);
+}
+
+.body-view-switcher {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.priora-visual-wrap {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.priora-status-strip {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  align-items: center;
+}
+
+.priora-status-pill {
+  display: inline-flex;
+  align-items: center;
+  padding: 3px 9px;
+  border-radius: 999px;
+  font-size: 0.7rem;
+  font-weight: 600;
+  font-family: var(--font-mono);
+  color: var(--text-secondary);
+  background: rgba(255, 255, 255, 0.05);
+  border: 1px solid rgba(255, 255, 255, 0.1);
+}
+
+.priora-status-pill.is-live,
+.priora-status-pill.is-ok {
+  color: var(--apple-green);
+  background: rgba(48, 209, 88, 0.14);
+  border-color: rgba(48, 209, 88, 0.45);
+}
+
+.priora-status-pill.is-warn {
+  color: var(--apple-amber);
+  background: rgba(255, 159, 10, 0.15);
+  border-color: rgba(255, 159, 10, 0.46);
+}
+
+.priora-status-pill.is-running {
+  color: #64b5ff;
+  background: rgba(10, 132, 255, 0.2);
+  border-color: rgba(10, 132, 255, 0.55);
+}
+
+.priora-visual-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px;
+  align-items: stretch;
+}
+
+.priora-visual-card {
+  background: rgba(255, 255, 255, 0.035);
+  border: 1px solid rgba(255, 255, 255, 0.1);
+  border-radius: 14px;
+  padding: 10px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.priora-visual-card-head {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.priora-visual-hint {
+  font-size: 0.7rem;
+  color: var(--text-secondary);
+}
+
+.priora-svg {
+  width: 100%;
+  height: auto;
+  display: block;
+  margin: 0 auto;
+  user-select: none;
+  -webkit-tap-highlight-color: transparent;
+}
+
+.priora-mdv-svg {
+  max-width: 280px;
+}
+
+.priora-car-svg {
+  max-width: 340px;
+}
+
+.priora-svg-section-label {
+  fill: rgba(255, 255, 255, 0.56);
+  font-size: 9.5px;
+  font-weight: 700;
+  letter-spacing: 0.06em;
+  font-family: var(--font-mono);
+}
+
+.priora-svg-key-label {
+  fill: rgba(240, 246, 255, 0.9);
+  font-size: 12px;
+  font-weight: 700;
+  font-family: var(--font-mono);
+  pointer-events: none;
+}
+
+.priora-svg-zone-label {
+  fill: rgba(242, 247, 255, 0.94);
+  font-size: 11px;
+  font-weight: 700;
+  letter-spacing: 0.02em;
+  font-family: var(--font-mono);
+  pointer-events: none;
+}
+
+.priora-svg-zone-sub {
+  fill: rgba(180, 198, 224, 0.78);
+  font-size: 9px;
+  font-weight: 600;
+  font-family: var(--font-mono);
+  pointer-events: none;
+}
+
+.priora-mdv-pad-seg,
+.priora-mdv-pill-rect {
+  fill: rgba(255, 255, 255, 0.05);
+  stroke: rgba(255, 255, 255, 0.16);
+  stroke-width: 1.2;
+  transition: fill 0.14s ease, stroke 0.14s ease;
+}
+
+.priora-mdv-arrow {
+  fill: rgba(255, 255, 255, 0.55);
+  transition: fill 0.14s ease;
+}
+
+.priora-mdv-ind.is-pressed .priora-mdv-pad-seg,
+.priora-mdv-ind.is-pressed .priora-mdv-pill-rect {
+  fill: rgba(48, 209, 88, 0.34);
+  stroke: #30d158;
+  stroke-width: 1.8;
+}
+
+.priora-mdv-ind.is-pressed .priora-mdv-arrow {
+  fill: #86efac;
+}
+
+.priora-svg-zone {
+  cursor: pointer;
+  color: rgba(235, 243, 255, 0.88);
+  outline: none;
+}
+
+.priora-zone-rect {
+  fill: rgba(255, 255, 255, 0.06);
+  stroke: rgba(255, 255, 255, 0.18);
+  stroke-width: 1.3;
+  transition: fill 0.14s ease, stroke 0.14s ease, filter 0.14s ease;
+}
+
+.priora-svg-zone:hover:not(.is-disabled) .priora-zone-rect,
+.priora-svg-zone:focus-visible .priora-zone-rect {
+  fill: rgba(10, 132, 255, 0.18);
+  stroke: rgba(100, 181, 255, 0.75);
+}
+
+.priora-svg-zone.is-pressed .priora-zone-rect {
+  fill: rgba(48, 209, 88, 0.32);
+  stroke: #30d158;
+  stroke-width: 1.8;
+}
+
+.priora-svg-zone.is-ajar .priora-zone-rect {
+  fill: rgba(255, 159, 10, 0.18);
+  stroke: rgba(255, 159, 10, 0.72);
+}
+
+.priora-svg-zone.is-running .priora-zone-rect {
+  fill: rgba(10, 132, 255, 0.34);
+  stroke: #64b5ff;
+  stroke-width: 2;
+  animation: prioraZonePulse 0.9s ease-in-out infinite;
+}
+
+.priora-svg-zone.is-disabled {
+  cursor: not-allowed;
+  opacity: 0.58;
+}
+
+.priora-mirror-shell {
+  fill: rgba(255, 255, 255, 0.09);
+  stroke: rgba(255, 255, 255, 0.26);
+  stroke-width: 1.2;
+}
+
+.priora-lamp-idle {
+  fill: rgba(255, 255, 255, 0.14);
+}
+
+.priora-lamp {
+  transition: fill 0.15s ease;
+  animation: prioraZonePulse 0.65s ease-in-out infinite;
+}
+
+.priora-lamp-turn {
+  fill: #ff9f0a;
+}
+
+.priora-lamp-fog {
+  fill: #e0f2fe;
+}
+
+.priora-lamp-rear-fog {
+  fill: #ff453a;
+}
+
+.priora-lamp-heat {
+  fill: rgba(255, 159, 10, 0.55);
+  stroke: #ff9f0a;
+  stroke-width: 1.6;
+}
+
+.priora-legend {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px;
+  font-size: 0.68rem;
+  color: var(--text-secondary);
+  padding-top: 2px;
+}
+
+.priora-legend-item {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+}
+
+.priora-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  display: inline-block;
+}
+
+.priora-dot-green {
+  background: #30d158;
+}
+
+.priora-dot-blue {
+  background: #0a84ff;
+}
+
+.priora-dot-amber {
+  background: #ff9f0a;
+}
+
+@keyframes prioraZonePulse {
+  0%,
+  100% {
+    opacity: 1;
+  }
+  50% {
+    opacity: 0.62;
+  }
+}
+
+@media (max-width: 680px) {
+  .priora-visual-grid {
+    grid-template-columns: 1fr;
+  }
+
+  .priora-visual-card {
+    padding: 8px;
+  }
+
+  .priora-mdv-svg {
+    max-width: 260px;
+  }
+
+  .priora-car-svg {
+    max-width: 100%;
+  }
 }
 
 /* ---------- Эксперт-режим «Баланс цилиндров на ХХ» ---------- */

@@ -10,6 +10,7 @@ import { OBD2_DTC_DICTIONARY } from './obd2-base';
 import {
   VAZ_ABS_DTC_DICT,
   VAZ_AMT_DTC_DICT,
+  VAZ_BCM_CAN_DTC_DICT,
   VAZ_BCM_DTC_DICT,
   VAZ_BODY_DTC_DICT,
   VAZ_CLIMATE_DTC_DICT,
@@ -23,7 +24,7 @@ import {
   VAZ_POWERTRAIN_DTC_DICT
 } from './vaz-powertrain';
 
-export type DtcSystem = 'engine' | 'abs' | 'eps' | 'srs' | 'bcm' | 'climate' | 'amt';
+export type DtcSystem = 'engine' | 'abs' | 'eps' | 'srs' | 'bcm' | 'bcm_can' | 'climate' | 'amt';
 export type DtcBrand = 'vaz' | 'gaz' | 'uaz' | 'zaz' | 'generic';
 
 export interface DtcLookupContext {
@@ -54,6 +55,7 @@ const SYSTEM_DICTS: Record<Exclude<DtcSystem, 'engine'>, Readonly<Record<string,
   eps: VAZ_EPS_DTC_DICT,
   srs: VAZ_SRS_DTC_DICT,
   bcm: VAZ_BCM_DTC_DICT,
+  bcm_can: VAZ_BCM_CAN_DTC_DICT,
   climate: VAZ_CLIMATE_DTC_DICT,
   amt: VAZ_AMT_DTC_DICT
 };
@@ -112,7 +114,9 @@ function _fallbackDescription(baseCode: string, context?: DtcLookupContext): str
   if (sys === 'eps') return 'Диагностический код блока ЭУР';
   if (sys === 'abs') return 'Диагностический код блока АБС / ESP';
   if (sys === 'srs') return 'Диагностический код блока подушек безопасности (SRS)';
-  if (sys === 'bcm') return 'Диагностический код блока кузовной электроники (ЦБКЭ)';
+  if (sys === 'bcm' || sys === 'bcm_can') {
+    return 'Диагностический код блока кузовной электроники (ЦБКЭ)';
+  }
   if (sys === 'climate') return 'Диагностический код блока климат-контроля';
   if (sys === 'amt') return 'Диагностический код блока трансмиссии (АМТ)';
 
@@ -142,12 +146,15 @@ function _resolveBaseDtc(
   const sys = context?.system;
   const brand = context?.brand;
 
-  // 1. Точный системный контекст (АБС, ЭУР, SRS, ЦБКЭ, Климат, АМТ):
+  // 1. Точный системный контекст (АБС, ЭУР, SRS, ЦБКЭ, ЦБКЭ CAN, Климат, АМТ):
   // исключает подмешивание заводских C1xxx/B1xxx из других блоков
   if (sys && sys !== 'engine') {
     const sysDict = SYSTEM_DICTS[sys];
     if (sysDict[baseCode]) {
       return { description: sysDict[baseCode], found: true, source: 'system' };
+    }
+    if (sys === 'bcm_can' && VAZ_BCM_DTC_DICT[baseCode]) {
+      return { description: VAZ_BCM_DTC_DICT[baseCode], found: true, source: 'system' };
     }
     if (OBD2_DTC_DICTIONARY[baseCode]) {
       return { description: OBD2_DTC_DICTIONARY[baseCode], found: true, source: 'obd2_base' };
@@ -319,6 +326,7 @@ export {
   splitDtcCode,
   VAZ_ABS_DTC_DICT,
   VAZ_AMT_DTC_DICT,
+  VAZ_BCM_CAN_DTC_DICT,
   VAZ_BCM_DTC_DICT,
   VAZ_BODY_DTC_DICT,
   VAZ_CLIMATE_DTC_DICT,

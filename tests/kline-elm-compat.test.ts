@@ -8,7 +8,7 @@ import {
   KLINE_IGNITION_HINT,
   KLINE_TRAFFIC_HINT,
   probeKlineBusActivity,
-  tryBadKwp2000Fallback
+  tryNonstandardKwpFallback
 } from '../src/core/protocols/kline-helpers.ts';
 import { ItelmaM73Protocol } from '../src/core/protocols/m73.ts';
 import { VazExtendedProtocol } from '../src/core/protocols/vaz.ts';
@@ -124,7 +124,7 @@ describe('ELM327 clone handling & K-Line diagnostics', () => {
     expect(elm.sent[maIdx + 1]?.normalized).toBe('');
   });
 
-  test('Bad KWP2000 fallback: AT H1 -> AT SH 81 10 83 -> 84 detects FF8383107F84 and reads ident', async () => {
+  test('Nonstandard KWP2000 fallback: AT H1 -> AT SH 81 10 83 -> 84 detects FF8383107F84 and reads ident', async () => {
     const elm = createMockElm({ profile: 'm73', adapterId: 'ELM327 v1.5' });
     elm.state = new ElmState();
     await elm.requestAndConnect();
@@ -132,9 +132,9 @@ describe('ELM327 clone handling & K-Line diagnostics', () => {
     elm.enqueueResponse('84', 'BUS INIT: OK\rFF 83 83 10 7F 84 <DATA ERROR');
     elm.enqueueResponse('1A91', `80 F1 10 0B 5A 91 ${asciiToHex('I317DB04')} 00`);
 
-    const res = await tryBadKwp2000Fallback(elm, '10');
+    const res = await tryNonstandardKwpFallback(elm, '10');
     expect(res.ok).toBe(true);
-    expect(res.badKwp2000).toBe(true);
+    expect(res.nonstandardKwp).toBe(true);
     expect(res.firmware).toContain('I317DB04');
     expect(elm.sent.map((s) => s.normalized)).toContain('ATH1');
     expect(elm.sent.map((s) => s.normalized)).toContain('ATSH811083');

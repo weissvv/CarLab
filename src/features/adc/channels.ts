@@ -34,7 +34,7 @@ export const ADC_CHANNELS: readonly AdcChannelMeta[] = Object.freeze([
     descId: 'descAdcMaf',
     barId: 'barAdcMaf',
     idleDesc: 'Эталон покоя: 0.996–1.020\u00A0В',
-    pendingDesc: 'Покой: 0.996–1.020\u00A0В (Bosch HFM5 116)',
+    pendingDesc: 'Покой: 0.996–1.020\u00A0В',
     idleValue: '0.000 В',
     decimals: 3,
     unit: 'В'

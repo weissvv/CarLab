@@ -9,7 +9,7 @@ on:
   workflow_dispatch:
     inputs:
       version:
-        description: 'Версия сборки (например 61.6; пусто = из package.json)'
+        description: 'Версия сборки (например 61.7; пусто = из package.json)'
         required: false
         default: ''
       publish_release:

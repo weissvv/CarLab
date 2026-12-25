@@ -319,13 +319,20 @@ export const VAZ_ECU_FAMILIES: Record<string, VazEcuFamily> = {
     brand: 'vaz',
     name: 'Sirius / Continental EMS3132 / EMS3120 / EMS3125',
     shortBadge: 'EMS31',
-    bus: 'CAN',
+    bus: 'CAN_OR_KLINE',
     euroClass: 'E4/E5',
     throttleType: 'electronic',
+    radr: '7A',
+    tadr: 'F1',
     txHeader: '7E0',
     rxHeader: '7E8',
     protocolCode: '6',
-    fwPatterns: [/EMS\s*31(?:32|20|25)/i, /\bS110140\w*/i, /\bHW(?:4319|4952|6049)R\b/i]
+    fwPatterns: [
+      /EMS\s*31(?:32|20|25)/i,
+      /\bS110140\w*/i,
+      /\bHW(?:4319|4952|6049)R\b/i,
+      /\b23710(?:47|54|59|60|61|66|75|78|86|93)\d*R\b/i
+    ]
   },
 
   // === УАЗ Bosch ME17.9.7 / ME17.9.71 и Итэлма М86 ===
@@ -409,7 +416,11 @@ export const VAZ_ECU_FAMILIES: Record<string, VazEcuFamily> = {
     radr: '10',
     tadr: 'F1',
     protocolCode: '5',
-    fwPatterns: [/\bUE(?:09|10|20|21)\d*_\d+\b/i, /\bM124\w*/i, /\bMIKAS\s*12(?:\.[34])?/i]
+    fwPatterns: [
+      /\bUE(?:09|10|20|21|22|23|42)\d*_\d+\b/i,
+      /\bM12(?:\.48|448|5\w*|4\d{2,}\w*)\b/i,
+      /\bMIKAS\s*12(?:\.[345]8?)?/i
+    ]
   },
 
   // === Старые блоки ГАЗ / УАЗ на K-Line 9600 бод (RAW) ===
@@ -605,7 +616,7 @@ export const FIRMWARE_IDENT_RULES: FirmwareRule[] = [
     bus: 'CAN',
     euroClass: 'E4/E5',
     throttleType: 'electronic',
-    patterns: [/\b[IL]4(?:84G|64|65|66|74|75|85|86)\w*/i]
+    patterns: [/\b[IL]4(?:84G|55GD|64|65|66|74|75|85|86)\w*/i]
   },
   {
     familyId: 'vaz_m74_can',
@@ -822,7 +833,7 @@ export const FIRMWARE_IDENT_RULES: FirmwareRule[] = [
     familyId: 'vaz_ems31xx',
     brand: 'vaz',
     name: 'Sirius EMS3132',
-    bus: 'CAN',
+    bus: 'CAN_OR_KLINE',
     euroClass: 'E3/E4',
     throttleType: 'mechanical',
     patterns: [/EMS\s*3132/i, /\bS110140\w*/i]
@@ -834,7 +845,7 @@ export const FIRMWARE_IDENT_RULES: FirmwareRule[] = [
     bus: 'CAN',
     euroClass: 'E4/E5',
     throttleType: 'electronic',
-    patterns: [/EMS\s*3120/i, /\bHW4319R\b/i]
+    patterns: [/EMS\s*3120/i, /\bHW4319R\b/i, /\b23710(?:47|54|59|60|61)\d*R\b/i]
   },
   {
     familyId: 'vaz_ems31xx',
@@ -843,7 +854,7 @@ export const FIRMWARE_IDENT_RULES: FirmwareRule[] = [
     bus: 'CAN',
     euroClass: 'E5',
     throttleType: 'electronic',
-    patterns: [/EMS\s*3125/i, /\bHW(?:4952|6049)R\b/i]
+    patterns: [/EMS\s*3125/i, /\bHW(?:4952|6049)R\b/i, /\b23710(?:66|75|78|86|93)\d*R\b/i]
   },
 
   // --- ЗАЗ / ГАЗ / УАЗ K-Line KWP2000 ---
@@ -928,15 +939,15 @@ export const FIRMWARE_IDENT_RULES: FirmwareRule[] = [
     patterns: [/\b821\.\w*/i, /\bM11(?!3|4)\w*/i]
   },
 
-  // Микас 12 / 12.3 / 12.48 (ГАЗель Бизнес / Next, УМЗ-42164 / A274 / ЗМЗ-405/409)
+  // Микас 12 / 12.3 / 12.48 (ГАЗель Бизнес / Next, УМЗ-42164 / A274 / ЗМЗ-405/409, битопливные CNG/LPG)
   {
     familyId: 'mikas_12',
     brand: 'gaz',
-    name: 'Микас 12 / 12.48 (ГАЗ)',
+    name: 'Микас 12.48 (ГАЗ)',
     bus: 'KLINE',
     euroClass: 'E4/E5',
     throttleType: 'electronic',
-    patterns: [/\bUE(?:09|10|20|21)\d*_\d+\b/i, /\bM12(?:\.48|448)\b/i, /\bMIKAS\s*12(?:\.48)?\b/i]
+    patterns: [/\bM12(?:\.48|448)\b/i, /\bMIKAS\s*12\.48\b/i]
   },
   {
     familyId: 'mikas_12',
@@ -946,6 +957,15 @@ export const FIRMWARE_IDENT_RULES: FirmwareRule[] = [
     euroClass: 'E4',
     throttleType: 'electronic',
     patterns: [/\bM124\d{2,}\w*/i, /\bMIKAS\s*12\.3\b/i]
+  },
+  {
+    familyId: 'mikas_12',
+    brand: 'gaz',
+    name: 'Микас 12 (ГАЗ)',
+    bus: 'KLINE',
+    euroClass: 'E4/E5',
+    throttleType: 'electronic',
+    patterns: [/\bUE(?:09|10|20|21|22|23|42)\d*_\d+\b/i, /\bM125\w*/i, /\bMIKAS\s*12(?:\.5)?\b/i]
   },
 
   // --- Старые Микас 5.4 / 7.1 / 7.2 / СОАТЭ (K-Line 9600 бод, RAW) ---
@@ -1054,7 +1074,11 @@ export const HARDWARE_IDENT_RULES: HardwareRule[] = [
     bus: 'KLINE',
     euroClass: 'E2',
     throttleType: 'mechanical',
-    patterns: [/\b2111-1411020-(?:32|81|82)\b/i, /\b21067-1411020-1[12]\b/i, /\b2130-1411020-13\b/i]
+    patterns: [
+      /\b2111-1411020-(?:32|81|82)\b/i,
+      /\b21067-1411020-1[12]\b/i,
+      /\b2130-1411020-(?:02|13)\b/i
+    ]
   },
 
   // 21114-1411020-* (8V 1.6L: B7.9.7+, Я7.2, М73, М74)
@@ -1327,7 +1351,7 @@ export const HARDWARE_IDENT_RULES: HardwareRule[] = [
     bus: 'CAN',
     euroClass: 'E5',
     throttleType: 'electronic',
-    patterns: [/\b(?:236021-3763015|330300-3763010|316300-3763015)(?:-\d{2})?\b/i]
+    patterns: [/\b(?:236021-?3763015|330300-3763010|316300-3763015)(?:-\d{2})?\b/i]
   },
   {
     familyId: 'uaz_me1797',
@@ -1366,13 +1390,31 @@ export const HARDWARE_IDENT_RULES: HardwareRule[] = [
     patterns: [/\b302\.3763\S*/i]
   },
   {
+    familyId: 'mikas_10_3',
+    brand: 'zaz',
+    name: 'Микас 10.3 / 11.3 / 11.4+ (ЗАЗ)',
+    bus: 'KLINE',
+    euroClass: 'E3',
+    throttleType: 'mechanical',
+    patterns: [/\b57[24]\.3763\S*/i, /\b110308-1411020\S*/i, /\bTF69[89Y]\w*/i]
+  },
+  {
+    familyId: 'mikas_10_3',
+    brand: 'gaz',
+    name: 'Микас 10.3 / 11.3 / 11.4+ (ГАЗ / УАЗ)',
+    bus: 'KLINE',
+    euroClass: 'E3',
+    throttleType: 'mechanical',
+    patterns: [/\b4216[.-]3763\S*/i, /\b220694-3763\S*/i, /\b575\.3763\S*/i]
+  },
+  {
     familyId: 'mikas_11',
     brand: 'gaz',
     name: 'Микас 11 ЕТ (ГАЗ)',
     bus: 'KLINE',
     euroClass: 'E3',
     throttleType: 'electronic',
-    patterns: [/\b371\.3763\S*/i]
+    patterns: [/\b371\.3763\S*/i, /\b905\.3761\S*/i]
   },
   {
     familyId: 'mikas_11',
@@ -1390,7 +1432,7 @@ export const HARDWARE_IDENT_RULES: HardwareRule[] = [
     bus: 'KLINE',
     euroClass: 'E2/E3',
     throttleType: 'mechanical',
-    patterns: [/\b822\.3763\S*/i, /\b825\.3763\S*/i]
+    patterns: [/\b822\.3763\S*/i, /\b825\.3763\S*/i, /\b3163-3763011\S*/i, /\b220695-3763011\S*/i]
   },
   {
     familyId: 'mikas_11',
@@ -1399,7 +1441,7 @@ export const HARDWARE_IDENT_RULES: HardwareRule[] = [
     bus: 'KLINE',
     euroClass: 'E2',
     throttleType: 'mechanical',
-    patterns: [/\b821\.3763\S*/i]
+    patterns: [/\b82[134]\.3763\S*/i, /\b805\.3763\S*/i]
   },
   {
     familyId: 'mikas_12',
@@ -1408,16 +1450,25 @@ export const HARDWARE_IDENT_RULES: HardwareRule[] = [
     bus: 'KLINE',
     euroClass: 'E4',
     throttleType: 'electronic',
-    patterns: [/\b42164\.3763\S*/i]
+    patterns: [/\b42164[.-]3763\S*/i]
   },
   {
     familyId: 'mikas_12',
     brand: 'gaz',
-    name: 'Микас 12 / 12.48 (ГАЗ)',
+    name: 'Микас 12.48 (ГАЗ)',
     bus: 'KLINE',
     euroClass: 'E4/E5',
     throttleType: 'electronic',
-    patterns: [/\b98(?:15|65|67)\.3763\S*/i]
+    patterns: [/\b9865\.3763(?:\s*\d+)?\S*/i]
+  },
+  {
+    familyId: 'mikas_12',
+    brand: 'gaz',
+    name: 'Микас 12 (ГАЗ)',
+    bus: 'KLINE',
+    euroClass: 'E4/E5',
+    throttleType: 'electronic',
+    patterns: [/\b98(?:15|66|67|93)\.3763(?:\s*\d+)?\S*/i]
   }
 ];
 

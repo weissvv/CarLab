@@ -23,7 +23,7 @@ interface AdcRefSection {
 
 const ADC_REFERENCE_SECTIONS: readonly AdcRefSection[] = [
   {
-    title: 'ДМРВ (Bosch HFM5 0 280 218 116)',
+    title: 'ДМРВ (Датчик массового расхода воздуха)',
     hintPrefix: 'Замеряется при включенном зажигании на ',
     hintBold: 'заглушенном двигателе',
     hintSuffix: ':',

@@ -1,0 +1,2327 @@
+/**
+ * Нативный диагностический протокол семейства ЭБУ Renault / Siemens / Continental:
+ *  - EMS3132 (LADA Largus K-Line: Slow Init 5-baud `AT SP 4`, `AT IIA 7A`, `AT SH 81 7A F1`,
+ *    с Fast Init fallback `AT SP 5`, сессия `10 C0`, паспорт `21 80`, keep-alive `3E`);
+ *  - EMS3120 (LADA Largus 2 CAN 11-bit: `AT SP 6`, `7E0/7E8`, Flow Control, `10 81`/`10 C0`, `3E 01`);
+ *  - EMS3125 (LADA Vesta / XRAY CAN 11-bit: `AT SP 6`, `7E0/7E8`, Flow Control, `10 81`/`10 C0`, `3E 01`).
+ *
+ * Реализует:
+ *  - Двухветвевую инициализацию (K-Line 0x7A и CAN 11-bit 7E0/7E8) с автоклассификацией
+ *    `ems3132` / `ems3120` / `ems3125` по `21 80` и стандартным UDS DID (`F180/F187/F190/F191/F194/F195`).
+ *  - Живую телеметрию в стандартном `TelemetryData` формате CarLab (RPM, скорость, ДТОЖ, ДТВ,
+ *    ДАД, ДПДЗ, АКБ, УОЗ, впрыск, ДК1/ДК2, коррекции, пропуски, флаги) с прозрачным fallback
+ *    на `Obd2Protocol` (Mode 01/03/04), если прошивка отклоняет расширенные кадры `21`/`22`.
+ *  - Чтение и сброс DTC (`17 FF 00` / `19 02 FF` -> единый формат CarLab с расшифровкой и FTB-симптомами
+ *    через `src/core/dtc-catalog`, сброс `14 FF 00` / `14 FF FF FF`, поддержка `7F xx 78` ResponsePending).
+ *  - Тесты ИМ по спецификации Renault IOControl SID 0x30 (EMS3132: ID `80/86/88/A7/9F/A0/94/82/83/9E`;
+ *    EMS3120/3125: ID `02/35/36/37/38/04/03/20/27/29/30/31/32`) со строгими
+ *    safety-проверками CarLab (`speed === 0` и `rpm === 0`).
+ */
+
+import type { AdcProfileKind } from '../adc-evaluator';
+import {
+  formatDtcWithSymptom,
+  lookupDtc as lookupCatalogDtc,
+  lookupFtbSymptom,
+  normalizeFtbHex
+} from '../dtc-catalog/index';
+import {
+  type ElmConnectionOptions,
+  getActiveElmOptions,
+  getSpacesAtCommand,
+  normalizeElmOptions,
+  resolveElmPollingTiming
+} from '../elm-options';
+import { logElmCloneWarningIfNeeded } from '../elm-state';
+import type {
+  ActuatorDef,
+  CustomPidDef,
+  DiscoveredEcu,
+  DtcCode,
+  EcuInfo,
+  ElmTransportLike,
+  FreezeFrameResult,
+  Mode06TestResult,
+  ReadinessResult,
+  TelemetryData,
+  UdsEcuTarget
+} from '../types';
+import { BaseProtocol } from './base';
+import {
+  isBusInitErrorResponse,
+  isLegacyElmV13,
+  probeKlineBusActivity,
+  sendFinalAtReset
+} from './kline-helpers';
+import {
+  hasStoppedToken,
+  isDesyncResponseForRequest,
+  looksLikeKwpHeaderedFrame,
+  parseKwpFrame,
+  sendWithBusyRetry,
+  stripDataErrorTail
+} from './kwp-frame';
+import { type EngineParamsInput, IsoTpParser, Obd2Protocol } from './obd2';
+import { type FirmwareIdentification, identifyEcuFirmware } from './vaz-firmware-registry';
+
+export type Ems31xxVariant = 'auto' | 'ems3132' | 'ems3120' | 'ems3125';
+export type Ems31xxConcreteVariant = 'ems3132' | 'ems3120' | 'ems3125';
+export type Ems31xxTransportMode = 'KLINE' | 'CAN';
+export type Ems31xxTelemetryMode = 'native_kwp' | 'native_uds' | 'obd2_fallback';
+export type Ems31xxResetResult = 'ok' | 'uncertain' | 'failed';
+
+export interface Ems31xxIdentInfo {
+  variant: Ems31xxConcreteVariant;
+  bus: Ems31xxTransportMode;
+  supplierCode?: string;
+  partNumber?: string;
+  hardwareNumber?: string;
+  softwareNumber?: string;
+  softwareVersion?: string;
+  calibrationId?: string;
+  bootSoftwareId?: string;
+  vdiag?: string;
+  vin?: string;
+  rawIdent?: string;
+}
+
+export interface Ems31xxIdent2180Parsed {
+  partNumber: string;
+  vdiag: string;
+  supplierCode: string;
+  hardwareNumber: string;
+  softwareNumber: string;
+  softwareVersion: string;
+  calibrationId: string;
+  asciiIdent: string;
+}
+
+export interface Ems31xxClassifyInput {
+  bus?: Ems31xxTransportMode | null;
+  softwareId?: string | null;
+  hardwareId?: string | null;
+  partNumber?: string | null;
+  bootSoftwareId?: string | null;
+  calibrationId?: string | null;
+  rawIdent?: string | null;
+  preferredVariant?: Ems31xxVariant | null;
+}
+
+export interface VazEms31xxOptions {
+  id?: string;
+  name?: string;
+  variant?: Ems31xxVariant;
+  ecuFamily?: string;
+  firmwareId?: string;
+  hardwareId?: string;
+  detectedMatch?: FirmwareIdentification | null;
+  busHint?: Ems31xxTransportMode;
+  customPids?: CustomPidDef[];
+  udsEcus?: UdsEcuTarget[];
+  elmOptions?: Partial<ElmConnectionOptions> | null;
+}
+
+export interface VazEms31xxInitOptions {
+  skipAtZ?: boolean;
+  skipBusInit?: boolean;
+  initialBus?: Ems31xxTransportMode;
+  initialFirmware?: string;
+  initialHardwareId?: string;
+  initialRawIdent?: string;
+  initialHeadersFallback?: boolean;
+}
+
+export interface VazEms31xxActuatorRunOptions {
+  skipSafetyRead?: boolean;
+  durationMs?: number;
+  onSample?: (sample: TelemetryData) => boolean | undefined;
+}
+
+interface ExplicitRejectError extends Error {
+  isExplicitReject?: boolean;
+}
+
+/**
+ * Карта ИМ EMS3132 (K-Line 0x7A)
+ * (Renault KWP2000 IOControl SID 0x30: `30 <ID> 00` старт / `30 <ID> 01` статус / `30 <ID> 11` стоп).
+ */
+export const EMS3132_ACTUATOR_MAP: Readonly<Record<string, ActuatorDef>> = Object.freeze({
+  pump_on: { id: '80', duration: 3000, name: 'Реле бензонасоса' },
+  purge_valve_on: { id: '86', duration: 3000, name: 'Клапан продувки адсорбера (КПА)' },
+  o2_heater1_on: { id: '88', duration: 3500, name: 'Нагреватель ДК1' },
+  o2_heater2_on: { id: 'A7', duration: 3500, name: 'Нагреватель ДК2' },
+  fan1_on: { id: '9F', duration: 4000, name: 'Вентилятор охлаждения (1 скорость)' },
+  fan2_on: { id: 'A0', duration: 4000, name: 'Вентилятор охлаждения (2 скорость)' },
+  mil_test: { id: '94', duration: 3500, name: 'Лампа «Check Engine» (MIL)' },
+  ac_on: { id: '82', duration: 3500, name: 'Муфта компрессора кондиционера' },
+  iac_valve_on: { id: '83', duration: 3000, name: 'Клапан регулятора холостого хода (РХХ)' },
+  overheat_lamp_on: { id: '9E', duration: 3500, name: 'Лампа перегрева двигателя' }
+});
+
+/**
+ * Карта ИМ EMS3120 / EMS3125 (CAN 7E0/7E8)
+ * (Renault IOControl `30 <ID> 00` старт / `30 <ID> 01` статус / `30 <ID> 11` стоп,
+ * с авто-fallback на UDS `2F 00 <ID> 03 FF` / `2F 00 <ID> 00`).
+ */
+export const EMS3120_ACTUATOR_MAP: Readonly<Record<string, ActuatorDef>> = Object.freeze({
+  pump_on: { id: '02', duration: 3000, name: 'Топливный насос' },
+  inj1_test: { id: '35', duration: 2500, name: 'Форсунка цилиндра 1' },
+  inj2_test: { id: '36', duration: 2500, name: 'Форсунка цилиндра 2' },
+  inj3_test: { id: '37', duration: 2500, name: 'Форсунка цилиндра 3' },
+  inj4_test: { id: '38', duration: 2500, name: 'Форсунка цилиндра 4' },
+  fan2_on: { id: '04', duration: 4000, name: 'Вентилятор охлаждения (высокая скорость)' },
+  fan1_on: { id: '03', duration: 4000, name: 'Вентилятор охлаждения (низкая скорость)' },
+  purge_valve_on: { id: '20', duration: 3000, name: 'Клапан продувки адсорбера (КПА)' },
+  ac_on: { id: '27', duration: 3500, name: 'Реле компрессора кондиционера' },
+  coil1_test: { id: '29', duration: 2500, name: 'Катушка зажигания 1' },
+  coil2_test: { id: '30', duration: 2500, name: 'Катушка зажигания 2' },
+  coil3_test: { id: '31', duration: 2500, name: 'Катушка зажигания 3' },
+  coil4_test: { id: '32', duration: 2500, name: 'Катушка зажигания 4' }
+});
+
+const VARIANT_DISPLAY_NAMES: Readonly<Record<Ems31xxConcreteVariant, string>> = Object.freeze({
+  ems3132: 'Siemens EMS3132 (K-Line, Largus)',
+  ems3120: 'Continental EMS3120 (CAN, Largus 2)',
+  ems3125: 'Continental EMS3125 (CAN, Vesta / XRAY)'
+});
+
+const EMS3132_MARKERS = [/EMS\s*3132/i, /\bS110140\w*/i, /SIRIUS\s*32/i];
+const EMS3125_MARKERS = [
+  /EMS\s*3125/i,
+  /\bHW(?:4952|6049)R\b/i,
+  /\b23710(?:66|75|78|86|93)\d*R\b/i
+];
+const EMS3120_MARKERS = [/EMS\s*3120/i, /\bHW4319R?\b/i, /\b23710(?:47|54|59|60|61)\d*R\b/i];
+
+function _round1(v: number): number {
+  return Math.round(v * 10) / 10;
+}
+function _round2(v: number): number {
+  return Math.round(v * 100) / 100;
+}
+function _round3(v: number): number {
+  return Math.round(v * 1000) / 1000;
+}
+function _s8(v: number): number {
+  return v > 127 ? v - 256 : v;
+}
+function _u16be(hi: number, lo: number): number {
+  return ((hi & 0xff) << 8) | (lo & 0xff);
+}
+
+function _bytesToHex(bytes: Uint8Array, start = 0, end = bytes.length): string {
+  let out = '';
+  for (let i = start; i < Math.min(bytes.length, end); i++) {
+    out += bytes[i].toString(16).toUpperCase().padStart(2, '0');
+  }
+  return out;
+}
+
+function _cleanHex(raw: string | null | undefined): string {
+  return String(raw || '')
+    .replace(/SEARCHING\.*/gi, '')
+    .replace(
+      /(?:ELM327[^\r\n]*|BUS\s*INIT\s*:?[^\r\n]*|UNABLE\s*TO\s*CONNECT|BUFFER\s*FULL|LV\s*RESET|NO\s*DATA|BUS\s*ERROR|BUS\s*BUSY|CAN\s*ERROR|FB\s*ERROR|DATA\s*ERROR|STOPPED|\bERROR\b|\bOK\b|\?|>)/gi,
+      ''
+    )
+    .replace(/[^0-9A-Fa-f]/g, '')
+    .toUpperCase();
+}
+
+function _hexToBytes(hex: string | null | undefined): Uint8Array {
+  const clean = _cleanHex(hex);
+  const len = clean.length >> 1;
+  const out = new Uint8Array(len);
+  for (let i = 0; i < len; i++) {
+    out[i] = Number.parseInt(clean.slice(i * 2, i * 2 + 2), 16);
+  }
+  return out;
+}
+
+function _decodeAscii(bytes: Uint8Array, start = 0, end = bytes.length): string {
+  let out = '';
+  for (let i = start; i < Math.min(bytes.length, end); i++) {
+    const c = bytes[i];
+    if (c >= 0x20 && c <= 0x7e) {
+      out += String.fromCharCode(c);
+    }
+  }
+  return out.trim();
+}
+
+function _isMostlyPrintableAscii(bytes: Uint8Array, start = 0, end = bytes.length): boolean {
+  const sliceEnd = Math.min(bytes.length, end);
+  let total = 0;
+  let printable = 0;
+  for (let i = start; i < sliceEnd; i++) {
+    const c = bytes[i];
+    if (c === 0x00 || c === 0xff || c === 0x20) continue;
+    total++;
+    if (c >= 0x21 && c <= 0x7e) printable++;
+  }
+  return total >= 4 && printable / total >= 0.85;
+}
+
+function _stripLeadingPending78(hex: string, reqSidHex: string): string {
+  if (!hex) return '';
+  const sid = reqSidHex.slice(0, 2).toUpperCase();
+  return hex.replace(new RegExp(`^(?:7F${sid}78)+`), '');
+}
+
+function _hasPending78(raw: string | null | undefined, reqSidHex: string): boolean {
+  const clean = _cleanHex(stripDataErrorTail(raw).text);
+  return clean.includes(`7F${reqSidHex.slice(0, 2).toUpperCase()}78`);
+}
+
+function _isOnlyPending78(raw: string | null | undefined, reqSidHex: string): boolean {
+  if (!raw) return false;
+  const sid = reqSidHex.slice(0, 2).toUpperCase();
+  const clean = _cleanHex(stripDataErrorTail(raw).text);
+  if (!clean) return false;
+  // Плоский формат: ровно (7F <SID> 78)+
+  if (new RegExp(`^(?:7F${sid}78)+$`).test(clean)) return true;
+  // CAN 11-bit SF формат: 7E8 03 7F <SID> 78 [padding]
+  const canOnly = new RegExp(`^(?:7E[89A-F]037F${sid}78(?:[0-9A-F]{2}){0,4})+$`).test(clean);
+  if (canOnly) return true;
+  // KWP AT H1 формат: 83 F1 7A 7F <SID> 78 <CS>
+  if (looksLikeKwpHeaderedFrame(raw)) {
+    const parsed = parseKwpFrame(raw);
+    if (
+      parsed.ok &&
+      parsed.payloadBytes.length === 3 &&
+      parsed.payloadBytes[0] === 0x7f &&
+      parsed.payloadBytes[1] === Number.parseInt(sid, 16) &&
+      parsed.payloadBytes[2] === 0x78
+    ) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function _formatDtc2Bytes(b1: number, b2: number): string {
+  const letters = ['P', 'C', 'B', 'U'];
+  const prefix = letters[(b1 >> 6) & 0x03];
+  const d1 = (b1 >> 4) & 0x03;
+  const d2 = b1 & 0x0f;
+  const d3 = (b2 >> 4) & 0x0f;
+  const d4 = b2 & 0x0f;
+  return `${prefix}${d1}${d2.toString(16).toUpperCase()}${d3.toString(16).toUpperCase()}${d4.toString(16).toUpperCase()}`;
+}
+
+function _extractKlinePayload(
+  rawResp: string | Uint8Array | null | undefined,
+  positiveSidByte: number,
+  requireHeadered = false,
+  expectedSecondByte?: number
+): Uint8Array | null {
+  if (!rawResp) return null;
+  const minLen =
+    expectedSecondByte !== undefined
+      ? 2
+      : positiveSidByte === 0x54 || positiveSidByte === 0x7e
+        ? 1
+        : 2;
+  if (rawResp instanceof Uint8Array) {
+    if (rawResp.length < minLen || rawResp[0] !== positiveSidByte) return null;
+    if (expectedSecondByte !== undefined && rawResp[1] !== expectedSecondByte) return null;
+    return rawResp;
+  }
+
+  if (requireHeadered) {
+    const parsed = parseKwpFrame(rawResp);
+    if (!parsed.ok || parsed.payloadBytes.length < minLen) return null;
+    if (parsed.payloadBytes[0] !== positiveSidByte) return null;
+    if (expectedSecondByte !== undefined && parsed.payloadBytes[1] !== expectedSecondByte) {
+      return null;
+    }
+    return parsed.payloadBytes;
+  }
+
+  const { text: stripped, hadDataError } = stripDataErrorTail(rawResp);
+  if (hadDataError && looksLikeKwpHeaderedFrame(rawResp)) {
+    const parsed = parseKwpFrame(rawResp);
+    if (!parsed.ok || parsed.payloadBytes.length < minLen) return null;
+    if (parsed.payloadBytes[0] !== positiveSidByte) return null;
+    if (expectedSecondByte !== undefined && parsed.payloadBytes[1] !== expectedSecondByte) {
+      return null;
+    }
+    return parsed.payloadBytes;
+  }
+
+  let clean = _cleanHex(stripped);
+  if (positiveSidByte >= 0x40) {
+    const reqSidHex = (positiveSidByte - 0x40).toString(16).toUpperCase().padStart(2, '0');
+    clean = _stripLeadingPending78(clean, reqSidHex);
+  }
+  if (!clean || clean.length < minLen * 2 || clean.startsWith('7F')) return null;
+
+  const sidHex = positiveSidByte.toString(16).toUpperCase().padStart(2, '0');
+  const secondHex =
+    expectedSecondByte !== undefined
+      ? expectedSecondByte.toString(16).toUpperCase().padStart(2, '0')
+      : null;
+
+  for (let pos = 0; pos + 1 < clean.length; pos += 2) {
+    if (clean[pos] === sidHex[0] && clean[pos + 1] === sidHex[1]) {
+      if (secondHex) {
+        if (pos + 3 >= clean.length) continue;
+        if (clean[pos + 2] !== secondHex[0] || clean[pos + 3] !== secondHex[1]) continue;
+      }
+      return _hexToBytes(clean.slice(pos));
+    }
+  }
+  return null;
+}
+
+function _extractCanPayload(
+  rawOrBytes: string | Uint8Array | null | undefined,
+  expectedReqSidHex: string,
+  expectedRespSid: number,
+  expectedByte1?: number,
+  expectedByte2?: number
+): Uint8Array | null {
+  if (!rawOrBytes) return null;
+  if (rawOrBytes instanceof Uint8Array) {
+    if (rawOrBytes.length < 1 || rawOrBytes[0] !== expectedRespSid) return null;
+    if (expectedByte1 !== undefined && (rawOrBytes.length < 2 || rawOrBytes[1] !== expectedByte1)) {
+      return null;
+    }
+    if (expectedByte2 !== undefined && (rawOrBytes.length < 3 || rawOrBytes[2] !== expectedByte2)) {
+      return null;
+    }
+    return rawOrBytes;
+  }
+  if (IsoTpParser.isNegativeOrEmpty(rawOrBytes)) return null;
+  const parsed = IsoTpParser.parse(rawOrBytes, 'CAN_11BIT', expectedReqSidHex);
+  const preferredKeys = ['7E8', 'DEFAULT'];
+  const ordered: Uint8Array[] = [];
+  for (const k of preferredKeys) {
+    const v = parsed.get(k);
+    if (v) ordered.push(v);
+  }
+  for (const [k, v] of parsed.entries()) {
+    if (!preferredKeys.includes(k)) ordered.push(v);
+  }
+  for (const bytes of ordered) {
+    if (!bytes || bytes.length < 1) continue;
+    if (bytes[0] !== expectedRespSid) continue;
+    if (expectedByte1 !== undefined && (bytes.length < 2 || bytes[1] !== expectedByte1)) continue;
+    if (expectedByte2 !== undefined && (bytes.length < 3 || bytes[2] !== expectedByte2)) continue;
+    return bytes;
+  }
+  return null;
+}
+
+function _extractNegativeResponse(
+  rawResp: string | null | undefined,
+  expectedReqSidHex: string,
+  bus: Ems31xxTransportMode
+): { sid: number; nrc: number; rawHex: string } | null {
+  if (!rawResp) return null;
+  const sidUp = expectedReqSidHex.slice(0, 2).toUpperCase();
+  if (bus === 'CAN' && !IsoTpParser.isNegativeOrEmpty(rawResp)) {
+    const parsed = IsoTpParser.parse(rawResp, 'CAN_11BIT', sidUp);
+    for (const bytes of parsed.values()) {
+      if (bytes.length >= 3 && bytes[0] === 0x7f && bytes[2] !== 0x78) {
+        return {
+          sid: bytes[1],
+          nrc: bytes[2],
+          rawHex: _bytesToHex(bytes, 0, 3)
+        };
+      }
+    }
+  }
+  const clean = _cleanHex(stripDataErrorTail(rawResp).text);
+  const prefix = `7F${sidUp}`;
+  for (let pos = 0; pos + 5 < clean.length; pos += 2) {
+    if (clean.slice(pos, pos + 4) === prefix) {
+      const nrcHex = clean.slice(pos + 4, pos + 6);
+      if (nrcHex === '78') continue;
+      return {
+        sid: Number.parseInt(sidUp, 16),
+        nrc: Number.parseInt(nrcHex, 16),
+        rawHex: `7F${sidUp}${nrcHex}`
+      };
+    }
+  }
+  return null;
+}
+
+function _isBgHandoffError(err: unknown): boolean {
+  const rec = err as { isBgHandoff?: boolean; code?: unknown; message?: unknown } | null;
+  return Boolean(
+    rec &&
+      (rec.isBgHandoff ||
+        rec.code === 'BG_HANDOFF' ||
+        String(rec.message || '').includes('BG_HANDOFF'))
+  );
+}
+
+function _isAtOk(resp: string | null | undefined): boolean {
+  const clean = String(resp || '')
+    .replace(/[\s\r\n>]/g, '')
+    .toUpperCase();
+  return clean.includes('OK') && !/ERROR|\?/.test(clean);
+}
+
+function _isFatalBusError(resp: string | null | undefined): boolean {
+  return /CAN\s*ERROR|BUS\s*INIT\s*:?.*ERROR|UNABLE\s*TO\s*CONNECT|FB\s*ERROR/i.test(
+    String(resp || '')
+  );
+}
+
+/**
+ * Классифицирует конкретную модификацию семейства EMS31xx (`ems3132` / `ems3120` / `ems3125`)
+ * по шине, идентификаторам прошивки / железа (`21 80`, `F180`, `F187`, `F191`, `F194`, `F195`).
+ */
+export function classifyEms31xxVariant(input: Ems31xxClassifyInput): Ems31xxConcreteVariant {
+  if (input.bus === 'KLINE') {
+    return 'ems3132';
+  }
+  const combined = [
+    input.softwareId,
+    input.hardwareId,
+    input.partNumber,
+    input.bootSoftwareId,
+    input.calibrationId,
+    input.rawIdent
+  ]
+    .filter(Boolean)
+    .join(' ');
+
+  if (combined) {
+    if (EMS3125_MARKERS.some((re) => re.test(combined))) return 'ems3125';
+    if (EMS3120_MARKERS.some((re) => re.test(combined))) return 'ems3120';
+    if (EMS3132_MARKERS.some((re) => re.test(combined))) return 'ems3132';
+  }
+
+  if (
+    input.preferredVariant === 'ems3132' ||
+    input.preferredVariant === 'ems3120' ||
+    input.preferredVariant === 'ems3125'
+  ) {
+    return input.preferredVariant;
+  }
+
+  return 'ems3120';
+}
+
+/**
+ * Общий декодер 24+ байтного блока телеметрии EMS31xx (`p = payload` после заголовка `61 01` или `62 20 01`).
+ *
+ * Карта байтов `p[0..]`:
+ *  - `p[0..1]`  (`u16be`): RPM × 0.25 (об/мин)
+ *  - `p[2]`     (`u8`): скорость автомобиля (км/ч)
+ *  - `p[3]`     (`u8`): ДТОЖ (`raw - 40`, °C)
+ *  - `p[4]`     (`u8`): ДТВ (`raw - 40`, °C)
+ *  - `p[5..6]`  (`u16be`): ДАД / MAP (`raw × 0.1`, кПа)
+ *  - `p[7]`     (`u8`): ДПДЗ (`raw × 100 / 255`, %)
+ *  - `p[8]`     (`u8`): напряжение АКБ (`raw × 0.1`, В)
+ *  - `p[9]`     (`s8`): УОЗ (`s8 × 0.5`, °ПКВ)
+ *  - `p[10..11]`(`u16be`): время впрыска (`raw × 0.004`, мс)
+ *  - `p[12]`    (`u8`): ДК1 (`raw × 0.005`, В)
+ *  - `p[13]`    (`u8`): ДК2 (`raw × 0.005`, В)
+ *  - `p[14]`    (`u8`): STFT (`(raw - 128) × 100 / 128`, %)
+ *  - `p[15]`    (`u8`): LTFT (`(raw - 128) × 100 / 128`, %)
+ *  - `p[16]`    (`u8`): КПА / продувка адсорбера (`raw × 100 / 255`, %)
+ *  - `p[17]`    (`u8`): желаемые обороты ХХ (`raw × 10`, об/мин)
+ *  - `p[18]`    (`u8`): шаги РХХ (EMS3132) / позиция дросселя педали (EMS3120/3125, %)
+ *  - `p[19]`    (`u8`): атмосферное давление (кПа; если в 50..120)
+ *  - `p[20]`    (`u8`): флаги 1 (bit0=idle, bit1=fullLoad, bit2=acReq, bit3=acAllowed,
+ *                       bit4=fuelPump, bit5=fan1, bit6=fan2, bit7=mil)
+ *  - `p[21]`    (`u8`): флаги 2 (bit0=lambda, bit1=fuelCut, bit2=o2Ready, bit3=knock,
+ *                       bit4=purgeActive, bit5=o2_2_loop, bit6=o2_2_ready)
+ *  - `p[22]`    (`u8`): счётчик ошибок DTC
+ *  - `p[23]`    (`u8`): расчётная нагрузка ДВС (`raw × 100 / 255`, %)
+ *  - `p[24..27]`(опц., 4 × `u8`): пропуски зажигания по цилиндрам 1–4
+ */
+function _decodeTelemetryPayload(
+  p: Uint8Array,
+  target: TelemetryData | null | undefined,
+  variant: Ems31xxConcreteVariant
+): TelemetryData | null {
+  if (p.length < 24) return null;
+
+  const rpm = Math.round(_u16be(p[0], p[1]) * 0.25);
+  const temp = _round1(p[3] - 40);
+  const intakeTemp = _round1(p[4] - 40);
+  const voltage = _round2(p[8] * 0.1);
+
+  // Защита от чужой/несовместимой структуры ответа 61 01 / 62 20 01 (прозрачный переход на OBD-II fallback)
+  if (voltage < 6.0 || voltage > 18.5) return null;
+  if (temp < -40 || temp > 160) return null;
+  if (rpm < 0 || rpm > 9000) return null;
+
+  const d = target || BaseProtocol.createEmptyData();
+  if (!d.customSensors) d.customSensors = {};
+
+  d.rpm = rpm;
+  d.speed = p[2];
+  d.temp = temp;
+  d.intakeTemp = intakeTemp;
+  d.mapKpa = _round1(_u16be(p[5], p[6]) * 0.1);
+  d.throttle = _round1((p[7] * 100) / 255);
+  d.voltage = voltage;
+  d.spark = _round1(_s8(p[9]) * 0.5);
+  d.injTime = _round2(_u16be(p[10], p[11]) * 0.004);
+  d.o2Volt = _round3(p[12] * 0.005);
+  d.o2Volt2 = _round3(p[13] * 0.005);
+  d.stft = _round1(((p[14] - 128) * 100) / 128);
+  d.lambdaCorr = _round3(1 + d.stft / 100);
+  d.ltft = _round1(((p[15] - 128) * 100) / 128);
+  d.multAdapt = _round3(1 + d.ltft / 100);
+  d.purgeRate = _round1((p[16] * 100) / 255);
+  d.idleTarget = p[17] * 10;
+
+  if (variant === 'ems3132') {
+    d.iacSteps = p[18];
+  } else {
+    d.customSensors.pedalPos = _round1((p[18] * 100) / 255);
+  }
+
+  if (p[19] >= 50 && p[19] <= 120) {
+    d.baroKpa = p[19];
+  }
+  d.boostKpa = _round1(d.mapKpa - d.baroKpa);
+
+  const fl1 = p[20];
+  const fl2 = p[21];
+  d.flags.idle = (fl1 & 0x01) !== 0;
+  d.flags.fullLoad = (fl1 & 0x02) !== 0;
+  d.flags.acRequest = (fl1 & 0x04) !== 0;
+  d.flags.acAllowed = (fl1 & 0x08) !== 0;
+  d.flags.fuelPump = (fl1 & 0x10) !== 0;
+  d.flags.fan1 = (fl1 & 0x20) !== 0;
+  d.flags.fan2 = (fl1 & 0x40) !== 0;
+  d.flags.mil = (fl1 & 0x80) !== 0;
+
+  d.flags.lambda = (fl2 & 0x01) !== 0;
+  d.flags.fuelCut = (fl2 & 0x02) !== 0;
+  d.flags.o2Ready = (fl2 & 0x04) !== 0;
+  d.flags.knock = (fl2 & 0x08) !== 0;
+  d.flags.purgeActive = (fl2 & 0x10) !== 0;
+  d.flags.o2_2_loop = (fl2 & 0x20) !== 0;
+  d.flags.o2_2_ready = (fl2 & 0x40) !== 0;
+
+  d.dtcCount = p[22];
+  d.calcLoad = _round1((p[23] * 100) / 255);
+
+  if (p.length >= 28) {
+    d.misfires.cyl1 = p[24];
+    d.misfires.cyl2 = p[25];
+    d.misfires.cyl3 = p[26];
+    d.misfires.cyl4 = p[27];
+    d.misfires.cylSum = p[24] + p[25] + p[26] + p[27];
+    d.misfires.total = d.misfires.cylSum;
+  }
+
+  d.timestamp = Date.now();
+  return d;
+}
+
+/**
+ * Чистые парсеры кадров Renault EMS3132 / EMS3120 / EMS3125.
+ */
+export const Ems31xxFrameParsers = {
+  /**
+   * Разбирает ответ на Renault `21 80` -> `61 80 ...` (K-Line или CAN ISO-TP).
+   * Поддерживает как стандартный 26-байтный двоичный/BCD блок идентификации Renault,
+   * так и ASCII-идентификатор прошивки (`S110140025A`, `EMS3132`, `EMS3120`, `HW4319R`).
+   */
+  parseIdent2180(
+    rawOrBytes: string | Uint8Array | null | undefined,
+    bus: Ems31xxTransportMode = 'KLINE',
+    requireHeadered = false
+  ): Ems31xxIdent2180Parsed | null {
+    const bytes =
+      bus === 'CAN'
+        ? _extractCanPayload(rawOrBytes, '21', 0x61, 0x80)
+        : _extractKlinePayload(rawOrBytes, 0x61, requireHeadered, 0x80);
+    if (!bytes || bytes.length < 5) return null;
+
+    const payload = bytes.subarray(2);
+    if (_isMostlyPrintableAscii(payload)) {
+      const ascii = _decodeAscii(payload);
+      return {
+        partNumber: '',
+        vdiag: '',
+        supplierCode: '',
+        hardwareNumber: '',
+        softwareNumber: ascii,
+        softwareVersion: '',
+        calibrationId: ascii,
+        asciiIdent: ascii
+      };
+    }
+
+    // Стандартный 26-байтный формат Renault KWP2000 `61 80` (24 байта после `61 80`):
+    // [0..4] partNumber (5B), [5] vdiag (1B), [6..8] supplier ASCII (3B),
+    // [9..13] hardwareNumber (5B), [14..15] swNumber (2B), [16..17] swVersion (2B),
+    // [18..19] calibration (2B)
+    const partNumber = payload.length >= 5 ? _bytesToHex(payload, 0, 5) : '';
+    const vdiag = payload.length >= 6 ? _bytesToHex(payload, 5, 6) : '';
+    const supplierCode = payload.length >= 9 ? _decodeAscii(payload, 6, 9) : '';
+    const hardwareNumber = payload.length >= 14 ? _bytesToHex(payload, 9, 14) : '';
+    const softwareNumber = payload.length >= 16 ? _bytesToHex(payload, 14, 16) : '';
+    const softwareVersion = payload.length >= 18 ? _bytesToHex(payload, 16, 18) : '';
+    const calibrationId = payload.length >= 20 ? _bytesToHex(payload, 18, 20) : softwareNumber;
+
+    return {
+      partNumber,
+      vdiag,
+      supplierCode,
+      hardwareNumber,
+      softwareNumber,
+      softwareVersion,
+      calibrationId,
+      asciiIdent: _decodeAscii(payload)
+    };
+  },
+
+  /**
+   * Разбирает ASCII-ответ UDS `22 <DID>` -> `62 <HI> <LO> <ASCII...>` (F180/F187/F190/F191/F194/F195/0091/009A).
+   */
+  parseUdsAsciiDid(
+    rawOrBytes: string | Uint8Array | null | undefined,
+    didHex: string
+  ): string | null {
+    const cleanDid = String(didHex || '')
+      .replace(/[^0-9A-Fa-f]/g, '')
+      .toUpperCase();
+    if (cleanDid.length !== 4) return null;
+    const hi = Number.parseInt(cleanDid.slice(0, 2), 16);
+    const lo = Number.parseInt(cleanDid.slice(2, 4), 16);
+    const bytes = _extractCanPayload(rawOrBytes, '22', 0x62, hi, lo);
+    if (!bytes || bytes.length <= 3) return null;
+    const ascii = _decodeAscii(bytes, 3);
+    return ascii.length >= 2 ? ascii : null;
+  },
+
+  /**
+   * Разбирает основной кадр EMS3132 K-Line `21 01` -> `61 01 ...`.
+   */
+  parseEms3132Frame2101(
+    rawOrBytes: string | Uint8Array,
+    target?: TelemetryData | null,
+    requireHeadered = false
+  ): TelemetryData | null {
+    const bytes = _extractKlinePayload(rawOrBytes, 0x61, requireHeadered, 0x01);
+    if (!bytes || bytes.length < 26) return null;
+    return _decodeTelemetryPayload(bytes.subarray(2), target, 'ems3132');
+  },
+
+  /**
+   * Разбирает основной кадр EMS3120 / EMS3125 CAN UDS `22 20 01` -> `62 20 01 ...`.
+   */
+  parseEms312xFrame222001(
+    rawOrBytes: string | Uint8Array,
+    target?: TelemetryData | null,
+    variant: Ems31xxConcreteVariant = 'ems3120'
+  ): TelemetryData | null {
+    const bytes = _extractCanPayload(rawOrBytes, '22', 0x62, 0x20, 0x01);
+    if (!bytes || bytes.length < 27) return null;
+    return _decodeTelemetryPayload(bytes.subarray(3), target, variant);
+  },
+
+  /**
+   * Разбирает основной кадр EMS3120 / EMS3125 CAN KWP-over-CAN `21 01` -> `61 01 ...`.
+   */
+  parseEms312xFrame2101(
+    rawOrBytes: string | Uint8Array,
+    target?: TelemetryData | null,
+    variant: Ems31xxConcreteVariant = 'ems3120'
+  ): TelemetryData | null {
+    const bytes = _extractCanPayload(rawOrBytes, '21', 0x61, 0x01);
+    if (!bytes || bytes.length < 26) return null;
+    return _decodeTelemetryPayload(bytes.subarray(2), target, variant);
+  },
+
+  /**
+   * Разбирает кадр пропусков воспламенения (`61 02` K-Line или `62 20 02` CAN).
+   */
+  parseMisfireFrame(
+    rawOrBytes: string | Uint8Array,
+    bus: Ems31xxTransportMode,
+    target?: TelemetryData | null,
+    requireHeadered = false
+  ): TelemetryData | null {
+    const bytes =
+      bus === 'CAN'
+        ? _extractCanPayload(rawOrBytes, '22', 0x62, 0x20, 0x02) ||
+          _extractCanPayload(rawOrBytes, '21', 0x61, 0x02)
+        : _extractKlinePayload(rawOrBytes, 0x61, requireHeadered, 0x02);
+    if (!bytes) return null;
+    const headerLen = bytes[0] === 0x62 ? 3 : 2;
+    const p = bytes.subarray(headerLen);
+    if (p.length < 4) return null;
+
+    const d = target || BaseProtocol.createEmptyData();
+    if (p.length >= 8) {
+      d.misfires.cyl1 = _u16be(p[0], p[1]);
+      d.misfires.cyl2 = _u16be(p[2], p[3]);
+      d.misfires.cyl3 = _u16be(p[4], p[5]);
+      d.misfires.cyl4 = _u16be(p[6], p[7]);
+    } else {
+      d.misfires.cyl1 = p[0];
+      d.misfires.cyl2 = p[1];
+      d.misfires.cyl3 = p[2];
+      d.misfires.cyl4 = p[3];
+    }
+    d.misfires.cylSum = d.misfires.cyl1 + d.misfires.cyl2 + d.misfires.cyl3 + d.misfires.cyl4;
+    d.misfires.total = d.misfires.cylSum;
+    d.timestamp = Date.now();
+    return d;
+  },
+
+  /**
+   * Разбирает Renault KWP2000 DTC (`17 FF 00` -> `57 <count> [B1 B2 ST]...` или `18 00 FF 00` -> `58 ...`).
+   */
+  parseRenaultDtcs57(
+    rawOrBytes: string | Uint8Array,
+    ecuLabel = 'EMS3132',
+    bus: Ems31xxTransportMode = 'KLINE',
+    requireHeadered = false
+  ): DtcCode[] | null {
+    const bytes =
+      bus === 'CAN'
+        ? _extractCanPayload(rawOrBytes, '17', 0x57) || _extractCanPayload(rawOrBytes, '18', 0x58)
+        : _extractKlinePayload(rawOrBytes, 0x57, requireHeadered) ||
+          _extractKlinePayload(rawOrBytes, 0x58, requireHeadered);
+    if (!bytes || bytes.length < 2) return null;
+    const count = bytes[1];
+    if (count === 0) return [];
+
+    const out: DtcCode[] = [];
+    const seen = new Set<string>();
+    for (let i = 2; i + 2 < bytes.length && out.length < count; i += 3) {
+      const b1 = bytes[i];
+      const b2 = bytes[i + 1];
+      const st = bytes[i + 2];
+      if (b1 === 0 && b2 === 0) continue;
+
+      const code = _formatDtc2Bytes(b1, b2);
+      if (seen.has(code)) continue;
+      seen.add(code);
+
+      const isActive = (st & 0x60) !== 0 || (st & 0x01) !== 0;
+      const isMil = (st & 0x80) !== 0;
+      let statusText = 'Сохранённая (KWP)';
+      if (isActive && isMil) statusText = 'Активная, MIL (KWP)';
+      else if (isActive) statusText = 'Текущая (KWP)';
+
+      out.push({
+        code,
+        desc: lookupCatalogDtc(code, { system: 'engine', brand: 'vaz' }),
+        ecu: ecuLabel,
+        statusByte: st,
+        isActive,
+        statusText
+      });
+    }
+    return out;
+  },
+
+  /**
+   * Разбирает UDS DTC (`19 02 FF` -> `59 02 <availMask> [B1 B2 FTB STATUS]...`) с FTB-симптомами.
+   */
+  parseUdsDtcs5902(
+    rawOrBytes: string | Uint8Array,
+    ecuLabel = 'EMS3120 / EMS3125'
+  ): DtcCode[] | null {
+    const bytes = _extractCanPayload(rawOrBytes, '19', 0x59, 0x02);
+    if (!bytes || bytes.length < 3) return null;
+    if (bytes.length < 7) return [];
+
+    const out: DtcCode[] = [];
+    const seen = new Set<string>();
+    for (let i = 3; i + 3 < bytes.length; i += 4) {
+      const b1 = bytes[i];
+      const b2 = bytes[i + 1];
+      const ftb = bytes[i + 2];
+      const status = bytes[i + 3];
+      if (b1 === 0 && b2 === 0) continue;
+
+      const baseCode = _formatDtc2Bytes(b1, b2);
+      const ftbHex = ftb ? (normalizeFtbHex(ftb) ?? undefined) : undefined;
+      const fullCode = ftbHex ? `${baseCode}-${ftbHex}` : baseCode;
+      if (seen.has(fullCode)) continue;
+      seen.add(fullCode);
+
+      const ftbSymptom = ftbHex ? (lookupFtbSymptom(ftbHex) ?? undefined) : undefined;
+      const isTestFailed = (status & 0x01) !== 0;
+      const isPending = (status & 0x04) !== 0;
+      const isConfirmed = (status & 0x08) !== 0;
+      const isMil = (status & 0x80) !== 0;
+      const isActive = isTestFailed || isConfirmed;
+
+      let statusText = 'Сохранённая (UDS)';
+      if (isTestFailed && isMil) statusText = 'Активная, MIL (UDS)';
+      else if (isTestFailed) statusText = 'Активная (UDS)';
+      else if (isConfirmed) statusText = 'Подтверждённая (UDS)';
+      else if (isPending) statusText = 'Ожидающая (UDS)';
+
+      out.push({
+        code: fullCode,
+        desc: formatDtcWithSymptom(baseCode, ftbHex, { system: 'engine', brand: 'vaz' }),
+        ecu: ecuLabel,
+        statusByte: status,
+        isActive,
+        statusText,
+        ftbHex,
+        ftbSymptom
+      });
+    }
+    return out;
+  }
+};
+
+export interface Ems3132KlineProbeResult {
+  bus: 'KLINE';
+  radr: '7A';
+  firmware: string;
+  hardwareId: string;
+  raw: string;
+  usedFastInit: boolean;
+}
+
+/**
+ * Основной класс протокола семейства Renault / Siemens / Continental EMS3132 / EMS3120 / EMS3125.
+ */
+export class VazEms31xxProtocol extends BaseProtocol {
+  static Parsers = Ems31xxFrameParsers;
+  static classifyVariant = classifyEms31xxVariant;
+  static EMS3132_ACTUATOR_MAP = EMS3132_ACTUATOR_MAP;
+  static EMS3120_ACTUATOR_MAP = EMS3120_ACTUATOR_MAP;
+
+  ecuFamily = 'vaz_ems31xx';
+  requestedVariant: Ems31xxVariant;
+  variant: Ems31xxConcreteVariant = 'ems3120';
+  detectedBus: Ems31xxTransportMode = 'CAN';
+  telemetryMode: Ems31xxTelemetryMode = 'obd2_fallback';
+  detectedProtocolName = 'Renault / Continental EMS31xx';
+  detectedFirmware = '';
+  detectedHardwareId = '';
+  detectedMatch: FirmwareIdentification | null = null;
+  identInfo: Ems31xxIdentInfo | null = null;
+
+  _lastFrame2101At = 0;
+  _abortActuatorTest = false;
+  _headersFallbackActive = false;
+  _desyncResponseCount = 0;
+  _klineProtocolCode: '4' | '5' = '4';
+  _canNativeQuery: '222001' | '2101' = '222001';
+  _canSessionCmd: '1081' | '10C0' | '1003' = '1081';
+
+  private _pollTick = 0;
+  private _supportsMisfireFrame: boolean | null = null;
+  private _busConfigDirty = false;
+  private _obdFallback: Obd2Protocol | null = null;
+  private _obdAuxHelper: Obd2Protocol | null = null;
+  private _options: VazEms31xxOptions;
+  private _elmOptionsOverride: Partial<ElmConnectionOptions> | null;
+
+  constructor(elm: ElmTransportLike, options: VazEms31xxOptions | null = null) {
+    super(elm, {
+      id: options?.id || 'vaz_ems31xx',
+      name: options?.name || 'EMS3132 / EMS3120 / EMS3125 (Largus / Vesta / XRAY)'
+    });
+    this._options = options || {};
+    this._elmOptionsOverride = options?.elmOptions ?? null;
+    this.requestedVariant = options?.variant || 'auto';
+    if (this.requestedVariant === 'ems3132' || options?.busHint === 'KLINE') {
+      this.variant = 'ems3132';
+      this.detectedBus = 'KLINE';
+    } else if (this.requestedVariant === 'ems3125') {
+      this.variant = 'ems3125';
+      this.detectedBus = 'CAN';
+    } else {
+      this.variant = 'ems3120';
+      this.detectedBus = 'CAN';
+    }
+    this.detectedFirmware = options?.firmwareId || '';
+    this.detectedHardwareId = options?.hardwareId || '';
+    this.detectedMatch = options?.detectedMatch || null;
+    this.capabilities = this._createCapabilitiesForMode(this.detectedBus);
+  }
+
+  private _createCapabilitiesForMode(bus: Ems31xxTransportMode) {
+    const isCan = bus === 'CAN';
+    return BaseProtocol.createDefaultCapabilities({
+      adc: false,
+      actuators: true,
+      regulators: false,
+      resetWithInit: false,
+      recorder2105: false,
+      freezeFrame: isCan,
+      readiness: true,
+      mode06: isCan,
+      canScan: isCan,
+      obd2: true,
+      udsScan: isCan,
+      vazBodyScan: true
+    });
+  }
+
+  private _getElmOptions(): ElmConnectionOptions {
+    const active = getActiveElmOptions();
+    if (!this._elmOptionsOverride) return active;
+    return normalizeElmOptions({ ...active, ...this._elmOptionsOverride });
+  }
+
+  get supportedMode01Pids(): Set<string> | undefined {
+    return this._obdFallback?.supportedMode01Pids;
+  }
+
+  get customPids(): CustomPidDef[] {
+    return this._obdFallback?.customPids || this._options.customPids || [];
+  }
+
+  get nativeTelemetryActive(): boolean {
+    return this.telemetryMode === 'native_kwp' || this.telemetryMode === 'native_uds';
+  }
+
+  getAdcProfile(): AdcProfileKind {
+    return this.detectedBus === 'CAN' ? 'vaz_can_map' : 'm73_hfm5';
+  }
+
+  getActuatorFamilyId(): string {
+    return this.variant === 'ems3132' ? 'vaz_ems3132' : 'vaz_ems31xx';
+  }
+
+  override isPureObd2(): boolean {
+    return this.telemetryMode === 'obd2_fallback' && Boolean(this._obdFallback);
+  }
+
+  override isNativeKline(): boolean {
+    return this.detectedBus === 'KLINE';
+  }
+
+  override getKeepAliveCommand(): string {
+    if (this.telemetryMode === 'obd2_fallback' && this._obdFallback) {
+      return '01 00';
+    }
+    return this.detectedBus === 'KLINE' ? '3E' : '3E01';
+  }
+
+  override getDisplayName(): string {
+    return this.detectedMatch?.name || VARIANT_DISPLAY_NAMES[this.variant] || this.protocolName;
+  }
+
+  override getKlineReinitConfig(): { iiaCmd: string; initHeader: string } | null {
+    if (this.detectedBus !== 'KLINE') return null;
+    return { iiaCmd: 'AT IIA 7A', initHeader: 'AT SH 81 7A F1' };
+  }
+
+  /**
+   * Статический зонд K-Line 0x7A (Slow Init `AT SP 4`, затем Fast Init `AT SP 5`) для автоопределения `vaz_auto`.
+   */
+  static async probeKline0x7A(
+    elm: ElmTransportLike,
+    options?: {
+      elmOptions?: Partial<ElmConnectionOptions> | null;
+      delayFn?: (ms: number) => Promise<void>;
+    }
+  ): Promise<Ems3132KlineProbeResult | null> {
+    const delayFn =
+      options?.delayFn ?? ((ms: number) => new Promise<void>((res) => setTimeout(res, ms)));
+    const active = getActiveElmOptions();
+    const elmOpts = options?.elmOptions
+      ? normalizeElmOptions({ ...active, ...options.elmOptions })
+      : active;
+    const spacesCmd = getSpacesAtCommand(elmOpts);
+
+    const runBranch = async (spCode: '4' | '5'): Promise<Ems3132KlineProbeResult | null> => {
+      for (const cmd of [
+        'AT E0',
+        'AT L0',
+        spacesCmd,
+        'AT H0',
+        'AT AL',
+        'AT AT 0',
+        'AT ST 40',
+        `AT SP ${spCode}`,
+        'AT IIA 7A',
+        'AT SH 81 7A F1'
+      ]) {
+        await elm.send(cmd, 500).catch(() => '');
+      }
+
+      if (spCode === '4') {
+        const siResp = await elm.send('AT SI', 3200).catch(() => '');
+        if (isBusInitErrorResponse(siResp)) {
+          return null;
+        }
+        if (hasStoppedToken(siResp)) {
+          await delayFn(200);
+          const siRetry = await elm.send('AT SI', 3200).catch(() => '');
+          if (isBusInitErrorResponse(siRetry)) return null;
+        }
+      } else {
+        const initCmd = elmOpts.bypassKlineInit || isLegacyElmV13(elm) ? '81' : 'AT FI';
+        if (elmOpts.bypassKlineInit) {
+          await elm.send('AT BI', 1200).catch(() => '');
+        }
+        const fiResp = await elm.send(initCmd, 2200).catch(() => '');
+        if (isBusInitErrorResponse(fiResp)) return null;
+      }
+
+      const sdsRaw = await elm.send('10C0', 2200).catch(() => '');
+      if (isBusInitErrorResponse(sdsRaw)) return null;
+      const sdsOk = _extractKlinePayload(sdsRaw, 0x50, false) !== null;
+
+      const idRaw = await elm.send('2180', 1800).catch(() => '');
+      if (isBusInitErrorResponse(idRaw)) return null;
+      const parsedId = Ems31xxFrameParsers.parseIdent2180(idRaw, 'KLINE', false);
+      if (!sdsOk && !parsedId) return null;
+
+      const firmware =
+        parsedId?.asciiIdent ||
+        parsedId?.calibrationId ||
+        parsedId?.softwareNumber ||
+        parsedId?.partNumber ||
+        'EMS3132';
+      const hardwareId = parsedId?.hardwareNumber || parsedId?.partNumber || '';
+      return {
+        bus: 'KLINE',
+        radr: '7A',
+        firmware,
+        hardwareId,
+        raw: idRaw || sdsRaw,
+        usedFastInit: spCode === '5'
+      };
+    };
+
+    const slow = await runBranch('4');
+    if (slow) return slow;
+    return runBranch('5');
+  }
+
+  private _createObdDelegate(): Obd2Protocol {
+    const isCan = this.detectedBus === 'CAN';
+    return new Obd2Protocol(this.elm, {
+      id: this.protocolId,
+      name: this.getDisplayName(),
+      protocolCode: isCan ? '6' : '0',
+      defaultHeader: isCan ? '7E0' : '',
+      enableUdsScan: isCan,
+      udsEcus: isCan
+        ? this._options.udsEcus || [
+            { tx: '7E0', rx: '7E8', name: `Двигатель (${this.getDisplayName()})` },
+            { tx: '7E1', rx: '7E9', name: 'АКПП / АМТ' },
+            { tx: '7E3', rx: '7EB', name: 'АБС Bosch 9.0 CAN' },
+            { tx: '7E5', rx: '7ED', name: 'SRS CAN' }
+          ]
+        : [],
+      customPids: this._options.customPids || []
+    });
+  }
+
+  private _getObdAuxHelper(): Obd2Protocol {
+    if (this._obdFallback) return this._obdFallback;
+    if (!this._obdAuxHelper) {
+      const helper = this._createObdDelegate();
+      helper.busFormat = this.detectedBus === 'CAN' ? 'CAN_11BIT' : 'KWP';
+      helper.isInitialized = true;
+      this._obdAuxHelper = helper;
+    }
+    return this._obdAuxHelper;
+  }
+
+  private async _sendWithPending78Retry(
+    cmd: string,
+    reqSidHex: string,
+    timeoutMs = 1600,
+    maxWaits = 2
+  ): Promise<string> {
+    let raw = await sendWithBusyRetry(this.elm, cmd, timeoutMs, {
+      reqSidHex,
+      delayFn: (ms) => this.delay(ms)
+    });
+    for (let wait = 0; wait < maxWaits && this.elm.isConnected; wait++) {
+      if (!_isOnlyPending78(raw, reqSidHex)) {
+        return raw;
+      }
+      this.elm.log(
+        'info',
+        `EMS31xx: ожидание ответа ЭБУ (7F ${reqSidHex.toUpperCase()} 78 ResponsePending), попытка ${wait + 1}/${maxWaits}...`
+      );
+      await this.delay(250);
+      if (!this.elm.isConnected) return raw;
+      raw = await sendWithBusyRetry(this.elm, cmd, timeoutMs, {
+        reqSidHex,
+        delayFn: (ms) => this.delay(ms)
+      });
+    }
+    return raw;
+  }
+
+  private async _trackKlineDesync(rawResp: string, reqSidHex: string): Promise<void> {
+    if (this.detectedBus !== 'KLINE' || this._headersFallbackActive) return;
+    if (!isDesyncResponseForRequest(rawResp, reqSidHex)) {
+      const sidByte = Number.parseInt(reqSidHex.slice(0, 2), 16);
+      const expectedHex = ((sidByte + 0x40) & 0xff).toString(16).toUpperCase().padStart(2, '0');
+      const cleaned = _cleanHex(stripDataErrorTail(rawResp).text);
+      if (cleaned.startsWith(expectedHex)) {
+        this._desyncResponseCount = 0;
+      }
+      return;
+    }
+    this._desyncResponseCount += 1;
+    if (this._desyncResponseCount >= 2) {
+      this._headersFallbackActive = true;
+      this._desyncResponseCount = 0;
+      if (this.elm?.isConnected) {
+        await this.elm.send('AT H1', 500).catch(() => '');
+      }
+      this.elm.log(
+        'warn',
+        `EMS3132 KWP_ATH1_FALLBACK: 2 рассинхронизированных ответа на SID ${reqSidHex} — включён AT H1`
+      );
+    }
+  }
+
+  /**
+   * Настраивает K-Line 0x7A (Slow Init `AT SP 4` или Fast Init `AT SP 5`).
+   */
+  async configureKlineBus(
+    spCode: '4' | '5' = this._klineProtocolCode,
+    stCmd = 'AT ST 32'
+  ): Promise<void> {
+    const elmOpts = this._getElmOptions();
+    const spacesCmd = getSpacesAtCommand(elmOpts);
+    const timing = resolveElmPollingTiming(elmOpts, {
+      atCmd: 'AT AT 1',
+      stCmd,
+      fixedAutoStCmd: stCmd
+    });
+    const hdrCmd = this._headersFallbackActive ? 'AT H1' : 'AT H0';
+    for (const cmd of [
+      'AT E0',
+      'AT L0',
+      spacesCmd,
+      hdrCmd,
+      'AT AL',
+      `AT SP ${spCode}`,
+      'AT IIA 7A',
+      'AT SH 81 7A F1',
+      timing.atCmd,
+      timing.stCmd
+    ]) {
+      await this.elm.send(cmd, 500).catch(() => '');
+    }
+    this._klineProtocolCode = spCode;
+    this._busConfigDirty = false;
+  }
+
+  /**
+   * Настраивает CAN 11-bit (`AT SP 6`, `7E0/7E8`) с явным ISO-TP Flow Control.
+   */
+  async configureCanBus(stCmd = 'AT ST 32'): Promise<void> {
+    const elmOpts = this._getElmOptions();
+    const spacesCmd = getSpacesAtCommand(elmOpts);
+    const timing = resolveElmPollingTiming(elmOpts, {
+      atCmd: 'AT AT 1',
+      stCmd,
+      fixedAutoStCmd: stCmd
+    });
+    for (const cmd of [
+      'AT E0',
+      'AT L0',
+      spacesCmd,
+      'AT H1',
+      'AT AL',
+      'AT D0',
+      'AT SP 6',
+      'AT SH 7E0',
+      'AT FCSH 7E0',
+      'AT FCSD 30 00 01',
+      'AT FCSM 1',
+      'AT CRA 7E8',
+      'AT CAF 1',
+      timing.atCmd,
+      timing.stCmd
+    ]) {
+      await this.elm.send(cmd, 500).catch(() => '');
+    }
+    this._busConfigDirty = false;
+  }
+
+  async restoreBusConfig(): Promise<boolean> {
+    if (!this.elm?.isConnected) return false;
+    if (this.telemetryMode === 'obd2_fallback' && this._obdFallback) {
+      this._busConfigDirty = false;
+      return this._obdFallback.restoreBusConfig();
+    }
+    if (this.detectedBus === 'CAN') {
+      await this.configureCanBus('AT ST 32');
+    } else {
+      await this.configureKlineBus(this._klineProtocolCode, 'AT ST 32');
+    }
+    return true;
+  }
+
+  async restoreRegulatorBusConfig(): Promise<boolean> {
+    return this.restoreBusConfig();
+  }
+
+  /**
+   * Инициализация ветки K-Line (EMS3132: Slow Init 5-baud `AT SP 4`, fallback Fast Init `AT SP 5`).
+   */
+  private async _initKlineBranch(initOpts?: VazEms31xxInitOptions | null): Promise<{
+    ok: boolean;
+    ident2180: Ems31xxIdent2180Parsed | null;
+    rawIdent: string;
+    busInitErrorCount: number;
+  }> {
+    const elmOpts = this._getElmOptions();
+    const spacesCmd = getSpacesAtCommand(elmOpts);
+    let busInitErrorCount = 0;
+
+    const tryInitWithSp = async (
+      spCode: '4' | '5'
+    ): Promise<{ ok: boolean; ident2180: Ems31xxIdent2180Parsed | null; rawIdent: string }> => {
+      if (!initOpts?.skipBusInit) {
+        for (const cmd of [
+          'AT E0',
+          'AT L0',
+          spacesCmd,
+          this._headersFallbackActive ? 'AT H1' : 'AT H0',
+          'AT AL',
+          'AT AT 0',
+          'AT ST 40',
+          `AT SP ${spCode}`,
+          'AT IIA 7A',
+          'AT SH 81 7A F1'
+        ]) {
+          await this.elm.send(cmd, 500).catch(() => '');
+        }
+        logElmCloneWarningIfNeeded(this.elm);
+
+        if (spCode === '4') {
+          // 5-baud Slow Init (ISO 14230-4 KWP Slow Init, RADR 0x7A)
+          let siOk = false;
+          for (let attempt = 0; attempt < 2; attempt++) {
+            const siResp = await this.elm.send('AT SI', 3200).catch(() => '');
+            if (hasStoppedToken(siResp)) {
+              await this.delay(200);
+              continue;
+            }
+            if (isBusInitErrorResponse(siResp)) {
+              busInitErrorCount++;
+              continue;
+            }
+            // Если адаптер не знает AT SI ('?'), ELM327 выполнит 5-baud init автоматически на первом запросе 10C0
+            siOk = true;
+            break;
+          }
+          if (!siOk && busInitErrorCount >= 2) {
+            return { ok: false, ident2180: null, rawIdent: '' };
+          }
+        } else {
+          // Fast Init fallback (`AT SP 5`, `AT IIA 7A`, `AT SH 81 7A F1`, `AT FI` / `81`)
+          const use81 = elmOpts.bypassKlineInit || isLegacyElmV13(this.elm);
+          if (elmOpts.bypassKlineInit) {
+            await this.elm.send('AT BI', 1200).catch(() => '');
+          }
+          const fiResp = await this.elm.send(use81 ? '81' : 'AT FI', 2200).catch(() => '');
+          if (isBusInitErrorResponse(fiResp)) {
+            busInitErrorCount++;
+            return { ok: false, ident2180: null, rawIdent: '' };
+          }
+        }
+      }
+
+      // Расширенная диагностическая сессия Renault (`10 C0` -> `50 C0`)
+      const sdsRaw = await this._sendWithPending78Retry('10C0', '10', 2200, 1).catch(() => '');
+      if (isBusInitErrorResponse(sdsRaw)) {
+        busInitErrorCount++;
+        return { ok: false, ident2180: null, rawIdent: '' };
+      }
+      const sdsOk = _extractKlinePayload(sdsRaw, 0x50, this._headersFallbackActive) !== null;
+
+      // Паспорт ЭБУ Renault `21 80` -> `61 80 ...`
+      const idRaw = await this._sendWithPending78Retry('2180', '21', 1800, 1).catch(() => '');
+      if (isBusInitErrorResponse(idRaw)) {
+        busInitErrorCount++;
+        return { ok: false, ident2180: null, rawIdent: '' };
+      }
+      const ident2180 = Ems31xxFrameParsers.parseIdent2180(
+        idRaw,
+        'KLINE',
+        this._headersFallbackActive
+      );
+
+      if (!sdsOk && !ident2180) {
+        return { ok: false, ident2180: null, rawIdent: '' };
+      }
+
+      this._klineProtocolCode = spCode;
+      return { ok: true, ident2180, rawIdent: idRaw || sdsRaw };
+    };
+
+    const slowRes = await tryInitWithSp('4');
+    if (slowRes.ok) {
+      return { ...slowRes, busInitErrorCount };
+    }
+    if (initOpts?.skipBusInit) {
+      return { ok: false, ident2180: null, rawIdent: '', busInitErrorCount };
+    }
+
+    this.elm.log(
+      'info',
+      'EMS3132: Slow Init 5-baud (AT SP 4) не дал ответа, пробую Fast Init fallback (AT SP 5, 0x7A)...'
+    );
+    const fastRes = await tryInitWithSp('5');
+    return { ...fastRes, busInitErrorCount };
+  }
+
+  /**
+   * Инициализация ветки CAN 11-bit (EMS3120 / EMS3125: `AT SP 6`, `7E0/7E8`, Flow Control, `10 81`/`10 C0`, `21 80` / `22 F1 xx`).
+   */
+  private async _initCanBranch(initOpts?: VazEms31xxInitOptions | null): Promise<{
+    ok: boolean;
+    ident: Ems31xxIdentInfo | null;
+  }> {
+    await this.configureCanBus('AT ST 40');
+
+    // Пробуем открыть Renault CAN диагностическую сессию: 10 81 -> 10 C0 -> 10 03
+    let sessionOpened = false;
+    for (const sdsCmd of ['1081', '10C0', '1003'] as const) {
+      const sdsRaw = await this._sendWithPending78Retry(sdsCmd, '10', 1600, 1).catch(() => '');
+      if (_isFatalBusError(sdsRaw)) {
+        return { ok: false, ident: null };
+      }
+      if (_extractCanPayload(sdsRaw, '10', 0x50) !== null) {
+        sessionOpened = true;
+        this._canSessionCmd = sdsCmd;
+        break;
+      }
+    }
+
+    // Сбор идентификаторов Renault / UDS (`21 80`, `22 F1 80/87/90/91/94/95`, `22 00 9A/91`)
+    let ident2180: Ems31xxIdent2180Parsed | null = null;
+    let raw2180 = '';
+    const rawId2180 = await this._sendWithPending78Retry('2180', '21', 1500, 1).catch(() => '');
+    if (_isFatalBusError(rawId2180)) {
+      return { ok: false, ident: null };
+    }
+    if (rawId2180) {
+      ident2180 = Ems31xxFrameParsers.parseIdent2180(rawId2180, 'CAN');
+      if (ident2180) raw2180 = rawId2180;
+    }
+
+    const readDid = async (did: string): Promise<string> => {
+      const r = await this._sendWithPending78Retry(`22${did}`, '22', 1200, 1).catch(() => '');
+      if (!r || _isFatalBusError(r)) return '';
+      return Ems31xxFrameParsers.parseUdsAsciiDid(r, did) || '';
+    };
+
+    const bootSoftwareId = await readDid('F180');
+    const partNumber = (await readDid('F187')) || ident2180?.partNumber || '';
+    const hardwareNumber =
+      (await readDid('F191')) || this.detectedHardwareId || ident2180?.hardwareNumber || '';
+    const softwareNumber =
+      (await readDid('F194')) ||
+      (await readDid('009A')) ||
+      (await readDid('0091')) ||
+      initOpts?.initialFirmware ||
+      this.detectedFirmware ||
+      ident2180?.asciiIdent ||
+      ident2180?.softwareNumber ||
+      '';
+    const softwareVersion = (await readDid('F195')) || ident2180?.softwareVersion || '';
+    const vin = await readDid('F190');
+
+    const hasAnyIdent = Boolean(
+      ident2180 ||
+        bootSoftwareId ||
+        partNumber ||
+        hardwareNumber ||
+        softwareNumber ||
+        softwareVersion
+    );
+
+    // Если CAN-блок не ответил ни на сессию 10 xx, ни на один из идентификаторов — проверяем стандартный OBD-II 01 00
+    if (!sessionOpened && !hasAnyIdent) {
+      const obdProbe = await this.elm.send('0100', 1400).catch(() => '');
+      if (_extractCanPayload(obdProbe, '01', 0x41, 0x00) === null) {
+        return { ok: false, ident: null };
+      }
+    }
+
+    const variant = classifyEms31xxVariant({
+      bus: 'CAN',
+      softwareId: softwareNumber,
+      hardwareId: hardwareNumber,
+      partNumber,
+      bootSoftwareId,
+      calibrationId: softwareVersion || ident2180?.calibrationId,
+      rawIdent: raw2180 || initOpts?.initialRawIdent,
+      preferredVariant: this.requestedVariant
+    });
+
+    const ident: Ems31xxIdentInfo = {
+      variant,
+      bus: 'CAN',
+      supplierCode: ident2180?.supplierCode || undefined,
+      partNumber: partNumber || undefined,
+      hardwareNumber: hardwareNumber || undefined,
+      softwareNumber: softwareNumber || undefined,
+      softwareVersion: softwareVersion || undefined,
+      calibrationId: softwareVersion || softwareNumber || ident2180?.calibrationId || undefined,
+      bootSoftwareId: bootSoftwareId || undefined,
+      vdiag: ident2180?.vdiag || undefined,
+      vin: vin.length >= 10 ? vin : undefined,
+      rawIdent: raw2180 || undefined
+    };
+
+    return { ok: true, ident };
+  }
+
+  /**
+   * Прозрачное переключение живой телеметрии на стандартный `Obd2Protocol` (Mode 01/03/04),
+   * с сохранением нативных ИМ, паспорта и DTC EMS31xx.
+   */
+  private async _activateObd2Fallback(reason: string): Promise<void> {
+    this.elm.log(
+      'warn',
+      `EMS31xx (${this.variant.toUpperCase()}): расширенная телеметрия не поддержана (${reason}), включён прозрачный OBD-II fallback (Mode 01/03/04).`
+    );
+    const fallback = this._createObdDelegate();
+    fallback.delay = this.delay.bind(this);
+    await fallback.initEcu();
+    if (this.detectedBus === 'CAN' && fallback.busFormat === 'CAN_11BIT') {
+      for (const fcCmd of ['AT D0', 'AT FCSH 7E0', 'AT FCSD 30 00 01', 'AT FCSM 1']) {
+        await fallback._sendAt(fcCmd, 500).catch(() => '');
+      }
+    }
+    this._obdFallback = fallback;
+    this.telemetryMode = 'obd2_fallback';
+    this.latestData = fallback.latestData;
+  }
+
+  async initEcu(initOpts?: VazEms31xxInitOptions | null): Promise<boolean> {
+    this.isInitialized = false;
+    this._obdFallback = null;
+    this._obdAuxHelper = null;
+    this._pollTick = 0;
+    this._supportsMisfireFrame = null;
+    this._lastFrame2101At = 0;
+    this._abortActuatorTest = false;
+    this._desyncResponseCount = 0;
+    this._headersFallbackActive = Boolean(initOpts?.initialHeadersFallback);
+    this._busConfigDirty = false;
+    this.latestData = BaseProtocol.createEmptyData();
+    this.identInfo = null;
+
+    if (initOpts?.initialFirmware) this.detectedFirmware = initOpts.initialFirmware;
+    if (initOpts?.initialHardwareId) this.detectedHardwareId = initOpts.initialHardwareId;
+
+    if (!initOpts?.skipAtZ) {
+      await this.elm.send('AT Z', 1500).catch(() => {});
+      await this.delay(100);
+    }
+
+    const preferKline =
+      initOpts?.initialBus === 'KLINE' ||
+      this.requestedVariant === 'ems3132' ||
+      this._options.busHint === 'KLINE';
+    const onlyCan =
+      initOpts?.initialBus === 'CAN' ||
+      this.requestedVariant === 'ems3120' ||
+      this.requestedVariant === 'ems3125';
+
+    let connectedBus: Ems31xxTransportMode | null = null;
+    let klineBusInitErrors = 0;
+
+    if (preferKline) {
+      const kl = await this._initKlineBranch(initOpts);
+      klineBusInitErrors = kl.busInitErrorCount;
+      if (kl.ok) {
+        connectedBus = 'KLINE';
+        const id2180 = kl.ident2180;
+        const sw =
+          this.detectedFirmware ||
+          id2180?.asciiIdent ||
+          id2180?.calibrationId ||
+          id2180?.softwareNumber ||
+          id2180?.partNumber ||
+          '';
+        const hw = this.detectedHardwareId || id2180?.hardwareNumber || id2180?.partNumber || '';
+        this.identInfo = {
+          variant: 'ems3132',
+          bus: 'KLINE',
+          supplierCode: id2180?.supplierCode || undefined,
+          partNumber: id2180?.partNumber || undefined,
+          hardwareNumber: hw || undefined,
+          softwareNumber: sw || undefined,
+          softwareVersion: id2180?.softwareVersion || undefined,
+          calibrationId: id2180?.calibrationId || sw || undefined,
+          vdiag: id2180?.vdiag || undefined,
+          rawIdent: kl.rawIdent || undefined
+        };
+        this.variant = 'ems3132';
+        this.detectedFirmware = sw;
+        this.detectedHardwareId = hw;
+      } else if (this.requestedVariant === 'auto' && !initOpts?.initialBus) {
+        const can = await this._initCanBranch(initOpts);
+        if (can.ok && can.ident) {
+          connectedBus = 'CAN';
+          this.identInfo = can.ident;
+          this.variant = can.ident.variant;
+          this.detectedFirmware =
+            can.ident.softwareNumber || can.ident.calibrationId || this.detectedFirmware;
+          this.detectedHardwareId =
+            can.ident.hardwareNumber || can.ident.partNumber || this.detectedHardwareId;
+        }
+      }
+    } else {
+      const can = await this._initCanBranch(initOpts);
+      if (can.ok && can.ident) {
+        connectedBus = 'CAN';
+        this.identInfo = can.ident;
+        this.variant = can.ident.variant;
+        this.detectedFirmware =
+          can.ident.softwareNumber || can.ident.calibrationId || this.detectedFirmware;
+        this.detectedHardwareId =
+          can.ident.hardwareNumber || can.ident.partNumber || this.detectedHardwareId;
+      } else if (!onlyCan) {
+        const kl = await this._initKlineBranch(initOpts);
+        klineBusInitErrors = kl.busInitErrorCount;
+        if (kl.ok) {
+          connectedBus = 'KLINE';
+          const id2180 = kl.ident2180;
+          const sw =
+            this.detectedFirmware ||
+            id2180?.asciiIdent ||
+            id2180?.calibrationId ||
+            id2180?.softwareNumber ||
+            id2180?.partNumber ||
+            '';
+          const hw = this.detectedHardwareId || id2180?.hardwareNumber || id2180?.partNumber || '';
+          this.identInfo = {
+            variant: 'ems3132',
+            bus: 'KLINE',
+            supplierCode: id2180?.supplierCode || undefined,
+            partNumber: id2180?.partNumber || undefined,
+            hardwareNumber: hw || undefined,
+            softwareNumber: sw || undefined,
+            softwareVersion: id2180?.softwareVersion || undefined,
+            calibrationId: id2180?.calibrationId || sw || undefined,
+            vdiag: id2180?.vdiag || undefined,
+            rawIdent: kl.rawIdent || undefined
+          };
+          this.variant = 'ems3132';
+          this.detectedFirmware = sw;
+          this.detectedHardwareId = hw;
+        }
+      }
+    }
+
+    if (!connectedBus) {
+      let diagHint = 'Проверьте включение зажигания и подключение адаптера.';
+      if (klineBusInitErrors >= 2) {
+        const probe = await probeKlineBusActivity(this.elm);
+        diagHint = probe.hint;
+      }
+      throw new Error(
+        `ЭБУ Renault / Continental EMS3132 / EMS3120 / EMS3125 не обнаружен ни по CAN (7E0/7E8), ни по K-Line (0x7A). ${diagHint}`
+      );
+    }
+
+    this.detectedBus = connectedBus;
+    this.capabilities = this._createCapabilitiesForMode(connectedBus);
+    this.detectedProtocolName = VARIANT_DISPLAY_NAMES[this.variant];
+
+    const regMatch = identifyEcuFirmware({
+      softwareId: this.detectedFirmware,
+      hardwareId: this.detectedHardwareId,
+      busHint: connectedBus
+    });
+    this.detectedMatch = {
+      familyId: 'vaz_ems31xx',
+      brand: 'vaz',
+      name: VARIANT_DISPLAY_NAMES[this.variant],
+      bus: connectedBus,
+      euroClass: this.variant === 'ems3132' ? 'E3/E4' : this.variant === 'ems3125' ? 'E5' : 'E4/E5',
+      throttleType: this.variant === 'ems3132' ? 'mechanical' : 'electronic',
+      confidence: regMatch?.confidence || (this.detectedFirmware ? 'high' : 'medium'),
+      matchedBy: regMatch?.matchedBy || (this.detectedFirmware ? 'softwareId' : 'busFallback')
+    };
+
+    // Зондирование нативной телеметрии (`21 01` для K-Line EMS3132; `22 20 01` / `21 01` для CAN EMS3120/3125)
+    if (connectedBus === 'KLINE') {
+      const probe2101 = await this._sendWithPending78Retry('2101', '21', 1500, 1).catch(() => '');
+      const parsed2101 = Ems31xxFrameParsers.parseEms3132Frame2101(
+        probe2101,
+        this.latestData,
+        this._headersFallbackActive
+      );
+      if (parsed2101) {
+        this.telemetryMode = 'native_kwp';
+        this._lastFrame2101At = Date.now();
+        const timing = resolveElmPollingTiming(this._getElmOptions(), {
+          atCmd: 'AT AT 1',
+          stCmd: 'AT ST 32',
+          fixedAutoStCmd: 'AT ST 32'
+        });
+        await this.elm.send(timing.atCmd, 500).catch(() => '');
+        await this.elm.send(timing.stCmd, 500).catch(() => '');
+      } else {
+        const neg = _extractNegativeResponse(probe2101, '21', 'KLINE');
+        await this._activateObd2Fallback(neg ? neg.rawHex : '21 01 не поддержан');
+      }
+    } else {
+      let nativeCanOk = false;
+      const probe222001 = await this._sendWithPending78Retry('222001', '22', 1500, 1).catch(
+        () => ''
+      );
+      if (Ems31xxFrameParsers.parseEms312xFrame222001(probe222001, this.latestData, this.variant)) {
+        this._canNativeQuery = '222001';
+        nativeCanOk = true;
+      } else {
+        const probe2101 = await this._sendWithPending78Retry('2101', '21', 1500, 1).catch(() => '');
+        if (Ems31xxFrameParsers.parseEms312xFrame2101(probe2101, this.latestData, this.variant)) {
+          this._canNativeQuery = '2101';
+          nativeCanOk = true;
+        }
+      }
+
+      if (nativeCanOk) {
+        this.telemetryMode = 'native_uds';
+        this._lastFrame2101At = Date.now();
+        const timing = resolveElmPollingTiming(this._getElmOptions(), {
+          atCmd: 'AT AT 1',
+          stCmd: 'AT ST 32',
+          fixedAutoStCmd: 'AT ST 32'
+        });
+        await this.elm.send(timing.atCmd, 500).catch(() => '');
+        await this.elm.send(timing.stCmd, 500).catch(() => '');
+      } else {
+        const neg = _extractNegativeResponse(probe222001, '22', 'CAN');
+        await this._activateObd2Fallback(neg ? neg.rawHex : '22 20 01 / 21 01 не поддержаны');
+      }
+    }
+
+    this.isInitialized = true;
+    this.elm.log(
+      'info',
+      `EMS31xx инициализирован: ${VARIANT_DISPLAY_NAMES[this.variant]} [${this.detectedBus}], телеметрия=${this.telemetryMode}, прошивка=${this.detectedFirmware || '—'}`
+    );
+    return true;
+  }
+
+  setEngineParams(params: EngineParamsInput): void {
+    this._obdFallback?.setEngineParams(params);
+    this._obdAuxHelper?.setEngineParams(params);
+  }
+
+  async stopSession(): Promise<boolean> {
+    this.isInitialized = false;
+    this._abortActuatorTest = true;
+    if (this._obdFallback) {
+      return this._obdFallback.stopSession();
+    }
+    if (this.elm?.isConnected) {
+      if (this.detectedBus === 'CAN') {
+        await this.elm.send('AT CRA', 400).catch(() => '');
+      }
+      await this.elm.send('AT PC', 400).catch(() => '');
+      await sendFinalAtReset(this.elm, 500);
+    }
+    return true;
+  }
+
+  async checkEcuAlive(): Promise<boolean> {
+    if (!this.elm?.isConnected) return false;
+    if (this.telemetryMode === 'obd2_fallback' && this._obdFallback) {
+      return this._obdFallback.checkEcuAlive();
+    }
+    if (this._busConfigDirty) {
+      await this.restoreBusConfig();
+    }
+    try {
+      if (this.detectedBus === 'KLINE') {
+        const r = await sendWithBusyRetry(this.elm, '3E', 800, {
+          reqSidHex: '3E',
+          delayFn: (ms) => this.delay(ms)
+        });
+        await this._trackKlineDesync(r, '3E');
+        return (
+          _extractKlinePayload(r, 0x7e, this._headersFallbackActive) !== null ||
+          _extractNegativeResponse(r, '3E', 'KLINE') !== null
+        );
+      }
+      const r = await sendWithBusyRetry(this.elm, '3E01', 800, {
+        reqSidHex: '3E',
+        delayFn: (ms) => this.delay(ms)
+      });
+      if (_extractCanPayload(r, '3E', 0x7e) !== null) return true;
+      const r2 = await sendWithBusyRetry(this.elm, '3E00', 800, {
+        reqSidHex: '3E',
+        delayFn: (ms) => this.delay(ms)
+      }).catch(() => '');
+      return _extractCanPayload(r2, '3E', 0x7e) !== null;
+    } catch {
+      return false;
+    }
+  }
+
+  async pollCycle(activeSensorIds: string[] | null = null): Promise<TelemetryData | null> {
+    if (this.telemetryMode === 'obd2_fallback' && this._obdFallback) {
+      const d = await this._obdFallback.pollCycle(activeSensorIds);
+      if (d) {
+        this.latestData = d;
+        this._lastFrame2101At = Date.now();
+      }
+      return d;
+    }
+    if (this._busConfigDirty) {
+      await this.restoreBusConfig();
+    }
+
+    if (this.detectedBus === 'KLINE') {
+      const raw = await sendWithBusyRetry(this.elm, '2101', 1400, {
+        reqSidHex: '21',
+        delayFn: (ms) => this.delay(ms)
+      });
+      await this._trackKlineDesync(raw, '21');
+      const parsed = Ems31xxFrameParsers.parseEms3132Frame2101(
+        raw,
+        this.latestData,
+        this._headersFallbackActive
+      );
+      if (!parsed) return null;
+      this._lastFrame2101At = Date.now();
+      this._pollTick += 1;
+
+      if (this._supportsMisfireFrame !== false && this._pollTick % 4 === 0) {
+        const misRaw = await this.elm.send('2102', 1100).catch(() => '');
+        if (
+          Ems31xxFrameParsers.parseMisfireFrame(
+            misRaw,
+            'KLINE',
+            this.latestData,
+            this._headersFallbackActive
+          )
+        ) {
+          this._supportsMisfireFrame = true;
+        } else if (_extractNegativeResponse(misRaw, '21', 'KLINE')) {
+          this._supportsMisfireFrame = false;
+        }
+      }
+      return this.latestData;
+    }
+
+    const reqSid = this._canNativeQuery.slice(0, 2);
+    const raw = await sendWithBusyRetry(this.elm, this._canNativeQuery, 1400, {
+      reqSidHex: reqSid,
+      delayFn: (ms) => this.delay(ms)
+    });
+    const parsed =
+      this._canNativeQuery === '222001'
+        ? Ems31xxFrameParsers.parseEms312xFrame222001(raw, this.latestData, this.variant)
+        : Ems31xxFrameParsers.parseEms312xFrame2101(raw, this.latestData, this.variant);
+    if (!parsed) return null;
+
+    this._lastFrame2101At = Date.now();
+    this._pollTick += 1;
+
+    if (this._supportsMisfireFrame !== false && this._pollTick % 4 === 0) {
+      const misCmd = this._canNativeQuery === '222001' ? '222002' : '2102';
+      const misRaw = await this.elm.send(misCmd, 1100).catch(() => '');
+      if (Ems31xxFrameParsers.parseMisfireFrame(misRaw, 'CAN', this.latestData)) {
+        this._supportsMisfireFrame = true;
+      } else if (_extractNegativeResponse(misRaw, misCmd.slice(0, 2), 'CAN')) {
+        this._supportsMisfireFrame = false;
+      }
+    }
+
+    return this.latestData;
+  }
+
+  /**
+   * Входит в нативный диагностический контекст EMS31xx (актуально, если активен OBD-II fallback).
+   */
+  private async _enterNativeDiagContext(): Promise<void> {
+    this._busConfigDirty = true;
+    if (this.detectedBus === 'KLINE') {
+      await this.configureKlineBus(this._klineProtocolCode, 'AT ST 40');
+      await this.elm.send('AT AT 0', 500).catch(() => '');
+      await this.elm.send('AT ST 40', 500).catch(() => '');
+      await this._sendWithPending78Retry('10C0', '10', 1800, 1).catch(() => '');
+    } else {
+      await this.configureCanBus('AT ST 40');
+      await this.elm.send('AT AT 0', 500).catch(() => '');
+      await this.elm.send('AT ST 40', 500).catch(() => '');
+      await this._sendWithPending78Retry(this._canSessionCmd, '10', 1500, 1).catch(() => '');
+    }
+  }
+
+  /**
+   * Чтение DTC:
+   *  - K-Line (EMS3132): `17 FF 00` -> `18 00 FF 00` -> OBD-II Mode `03`/`07` fallback;
+   *  - CAN (EMS3120/3125): `19 02 FF` -> `19 02 09` -> `17 FF 00` -> OBD-II Mode `03`/`07` fallback.
+   * Поддерживает `7F xx 78` ResponsePending и словарь `src/core/dtc-catalog`.
+   */
+  async readDtcCodes(): Promise<DtcCode[]> {
+    const ecuLabel = this.getDisplayName();
+    await this._enterNativeDiagContext();
+    try {
+      if (this.detectedBus === 'KLINE') {
+        for (const q of [
+          { cmd: '17FF00', sid: '17', hdr: 'AT SH 83 7A F1' },
+          { cmd: '1800FF00', sid: '18', hdr: 'AT SH 84 7A F1' }
+        ]) {
+          await this.elm.send(q.hdr, 400).catch(() => '');
+          let raw = await this._sendWithPending78Retry(q.cmd, q.sid, 2400, 2).catch(() => '');
+          if (hasStoppedToken(raw) && this.elm?.isConnected) {
+            await this.delay(200);
+            raw = await this._sendWithPending78Retry(q.cmd, q.sid, 2400, 1).catch(() => '');
+          }
+          await this._trackKlineDesync(raw, q.sid);
+          const parsed = Ems31xxFrameParsers.parseRenaultDtcs57(
+            raw,
+            ecuLabel,
+            'KLINE',
+            this._headersFallbackActive
+          );
+          if (parsed !== null) {
+            return parsed;
+          }
+        }
+        return await this._getObdAuxHelper().readDtcCodes();
+      }
+
+      // CAN EMS3120 / EMS3125: UDS 19 02 FF -> 19 02 09 -> Renault KWP-over-CAN 17 FF 00
+      for (const cmd of ['1902FF', '190209']) {
+        const raw = await this._sendWithPending78Retry(cmd, '19', 2400, 2).catch(() => '');
+        if (_isFatalBusError(raw)) {
+          throw new Error(`Ошибка шины CAN при чтении DTC (${String(raw).trim().slice(0, 40)})`);
+        }
+        const parsed = Ems31xxFrameParsers.parseUdsDtcs5902(raw, ecuLabel);
+        if (parsed !== null) {
+          return parsed;
+        }
+      }
+
+      const raw17 = await this._sendWithPending78Retry('17FF00', '17', 2200, 2).catch(() => '');
+      const parsed17 = Ems31xxFrameParsers.parseRenaultDtcs57(raw17, ecuLabel, 'CAN');
+      if (parsed17 !== null) {
+        return parsed17;
+      }
+
+      return await this._getObdAuxHelper().readDtcCodes();
+    } finally {
+      await this.restoreBusConfig();
+    }
+  }
+
+  /**
+   * Сброс DTC:
+   *  - K-Line (EMS3132): `14 FF 00` (`54`) -> OBD-II `04` fallback;
+   *  - CAN (EMS3120/3125): `14 FF FF FF` (`54`) -> `14 FF 00` (`54`) -> OBD-II `04` fallback.
+   */
+  async clearDtcCodes(): Promise<boolean> {
+    await this._enterNativeDiagContext();
+    await this.elm.send('AT ST FF', 500).catch(() => '');
+    try {
+      if (this.detectedBus === 'KLINE') {
+        await this.elm.send('AT SH 83 7A F1', 400).catch(() => '');
+        const raw = await this._sendWithPending78Retry('14FF00', '14', 3500, 2).catch(() => '');
+        if (_extractKlinePayload(raw, 0x54, this._headersFallbackActive) !== null) {
+          return true;
+        }
+        return await this._getObdAuxHelper().clearDtcCodes();
+      }
+
+      for (const cmd of ['14FFFFFF', '14FF00']) {
+        const raw = await this._sendWithPending78Retry(cmd, '14', 3500, 2).catch(() => '');
+        if (_extractCanPayload(raw, '14', 0x54) !== null) {
+          return true;
+        }
+        const neg = _extractNegativeResponse(raw, '14', 'CAN');
+        if (!neg) break;
+      }
+
+      return await this._getObdAuxHelper().clearDtcCodes();
+    } finally {
+      await this.restoreBusConfig();
+    }
+  }
+
+  async readEcuInfo(): Promise<EcuInfo> {
+    const st = this.elm?.state ? this.elm.state.getSummary() : null;
+    let vin = this.identInfo?.vin || '';
+    let calibrationId =
+      this.identInfo?.calibrationId ||
+      this.identInfo?.softwareVersion ||
+      this.detectedFirmware ||
+      '';
+    const hardwareId =
+      this.identInfo?.hardwareNumber || this.identInfo?.partNumber || this.detectedHardwareId || '';
+
+    if (this._obdFallback && (!vin || !calibrationId)) {
+      try {
+        const obdInfo = await this._obdFallback.readEcuInfo();
+        if (!vin && obdInfo.vin && obdInfo.vin !== '—') vin = obdInfo.vin;
+        if (!calibrationId && obdInfo.calibrationId && obdInfo.calibrationId !== '—') {
+          calibrationId = obdInfo.calibrationId;
+        }
+      } catch {
+        // сохраняем нативный паспорт EMS31xx
+      }
+    }
+
+    const busLabel =
+      this.detectedBus === 'CAN'
+        ? 'CAN 11-bit (500 кбод, 7E0/7E8)'
+        : this._klineProtocolCode === '4'
+          ? 'K-Line KWP2000 Slow Init 5-baud (0x7A)'
+          : 'K-Line KWP2000 Fast Init (0x7A)';
+
+    const protocolLabel =
+      this.telemetryMode === 'obd2_fallback'
+        ? `${VARIANT_DISPLAY_NAMES[this.variant]} (OBD-II fallback)`
+        : VARIANT_DISPLAY_NAMES[this.variant];
+
+    return {
+      protocol: protocolLabel,
+      bus: busLabel,
+      vin: vin || '—',
+      calibrationId: calibrationId || '—',
+      hardwareId: hardwareId || undefined,
+      ecuName: this.getDisplayName(),
+      ecuMeta: this.detectedMatch || undefined,
+      supportedPidCount: this._obdFallback?.supportedMode01Pids?.size,
+      adapter: st
+    };
+  }
+
+  private async _readFreshSafetyState(): Promise<{ speed: number; rpm: number } | null> {
+    for (let i = 0; i < 2; i++) {
+      if (!this.elm?.isConnected) return null;
+      const sample = await this.pollCycle().catch(() => null);
+      if (sample) {
+        return { speed: sample.speed, rpm: sample.rpm };
+      }
+      if (i === 0) await this.delay(80);
+    }
+    return null;
+  }
+
+  private _klineHeaderForCmd(cmdHex: string): string {
+    const byteLen = Math.max(
+      1,
+      Math.min(7, Math.floor(String(cmdHex || '').replace(/\s+/g, '').length / 2))
+    );
+    const fmt = (0x80 | byteLen).toString(16).toUpperCase();
+    return `AT SH ${fmt} 7A F1`;
+  }
+
+  private async _sendRenaultIoControl(
+    idHex: string,
+    mode: 'start' | 'status' | 'stop',
+    useUds2f: boolean,
+    timeoutMs = 1800
+  ): Promise<{ ok: boolean; raw: string; negHex: string; usedUds2f: boolean }> {
+    const idUp = idHex.toUpperCase().padStart(2, '0');
+    const tail = mode === 'start' ? '00' : mode === 'status' ? '01' : '11';
+
+    if (this.detectedBus === 'KLINE') {
+      const cmd = `30${idUp}${tail}`;
+      const shResp = await this.elm.send(this._klineHeaderForCmd(cmd), 500).catch(() => '');
+      if (!_isAtOk(shResp)) {
+        throw new Error(`Адаптер не подтвердил заголовок K-Line 0x7A (${shResp || 'пусто'})`);
+      }
+      const raw = await this._sendWithPending78Retry(cmd, '30', timeoutMs, 1);
+      const neg = _extractNegativeResponse(raw, '30', 'KLINE');
+      if (neg) {
+        return { ok: false, raw, negHex: neg.rawHex, usedUds2f: false };
+      }
+      const okPayload = _extractKlinePayload(raw, 0x70, this._headersFallbackActive);
+      return { ok: okPayload !== null, raw, negHex: '', usedUds2f: false };
+    }
+
+    // CAN EMS3120 / EMS3125: Renault IOControl `30 <ID> <00|01|11>`, при 7F 30 11 пробуем UDS `2F 00 <ID> <03FF|00>`
+    const sendCan30 = async () => {
+      const cmd = `30${idUp}${tail}`;
+      const raw = await this._sendWithPending78Retry(cmd, '30', timeoutMs, 1);
+      if (_extractCanPayload(raw, '30', 0x70) !== null) {
+        return { ok: true, raw, negHex: '', usedUds2f: false, unsupported: false };
+      }
+      const neg = _extractNegativeResponse(raw, '30', 'CAN');
+      return {
+        ok: false,
+        raw,
+        negHex: neg?.rawHex || '',
+        usedUds2f: false,
+        unsupported: Boolean(neg && (neg.nrc === 0x11 || neg.nrc === 0x12))
+      };
+    };
+
+    const sendCan2f = async () => {
+      const udsTail = mode === 'start' ? '03FF' : mode === 'status' ? '01' : '00';
+      const cmd = `2F00${idUp}${udsTail}`;
+      const raw = await this._sendWithPending78Retry(cmd, '2F', timeoutMs, 1);
+      if (_extractCanPayload(raw, '2F', 0x6f, 0x00) !== null) {
+        return { ok: true, raw, negHex: '', usedUds2f: true };
+      }
+      const neg = _extractNegativeResponse(raw, '2F', 'CAN');
+      return { ok: false, raw, negHex: neg?.rawHex || '', usedUds2f: true };
+    };
+
+    if (useUds2f) {
+      return sendCan2f();
+    }
+
+    const res30 = await sendCan30();
+    if (res30.ok) return res30;
+    if (res30.unsupported && mode === 'start') {
+      const res2f = await sendCan2f();
+      if (res2f.ok) return res2f;
+      if (res2f.negHex) return res2f;
+    }
+    return res30;
+  }
+
+  private _assertIoResult(res: { ok: boolean; raw: string; negHex: string }, label: string): void {
+    if (res.ok) return;
+    if (res.negHex.endsWith('22')) {
+      const err: ExplicitRejectError = new Error(
+        `ЭБУ отклонил управление «${label}» (${res.negHex}: условия безопасности не соблюдены).`
+      );
+      err.isExplicitReject = true;
+      throw err;
+    }
+    if (
+      res.negHex.endsWith('11') ||
+      res.negHex.endsWith('12') ||
+      res.negHex.endsWith('31') ||
+      res.negHex.endsWith('80')
+    ) {
+      const err: ExplicitRejectError = new Error(
+        `Механизм «${label}» не поддерживается данной прошивкой EMS31xx (${res.negHex}).`
+      );
+      err.isExplicitReject = true;
+      throw err;
+    }
+    if (res.negHex) {
+      const err: ExplicitRejectError = new Error(
+        `ЭБУ отклонил команду управления «${label}» (${res.negHex}).`
+      );
+      err.isExplicitReject = true;
+      throw err;
+    }
+    throw new Error(`Нет подтверждения от ЭБУ для «${label}» (${res.raw || 'пустой ответ'}).`);
+  }
+
+  private async _delayInterruptible(totalMs: number): Promise<void> {
+    if (this.delay !== BaseProtocol.prototype.delay) {
+      await this.delay(totalMs);
+      return;
+    }
+    const endAt = Date.now() + totalMs;
+    while (!this._abortActuatorTest && this.elm?.isConnected) {
+      const left = endAt - Date.now();
+      if (left <= 0) break;
+      await this.delay(Math.min(50, left));
+    }
+  }
+
+  /**
+   * Выполнение теста ИМ со строгими safety-проверками CarLab (`speed === 0` и `rpm === 0`).
+   */
+  async runActuatorTest(
+    testType: string,
+    options: VazEms31xxActuatorRunOptions | null = null
+  ): Promise<boolean> {
+    const map = this.variant === 'ems3132' ? EMS3132_ACTUATOR_MAP : EMS3120_ACTUATOR_MAP;
+    const target = map[testType];
+    if (!target) {
+      throw new Error(
+        `Механизм «${testType}» не поддерживается ЭБУ ${VARIANT_DISPLAY_NAMES[this.variant]}`
+      );
+    }
+    if (this._abortActuatorTest) {
+      this._abortActuatorTest = false;
+      return false;
+    }
+
+    const safety = options?.skipSafetyRead
+      ? { speed: this.latestData.speed, rpm: this.latestData.rpm }
+      : await this._readFreshSafetyState();
+
+    if (!safety) {
+      throw new Error('Не удалось проверить состояние двигателя (нет актуальной телеметрии).');
+    }
+    if (safety.speed > 0) {
+      throw new Error('Тесты ИМ заблокированы: автомобиль в движении (скорость > 0 км/ч).');
+    }
+    if (safety.rpm > 0) {
+      throw new Error(
+        `Тест «${target.name}» заблокирован: двигатель работает (${safety.rpm} об/мин). Разрешено строго при заглушенном ДВС (0 об/мин).`
+      );
+    }
+
+    this.elm.log(
+      'info',
+      `[EMS31xx ИМ] Запуск теста: ${target.name} (ID ${target.id}, ${this.variant.toUpperCase()})`
+    );
+
+    let activationAttempted = false;
+    let activationRejected = false;
+    let usedUds2f = false;
+
+    try {
+      await this._enterNativeDiagContext();
+      if (this._abortActuatorTest) return false;
+
+      activationAttempted = true;
+      const startRes = await this._sendRenaultIoControl(target.id, 'start', false, 1800);
+      usedUds2f = startRes.usedUds2f;
+      try {
+        this._assertIoResult(startRes, target.name);
+      } catch (e) {
+        if ((e as ExplicitRejectError)?.isExplicitReject) activationRejected = true;
+        throw e;
+      }
+
+      const holdDurationMs =
+        typeof options?.durationMs === 'number' && options.durationMs > 0
+          ? options.durationMs
+          : target.duration;
+      const stepWaitMs = 650;
+      const useWallClock = this.delay === BaseProtocol.prototype.delay;
+      const startAt = Date.now();
+      let virtualElapsed = 0;
+
+      while (!this._abortActuatorTest && this.elm.isConnected) {
+        const elapsed = useWallClock ? Date.now() - startAt : virtualElapsed;
+        const remaining = holdDurationMs - elapsed;
+        if (remaining <= 0) break;
+        const waitMs = Math.min(stepWaitMs, remaining);
+        await this._delayInterruptible(waitMs);
+        virtualElapsed += waitMs;
+        if (this._abortActuatorTest || !this.elm.isConnected) break;
+        const afterElapsed = useWallClock ? Date.now() - startAt : virtualElapsed;
+        if (holdDurationMs - afterElapsed <= 150) break;
+
+        try {
+          await this._sendRenaultIoControl(target.id, 'status', usedUds2f, 900);
+        } catch (e) {
+          if (_isBgHandoffError(e) || !this.elm.isConnected) throw e;
+        }
+      }
+
+      return !this._abortActuatorTest;
+    } finally {
+      this._abortActuatorTest = false;
+      const needStop = activationAttempted && !activationRejected;
+      if (this.elm?.isConnected) {
+        if (needStop) {
+          for (let attempt = 0; attempt < 2 && this.elm.isConnected; attempt++) {
+            try {
+              const stopRes = await this._sendRenaultIoControl(target.id, 'stop', usedUds2f, 1200);
+              if (stopRes.ok) break;
+            } catch (e) {
+              if (_isBgHandoffError(e)) break;
+            }
+          }
+        }
+        await this.restoreBusConfig().catch(() => {});
+      } else {
+        this._busConfigDirty = false;
+      }
+    }
+  }
+
+  /**
+   * Аппаратный сброс контроллера CAN UDS (`11 01`, строго `speed === 0 && rpm === 0`).
+   * На EMS3132 K-Line неподтверждённые команды сброса не отправляются.
+   */
+  async resetController(): Promise<Ems31xxResetResult> {
+    if (this.detectedBus !== 'CAN') {
+      throw new Error('Сброс контроллера (UDS 11 01) недоступен для EMS3132 K-Line.');
+    }
+    if (!this.elm?.isConnected) return 'failed';
+
+    const safety = await this._readFreshSafetyState();
+    if (!safety) {
+      throw new Error('Не удалось проверить состояние двигателя перед сбросом контроллера.');
+    }
+    if (safety.speed > 0 || safety.rpm > 0) {
+      throw new Error(
+        `Сброс контроллера заблокирован: требуется стоянка (0 км/ч) и заглушенный двигатель (0 об/мин). Сейчас: ${safety.speed} км/ч, ${safety.rpm} об/мин.`
+      );
+    }
+
+    const wasInitialized = this.isInitialized;
+    let dispatched = false;
+    try {
+      await this._enterNativeDiagContext();
+      await this.elm.send('AT ST FF', 500).catch(() => '');
+      dispatched = true;
+      const raw = await this.elm.send('1101', 3500);
+      const okBytes = _extractCanPayload(raw, '11', 0x51);
+      if (okBytes && (okBytes.length === 1 || okBytes[1] === 0x01)) {
+        this.isInitialized = false;
+        return 'ok';
+      }
+      const neg = _extractNegativeResponse(raw, '11', 'CAN');
+      if (neg) {
+        return 'failed';
+      }
+      if ((IsoTpParser.isNegativeOrEmpty(raw) || _hasPending78(raw, '11')) && wasInitialized) {
+        this.isInitialized = false;
+        return 'uncertain';
+      }
+      return 'failed';
+    } catch (e) {
+      if (_isBgHandoffError(e)) return 'failed';
+      if (dispatched && wasInitialized) {
+        this.isInitialized = false;
+        return 'uncertain';
+      }
+      return 'failed';
+    } finally {
+      if (this.elm?.isConnected) {
+        await this.restoreBusConfig().catch(() => {});
+      }
+    }
+  }
+
+  async readReadinessMonitors(): Promise<ReadinessResult> {
+    try {
+      return await this._getObdAuxHelper().readReadinessMonitors();
+    } finally {
+      await this.restoreBusConfig();
+    }
+  }
+
+  async readMode06Tests(): Promise<Mode06TestResult[]> {
+    try {
+      return await this._getObdAuxHelper().readMode06Tests();
+    } finally {
+      await this.restoreBusConfig();
+    }
+  }
+
+  async readFreezeFrame(): Promise<FreezeFrameResult> {
+    try {
+      return await this._getObdAuxHelper().readFreezeFrame();
+    } finally {
+      await this.restoreBusConfig();
+    }
+  }
+
+  async scanSupportedEcus(): Promise<DiscoveredEcu[]> {
+    if (this.detectedBus !== 'CAN') return [];
+    try {
+      return await this._getObdAuxHelper().scanSupportedEcus();
+    } finally {
+      await this.restoreBusConfig();
+    }
+  }
+}
