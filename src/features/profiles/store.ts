@@ -5,10 +5,12 @@
 
 import { batch, signal } from '@preact/signals';
 import { UnitConverter } from '../../core/formula-engine';
+import { normalizeFuelCalcConfig } from '../../core/fuel-calculator';
 import type { EngineParams } from '../../core/session-types';
 import type {
-  ElmStateSummary,
+  AdapterDiagnosticsSummary,
   ProfileCategory,
+  ProfileUiTab,
   UnitPreferences,
   VehicleProfile
 } from '../../core/types';
@@ -27,7 +29,7 @@ export const ENGINE_PARAMS_STORAGE_KEY = 'carlab_engine_params_v1';
 export interface ProfilesHost {
   getProfileManager(): VehicleProfileManager | null;
   isConnected(): boolean;
-  getAdapterSummary(): ElmStateSummary | null;
+  getAdapterSummary(): AdapterDiagnosticsSummary | null;
   selectProfile(profileId: string): Promise<void>;
   onUnitsChanged(prefs: UnitPreferences): void;
   onEngineParamsChanged(params: EngineParams): void;
@@ -43,17 +45,45 @@ export function loadEngineParams(): EngineParams {
       const raw = localStorage.getItem(ENGINE_PARAMS_STORAGE_KEY);
       if (raw) {
         const p = JSON.parse(raw) as Partial<EngineParams>;
+        const norm = normalizeFuelCalcConfig({
+          displacementL: p.displacementL,
+          volumetricEfficiency: p.volumetricEfficiency,
+          veMap: p.veMap,
+          fuelType: p.fuelType,
+          scheme: p.fuelCalcScheme,
+          cylinders: p.cylinders,
+          injectorFlowCcMin: p.injectorFlowCcMin,
+          correctionFactor: p.correctionFactor,
+          detectFuelCut: p.detectFuelCut
+        });
         return {
-          displacementL: Number(p.displacementL) > 0 ? Number(p.displacementL) : 1.6,
-          volumetricEfficiency:
-            Number(p.volumetricEfficiency) > 0 ? Number(p.volumetricEfficiency) : 0.85
+          displacementL: norm.displacementL,
+          volumetricEfficiency: norm.volumetricEfficiency,
+          veMap: norm.veMap ? [...norm.veMap] : undefined,
+          fuelType: norm.fuelType,
+          fuelCalcScheme: norm.scheme,
+          cylinders: norm.cylinders,
+          injectorFlowCcMin: norm.injectorFlowCcMin,
+          correctionFactor: norm.correctionFactor,
+          detectFuelCut: norm.detectFuelCut
         };
       }
     }
   } catch {
     // ignore storage errors
   }
-  return { displacementL: 1.6, volumetricEfficiency: 0.85 };
+  const def = normalizeFuelCalcConfig();
+  return {
+    displacementL: def.displacementL,
+    volumetricEfficiency: def.volumetricEfficiency,
+    veMap: def.veMap ? [...def.veMap] : undefined,
+    fuelType: def.fuelType,
+    fuelCalcScheme: def.scheme,
+    cylinders: def.cylinders,
+    injectorFlowCcMin: def.injectorFlowCcMin,
+    correctionFactor: def.correctionFactor,
+    detectFuelCut: def.detectFuelCut
+  };
 }
 
 export function getProfileCategory(prof?: Partial<VehicleProfile> | null): ProfileCategory {
@@ -72,7 +102,19 @@ export function getProfileCategory(prof?: Partial<VehicleProfile> | null): Profi
   return 'foreign';
 }
 
+export function getProfileUiTab(prof?: Partial<VehicleProfile> | null): ProfileUiTab {
+  if (!prof) return 'domestic';
+  if (prof.builtin === false) return 'custom';
+  const cat = getProfileCategory(prof);
+  if (cat === 'vaz' || cat === 'gaz') return 'domestic';
+  return 'foreign';
+}
+
 export const selectedProfileCategory = signal<ProfileCategory>('vaz');
+export const selectedProfileTab = signal<ProfileUiTab>('domestic');
+export const selectedForeignBrand = signal<string>('all');
+export const profileSearchQuery = signal<string>('');
+export const loadingCatalogProfileId = signal<string | null>(null);
 export const profilesVersion = signal<number>(0);
 export const unitPreferences = signal<UnitPreferences>(UnitConverter.getPreferences());
 export const engineParamsSignal = signal<EngineParams>(loadEngineParams());
@@ -80,8 +122,13 @@ export const profileImportName = signal<string>('');
 export const profileImportText = signal<string>('');
 
 export function openVehicleProfileModal(): void {
-  selectedProfileCategory.value = getProfileCategory(activeProfile.value);
-  profilesVersion.value += 1;
+  batch(() => {
+    selectedProfileCategory.value = getProfileCategory(activeProfile.value);
+    selectedProfileTab.value = getProfileUiTab(activeProfile.value);
+    selectedForeignBrand.value = 'all';
+    profileSearchQuery.value = '';
+    profilesVersion.value += 1;
+  });
   openModal('vehicleProfile');
 }
 
@@ -90,16 +137,49 @@ export function closeVehicleProfileModal(): void {
 }
 
 export function setSelectedProfileCategory(cat: ProfileCategory): void {
-  selectedProfileCategory.value = cat;
+  batch(() => {
+    selectedProfileCategory.value = cat;
+    selectedProfileTab.value = cat === 'vaz' || cat === 'gaz' ? 'domestic' : 'foreign';
+  });
+}
+
+export function setSelectedProfileTab(tab: ProfileUiTab): void {
+  batch(() => {
+    selectedProfileTab.value = tab;
+    if (tab === 'domestic') {
+      if (selectedProfileCategory.value !== 'vaz' && selectedProfileCategory.value !== 'gaz') {
+        selectedProfileCategory.value = 'vaz';
+      }
+    } else if (tab === 'foreign') {
+      selectedProfileCategory.value = 'foreign';
+    }
+  });
+}
+
+export function setSelectedForeignBrand(brand: string): void {
+  selectedForeignBrand.value = brand || 'all';
+}
+
+export function setProfileSearchQuery(query: string): void {
+  profileSearchQuery.value = query;
 }
 
 export async function selectVehicleProfileAction(
   host: ProfilesHost,
   profileId: string
 ): Promise<void> {
-  await host.selectProfile(profileId);
-  profilesVersion.value += 1;
-  closeVehicleProfileModal();
+  if (loadingCatalogProfileId.value) return;
+  loadingCatalogProfileId.value = profileId;
+  try {
+    await host.selectProfile(profileId);
+    profilesVersion.value += 1;
+    closeVehicleProfileModal();
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : String(err);
+    host.showAlert(`Не удалось загрузить профиль: ${msg}`, { title: 'Выбор автомобиля' });
+  } finally {
+    loadingCatalogProfileId.value = null;
+  }
 }
 
 export async function deleteCustomProfileAction(
@@ -135,6 +215,7 @@ export function importVehicleProfileAction(
         : mgr.importTorqueCsv(trimmed, customName);
     batch(() => {
       profileImportInputReset();
+      selectedProfileTab.value = 'custom';
       profilesVersion.value += 1;
     });
     host.showToast(`Импортирован профиль: ${imported.name}`);
@@ -163,9 +244,34 @@ export function setEngineParamsAction(
   host: ProfilesHost,
   next: Partial<EngineParams>
 ): EngineParams {
-  const d = Math.max(0.4, Math.min(12.0, Number(next.displacementL) || 1.6));
-  const v = Math.max(0.3, Math.min(1.5, Number(next.volumetricEfficiency) || 0.85));
-  const saved: EngineParams = { displacementL: d, volumetricEfficiency: v };
+  const prev = engineParamsSignal.value;
+  const veExplicit = next.veMap !== undefined;
+  const veScalarChanged =
+    next.volumetricEfficiency !== undefined &&
+    next.volumetricEfficiency !== prev.volumetricEfficiency &&
+    !veExplicit;
+  const norm = normalizeFuelCalcConfig({
+    displacementL: next.displacementL ?? prev.displacementL,
+    volumetricEfficiency: next.volumetricEfficiency ?? prev.volumetricEfficiency,
+    veMap: veExplicit ? next.veMap : veScalarChanged ? undefined : prev.veMap,
+    fuelType: next.fuelType ?? prev.fuelType,
+    scheme: next.fuelCalcScheme ?? prev.fuelCalcScheme,
+    cylinders: next.cylinders ?? prev.cylinders,
+    injectorFlowCcMin: next.injectorFlowCcMin ?? prev.injectorFlowCcMin,
+    correctionFactor: next.correctionFactor ?? prev.correctionFactor,
+    detectFuelCut: next.detectFuelCut ?? prev.detectFuelCut
+  });
+  const saved: EngineParams = {
+    displacementL: norm.displacementL,
+    volumetricEfficiency: norm.volumetricEfficiency,
+    veMap: norm.veMap ? [...norm.veMap] : undefined,
+    fuelType: norm.fuelType,
+    fuelCalcScheme: norm.scheme,
+    cylinders: norm.cylinders,
+    injectorFlowCcMin: norm.injectorFlowCcMin,
+    correctionFactor: norm.correctionFactor,
+    detectFuelCut: norm.detectFuelCut
+  };
   engineParamsSignal.value = saved;
   try {
     if (typeof localStorage !== 'undefined') {
@@ -253,6 +359,10 @@ export async function importSettingsBackupAction(
 export function resetProfilesFeatureState(): void {
   batch(() => {
     selectedProfileCategory.value = 'vaz';
+    selectedProfileTab.value = 'domestic';
+    selectedForeignBrand.value = 'all';
+    profileSearchQuery.value = '';
+    loadingCatalogProfileId.value = null;
     profilesVersion.value = 0;
     unitPreferences.value = UnitConverter.getPreferences();
     engineParamsSignal.value = loadEngineParams();

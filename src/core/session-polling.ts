@@ -70,6 +70,7 @@ export async function runPollLoop(ctx: SessionInternalContext): Promise<void> {
   };
   let adcTick = 0;
   let regSafetyTick = 0;
+  let lastPollTab = ctx.currentTab;
   let prefetched: { target: '2101' | '2103'; promise: Promise<string> } | null = null;
 
   const drainPrefetched = async (): Promise<void> => {
@@ -147,6 +148,11 @@ export async function runPollLoop(ctx: SessionInternalContext): Promise<void> {
     ctx.setLinkHealth('ok');
   };
 
+  // При старте сессии сбрасываем счётчики прореживания, чтобы все каналы опросились в первом цикле
+  if (!usesM73Pipeline()) {
+    ctx.protocol?.resetPollScheduler?.();
+  }
+
   try {
     while (ctx.isPolling && ctx.elm.isConnected) {
       if (ctx._nativeResumePromise) {
@@ -212,6 +218,9 @@ export async function runPollLoop(ctx: SessionInternalContext): Promise<void> {
         ) {
           await m73Resume.restoreBusConfig();
         }
+        if (!usesM73Pipeline()) {
+          ctx.protocol?.resetPollScheduler?.();
+        }
       }
 
       if (ctx._needsAtSt10Restore && ctx.getVisibilityState() !== 'hidden') {
@@ -229,6 +238,14 @@ export async function runPollLoop(ctx: SessionInternalContext): Promise<void> {
       try {
         if (ctx.currentTab !== 'tab-adc') adcTick = 0;
         if (ctx.currentTab !== 'tab-actuators' || !ctx.activeRegulator) regSafetyTick = 0;
+        if (
+          ctx.currentTab === 'tab-dashboard' &&
+          lastPollTab !== 'tab-dashboard' &&
+          !usesM73Pipeline()
+        ) {
+          ctx.protocol?.resetPollScheduler?.();
+        }
+        lastPollTab = ctx.currentTab;
 
         if (
           ctx.currentTab === 'tab-dtc' ||

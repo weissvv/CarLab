@@ -14,7 +14,13 @@ import {
   VAZ_BCM_DTC_DICT,
   VAZ_BODY_DTC_DICT,
   VAZ_CLIMATE_DTC_DICT,
+  VAZ_CLUSTER_DTC_DICT,
   VAZ_EPS_DTC_DICT,
+  VAZ_GATEWAY_DTC_DICT,
+  VAZ_GLONASS_DTC_DICT,
+  VAZ_IPDM_DTC_DICT,
+  VAZ_MULTIMEDIA_DTC_DICT,
+  VAZ_PARKTRONIC_DTC_DICT,
   VAZ_SRS_DTC_DICT
 } from './vaz-body-chassis';
 import {
@@ -24,7 +30,21 @@ import {
   VAZ_POWERTRAIN_DTC_DICT
 } from './vaz-powertrain';
 
-export type DtcSystem = 'engine' | 'abs' | 'eps' | 'srs' | 'bcm' | 'bcm_can' | 'climate' | 'amt';
+export type DtcSystem =
+  | 'engine'
+  | 'abs'
+  | 'eps'
+  | 'srs'
+  | 'bcm'
+  | 'bcm_can'
+  | 'climate'
+  | 'amt'
+  | 'cluster'
+  | 'gateway'
+  | 'ipdm'
+  | 'glonass'
+  | 'multimedia'
+  | 'parktronic';
 export type DtcBrand = 'vaz' | 'gaz' | 'uaz' | 'zaz' | 'generic';
 
 export interface DtcLookupContext {
@@ -57,7 +77,13 @@ const SYSTEM_DICTS: Record<Exclude<DtcSystem, 'engine'>, Readonly<Record<string,
   bcm: VAZ_BCM_DTC_DICT,
   bcm_can: VAZ_BCM_CAN_DTC_DICT,
   climate: VAZ_CLIMATE_DTC_DICT,
-  amt: VAZ_AMT_DTC_DICT
+  amt: VAZ_AMT_DTC_DICT,
+  cluster: VAZ_CLUSTER_DTC_DICT,
+  gateway: VAZ_GATEWAY_DTC_DICT,
+  ipdm: VAZ_IPDM_DTC_DICT,
+  glonass: VAZ_GLONASS_DTC_DICT,
+  multimedia: VAZ_MULTIMEDIA_DTC_DICT,
+  parktronic: VAZ_PARKTRONIC_DTC_DICT
 };
 
 let saeP0Dict: Readonly<Record<string, string>> | null = null;
@@ -119,6 +145,12 @@ function _fallbackDescription(baseCode: string, context?: DtcLookupContext): str
   }
   if (sys === 'climate') return 'Диагностический код блока климат-контроля';
   if (sys === 'amt') return 'Диагностический код блока трансмиссии (АМТ)';
+  if (sys === 'cluster') return 'Диагностический код приборной панели (IPC)';
+  if (sys === 'gateway') return 'Диагностический код сетевого шлюза CAN (Gateway)';
+  if (sys === 'ipdm') return 'Диагностический код блока распределения питания (IPDM)';
+  if (sys === 'glonass') return 'Диагностический код блока ЭРА-ГЛОНАСС';
+  if (sys === 'multimedia') return 'Диагностический код блока мультимедиа';
+  if (sys === 'parktronic') return 'Диагностический код блока парктроника';
 
   const brand = context?.brand;
   if (brand === 'vaz') {
@@ -330,8 +362,14 @@ export {
   VAZ_BCM_DTC_DICT,
   VAZ_BODY_DTC_DICT,
   VAZ_CLIMATE_DTC_DICT,
+  VAZ_CLUSTER_DTC_DICT,
   VAZ_ENGINE_EXTRA_DTC_DICT,
   VAZ_EPS_DTC_DICT,
+  VAZ_GATEWAY_DTC_DICT,
+  VAZ_GLONASS_DTC_DICT,
+  VAZ_IPDM_DTC_DICT,
+  VAZ_MULTIMEDIA_DTC_DICT,
+  VAZ_PARKTRONIC_DTC_DICT,
   VAZ_POWERTRAIN_DTC_DICT,
   VAZ_SRS_DTC_DICT
 };

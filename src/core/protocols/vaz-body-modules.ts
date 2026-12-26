@@ -11,6 +11,9 @@
  *  - Климат / САУО: 2110/Калина, Отопитель Приора, Panasonic, VIS/Halla (0xB1), Климат УАЗ до 2016 (0x28/0xF0),
  *    Visteon Lux / SuperLux CAN (7E4/7EC), Климат-контроль Vesta CAN (744/764)
  *  - Электропакет / ЦБКЭ: Приора (0x41), Калина НОРМА / АПС-6.1 (0x41), ЦБКЭ Granta / Priora 2 CAN (7E7/7EF)
+ *  - Приборная панель: Cluster Vesta / Vesta NG / XRay CAN (743/763)
+ *  - Шлюз / Питание: CAN Gateway / ЦЭКБС-шлюз (710/730), IPDM (74D/76D)
+ *  - Мультимедиа / Ассистенты: ЭРА-ГЛОНАСС (7CA/7DA), Мультимедиа (712/732), Парктроник (74E/76E)
  *
  * Адреса, команды (SDS/TP/ident/DTC/параметры/ИМ) и смещения байтов соответствуют
  * открытым спецификациям KWP2000 (ISO 14230) и UDS/ISO-TP (ISO 15765-2 / ISO 14229).
@@ -33,13 +36,32 @@ import {
   stripDataErrorTail
 } from './kwp-frame';
 import { IsoTpParser } from './obd2';
+import {
+  AMT_ZF_ALL_PARAM_CMDS,
+  AMT_ZF_PARAM_GROUPS,
+  JATCO_AYK3_PARAM_GROUPS,
+  parseAmtZfCanFrames,
+  parseJatcoAyk3CanFrames,
+  type TransmissionParamGroup
+} from './vaz-transmission-params';
+import type { TransmissionServiceProcedureId } from './vaz-transmission-service';
+
+export type VazBodyParamGroup = TransmissionParamGroup;
 
 export type VazBodyBus = 'KLINE' | 'CAN';
 export type VazBodyBusFilter = 'ALL' | VazBodyBus;
 export type VazBodyDtcProtocol = 'kwp18' | 'uds19' | 'renault17';
 
 export type VazBodyGroup =
-  'АБС' | 'ЭУР' | 'SRS' | 'КПП / Трансмиссия' | 'Климат / САУО' | 'Электропакет / ЦБКЭ';
+  | 'АБС'
+  | 'ЭУР'
+  | 'SRS'
+  | 'КПП / Трансмиссия'
+  | 'Климат / САУО'
+  | 'Электропакет / ЦБКЭ'
+  | 'Приборная панель'
+  | 'Шлюз / Питание'
+  | 'Мультимедиа / Ассистенты';
 
 export const VAZ_BODY_GROUPS: readonly VazBodyGroup[] = Object.freeze([
   'АБС',
@@ -47,7 +69,10 @@ export const VAZ_BODY_GROUPS: readonly VazBodyGroup[] = Object.freeze([
   'SRS',
   'КПП / Трансмиссия',
   'Климат / САУО',
-  'Электропакет / ЦБКЭ'
+  'Электропакет / ЦБКЭ',
+  'Приборная панель',
+  'Шлюз / Питание',
+  'Мультимедиа / Ассистенты'
 ]);
 
 export type VazBodyBrand = 'ВАЗ' | 'ГАЗ' | 'УАЗ';
@@ -60,6 +85,8 @@ export type VazBodyParserKind =
   | 'abs_esp_vesta_can'
   | 'srs_none'
   | 'trans_none'
+  | 'amt_zf_can'
+  | 'at_jatco_can'
   | 'eps_kemz'
   | 'eps_avtel'
   | 'eps_sever'
@@ -77,7 +104,8 @@ export type VazBodyParserKind =
   | 'ccs_vesta_can'
   | 'bcm_priora'
   | 'bcm_kalina_norma'
-  | 'bcm_granta_can';
+  | 'bcm_granta_can'
+  | 'uds_ident_can';
 
 export interface VazBodyParamItem {
   id: string;
@@ -86,6 +114,7 @@ export interface VazBodyParamItem {
   numericValue?: number;
   unit?: string;
   status?: 'ok' | 'warn' | 'info' | 'neutral';
+  category?: string;
 }
 
 export interface PrioraMdvState {
@@ -138,6 +167,7 @@ export interface VazBodyLiveData {
   timestamp: number;
   params: VazBodyParamItem[];
   rawFrames: Record<string, string>;
+  paramGroupId?: string;
   prioraMdv?: PrioraMdvState;
 }
 
@@ -183,11 +213,21 @@ export interface VazBodyModule {
   /** Протокол чтения/разбора ошибок: KWP 18/58, UDS 19/59 (+ FTB) или Renault 17/57 */
   dtcProtocol?: VazBodyDtcProtocol;
   identCmd: string;
-  /** Дополнительные команды идентификации (проверяются по порядку до первого непустого ответа) */
+  /** Дополнительные команды идентификации (проверяются по порядку до первого непустого ответа или все при collectAllIdents) */
   identCmds?: readonly string[];
+  /** Собирать все доступные DID идентификации (22 F187 / F190 / F194 / F195) с грациозным пропуском неподдержанных */
+  collectAllIdents?: boolean;
+  /** Короткий ELM327 таймаут AT ST (hex, в шагах по 4 мс) для быстрого автосканирования отсутствующих CAN-блоков */
+  fastScanAtSt?: string;
   dtcCmds: string[];
   clearCmds: string[];
   paramCmds: string[];
+  /** Подгруппы оптимизированного опроса / фильтрации живых параметров (например для АМТ ZF и АКПП Jatco) */
+  paramGroups?: readonly VazBodyParamGroup[];
+  /** Идентификатор активной по умолчанию подгруппы параметров */
+  defaultParamGroupId?: string;
+  /** Безопасные сервисные процедуры блока (адаптация точки касания АМТ, сброс счётчика масла Jatco) */
+  serviceProcedures?: readonly TransmissionServiceProcedureId[];
   parserKind: VazBodyParserKind;
   /** Пояснение в UI, если живые параметры отключены по безопасности или не подтверждены открытыми источниками */
   paramsNote?: string;
@@ -200,6 +240,8 @@ export interface VazBodyScanResult {
   module: VazBodyModule;
   online: boolean;
   ident: string;
+  /** Детализация успешно прочитанных UDS DID идентификации (например 22F187, 22F190, 22F194, 22F195) */
+  identDetails?: Record<string, string>;
   dtcs: DtcCode[];
 }
 
@@ -379,12 +421,19 @@ function _parseKwpDtcs(
 
 function _bodyGroupToDtcSystem(group?: string, moduleId?: string): DtcSystem | undefined {
   if (moduleId === 'bcm_granta_can') return 'bcm_can';
+  if (moduleId === 'cluster_vesta_can') return 'cluster';
+  if (moduleId === 'gateway_vesta_can') return 'gateway';
+  if (moduleId === 'ipdm_vesta_can') return 'ipdm';
+  if (moduleId === 'era_glonass_can') return 'glonass';
+  if (moduleId === 'multimedia_vesta_can') return 'multimedia';
+  if (moduleId === 'parktronic_vesta_can') return 'parktronic';
   if (group === 'ЭУР') return 'eps';
   if (group === 'АБС') return 'abs';
   if (group === 'SRS') return 'srs';
   if (group === 'КПП / Трансмиссия') return 'amt';
   if (group === 'Климат / САУО') return 'climate';
   if (group === 'Электропакет / ЦБКЭ' || group === 'Электропакет') return 'bcm';
+  if (group === 'Приборная панель') return 'cluster';
   return undefined;
 }
 
@@ -474,10 +523,51 @@ function _decodeCanIdent(payload: Uint8Array, cmdHex: string): string {
   const sid = cmdHex.slice(0, 2).toUpperCase();
   const headerLen = sid === '22' && cmdHex.length >= 6 ? 3 : 2;
   if (payload.length <= headerLen) return '';
+  const data = payload.subarray(headerLen);
+  let hasMeaningfulByte = false;
+  for (let i = 0; i < data.length; i++) {
+    const b = data[i];
+    if (b !== 0x00 && b !== 0xff && b !== 0x20) {
+      hasMeaningfulByte = true;
+      break;
+    }
+  }
+  if (!hasMeaningfulByte) return '';
   const ascii = _bytesToAscii(payload, headerLen);
   if (ascii.length >= 3) return ascii;
-  const rawSlice = payload.subarray(headerLen, Math.min(payload.length, headerLen + 10));
+  if (ascii.length === 2) {
+    let allPrintableOrPad = true;
+    for (let i = 0; i < data.length; i++) {
+      const b = data[i];
+      if (b !== 0x00 && b !== 0xff && (b < 0x20 || b > 0x7e)) {
+        allPrintableOrPad = false;
+        break;
+      }
+    }
+    if (allPrintableOrPad) return ascii;
+  }
+  const rawSlice = data.subarray(0, Math.min(data.length, 10));
   return rawSlice.length > 0 ? _bytesToHex(rawSlice) : '';
+}
+
+const UDS_IDENT_SHORT_LABELS: Readonly<Record<string, string>> = Object.freeze({
+  '22F187': '',
+  '22F190': 'VIN',
+  '22F194': 'ПО',
+  '22F195': 'Версия',
+  '22F18A': 'Поставщик'
+});
+
+function _formatUdsIdentSummary(details: Record<string, string>): string {
+  const entries = Object.entries(details).filter(([, v]) => Boolean(v));
+  if (entries.length === 0) return '';
+  if (entries.length === 1) return entries[0][1];
+  return entries
+    .map(([cmd, val]) => {
+      const prefix = UDS_IDENT_SHORT_LABELS[cmd.toUpperCase()];
+      return prefix ? `${prefix}: ${val}` : val;
+    })
+    .join(' • ');
 }
 
 /**
@@ -1938,11 +2028,11 @@ export const VAZ_BODY_MODULES: VazBodyModule[] = [
     identCmds: ['2180', '2181', '2184'],
     dtcCmds: ['1902FF', '1902AF', '1802FF00'],
     clearCmds: ['14FFFFFF', '14FF00'],
-    // Реализованы подтверждённые диагностические команды: идентификация (21 80), чтение и сброс DTC.
-    paramCmds: [],
-    parserKind: 'trans_none',
-    paramsNote:
-      'Для АМТ ZF поддерживаются идентификация (21 80), чтение и сброс DTC. Живые параметры в текущей версии не декодируются.',
+    paramCmds: Array.from(AMT_ZF_ALL_PARAM_CMDS),
+    paramGroups: AMT_ZF_PARAM_GROUPS,
+    defaultParamGroupId: 'amt_overview',
+    serviceProcedures: ['amt_kiss_point_adaptation'],
+    parserKind: 'amt_zf_can',
     scanRepresentative: true,
     actuators: []
   },
@@ -1964,11 +2054,11 @@ export const VAZ_BODY_MODULES: VazBodyModule[] = [
     identCmds: ['2183', '2102'],
     dtcCmds: ['1902FF', '1902AF', '1802FF00', '17FF00'],
     clearCmds: ['14FFFFFF', '14FF00'],
-    // Реализованы подтверждённые диагностические команды: идентификация (21 83 / 21 02), чтение и сброс DTC.
-    paramCmds: [],
-    parserKind: 'trans_none',
-    paramsNote:
-      'Для АКПП Jatco AY-K3 поддерживаются идентификация (21 83), чтение и сброс DTC. Живые параметры в текущей версии не декодируются.',
+    paramCmds: ['2101'],
+    paramGroups: JATCO_AYK3_PARAM_GROUPS,
+    defaultParamGroupId: 'jatco_overview',
+    serviceProcedures: ['jatco_oil_aging_reset'],
+    parserKind: 'at_jatco_can',
     actuators: []
   },
 
@@ -2203,6 +2293,168 @@ export const VAZ_BODY_MODULES: VazBodyModule[] = [
     parserKind: 'bcm_granta_can',
     scanRepresentative: true,
     actuators: BCM_GRANTA_CAN_ACTUATORS
+  },
+
+  // Приборная панель / Cluster (LADA Vesta / Vesta NG / XRay, CAN 11-bit 500 кбод)
+  {
+    id: 'cluster_vesta_can',
+    name: 'Приборная панель / Cluster (Vesta / Vesta NG / XRay CAN)',
+    shortName: 'Приборная панель CAN',
+    group: 'Приборная панель',
+    brands: ['ВАЗ'],
+    bus: 'CAN',
+    radr: '743',
+    tadr: '763',
+    txId: '743',
+    rxId: '763',
+    sds: '1003',
+    sdsFallbacks: ['10C0'],
+    tp: '3E00',
+    dtcProtocol: 'uds19',
+    identCmd: '22F187',
+    identCmds: ['22F187', '22F190', '22F194', '22F195'],
+    collectAllIdents: true,
+    fastScanAtSt: '14',
+    dtcCmds: ['1902AF', '1902FF', '17FF00'],
+    clearCmds: ['14FFFFFF', '14FF00'],
+    paramCmds: ['22F187', '22F190', '22F194', '22F195', '22F18A'],
+    parserKind: 'uds_ident_can',
+    scanRepresentative: true,
+    actuators: []
+  },
+
+  // CAN Gateway / ЦЭКБС-шлюз и IPDM (LADA Vesta / Vesta NG / XRay, CAN 11-bit 500 кбод)
+  {
+    id: 'gateway_vesta_can',
+    name: 'CAN Gateway / ЦЭКБС-шлюз (Vesta / Vesta NG / XRay CAN)',
+    shortName: 'CAN Gateway / Шлюз',
+    group: 'Шлюз / Питание',
+    brands: ['ВАЗ'],
+    bus: 'CAN',
+    radr: '710',
+    tadr: '730',
+    txId: '710',
+    rxId: '730',
+    sds: '1003',
+    sdsFallbacks: ['10C0'],
+    tp: '3E00',
+    dtcProtocol: 'uds19',
+    identCmd: '22F187',
+    identCmds: ['22F187', '22F190', '22F194', '22F195'],
+    collectAllIdents: true,
+    fastScanAtSt: '14',
+    dtcCmds: ['1902AF', '1902FF', '17FF00'],
+    clearCmds: ['14FFFFFF', '14FF00'],
+    paramCmds: ['22F187', '22F190', '22F194', '22F195', '22F18A'],
+    parserKind: 'uds_ident_can',
+    scanRepresentative: true,
+    actuators: []
+  },
+  {
+    id: 'ipdm_vesta_can',
+    name: 'IPDM / Блок распределения питания (Vesta / Vesta NG / XRay CAN)',
+    shortName: 'IPDM / Питание CAN',
+    group: 'Шлюз / Питание',
+    brands: ['ВАЗ'],
+    bus: 'CAN',
+    radr: '74D',
+    tadr: '76D',
+    txId: '74D',
+    rxId: '76D',
+    sds: '1003',
+    sdsFallbacks: ['10C0'],
+    tp: '3E00',
+    dtcProtocol: 'uds19',
+    identCmd: '22F187',
+    identCmds: ['22F187', '22F190', '22F194', '22F195'],
+    collectAllIdents: true,
+    fastScanAtSt: '14',
+    dtcCmds: ['1902AF', '1902FF', '17FF00'],
+    clearCmds: ['14FFFFFF', '14FF00'],
+    paramCmds: ['22F187', '22F190', '22F194', '22F195', '22F18A'],
+    parserKind: 'uds_ident_can',
+    scanRepresentative: true,
+    actuators: []
+  },
+
+  // Мультимедиа / Ассистенты (LADA Vesta / Vesta NG / XRay, CAN 11-bit 500 кбод)
+  {
+    id: 'era_glonass_can',
+    name: 'ЭРА-ГЛОНАСС / Телематика (Vesta / Vesta NG / XRay CAN)',
+    shortName: 'ЭРА-ГЛОНАСС CAN',
+    group: 'Мультимедиа / Ассистенты',
+    brands: ['ВАЗ'],
+    bus: 'CAN',
+    radr: '7CA',
+    tadr: '7DA',
+    txId: '7CA',
+    rxId: '7DA',
+    sds: '1003',
+    sdsFallbacks: ['10C0'],
+    tp: '3E00',
+    dtcProtocol: 'uds19',
+    identCmd: '22F187',
+    identCmds: ['22F187', '22F190', '22F194', '22F195'],
+    collectAllIdents: true,
+    fastScanAtSt: '14',
+    dtcCmds: ['1902AF', '1902FF', '17FF00'],
+    clearCmds: ['14FFFFFF', '14FF00'],
+    paramCmds: ['22F187', '22F190', '22F194', '22F195', '22F18A'],
+    parserKind: 'uds_ident_can',
+    scanRepresentative: true,
+    actuators: []
+  },
+  {
+    id: 'multimedia_vesta_can',
+    name: 'Мультимедиа / Аудиосистема (Vesta / Vesta NG / XRay CAN)',
+    shortName: 'Мультимедиа CAN',
+    group: 'Мультимедиа / Ассистенты',
+    brands: ['ВАЗ'],
+    bus: 'CAN',
+    radr: '712',
+    tadr: '732',
+    txId: '712',
+    rxId: '732',
+    sds: '1003',
+    sdsFallbacks: ['10C0'],
+    tp: '3E00',
+    dtcProtocol: 'uds19',
+    identCmd: '22F187',
+    identCmds: ['22F187', '22F190', '22F194', '22F195'],
+    collectAllIdents: true,
+    fastScanAtSt: '14',
+    dtcCmds: ['1902AF', '1902FF', '17FF00'],
+    clearCmds: ['14FFFFFF', '14FF00'],
+    paramCmds: ['22F187', '22F190', '22F194', '22F195', '22F18A'],
+    parserKind: 'uds_ident_can',
+    scanRepresentative: true,
+    actuators: []
+  },
+  {
+    id: 'parktronic_vesta_can',
+    name: 'Парктроник / Система помощи при парковке (Vesta / Vesta NG / XRay CAN)',
+    shortName: 'Парктроник CAN',
+    group: 'Мультимедиа / Ассистенты',
+    brands: ['ВАЗ'],
+    bus: 'CAN',
+    radr: '74E',
+    tadr: '76E',
+    txId: '74E',
+    rxId: '76E',
+    sds: '1003',
+    sdsFallbacks: ['10C0'],
+    tp: '3E00',
+    dtcProtocol: 'uds19',
+    identCmd: '22F187',
+    identCmds: ['22F187', '22F190', '22F194', '22F195'],
+    collectAllIdents: true,
+    fastScanAtSt: '14',
+    dtcCmds: ['1902AF', '1902FF', '17FF00'],
+    clearCmds: ['14FFFFFF', '14FF00'],
+    paramCmds: ['22F187', '22F190', '22F194', '22F195', '22F18A'],
+    parserKind: 'uds_ident_can',
+    scanRepresentative: true,
+    actuators: []
   }
 ];
 
@@ -3773,9 +4025,81 @@ export const VazBodyFrameParsers = {
     ];
   },
 
+  /** АМТ ZF CAN (7E1/7E9): структурированный парсер UDS DID `22 2001..2E2F` */
+  parseAmtZfCan(frames: Record<string, string>): VazBodyParamItem[] {
+    return parseAmtZfCanFrames(frames);
+  },
+
+  /** АКПП Jatco AY-K3 CAN (7E1/7E9): парсер многокадрового ответа `21 01` -> `61 01 ...` */
+  parseJatcoAyk3Can(frames: Record<string, string>, paramGroupId?: string): VazBodyParamItem[] {
+    return parseJatcoAyk3CanFrames(frames, paramGroupId);
+  },
+
+  /**
+   * Стандартный безопасный UDS-парсер паспортных DID (ISO 14229-1 `22 F1xx`):
+   *  - `22F187` — каталожный номер детали (Spare Part Number)
+   *  - `22F190` — VIN автомобиля
+   *  - `22F194` — номер ПО поставщика
+   *  - `22F195` — версия ПО поставщика
+   *  - `22F18A` — код поставщика
+   * Неподдержанные (`7F 22 xx`, `NO DATA`) и пустые (`00`/`FF`) DID грациозно пропускаются.
+   */
+  parseUdsIdentCan(frames: Record<string, string>, rxId?: string): VazBodyParamItem[] {
+    const specs: ReadonlyArray<{
+      cmd: string;
+      id: string;
+      label: string;
+      didHi: number;
+      didLo: number;
+    }> = [
+      {
+        cmd: '22F187',
+        id: 'uds_part_number',
+        label: 'Каталожный номер (F187)',
+        didHi: 0xf1,
+        didLo: 0x87
+      },
+      { cmd: '22F190', id: 'uds_vin', label: 'VIN автомобиля (F190)', didHi: 0xf1, didLo: 0x90 },
+      { cmd: '22F194', id: 'uds_sw_number', label: 'Номер ПО (F194)', didHi: 0xf1, didLo: 0x94 },
+      { cmd: '22F195', id: 'uds_sw_version', label: 'Версия ПО (F195)', didHi: 0xf1, didLo: 0x95 },
+      {
+        cmd: '22F18A',
+        id: 'uds_supplier',
+        label: 'Код поставщика (F18A)',
+        didHi: 0xf1,
+        didLo: 0x8a
+      }
+    ];
+    const out: VazBodyParamItem[] = [];
+    for (const spec of specs) {
+      const raw = frames[spec.cmd];
+      if (!raw || _extractCanNegativeResponse(raw, '22')) continue;
+      const payload = _extractCanPayload(raw, '22', 0x62, spec.didHi, spec.didLo, rxId);
+      if (!payload) continue;
+      const decoded = _decodeCanIdent(payload, spec.cmd);
+      if (!decoded) continue;
+      out.push({
+        id: spec.id,
+        label: spec.label,
+        value: decoded,
+        status: 'info',
+        category: 'Идентификация UDS (ISO 14229)'
+      });
+    }
+    return out;
+  },
+
   /** Диспетчер парсинга по parserKind модуля */
-  parseForModule(mod: VazBodyModule, frames: Record<string, string>): VazBodyParamItem[] {
+  parseForModule(
+    mod: VazBodyModule,
+    frames: Record<string, string>,
+    paramGroupId?: string
+  ): VazBodyParamItem[] {
     switch (mod.parserKind) {
+      case 'amt_zf_can':
+        return this.parseAmtZfCan(frames);
+      case 'at_jatco_can':
+        return this.parseJatcoAyk3Can(frames, paramGroupId);
       case 'abs_b80':
         return this.parseAbsB80(frames);
       case 'abs_b81':
@@ -3818,6 +4142,8 @@ export const VazBodyFrameParsers = {
         return this.parseBcmKalinaNorma(frames);
       case 'bcm_granta_can':
         return this.parseBcmGrantaCan(frames);
+      case 'uds_ident_can':
+        return this.parseUdsIdentCan(frames, mod.rxId);
       case 'srs_none':
       case 'trans_none':
       case 'eps_none':
@@ -3845,7 +4171,10 @@ export const VazBodyScanner = {
       SRS: [],
       'КПП / Трансмиссия': [],
       'Климат / САУО': [],
-      'Электропакет / ЦБКЭ': []
+      'Электропакет / ЦБКЭ': [],
+      'Приборная панель': [],
+      'Шлюз / Питание': [],
+      'Мультимедиа / Ассистенты': []
     };
     for (const mod of VAZ_BODY_MODULES) {
       grouped[mod.group].push(mod);
@@ -3954,12 +4283,21 @@ export const VazBodyScanner = {
    * Инициализация CAN 11-bit 500 кбод (ISO 15765-4 / ISO-TP) для кузовного/трансмиссионного блока ВАЗ:
    * AT SP 6, AT AL, AT D0, AT SH <txId>, AT CRA <rxId>, AT FCSH <txId>,
    * AT FCSD 30 00 01, AT FCSM 1, AT CAF 1, AT SW 00 + запуск SDS (10 03 / 10 C0).
+   * В режиме `fastScan` применяет короткий таймаут AT ST (`fastScanAtSt` или `19`) для быстрого пропуска
+   * отсутствующих модулей без замедления сканирования, а после успешного отклика восстанавливает `AT ST 40`.
    */
-  async _initCanTarget(elm: ElmTransportLike, mod: VazBodyModule): Promise<boolean> {
+  async _initCanTarget(
+    elm: ElmTransportLike,
+    mod: VazBodyModule,
+    options?: { fastScan?: boolean }
+  ): Promise<boolean> {
     const elmOpts = getActiveElmOptions();
     const spacesCmd = getSpacesAtCommand(elmOpts);
     const txId = (mod.txId || mod.radr).toUpperCase();
     const rxId = (mod.rxId || mod.tadr).toUpperCase();
+    const fastScan = Boolean(options?.fastScan);
+    const probeAtSt = fastScan ? (mod.fastScanAtSt || '19').toUpperCase() : '40';
+    const probeTimeoutMs = fastScan ? 450 : 1200;
 
     await elm.send('AT PC', 400).catch(() => {});
     for (const cmd of [
@@ -3971,7 +4309,7 @@ export const VazBodyScanner = {
       'AT AL',
       'AT D0',
       'AT AT 1',
-      'AT ST 40',
+      `AT ST ${probeAtSt}`,
       'AT SW 00',
       `AT SH ${txId}`,
       `AT CRA ${rxId}`,
@@ -3995,22 +4333,35 @@ export const VazBodyScanner = {
     }
 
     let ecuRepliedWithNegative = false;
-    for (const cmd of sessionCmds) {
+    let online = false;
+    for (let idx = 0; idx < sessionCmds.length; idx++) {
+      const cmd = sessionCmds[idx];
       const reqSid = cmd.slice(0, 2).toUpperCase();
       const posSid = (Number.parseInt(reqSid, 16) + 0x40) & 0xff;
-      const raw = await elm.send(cmd, 1200).catch(() => '');
+      const raw = await elm.send(cmd, probeTimeoutMs).catch(() => '');
       if (_isCanBusFatalError(raw)) {
         return false;
       }
       if (_extractCanPayload(raw, reqSid, posSid, undefined, undefined, rxId) !== null) {
-        return true;
+        online = true;
+        break;
       }
       if (_extractCanNegativeResponse(raw, reqSid) !== null) {
         // Блок физически ответил на CAN-адрес, пробуем резервную SDS (например 10 C0 после 7F 10 12)
         ecuRepliedWithNegative = true;
+        continue;
+      }
+      // В режиме быстрого сканирования отсутствие любого ответа (NO DATA) на первый физический SDS
+      // означает, что блок не установлен на автомобиле — не тратим повторный таймаут на fallback.
+      if (fastScan && !ecuRepliedWithNegative) {
+        break;
       }
     }
-    return ecuRepliedWithNegative;
+    const alive = online || ecuRepliedWithNegative;
+    if (alive && fastScan && probeAtSt !== '40') {
+      await elm.send('AT ST 40', 400).catch(() => '');
+    }
+    return alive;
   },
 
   /** Корректное закрытие CAN-фильтра, Flow Control и протокола после работы с CAN-модулем */
@@ -4020,8 +4371,14 @@ export const VazBodyScanner = {
     await elm.send('AT PC', 400).catch(() => {});
   },
 
-  async _initTarget(elm: ElmTransportLike, mod: VazBodyModule): Promise<boolean> {
-    return mod.bus === 'CAN' ? this._initCanTarget(elm, mod) : this._initKlineTarget(elm, mod);
+  async _initTarget(
+    elm: ElmTransportLike,
+    mod: VazBodyModule,
+    options?: { fastScan?: boolean }
+  ): Promise<boolean> {
+    return mod.bus === 'CAN'
+      ? this._initCanTarget(elm, mod, options)
+      : this._initKlineTarget(elm, mod);
   },
 
   async _closeTarget(elm: ElmTransportLike, mod: VazBodyModule): Promise<void> {
@@ -4033,12 +4390,16 @@ export const VazBodyScanner = {
   },
 
   /** Прямое подключение к одному выбранному кузовному/CAN блоку (идентификация + DTC) */
-  async readBodyModuleDtc(elm: ElmTransportLike, moduleId: string): Promise<VazBodyScanResult> {
+  async readBodyModuleDtc(
+    elm: ElmTransportLike,
+    moduleId: string,
+    options?: { fastScan?: boolean }
+  ): Promise<VazBodyScanResult> {
     const mod = VAZ_BODY_MODULES.find((m) => m.id === moduleId);
     if (!mod) throw new Error(`Неизвестный кузовной блок: ${moduleId}`);
     if (!elm?.isConnected) throw new Error('Адаптер не подключен');
 
-    const alive = await this._initTarget(elm, mod);
+    const alive = await this._initTarget(elm, mod, options);
     if (!alive) {
       await this._closeTarget(elm, mod);
       return { module: mod, online: false, ident: '', dtcs: [] };
@@ -4046,6 +4407,7 @@ export const VazBodyScanner = {
 
     try {
       let ident = '';
+      const identDetails: Record<string, string> = {};
       const identList = mod.identCmds?.length ? mod.identCmds : mod.identCmd ? [mod.identCmd] : [];
       for (const idCmd of identList) {
         if (mod.bus === 'KLINE') {
@@ -4060,13 +4422,45 @@ export const VazBodyScanner = {
         } else {
           const reqSid = idCmd.slice(0, 2).toUpperCase();
           const posSid = (Number.parseInt(reqSid, 16) + 0x40) & 0xff;
+          const sub1 =
+            reqSid === '22' && idCmd.length >= 6
+              ? Number.parseInt(idCmd.slice(2, 4), 16)
+              : undefined;
+          const sub2 =
+            reqSid === '22' && idCmd.length >= 6
+              ? Number.parseInt(idCmd.slice(4, 6), 16)
+              : undefined;
           const rawId = await elm.send(idCmd, 1400).catch(() => '');
-          const payload = _extractCanPayload(rawId, reqSid, posSid, undefined, undefined, mod.rxId);
+          if (_extractCanNegativeResponse(rawId, reqSid)) {
+            continue;
+          }
+          const payload = _extractCanPayload(rawId, reqSid, posSid, sub1, sub2, mod.rxId);
           if (payload) {
-            ident = _decodeCanIdent(payload, idCmd);
-            if (ident) break;
+            const decoded = _decodeCanIdent(payload, idCmd);
+            if (decoded) {
+              if (mod.collectAllIdents) {
+                identDetails[idCmd.toUpperCase()] = decoded;
+              } else {
+                ident = decoded;
+                break;
+              }
+            }
           }
         }
+      }
+      if (mod.collectAllIdents) {
+        if (Object.keys(identDetails).length === 0 && mod.bus === 'CAN') {
+          // Резервная идентификация KWP-over-CAN 21 80, если блок не поддержал ни один 22 F1xx
+          const raw2180 = await elm.send('2180', 1200).catch(() => '');
+          if (!_extractCanNegativeResponse(raw2180, '21')) {
+            const p2180 = _extractCanPayload(raw2180, '21', 0x61, 0x80, undefined, mod.rxId);
+            if (p2180) {
+              const dec2180 = _decodeCanIdent(p2180, '2180');
+              if (dec2180) identDetails['2180'] = dec2180;
+            }
+          }
+        }
+        ident = _formatUdsIdentSummary(identDetails);
       }
 
       const dtcSystem = _bodyGroupToDtcSystem(mod.group, mod.id);
@@ -4117,26 +4511,51 @@ export const VazBodyScanner = {
         throw new Error(`Блок «${mod.shortName}» вышел на связь, но не ответил на чтение ошибок`);
       }
 
-      return { module: mod, online: true, ident, dtcs };
+      return {
+        module: mod,
+        online: true,
+        ident,
+        ...(Object.keys(identDetails).length > 0 ? { identDetails } : {}),
+        dtcs
+      };
     } finally {
       await this._closeTarget(elm, mod);
     }
   },
 
-  /** Чтение живых параметров выбранного кузовного/CAN блока */
-  async readBodyModuleParams(elm: ElmTransportLike, moduleId: string): Promise<VazBodyLiveData> {
+  /** Чтение живых параметров выбранного кузовного/CAN блока (с поддержкой подгрупп опроса) */
+  async readBodyModuleParams(
+    elm: ElmTransportLike,
+    moduleId: string,
+    options?: { paramGroupId?: string }
+  ): Promise<VazBodyLiveData> {
     const mod = VAZ_BODY_MODULES.find((m) => m.id === moduleId);
     if (!mod) throw new Error(`Неизвестный кузовной блок: ${moduleId}`);
     if (!elm?.isConnected) throw new Error('Адаптер не подключен');
 
-    if (mod.paramCmds.length === 0) {
+    let activeGroupId: string | undefined;
+    let cmdsToPoll: readonly string[] = mod.paramCmds;
+    if (mod.paramGroups && mod.paramGroups.length > 0) {
+      if (options?.paramGroupId === 'ALL') {
+        activeGroupId = 'ALL';
+        cmdsToPoll = mod.paramCmds;
+      } else {
+        const targetId = options?.paramGroupId || mod.defaultParamGroupId || mod.paramGroups[0].id;
+        const foundGroup = mod.paramGroups.find((g) => g.id === targetId) || mod.paramGroups[0];
+        activeGroupId = foundGroup.id;
+        cmdsToPoll = foundGroup.paramCmds;
+      }
+    }
+
+    if (cmdsToPoll.length === 0) {
       return {
         moduleId: mod.id,
         moduleName: mod.name,
         group: mod.group,
         timestamp: Date.now(),
         params: [],
-        rawFrames: {}
+        rawFrames: {},
+        ...(activeGroupId ? { paramGroupId: activeGroupId } : {})
       };
     }
 
@@ -4150,7 +4569,7 @@ export const VazBodyScanner = {
 
     try {
       const rawFrames: Record<string, string> = {};
-      for (const cmd of mod.paramCmds) {
+      for (const cmd of cmdsToPoll) {
         if (mod.bus === 'KLINE') {
           const hdrOk = await this._setKlineHeaderForCmd(elm, mod, cmd);
           if (!hdrOk) continue;
@@ -4158,7 +4577,7 @@ export const VazBodyScanner = {
         const raw = await elm.send(cmd, 1800).catch(() => '');
         rawFrames[cmd] = String(raw || '');
       }
-      const params = VazBodyFrameParsers.parseForModule(mod, rawFrames);
+      const params = VazBodyFrameParsers.parseForModule(mod, rawFrames, activeGroupId);
       const prioraMdv =
         mod.parserKind === 'bcm_priora'
           ? (VazBodyFrameParsers.parseBcmPrioraMdvButtons(rawFrames['2101'] || '') ?? undefined)
@@ -4170,6 +4589,7 @@ export const VazBodyScanner = {
         timestamp: Date.now(),
         params,
         rawFrames,
+        ...(activeGroupId ? { paramGroupId: activeGroupId } : {}),
         ...(prioraMdv ? { prioraMdv } : {})
       };
     } finally {
@@ -4356,7 +4776,8 @@ export const VazBodyScanner = {
   /**
    * Автосканирование уникальных физических адресов кузовных и CAN-блоков:
    *  - K-Line: 9 адресов (01, 04, 22, 28/F0, 2C, 30, 41, 60, B1)
-   *  - CAN 11-bit: 9 пар TX/RX (7E3/7EB, 740/760, 742/762, 7E5/7ED, 752/772, 7E1/7E9, 7E4/7EC, 744/764, 7E7/7EF)
+   *  - CAN 11-bit: 15 пар TX/RX (7E3/7EB, 740/760, 742/762, 7E5/7ED, 752/772, 7E1/7E9,
+   *    7E4/7EC, 744/764, 7E7/7EF, 743/763, 710/730, 74D/76D, 7CA/7DA, 712/732, 74E/76E)
    * Поддерживает фильтрацию по группе (`group`) и шине (`bus: 'KLINE' | 'CAN' | 'ALL'`).
    */
   async scanAllBodyModules(
@@ -4372,7 +4793,7 @@ export const VazBodyScanner = {
     const found: VazBodyScanResult[] = [];
     for (const mod of candidates) {
       try {
-        const res = await this.readBodyModuleDtc(elm, mod.id);
+        const res = await this.readBodyModuleDtc(elm, mod.id, { fastScan: true });
         if (res.online) found.push(res);
       } catch {
         // ignore offline module error

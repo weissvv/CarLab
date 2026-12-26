@@ -5,7 +5,7 @@
 import { UnitConverter } from './core/formula-engine';
 import type { SessionController } from './core/session-controller';
 import type { SessionBannerLevel, SessionTabId } from './core/session-types';
-import type { ElmStateSummary, ElmTransportLike, UnitPreferences } from './core/types';
+import type { AdapterDiagnosticsSummary, ElmTransportLike, UnitPreferences } from './core/types';
 import type { ActuatorsHost, ActuatorsProtocolLike } from './features/actuators/index';
 import { type AdcHost, initEuro2Mode } from './features/adc/index';
 import {
@@ -16,6 +16,7 @@ import {
 import {
   type DashboardLoggerHost,
   isEditMode,
+  openAllSensorsModal,
   oscEngine,
   refreshDashboardUnits,
   reloadFlagsLayoutFromStorage,
@@ -68,7 +69,8 @@ export function createCarLabHosts(session: SessionController): CarLabHosts {
     stopPolling: () => session.stopPolling(),
     finishBusy: (prevPolling, opts) => session.finishBusy(prevPolling, opts),
     showToast: (msg, durationMs) => showToast(msg, durationMs),
-    showConfirm: showConfirmBool
+    showConfirm: showConfirmBool,
+    addCustomPidToActiveProfile: (pid) => session.addCustomPidToActiveProfile(pid)
   };
 
   const openPassport = (): void => {
@@ -107,6 +109,7 @@ export function createCarLabHosts(session: SessionController): CarLabHosts {
     switchTab: (tabId) => session.switchTab(tabId as SessionTabId),
     openVehicleProfileModal: () => openVehicleProfileModal(),
     openSpeedTestModal: () => openSpeedTestModal(),
+    openAllSensorsModal: () => openAllSensorsModal(),
     toggleDashboardEditMode: () => toggleEditMode(),
     isDashboardEditMode: () => isEditMode.value
   };
@@ -359,7 +362,7 @@ export function createCarLabHosts(session: SessionController): CarLabHosts {
     getProfileManager: () => session.profileManager,
     isConnected: () => Boolean(session.elm.isConnected),
     getAdapterSummary: () => {
-      const st = session.elm.state as { getSummary?: () => ElmStateSummary } | null;
+      const st = session.elm.state as { getSummary?: () => AdapterDiagnosticsSummary } | null;
       return typeof st?.getSummary === 'function' ? st.getSummary() : null;
     },
     selectProfile: async (profileId) => {

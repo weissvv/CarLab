@@ -24,7 +24,13 @@ import {
 import { flagsLayout, getSupportedFlagsCatalog, openFlagsModal } from './flags-store';
 import { OscilloscopeCanvas } from './OscilloscopeCanvas';
 import { oscEngine } from './osc-engine';
-import { activeProfileGroup, isEditMode, unitPrefs } from './store';
+import {
+  activeProfileGroup,
+  getActiveProtocolRef,
+  isEditMode,
+  protocolContextSeq,
+  unitPrefs
+} from './store';
 
 export function HeroGaugesWidget() {
   const r = rpm.value;
@@ -310,9 +316,11 @@ export function OscTileWidget() {
 
 export function EcuFlagsWidget() {
   const group = activeProfileGroup.value;
+  void protocolContextSeq.value;
+  const protocol = getActiveProtocolRef();
   const layout = flagsLayout.value;
   const flags = ecuFlags.value;
-  const catalogMap = new Map(getSupportedFlagsCatalog(group).map((f) => [f.id, f]));
+  const catalogMap = new Map(getSupportedFlagsCatalog(group, protocol).map((f) => [f.id, f]));
   const enabled = layout.filter((x) => x.enabled && catalogMap.has(x.id));
 
   return (

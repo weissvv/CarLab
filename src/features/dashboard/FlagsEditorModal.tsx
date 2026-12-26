@@ -11,13 +11,15 @@ import {
   resetFlagsLayout,
   setFlagEnabled
 } from './flags-store';
-import { activeProfileGroup } from './store';
+import { activeProfileGroup, getActiveProtocolRef, protocolContextSeq } from './store';
 
 export function FlagsEditorModal() {
   const isOpen = isModalOpen('flagsEditor');
   const group = activeProfileGroup.value;
+  void protocolContextSeq.value;
+  const protocol = getActiveProtocolRef();
   const layout = flagsLayout.value;
-  const catalogMap = new Map(getSupportedFlagsCatalog(group).map((f) => [f.id, f]));
+  const catalogMap = new Map(getSupportedFlagsCatalog(group, protocol).map((f) => [f.id, f]));
 
   const enabled = layout.filter((x) => x.enabled && catalogMap.has(x.id));
   const disabled = layout.filter((x) => !x.enabled && catalogMap.has(x.id));
@@ -69,7 +71,7 @@ export function FlagsEditorModal() {
                       data-flag-id={item.id}
                       title="Поднять выше"
                       disabled={idx === 0}
-                      onClick={() => moveFlag(item.id, -1, group)}
+                      onClick={() => moveFlag(item.id, -1, group, protocol)}
                     >
                       ↑
                     </button>
@@ -80,7 +82,7 @@ export function FlagsEditorModal() {
                       data-flag-id={item.id}
                       title="Опустить ниже"
                       disabled={idx === enabled.length - 1}
-                      onClick={() => moveFlag(item.id, 1, group)}
+                      onClick={() => moveFlag(item.id, 1, group, protocol)}
                     >
                       ↓
                     </button>

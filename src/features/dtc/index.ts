@@ -2,11 +2,24 @@
  * Публичная точка входа вертикального среза «Ошибки двигателя (DTC)».
  */
 
+import { BcmConfigPanel, type BcmConfigPanelProps } from './BcmConfigPanel';
 import { BodyModulesPanel, type BodyModulesPanelProps } from './BodyModulesPanel';
+import type { BcmConfigBackupSnapshot } from './bcm-config-backup';
 import { DtcTab, type DtcTabProps } from './DtcTab';
 import { PrioraBcmVisualPanel, type PrioraBcmVisualPanelProps } from './PrioraBcmVisualPanel';
 import {
   BODY_LIVE_POLL_INTERVAL_MS,
+  bcmConfigBackup,
+  bcmConfigBusy,
+  bcmConfigCurrentValues,
+  bcmConfigDraftValues,
+  bcmConfigError,
+  bcmConfigLastVerified,
+  bcmConfigModuleId,
+  bcmConfigOriginalRaw,
+  bcmConfigReadAt,
+  bcmConfigStatus,
+  bcmConfigWriting,
   bodyActiveModuleId,
   bodyBusManuallyChosen,
   bodyLiveBusy,
@@ -40,22 +53,30 @@ import {
   dtcViewMode,
   filterBodyModules,
   openBodyModuleDetailsAction,
+  readBcmConfigAction,
   readBodyModuleParamsAction,
   readDtcAction,
+  resetBcmConfigDraftAction,
+  resetBcmConfigState,
   resetDtcErrorToIdle,
   resetDtcFeatureState,
+  restoreBcmConfigBackupAction,
   runBodyModuleActuatorAction,
   scanBodyModulesAction,
   selectBodyBusAction,
   selectBodyGroupAction,
   selectBodyModuleAction,
+  setBcmConfigDraftValueAction,
   startBodyModuleLivePollAction,
   stopBodyModuleLivePollAction,
   syncBodyBusWithActiveEngine,
-  toggleBodyModuleLivePollAction
+  toggleBodyModuleLivePollAction,
+  writeBcmConfigAction
 } from './store';
 
 export type {
+  BcmConfigBackupSnapshot,
+  BcmConfigPanelProps,
   BodyModulesPanelProps,
   DtcHost,
   DtcProtocolLike,
@@ -64,8 +85,20 @@ export type {
   PrioraBcmVisualPanelProps
 };
 export {
+  BcmConfigPanel,
   BODY_LIVE_POLL_INTERVAL_MS,
   BodyModulesPanel,
+  bcmConfigBackup,
+  bcmConfigBusy,
+  bcmConfigCurrentValues,
+  bcmConfigDraftValues,
+  bcmConfigError,
+  bcmConfigLastVerified,
+  bcmConfigModuleId,
+  bcmConfigOriginalRaw,
+  bcmConfigReadAt,
+  bcmConfigStatus,
+  bcmConfigWriting,
   bodyActiveModuleId,
   bodyBusManuallyChosen,
   bodyLiveBusy,
@@ -98,17 +131,23 @@ export {
   filterBodyModules,
   openBodyModuleDetailsAction,
   PrioraBcmVisualPanel,
+  readBcmConfigAction,
   readBodyModuleParamsAction,
   readDtcAction,
+  resetBcmConfigDraftAction,
+  resetBcmConfigState,
   resetDtcErrorToIdle,
   resetDtcFeatureState,
+  restoreBcmConfigBackupAction,
   runBodyModuleActuatorAction,
   scanBodyModulesAction,
   selectBodyBusAction,
   selectBodyGroupAction,
   selectBodyModuleAction,
+  setBcmConfigDraftValueAction,
   startBodyModuleLivePollAction,
   stopBodyModuleLivePollAction,
   syncBodyBusWithActiveEngine,
-  toggleBodyModuleLivePollAction
+  toggleBodyModuleLivePollAction,
+  writeBcmConfigAction
 };

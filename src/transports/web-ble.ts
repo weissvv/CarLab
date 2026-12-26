@@ -3,7 +3,7 @@
  * Полностью адаптирован под iOS (браузер Bluefy) и адаптер "OBD BLE" (PIC18F25K80 BT 5.1).
  */
 
-import { ElmState } from '../core/elm-state';
+import { ElmBusTracker } from '../core/elm-bus-tracker';
 import {
   isOnlyPending78Response,
   MAX_PENDING78_EXTENSIONS,
@@ -15,10 +15,32 @@ import type {
   ElmLogHandler,
   ElmLogLevel,
   ElmLogMeta,
-  ElmStateLike,
   ElmStatusHandler,
-  ElmTransport
+  ElmTransport,
+  TransportBusTrackerLike
 } from './types';
+
+/**
+ * Безопасный размер фрагмента записи BLE (17 байт): предотвращает переполнение
+ * приёмного UART-буфера недорогих адаптеров, сохраняя отправку коротких команд за 1 пакет.
+ */
+export const BLE_SAFE_WRITE_CHUNK_BYTES = 17;
+export const BLE_WRITE_CHUNK_DELAY_MS = 15;
+
+export function splitBleWriteChunks(
+  data: Uint8Array,
+  maxChunkBytes = BLE_SAFE_WRITE_CHUNK_BYTES
+): Uint8Array[] {
+  const limit = Math.max(1, Math.floor(maxChunkBytes));
+  if (data.length <= limit) {
+    return [data];
+  }
+  const chunks: Uint8Array[] = [];
+  for (let offset = 0; offset < data.length; offset += limit) {
+    chunks.push(data.subarray(offset, Math.min(offset + limit, data.length)));
+  }
+  return chunks;
+}
 
 export interface WebBleCandidateService {
   name: string;
@@ -134,7 +156,7 @@ export class Elm327BLE implements ElmTransport {
   _decoder: TextDecoder;
   _encoder: TextEncoder;
   _encodedCmdCache: Map<string, Uint8Array>;
-  state: ElmStateLike | null;
+  state: TransportBusTrackerLike | null;
 
   constructor() {
     // Единые ссылки на обработчики: повторная регистрация одной и той же функции
@@ -146,7 +168,7 @@ export class Elm327BLE implements ElmTransport {
     this._decoder = new TextDecoder('utf-8');
     this._encoder = new TextEncoder();
     this._encodedCmdCache = new Map<string, Uint8Array>();
-    this.state = new ElmState();
+    this.state = new ElmBusTracker();
   }
 
   _resetActiveState(rejectMsg: string | null, resetQueue = false): void {
@@ -412,20 +434,23 @@ export class Elm327BLE implements ElmTransport {
       return writeWithResp(chunk);
     };
 
-    // Быстрый путь без накладных расходов для всех штатных команд (<= 20 байт ATT_MTU)
-    if (data.length <= 20) {
+    // Быстрый путь без накладных расходов для всех штатных коротких команд (<= 17 байт)
+    if (data.length <= BLE_SAFE_WRITE_CHUNK_BYTES) {
       return writeChunk(data);
     }
 
-    // Фрагментация длинных ручных команд терминала по 20 байт (BLE ATT_MTU)
-    for (let offset = 0; offset < data.length; offset += 20) {
+    // Последовательная фрагментация длинных команд (> 17 байт) для защиты буфера адаптера
+    const chunks = splitBleWriteChunks(data, BLE_SAFE_WRITE_CHUNK_BYTES);
+    for (let i = 0; i < chunks.length; i++) {
       if (isAborted()) {
         throw new Error('Команда отменена или адаптер не подключен');
       }
-      const chunk = data.subarray(offset, Math.min(offset + 20, data.length));
-      await writeChunk(chunk);
-      if (offset + 20 < data.length) {
-        await new Promise<void>((r) => setTimeout(r, 15));
+      await writeChunk(chunks[i]);
+      if (i + 1 < chunks.length) {
+        await new Promise<void>((r) => setTimeout(r, BLE_WRITE_CHUNK_DELAY_MS));
+        if (isAborted()) {
+          throw new Error('Команда отменена или адаптер не подключен');
+        }
       }
     }
   }
@@ -479,8 +504,6 @@ export class Elm327BLE implements ElmTransport {
           { namePrefix: 'MLT-BT05' },
           { namePrefix: 'JDY-' },
           { namePrefix: 'AT-09' },
-          { namePrefix: 'CarScanner' },
-          { namePrefix: 'CARSCANNER' },
           { namePrefix: 'BLE' },
           { namePrefix: 'V1.5' }
         ],
@@ -962,7 +985,7 @@ export class Elm327BLE implements ElmTransport {
       }
 
       // Проверяем РЕАЛЬНУЮ поддержку writeWithoutResponse характеристикой GATT,
-      // с фрагментацией длинных команд (>20 байт ATT_MTU) и приоритетом writeValueWithResponse.
+      // с безопасной фрагментацией длинных команд (>17 байт) и приоритетом writeValueWithResponse.
       const props = txChar.properties;
       const canWriteNoResp =
         !this._forceWriteWithResponse &&

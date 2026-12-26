@@ -1,29 +1,38 @@
 /**
  * Панель кузовных, шасси и трансмиссионных блоков ВАЗ / ГАЗ / УАЗ (K-Line + CAN 11-bit):
- *  - фильтр по шине (Все / K-Line / CAN) и группам (АБС, ЭУР, SRS, КПП / Трансмиссия, Климат / САУО, ЦБКЭ);
+ *  - фильтр по шине (Все / K-Line / CAN) и группам (АБС, ЭУР, SRS, КПП, Климат, ЦБКЭ, Приборная панель,
+ *    Шлюз / Питание, Мультимедиа / Ассистенты);
  *  - автосканирование уникальных физических адресов или быстрое одиночное подключение;
  *  - просмотр и сброс DTC блока (KWP2000 18/17 и UDS 19 02 с FTB-симптомами);
  *  - кнопка «Параметры / ИМ блока» с живыми параметрами и безопасными ИМ.
  */
 
 import { useEffect, useState } from 'preact/hooks';
+import { computeBcmConfigDiff, isBcmConfigSupported } from '../../core/protocols/vaz-bcm-config';
 import {
   VAZ_BODY_GROUPS,
   VAZ_BODY_MODULES,
   type VazBodyBusFilter,
   type VazBodyGroup,
   type VazBodyModule,
+  type VazBodyParamItem,
   VazBodyScanner
 } from '../../core/protocols/vaz-body-modules';
 import { activeProfile, activeTab, capabilities, isConnected } from '../../state/session';
+import { BcmConfigPanel } from './BcmConfigPanel';
 import { PrioraBcmVisualPanel } from './PrioraBcmVisualPanel';
 import {
+  bcmConfigBusy,
+  bcmConfigCurrentValues,
+  bcmConfigDraftValues,
+  bcmConfigModuleId,
   bodyActiveModuleId,
   bodyLiveBusy,
   bodyLiveData,
   bodyLiveError,
   bodyLivePollingActive,
   bodyLivePollingPaused,
+  bodyParamGroupId,
   bodyRunningActuatorId,
   bodyScanBusy,
   bodyScanResults,
@@ -37,16 +46,20 @@ import {
   type DtcHost,
   filterBodyModules,
   openBodyModuleDetailsAction,
+  readBcmConfigAction,
   readBodyModuleParamsAction,
   runBodyModuleActuatorAction,
   scanBodyModulesAction,
   selectBodyBusAction,
   selectBodyGroupAction,
   selectBodyModuleAction,
+  selectBodyParamGroupAction,
   stopBodyModuleLivePollAction,
   syncBodyBusWithActiveEngine,
-  toggleBodyModuleLivePollAction
+  toggleBodyModuleLivePollAction,
+  transServiceBusy
 } from './store';
+import { TransmissionServicePanel } from './TransmissionServicePanel';
 
 export interface BodyModulesPanelProps {
   host: DtcHost;
@@ -79,6 +92,26 @@ const BUS_FILTER_OPTIONS: ReadonlyArray<{ id: VazBodyBusFilter; label: string }>
   { id: 'CAN', label: 'CAN' }
 ];
 
+function groupParamsByCategory(
+  params: readonly VazBodyParamItem[]
+): Array<{ category: string | null; items: VazBodyParamItem[] }> {
+  const categories = new Set(params.map((p) => p.category || ''));
+  if (categories.size <= 1) {
+    return [{ category: null, items: Array.from(params) }];
+  }
+  const map = new Map<string, VazBodyParamItem[]>();
+  for (const p of params) {
+    const key = p.category || 'Прочее';
+    const arr = map.get(key);
+    if (arr) {
+      arr.push(p);
+    } else {
+      map.set(key, [p]);
+    }
+  }
+  return Array.from(map.entries()).map(([category, items]) => ({ category, items }));
+}
+
 export function BodyModulesPanel({ host }: BodyModulesPanelProps) {
   const connected = isConnected.value;
   const currentTab = activeTab.value;
@@ -91,13 +124,19 @@ export function BodyModulesPanel({ host }: BodyModulesPanelProps) {
   const results = bodyScanResults.value;
   const statusText = bodyScanStatus.value;
   const activeId = bodyActiveModuleId.value;
+  const activeParamGroupId = bodyParamGroupId.value;
   const live = bodyLiveData.value;
   const liveBusy = bodyLiveBusy.value;
   const liveError = bodyLiveError.value;
   const livePollingActive = bodyLivePollingActive.value;
   const livePollingPaused = bodyLivePollingPaused.value;
   const runningAct = bodyRunningActuatorId.value;
-  const [prioraView, setPrioraView] = useState<'visual' | 'list'>('visual');
+  const serviceBusy = transServiceBusy.value;
+  const configBusy = bcmConfigBusy.value;
+  const loadedConfigId = bcmConfigModuleId.value;
+  const configCurrent = bcmConfigCurrentValues.value;
+  const configDraft = bcmConfigDraftValues.value;
+  const [bcmView, setBcmView] = useState<'visual' | 'list' | 'config'>('visual');
 
   // Автовыбор активной шины ДВС при подключении (если пользователь не переопределил фильтр вручную)
   useEffect(() => {
@@ -117,7 +156,9 @@ export function BodyModulesPanel({ host }: BodyModulesPanelProps) {
 
   useEffect(() => {
     if (activeId === 'bcm_41') {
-      setPrioraView('visual');
+      setBcmView('visual');
+    } else {
+      setBcmView('list');
     }
   }, [activeId]);
 
@@ -125,6 +166,15 @@ export function BodyModulesPanel({ host }: BodyModulesPanelProps) {
   const selectedModule =
     visibleModules.find((m) => m.id === selectedId) || visibleModules[0] || null;
   const activeModule = activeId ? VazBodyScanner.getModuleById(activeId) : null;
+  const activeSupportsConfig = activeModule ? isBcmConfigSupported(activeModule.id) : false;
+  const unsavedConfigCount =
+    activeModule &&
+    isBcmConfigSupported(activeModule.id) &&
+    loadedConfigId === activeModule.id &&
+    configCurrent &&
+    configDraft
+      ? computeBcmConfigDiff(activeModule.id, configCurrent, configDraft).length
+      : 0;
 
   const scanCandidateCount = visibleModules.filter((m) => Boolean(m.scanRepresentative)).length;
   const klineCount = VAZ_BODY_MODULES.filter((m) => m.bus === 'KLINE').length;
@@ -144,7 +194,8 @@ export function BodyModulesPanel({ host }: BodyModulesPanelProps) {
         <div class="panel-header-text">
           <h2 class="panel-heading">Кузовные и CAN-блоки</h2>
           <p class="panel-sub">
-            АБС/ESP, ЭУР, SRS, КПП (АМТ/Jatco), Климат / САУО, ЦБКЭ — K-Line и CAN 11-bit
+            АБС/ESP, ЭУР, SRS, КПП, Климат, ЦБКЭ, Приборка, Шлюз/IPDM, ГЛОНАСС, Мультимедиа,
+            Парктроник — K-Line и CAN 11-bit
           </p>
         </div>
         <div class="panel-btns">
@@ -208,6 +259,7 @@ export function BodyModulesPanel({ host }: BodyModulesPanelProps) {
           <button
             key={g}
             type="button"
+            data-body-group={g}
             class={group === g ? 'body-group-pill active' : 'body-group-pill'}
             onClick={() => selectBodyGroupAction(g)}
           >
@@ -346,7 +398,7 @@ export function BodyModulesPanel({ host }: BodyModulesPanelProps) {
                         ? 'glass-btn btn-glass-live-active btn-sm'
                         : 'glass-btn btn-glass-secondary btn-sm'
                     }
-                    disabled={!connected || Boolean(runningAct)}
+                    disabled={!connected || Boolean(runningAct) || serviceBusy || configBusy}
                     onClick={() => {
                       toggleBodyModuleLivePollAction(host, activeModule.id);
                     }}
@@ -360,7 +412,14 @@ export function BodyModulesPanel({ host }: BodyModulesPanelProps) {
                   <button
                     type="button"
                     class="glass-btn btn-primary-glass btn-sm"
-                    disabled={!connected || liveBusy || livePollingActive || Boolean(runningAct)}
+                    disabled={
+                      !connected ||
+                      liveBusy ||
+                      livePollingActive ||
+                      Boolean(runningAct) ||
+                      serviceBusy ||
+                      configBusy
+                    }
                     onClick={() => {
                       void readBodyModuleParamsAction(host, activeModule.id);
                     }}
@@ -379,36 +438,62 @@ export function BodyModulesPanel({ host }: BodyModulesPanelProps) {
             </div>
           </div>
 
-          {activeModule.id === 'bcm_41' ? (
+          {activeSupportsConfig && isBcmConfigSupported(activeModule.id) ? (
             <div
               class="body-view-switcher"
               role="tablist"
-              aria-label="Режим отображения ЦБКЭ Приора"
+              aria-label={`Режим отображения ${activeModule.shortName}`}
             >
+              {activeModule.id === 'bcm_41' ? (
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected={bcmView === 'visual'}
+                  data-bcm-view="visual"
+                  class={bcmView === 'visual' ? 'body-group-pill active' : 'body-group-pill'}
+                  onClick={() => setBcmView('visual')}
+                >
+                  Интерактивная схема
+                </button>
+              ) : null}
               <button
                 type="button"
                 role="tab"
-                aria-selected={prioraView === 'visual'}
-                data-bcm-view="visual"
-                class={prioraView === 'visual' ? 'body-group-pill active' : 'body-group-pill'}
-                onClick={() => setPrioraView('visual')}
+                aria-selected={bcmView === 'list'}
+                data-bcm-view="list"
+                class={bcmView === 'list' ? 'body-group-pill active' : 'body-group-pill'}
+                onClick={() => setBcmView('list')}
               >
-                Интерактивная схема
+                {activeModule.id === 'bcm_41' ? 'Список параметров и ИМ' : 'Параметры и ИМ'}
               </button>
               <button
                 type="button"
                 role="tab"
-                aria-selected={prioraView === 'list'}
-                data-bcm-view="list"
-                class={prioraView === 'list' ? 'body-group-pill active' : 'body-group-pill'}
-                onClick={() => setPrioraView('list')}
+                aria-selected={bcmView === 'config'}
+                data-bcm-view="config"
+                class={bcmView === 'config' ? 'body-group-pill active' : 'body-group-pill'}
+                onClick={() => {
+                  stopBodyModuleLivePollAction();
+                  setBcmView('config');
+                  if (connected && !configBusy && !liveBusy && loadedConfigId !== activeModule.id) {
+                    void readBcmConfigAction(host, activeModule.id);
+                  }
+                }}
               >
-                Список параметров и ИМ
+                {unsavedConfigCount > 0 ? `Конфигурация • ${unsavedConfigCount}` : 'Конфигурация'}
               </button>
             </div>
           ) : null}
 
-          {activeModule.id === 'bcm_41' && prioraView === 'visual' ? (
+          {activeSupportsConfig && isBcmConfigSupported(activeModule.id) && bcmView === 'config' ? (
+            <BcmConfigPanel
+              host={host}
+              module={activeModule}
+              moduleId={activeModule.id}
+              connected={connected}
+              disabledByOtherOp={liveBusy || Boolean(runningAct) || serviceBusy}
+            />
+          ) : activeModule.id === 'bcm_41' && bcmView === 'visual' ? (
             <PrioraBcmVisualPanel
               host={host}
               module={activeModule}
@@ -426,6 +511,37 @@ export function BodyModulesPanel({ host }: BodyModulesPanelProps) {
               {activeModule.paramCmds.length > 0 ? (
                 <div class="body-workbench-section">
                   <div class="body-section-title">Живые параметры блока</div>
+                  {activeModule.paramGroups && activeModule.paramGroups.length > 0 ? (
+                    <div
+                      class="body-param-group-pills"
+                      role="tablist"
+                      aria-label="Группы параметров блока"
+                    >
+                      {activeModule.paramGroups.map((pg) => {
+                        const isSelected =
+                          (activeParamGroupId ||
+                            activeModule.defaultParamGroupId ||
+                            activeModule.paramGroups?.[0]?.id) === pg.id;
+                        const showCmdCount = activeModule.parserKind === 'amt_zf_can';
+                        return (
+                          <button
+                            key={pg.id}
+                            type="button"
+                            role="tab"
+                            aria-selected={isSelected}
+                            data-param-group={pg.id}
+                            class={isSelected ? 'body-group-pill active' : 'body-group-pill'}
+                            disabled={serviceBusy}
+                            onClick={() => selectBodyParamGroupAction(host, activeModule.id, pg.id)}
+                          >
+                            {showCmdCount
+                              ? `${pg.shortLabel} (${pg.paramCmds.length})`
+                              : pg.shortLabel}
+                          </button>
+                        );
+                      })}
+                    </div>
+                  ) : null}
                   {liveBusy && (!live || live.moduleId !== activeModule.id) ? (
                     <div class="body-scan-status">Чтение кадра параметров...</div>
                   ) : liveError ? (
@@ -433,21 +549,30 @@ export function BodyModulesPanel({ host }: BodyModulesPanelProps) {
                       {liveError}
                     </div>
                   ) : live && live.moduleId === activeModule.id && live.params.length > 0 ? (
-                    <div class="body-params-grid">
-                      {live.params.map((p) => (
-                        <div key={p.id} class="body-param-tile">
-                          <span class="body-param-label">{p.label}</span>
-                          <strong
-                            class={
-                              p.status === 'warn'
-                                ? 'body-param-val val-warn'
-                                : p.status === 'ok'
-                                  ? 'body-param-val val-ok'
-                                  : 'body-param-val'
-                            }
-                          >
-                            {p.value}
-                          </strong>
+                    <div class="body-params-groups-wrap">
+                      {groupParamsByCategory(live.params).map((section) => (
+                        <div key={section.category || 'default'} class="body-params-category-block">
+                          {section.category ? (
+                            <div class="body-params-category-title">{section.category}</div>
+                          ) : null}
+                          <div class="body-params-grid">
+                            {section.items.map((p) => (
+                              <div key={p.id} class="body-param-tile">
+                                <span class="body-param-label">{p.label}</span>
+                                <strong
+                                  class={
+                                    p.status === 'warn'
+                                      ? 'body-param-val val-warn'
+                                      : p.status === 'ok'
+                                        ? 'body-param-val val-ok'
+                                        : 'body-param-val'
+                                  }
+                                >
+                                  {p.value}
+                                </strong>
+                              </div>
+                            ))}
+                          </div>
                         </div>
                       ))}
                     </div>
@@ -463,6 +588,16 @@ export function BodyModulesPanel({ host }: BodyModulesPanelProps) {
                     'Для данного блока поддерживаются идентификация, чтение и сброс DTC.'}
                 </div>
               )}
+
+              {/* Безопасные сервисные процедуры трансмиссии (АМТ ZF / Jatco) */}
+              {activeModule.serviceProcedures && activeModule.serviceProcedures.length > 0 ? (
+                <TransmissionServicePanel
+                  host={host}
+                  module={activeModule}
+                  connected={connected}
+                  disabledByOtherOp={liveBusy || Boolean(runningAct)}
+                />
+              ) : null}
 
               {/* Безопасные ИМ блока */}
               {activeModule.actuators.length > 0 ? (
@@ -489,7 +624,10 @@ export function BodyModulesPanel({ host }: BodyModulesPanelProps) {
                                 : 'glass-btn btn-glass-secondary btn-sm'
                             }
                             disabled={
-                              !connected || (liveBusy && !livePollingActive) || Boolean(runningAct)
+                              !connected ||
+                              (liveBusy && !livePollingActive) ||
+                              Boolean(runningAct) ||
+                              configBusy
                             }
                             onClick={() => {
                               void runBodyModuleActuatorAction(host, activeModule.id, act.id);

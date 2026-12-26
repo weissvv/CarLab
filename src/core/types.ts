@@ -2,8 +2,14 @@
  * Базовые доменные типы протокольного слоя CarLab (0 зависимостей от DOM, UI и Capacitor).
  */
 
+import type { FuelCalcMethod, FuelCalcSchemeSetting, FuelType } from './fuel-calculator';
+
+export type { FuelCalcMethod, FuelCalcSchemeSetting, FuelType };
+export type ObdOnUdsMode = 'auto' | 'prefer' | 'disable';
+
 export type ProtocolType = 'm73' | 'vaz_ext' | 'mikas_kwp' | 'obd2' | 'vag_tp20';
 export type ProfileCategory = 'vaz' | 'gaz' | 'foreign' | 'vag';
+export type ProfileUiTab = 'domestic' | 'foreign' | 'custom';
 export type ProfileGroup = 'm73' | 'vaz_kline' | 'vag' | 'obd2';
 export type BusFormat = 'CAN_11BIT' | 'CAN_29BIT' | 'KWP' | 'ISO9141' | 'J1850' | 'UNKNOWN';
 export type SensorCategory = 'main' | 'air' | 'fuel' | 'ignition' | 'dynamics' | 'obd2' | 'custom';
@@ -26,7 +32,7 @@ export interface KeyValueStorage {
 
 export type ElmChipType = 'elm327' | 'stn' | 'vlinker' | 'unknown';
 
-export interface ElmStateSummary {
+export interface AdapterDiagnosticsSummary {
   chipType: ElmChipType;
   elmVersion: string;
   elmVersionNumber?: number | null;
@@ -42,21 +48,29 @@ export interface ElmStateSummary {
   canMask?: string | null;
   canFilter?: string | null;
   canFlowControl?: boolean | null;
+  stnRxSeg?: boolean;
+  stnTxSeg?: boolean;
   kwpBaudRate?: '10400' | '9600' | '4800' | null;
-  unexpectedResetCount: number;
-  badElmErrors: number;
-  lostCanMultiframeCount?: number;
-  noFinishCharErrors?: number;
-  wrongNewLineErrors?: number;
+  adapterResets: number;
+  atCommandFailures: number;
+  truncatedMultiFrames?: number;
+  promptFramingErrors?: number;
   failedCriticalAtCmds?: string[];
 }
 
-export interface ElmCommandUpdateResult {
+export interface BusCommandOutcome {
   unexpectedReset: boolean;
   unsupported?: boolean;
 }
 
-export interface ElmStateProtocolLike {
+export interface CanSegmentationResult {
+  rxEnabled: boolean;
+  txEnabled: boolean;
+  active: boolean;
+  fallbackToIsoTp: boolean;
+}
+
+export interface ElmBusTrackerLike {
   chipType?: ElmChipType;
   elmVersion?: string;
   elmVersionNumber?: number | null;
@@ -64,34 +78,44 @@ export interface ElmStateProtocolLike {
   supportsVT?: boolean;
   stnRxSeg?: boolean;
   stnTxSeg?: boolean;
-  unexpectedResetCount?: number;
-  badElmErrors?: number;
-  lostCanMultiframeCount?: number;
-  noFinishCharErrors?: number;
-  wrongNewLineErrors?: number;
-  unsupportedAtCmds?: Set<string>;
+  adapterResets?: number;
+  atCommandFailures?: number;
+  truncatedMultiFrames?: number;
+  promptFramingErrors?: number;
+  rejectedAtCmds?: Set<string>;
   failedCriticalAtCmds?: Set<string>;
   shouldSkipAtFi?(): boolean;
-  recordMultiframeLoss?(count?: number): void;
-  recordResponseQuality?(rawResp: string): void;
+  recordTruncatedMultiFrame?(count?: number): void;
+  inspectRawFrame?(rawResp: string): void;
+  isOpenCanMask?(): boolean;
+  hasFlowControlPair?(txHeader: string, rxHeader: string): boolean;
+  configureCanSegmentation?(
+    elm: ElmTransportLike,
+    options?: { enabled?: boolean; enableTx?: boolean; enableRx?: boolean; timeoutMs?: number }
+  ): Promise<CanSegmentationResult>;
+  applyRxFilter?(
+    elm: ElmTransportLike,
+    rxFilter: string | null | undefined,
+    options?: { optimizeAtcraWithAtcm?: boolean; is29Bit?: boolean; timeoutMs?: number }
+  ): Promise<string>;
   reset(clearIdentity?: boolean): void;
   resetBusState(): void;
-  updateFromCommand(cmd: string, resp: string): ElmCommandUpdateResult | unknown;
+  updateFromCommand(cmd: string, resp: string): BusCommandOutcome | unknown;
   isAlreadySet(cmd: string): boolean;
   sendIfChanged(elm: ElmTransportLike, cmd: string, timeoutMs?: number): Promise<string>;
-  detectAdapterCapabilities(elm: ElmTransportLike): Promise<ElmStateSummary>;
+  detectAdapterCapabilities(elm: ElmTransportLike): Promise<AdapterDiagnosticsSummary>;
   configureFlowControl(
     elm: ElmTransportLike,
     txHeader: string,
     rxHeader: string,
     fcData?: string
   ): Promise<boolean>;
-  getSummary(): ElmStateSummary;
+  getSummary(): AdapterDiagnosticsSummary;
 }
 
 export interface ElmTransportLike {
   isConnected: boolean;
-  state?: ElmStateProtocolLike | null;
+  state?: ElmBusTrackerLike | null;
   _lastWireCmd?: string | null;
   _queueDepth?: number;
   log(type: string, msg: string, meta?: Record<string, unknown> | null): void;
@@ -136,6 +160,8 @@ export interface EcuFlags {
   o2_2_ready: boolean;
 }
 
+export type EcuFlagKey = keyof EcuFlags | 'ac';
+
 export interface MisfiresData {
   cyl1: number;
   cyl2: number;
@@ -179,6 +205,7 @@ export interface TelemetryData {
   tripDistanceKm: number;
   tripFuelLiters: number;
   mafEstimated: boolean;
+  fuelCalcMethod?: FuelCalcMethod;
   lambdaCorr: number;
   targetLambda: number;
   purgeRate: number;
@@ -250,6 +277,12 @@ export interface ProtocolCapabilities {
   vagTp20: boolean;
 }
 
+export interface ProtocolSensorHints {
+  customPids?: readonly CustomPidDef[];
+  getExtraSupportedSensorIds?(): readonly string[];
+  getExtraSupportedFlagKeys?(): readonly EcuFlagKey[];
+}
+
 export interface ObdbBitFormat {
   bix: number;
   len: number;
@@ -260,12 +293,21 @@ export interface ObdbBitFormat {
   endian: 'big' | 'little';
 }
 
+export type PidValueMap = Record<string, string>;
+export type PidValueMapInput = PidValueMap | string;
+
+export interface Mode06SensorMeta {
+  mid: string;
+  tid: string;
+  uasid?: string;
+}
+
 export interface CustomPidDef {
   id: string;
   title: string;
   name?: string;
   shortTitle?: string;
-  cmd: string;
+  cmd?: string;
   header?: string;
   rxFilter?: string;
   formula?: string | null;
@@ -273,15 +315,58 @@ export interface CustomPidDef {
   unit?: string;
   decimals?: number;
   priority?: number;
+  skipCyclesTarget?: number;
   targetField?: string | null;
   responsePrefix?: string | null;
+  valueMap?: PidValueMapInput | null;
+  mode06?: Mode06SensorMeta | null;
+  maxAgeMs?: number | null;
   supported?: boolean;
 }
+
+export type UdsEcuRole =
+  | 'engine'
+  | 'transmission'
+  | 'abs'
+  | 'srs'
+  | 'climate'
+  | 'tpms'
+  | 'awd'
+  | 'hybrid'
+  | 'bcm'
+  | 'cluster'
+  | 'gateway'
+  | 'other';
 
 export interface UdsEcuTarget {
   tx: string;
   rx: string;
   name: string;
+  role?: UdsEcuRole;
+}
+
+export interface VagTp20CellMapping {
+  /** 0-based индекс ячейки (0..3) в группе измерений VAG KWP2000. */
+  cellIndex: number;
+  /** Идентификатор датчика в `customSensors` и каталоге. */
+  id: string;
+  title: string;
+  shortTitle?: string;
+  unit?: string;
+  decimals?: number;
+  /** Опциональная запись в стандартное поле TelemetryData (например `ltft`, `boostKpa`). */
+  targetField?: string | null;
+}
+
+export interface VagTp20MeasuringGroupSpec {
+  /** Номер группы измерений VAG (1..255). */
+  group: number;
+  /** Название группы для описания и диагностики. */
+  title: string;
+  /** Сколько циклов опроса пропускать между чтениями (0 = каждый цикл). */
+  skipCyclesTarget: number;
+  /** Карта декодируемых ячеек группы. */
+  cells: VagTp20CellMapping[];
 }
 
 export interface VehicleProfile {
@@ -290,6 +375,12 @@ export interface VehicleProfile {
   shortBadge?: string;
   category?: ProfileCategory;
   group?: string;
+  brand?: string;
+  models?: string[];
+  years?: string;
+  busLabel?: string;
+  catalogShard?: string;
+  catalogStub?: boolean;
   recommended?: boolean;
   description?: string;
   protocolType: ProtocolType;
@@ -298,13 +389,17 @@ export interface VehicleProfile {
   defaultHeader?: string;
   moduleAddr?: number;
   useObd2?: boolean;
+  obdOnUdsMode?: ObdOnUdsMode;
   enableUdsScan?: boolean;
   autoTestCustomPids?: boolean;
   initSequence?: string[];
   udsEcus?: UdsEcuTarget[];
   customPids?: CustomPidDef[];
+  vagMeasuringGroups?: VagTp20MeasuringGroupSpec[];
   engineDisplacementL?: number;
   volumetricEfficiency?: number;
+  bifuel?: boolean;
+  cylinderCount?: 4 | 8;
   builtin?: boolean;
 }
 
@@ -363,6 +458,7 @@ export interface CatalystWearInfo {
 export interface EcuInfo {
   protocol: string;
   bus?: string;
+  telemetryModeLabel?: string;
   vin?: string;
   calibrationId?: string;
   hardwareId?: string;
@@ -373,11 +469,14 @@ export interface EcuInfo {
   recorder?: Recorder2105Data;
   catalystWear?: CatalystWearInfo;
   m86ExtraDids?: Record<string, string | number | boolean>;
+  emsConfigFlags?: Array<{ label: string; value: string }>;
   supportedPidCount?: number;
+  obdOnUdsActive?: boolean;
+  fuelCalcMethod?: FuelCalcMethod;
   multiPidActive?: boolean;
   canSuffixActive?: boolean;
   discoveredEcus?: DiscoveredEcu[];
-  adapter?: ElmStateSummary | null;
+  adapter?: AdapterDiagnosticsSummary | null;
 }
 
 export interface FreezeFrameResult {
@@ -461,6 +560,7 @@ export interface SensorDefinition {
   desc?: string;
   unit: string;
   decimals: number;
+  valueMap?: PidValueMap | null;
   category: SensorCategory;
   groups?: readonly ProfileGroup[];
   obdPid?: string;

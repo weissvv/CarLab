@@ -8,7 +8,12 @@ import {
   ADC_CHANNELS,
   type AdcChannelKey,
   type AdcChannelMeta,
-  formatAdcChannelValue
+  CNG_ADC_CHANNELS,
+  EXTENDED_ADC_CHANNELS,
+  type ExtendedAdcChannelMeta,
+  type ExtendedAdcUnit,
+  formatAdcChannelValue,
+  formatExtendedAdcValue
 } from './channels';
 import {
   type AdcHost,
@@ -26,16 +31,26 @@ import {
   toggleEuro2Mode
 } from './store';
 
-export type { AdcChannelKey, AdcChannelMeta, AdcHost, AdcTabProps };
+export type {
+  AdcChannelKey,
+  AdcChannelMeta,
+  AdcHost,
+  AdcTabProps,
+  ExtendedAdcChannelMeta,
+  ExtendedAdcUnit
+};
 export {
   ADC_CHANNELS,
   AdcReferenceModal,
   AdcTab,
   adcPendingAwaitingFrame,
   adcStore,
+  CNG_ADC_CHANNELS,
   closeAdcReferenceModal,
+  EXTENDED_ADC_CHANNELS,
   evaluateAndStoreAdcHealth,
   formatAdcChannelValue,
+  formatExtendedAdcValue,
   initEuro2Mode,
   isAdcReferenceModalOpen,
   openAdcReferenceModal,

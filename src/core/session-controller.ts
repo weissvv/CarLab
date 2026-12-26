@@ -7,6 +7,7 @@
 import type { RawCommandLogger } from '../storage/raw-logger';
 import type { TripLogger, TripMeta } from '../storage/trip-logger';
 import { getActiveElmOptions, subscribeElmOptions } from './elm-options';
+import { normalizeFuelCalcConfig } from './fuel-calculator';
 import type { ItelmaM73Protocol } from './protocols/m73';
 import { Obd2Protocol } from './protocols/obd2';
 import { handleDisconnectedStateImpl, toggleConnectionImpl } from './session-connect';
@@ -54,7 +55,7 @@ import {
   type StreamableElmTransport,
   type WakeLockAdapter
 } from './session-types';
-import type { TelemetryData, VehicleProfile } from './types';
+import type { CustomPidDef, TelemetryData, VehicleProfile } from './types';
 import type { VehicleProfileManager } from './vehicle-profiles';
 
 const ENGINE_PARAMS_STORAGE_KEY = 'carlab_engine_params_v1';
@@ -710,13 +711,35 @@ export class SessionController implements SessionInternalContext {
     }
   }
 
+  async ensureActiveProfileLoaded(): Promise<VehicleProfile | null> {
+    if (!this.profileManager || !this.activeProfile?.catalogStub) {
+      return this.activeProfile;
+    }
+    const targetId = this.activeProfile.id;
+    const loaded =
+      typeof this.profileManager.loadProfileById === 'function'
+        ? await this.profileManager.loadProfileById(targetId)
+        : this.profileManager.getProfileById(targetId);
+    if (!loaded || this.activeProfile.id !== targetId) return this.activeProfile;
+    this.activeProfile = loaded;
+    if (!this.protocol?.isInitialized) {
+      this.protocol = this._createProtocolForProfile(loaded);
+      this.protocol.setEngineParams?.(this.engineParams);
+      this.applyProtocolCapabilities();
+    }
+    return loaded;
+  }
+
   async selectVehicleProfile(profileId: string): Promise<VehicleProfile | null> {
     if (!this.profileManager) return null;
     const seq = ++this._profileSwitchSeq;
     const prevId = this.activeProfile?.id;
-    const targetProf = this.profileManager.getProfileById(profileId);
-    if (!targetProf) return null;
-    if (prevId === targetProf.id) {
+    const targetProf =
+      typeof this.profileManager.loadProfileById === 'function'
+        ? await this.profileManager.loadProfileById(profileId)
+        : this.profileManager.getProfileById(profileId);
+    if (!targetProf || seq !== this._profileSwitchSeq) return null;
+    if (prevId === targetProf.id && !this.activeProfile?.catalogStub) {
       this.profileManager.setActiveProfileId(targetProf.id);
       return targetProf;
     }
@@ -762,14 +785,51 @@ export class SessionController implements SessionInternalContext {
     }
     const nextProf = this.profileManager.setActiveProfileId(targetProf.id);
     if (!nextProf || seq !== this._profileSwitchSeq) return null;
+    const resolvedProf = nextProf.catalogStub ? targetProf : nextProf;
     this.resetTripFuelTracker();
     this.callbacks.onResetFeatureStatesOnProfileChange?.();
-    this.activeProfile = nextProf;
-    this.protocol = this._createProtocolForProfile(nextProf);
+    this.activeProfile = resolvedProf;
+    this.protocol = this._createProtocolForProfile(resolvedProf);
     this.protocol.setEngineParams?.(this.engineParams);
     this.applyProtocolCapabilities();
-    this.callbacks.showToast?.(`Активный профиль: ${nextProf.name}`);
-    return nextProf;
+    this.callbacks.showToast?.(`Активный профиль: ${resolvedProf.name}`);
+    return resolvedProf;
+  }
+
+  /**
+   * Сохраняет пользовательский PID (например, созданный из теста Mode 06) в активный профиль
+   * и сразу регистрирует его в текущем протоколе и каталоге виджетов без разрыва связи.
+   */
+  addCustomPidToActiveProfile(pid: CustomPidDef): {
+    profile: VehicleProfile;
+    pid: CustomPidDef;
+    alreadyExists: boolean;
+  } {
+    let saved: { profile: VehicleProfile; pid: CustomPidDef; alreadyExists: boolean };
+    if (this.profileManager) {
+      saved = this.profileManager.addCustomPidToActiveProfile(pid);
+    } else {
+      const existing = Array.isArray(this.activeProfile.customPids)
+        ? this.activeProfile.customPids.slice()
+        : [];
+      const idx = existing.findIndex((p) => p.id === pid.id);
+      const alreadyExists = idx >= 0;
+      if (alreadyExists) existing[idx] = { ...pid };
+      else existing.push({ ...pid });
+      saved = {
+        profile: { ...this.activeProfile, customPids: existing },
+        pid: { ...pid },
+        alreadyExists
+      };
+    }
+
+    this.activeProfile = saved.profile;
+    const proto = this.getActiveProtocol();
+    proto.addCustomPid?.(saved.pid);
+    proto._canDelegate?.addCustomPid?.(saved.pid);
+    proto._ems31xxDelegate?.addCustomPid?.(saved.pid);
+    this.applyProtocolCapabilities();
+    return saved;
   }
 
   private _loadEngineParams(): EngineParams {
@@ -777,10 +837,27 @@ export class SessionController implements SessionInternalContext {
       const raw = this._storage?.getItem(ENGINE_PARAMS_STORAGE_KEY);
       if (raw) {
         const p = JSON.parse(raw) as Partial<EngineParams>;
+        const norm = normalizeFuelCalcConfig({
+          displacementL: p.displacementL,
+          volumetricEfficiency: p.volumetricEfficiency,
+          veMap: p.veMap,
+          fuelType: p.fuelType,
+          scheme: p.fuelCalcScheme,
+          cylinders: p.cylinders,
+          injectorFlowCcMin: p.injectorFlowCcMin,
+          correctionFactor: p.correctionFactor,
+          detectFuelCut: p.detectFuelCut
+        });
         return {
-          displacementL: Number(p.displacementL) > 0 ? Number(p.displacementL) : 1.6,
-          volumetricEfficiency:
-            Number(p.volumetricEfficiency) > 0 ? Number(p.volumetricEfficiency) : 0.85
+          displacementL: norm.displacementL,
+          volumetricEfficiency: norm.volumetricEfficiency,
+          veMap: norm.veMap ? [...norm.veMap] : undefined,
+          fuelType: norm.fuelType,
+          fuelCalcScheme: norm.scheme,
+          cylinders: norm.cylinders,
+          injectorFlowCcMin: norm.injectorFlowCcMin,
+          correctionFactor: norm.correctionFactor,
+          detectFuelCut: norm.detectFuelCut
         };
       }
     } catch {
@@ -789,13 +866,35 @@ export class SessionController implements SessionInternalContext {
     return { displacementL: 1.6, volumetricEfficiency: 0.85 };
   }
 
-  setEngineParams({
-    displacementL,
-    volumetricEfficiency
-  }: Partial<EngineParams> = {}): EngineParams {
-    const d = Math.max(0.4, Math.min(12.0, Number(displacementL) || 1.6));
-    const v = Math.max(0.3, Math.min(1.5, Number(volumetricEfficiency) || 0.85));
-    this.engineParams = { displacementL: d, volumetricEfficiency: v };
+  setEngineParams(next: Partial<EngineParams> = {}): EngineParams {
+    const prev = this.engineParams || { displacementL: 1.6, volumetricEfficiency: 0.85 };
+    const veExplicit = next.veMap !== undefined;
+    const veScalarChanged =
+      next.volumetricEfficiency !== undefined &&
+      next.volumetricEfficiency !== prev.volumetricEfficiency &&
+      !veExplicit;
+    const norm = normalizeFuelCalcConfig({
+      displacementL: next.displacementL ?? prev.displacementL,
+      volumetricEfficiency: next.volumetricEfficiency ?? prev.volumetricEfficiency,
+      veMap: veExplicit ? next.veMap : veScalarChanged ? undefined : prev.veMap,
+      fuelType: next.fuelType ?? prev.fuelType,
+      scheme: next.fuelCalcScheme ?? prev.fuelCalcScheme,
+      cylinders: next.cylinders ?? prev.cylinders,
+      injectorFlowCcMin: next.injectorFlowCcMin ?? prev.injectorFlowCcMin,
+      correctionFactor: next.correctionFactor ?? prev.correctionFactor,
+      detectFuelCut: next.detectFuelCut ?? prev.detectFuelCut
+    });
+    this.engineParams = {
+      displacementL: norm.displacementL,
+      volumetricEfficiency: norm.volumetricEfficiency,
+      veMap: norm.veMap ? [...norm.veMap] : undefined,
+      fuelType: norm.fuelType,
+      fuelCalcScheme: norm.scheme,
+      cylinders: norm.cylinders,
+      injectorFlowCcMin: norm.injectorFlowCcMin,
+      correctionFactor: norm.correctionFactor,
+      detectFuelCut: norm.detectFuelCut
+    };
     try {
       this._storage?.setItem(ENGINE_PARAMS_STORAGE_KEY, JSON.stringify(this.engineParams));
     } catch {

@@ -2,8 +2,8 @@
  * Подключение, отключение, отмена поиска/реконнекта и полная очистка состояния сессии.
  */
 
+import { evaluateElmCloneCompatibility } from './elm-bus-tracker';
 import { getActiveElmOptions } from './elm-options';
-import { evaluateElmCloneCompatibility } from './elm-state';
 import type { ReconnectHost } from './session-reconnect';
 
 export interface ConnectHost extends ReconnectHost {
@@ -17,6 +17,7 @@ export interface ConnectHost extends ReconnectHost {
   startLogging(): void;
   stopLogging(): Promise<unknown>;
   resetTripFuelTracker?(): void;
+  ensureActiveProfileLoaded?(): Promise<unknown>;
 }
 
 export async function toggleConnectionImpl(ctx: ConnectHost): Promise<void> {
@@ -165,6 +166,9 @@ export async function toggleConnectionImpl(ctx: ConnectHost): Promise<void> {
     ctx.elm.interCommandDelayMs = getActiveElmOptions().interCommandDelayMs;
     ctx.setLinkHealth('ok');
     ctx.setConnectionStatus('Связь...', 'info');
+    if (ctx.activeProfile?.catalogStub && ctx.ensureActiveProfileLoaded) {
+      await ctx.ensureActiveProfileLoaded().catch(() => {});
+    }
     const activeProto = ctx.getActiveProtocol();
     if (activeProto && activeProto.elm !== ctx.elm) activeProto.elm = ctx.elm;
     if (activeProto && '_sharedM73' in activeProto && !activeProto._sharedM73) {

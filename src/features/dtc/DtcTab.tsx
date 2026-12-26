@@ -4,7 +4,8 @@
 
 import { useEffect } from 'preact/hooks';
 import { ensureDtcCatalogLoaded, lookupFtbSymptom, splitDtcCode } from '../../core/dtc-catalog';
-import { activeTab, capabilities, isConnected } from '../../state/session';
+import { isMikasFamilyId } from '../../core/protocols/mikas-service';
+import { activeProfile, activeTab, capabilities, isConnected } from '../../state/session';
 import { BodyModulesPanel } from './BodyModulesPanel';
 import {
   clearDtcAction,
@@ -32,6 +33,9 @@ export function DtcTab({ host }: DtcTabProps) {
   const connected = isConnected.value;
   const isTabOpen = activeTab.value === 'tab-dtc';
   const canScanBody = Boolean(capabilities.value.vazBodyScan);
+  const profile = activeProfile.value;
+  const isMikasProfile =
+    profile.protocolType === 'mikas_kwp' || isMikasFamilyId(profile.ecuFamily || profile.id);
 
   useEffect(() => {
     if (isTabOpen) {
@@ -236,6 +240,32 @@ export function DtcTab({ host }: DtcTabProps) {
           )}
         </div>
       </div>
+
+      {isMikasProfile ? (
+        <div class="glass-card" id="dtcMikasServiceShortcut">
+          <div class="panel-header">
+            <div class="panel-header-text">
+              <h2 class="panel-heading">Сервисные процедуры и калибровки Микас</h2>
+              <p class="panel-sub">
+                Калибровка электронного дросселя, тесты нейтрализатора и ДК, раздельный сброс
+                адаптаций, моточасов и калибровки УОЗ/RCOD/RCOK доступны во вкладке «Тесты и
+                сервис».
+              </p>
+            </div>
+            <div class="panel-btns">
+              <button
+                type="button"
+                class="glass-btn btn-glass-secondary"
+                onClick={() => {
+                  activeTab.value = 'tab-actuators';
+                }}
+              >
+                Открыть сервис
+              </button>
+            </div>
+          </div>
+        </div>
+      ) : null}
 
       {canScanBody ? <BodyModulesPanel host={host} /> : null}
     </div>

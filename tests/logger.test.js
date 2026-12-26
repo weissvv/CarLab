@@ -340,3 +340,15 @@ test('Block A: Oscilloscope & TripLogger dynamically include OBD-II + custom PID
   assert.strictEqual(brakeSnap.results.brake100_0Time, 4.0);
   assert.ok(Math.abs(brakeSnap.results.brake100_0DistM - 55.6) < 0.3, `Expected brake distance ~55.6m, got ${brakeSnap.results.brake100_0DistM}`);
 });
+
+test('TripLogger preserves 66-column base CSV format and 10-column OBD extra schema after sensor catalog additions', () => {
+  const { ctx, app } = makeTestApp();
+  assert.strictEqual(ctx.TripLogger.COLUMNS.length, 66, 'Base TripLogger.COLUMNS must remain strictly 66 columns');
+  assert.strictEqual(ctx.TripLogger.FLAG_START, 49);
+  assert.strictEqual(ctx.TripLogger.FLAG_END, 64);
+  assert.strictEqual(ctx.CarLabSensors.getObdExtraCsvSchema().length, 10, 'OBD extra CSV schema must remain 10 columns');
+
+  const parsed = app.m73.parseFrame2101(buildSample6101Hex());
+  const tuple = app.logger.buildTuple(parsed, 1.25, 25);
+  assert.strictEqual(tuple.length, 66, 'M73 tuple length must remain 66');
+});

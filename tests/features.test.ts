@@ -36,6 +36,18 @@ import {
   toggleEuro2Mode
 } from '../src/features/adc/index.ts';
 import {
+  applyProfileContext,
+  buildAllSensorsRows,
+  FLAGS_CATALOG,
+  flagsLayout,
+  getSupportedFlagsCatalog,
+  isWidgetSupported,
+  moveFlag,
+  resetDashboardFeatureState,
+  resetFlagsLayout,
+  setFlagEnabled
+} from '../src/features/dashboard/index.ts';
+import {
   bodyScanResults,
   clearDtcAction,
   connectSingleBodyModuleAction,
@@ -51,6 +63,7 @@ import {
   resetDtcFeatureState,
   runBodyModuleActuatorAction
 } from '../src/features/dtc/index.ts';
+import { buildEcuInfoSections } from '../src/features/passport/sections.ts';
 import {
   appendTerminalEntry,
   classifyManualCommand,
@@ -295,8 +308,8 @@ describe('src/features/actuators', () => {
     resetActuatorsFeatureState();
   });
 
-  test('exposes 22 actuator tests (14 base + M74.8/9 + ME17 throttle adapt + EMS31xx), capability-based gating, and vibro-tap geometry rules', async () => {
-    expect(ALL_ACTUATOR_TEST_IDS).toHaveLength(22);
+  test('exposes 41 actuator tests (14 base + M74.8/9 + ME17 + EMS31xx + Mikas 12 CNG gas + Mikas V8), capability-based gating, and vibro-tap geometry rules', async () => {
+    expect(ALL_ACTUATOR_TEST_IDS).toHaveLength(41);
     expect(ALLOWED_ON_RUNNING_ENGINE.has('fan1_on')).toBe(true);
     expect(ALLOWED_ON_RUNNING_ENGINE.has('fan2_on')).toBe(true);
     expect(ALLOWED_ON_RUNNING_ENGINE.has('mil_test')).toBe(true);
@@ -544,5 +557,129 @@ describe('src/features/actuators', () => {
     const blocked = await runBodyModuleActuatorAction(host, 'bcm_41', 'bcm_priora_turn_left');
     expect(blocked).toBe(false);
     expect(alerts.some((a) => /движении/i.test(a))).toBe(true);
+  });
+});
+
+describe('src/features/dashboard (protocol hints & flags)', () => {
+  beforeEach(() => {
+    resetAllState();
+    resetDashboardFeatureState();
+    resetFlagsLayout();
+  });
+
+  test('FLAGS_CATALOG includes 5 extended EcuFlags hidden by default and getSupportedFlagsCatalog honors getExtraSupportedFlagKeys()', () => {
+    const extraKeys = ['chassis', 'startChar', 'baseAdapt', 'misfirePaused', 'o2_2_ready'] as const;
+    for (const key of extraKeys) {
+      const meta = FLAGS_CATALOG.find((f) => f.flagKey === key);
+      expect(meta, `FLAGS_CATALOG must define flagKey ${key}`).toBeDefined();
+      expect(meta?.defaultHidden).toBe(true);
+    }
+
+    // По умолчанию 14 базовых флагов включены, 5 новых скрыты
+    const enabledByDefault = flagsLayout.value.filter((f) => f.enabled);
+    const disabledByDefault = flagsLayout.value.filter((f) => !f.enabled);
+    expect(enabledByDefault).toHaveLength(14);
+    expect(disabledByDefault).toHaveLength(5);
+
+    // Для vaz_kline без хинтов o2_2_ready и ac недоступны
+    const baseKlineKeys = getSupportedFlagsCatalog('vaz_kline', null).map((f) => f.flagKey);
+    expect(baseKlineKeys).not.toContain('o2_2_ready');
+    expect(baseKlineKeys).not.toContain('ac');
+
+    // С протокольными хинтами (включая через _legacyDelegate) флаги открываются
+    const protoWithFlags = {
+      isInitialized: true,
+      _legacyDelegate: {
+        getExtraSupportedFlagKeys: () => ['o2_2_ready', 'ac'] as const
+      }
+    };
+    const hintedKlineKeys = getSupportedFlagsCatalog('vaz_kline', protoWithFlags).map(
+      (f) => f.flagKey
+    );
+    expect(hintedKlineKeys).toContain('o2_2_ready');
+    expect(hintedKlineKeys).toContain('ac');
+
+    // На группе obd2 виджет ecu-flags открывается, если протокол передаёт extra flag keys
+    const obdProfile = { id: 'obd2_auto', name: 'OBD2', protocolType: 'obd2' as const };
+    const obdProtoWithFlags = {
+      isInitialized: true,
+      getExtraSupportedFlagKeys: () => ['idle', 'fan1'] as const
+    };
+    applyProfileContext(obdProfile, obdProtoWithFlags);
+    expect(isWidgetSupported('ecu-flags', obdProfile, obdProtoWithFlags)).toBe(true);
+    expect(isWidgetSupported('ecu-flags', obdProfile, null)).toBe(false);
+
+    // Включение и перестановка нового флага работает с учётом protocol
+    setFlagEnabled('flagO2Ready2', true);
+    const beforeIdx = flagsLayout.value.findIndex((x) => x.id === 'flagO2Ready2');
+    moveFlag('flagO2Ready2', -1, 'vaz_kline', protoWithFlags);
+    const afterIdx = flagsLayout.value.findIndex((x) => x.id === 'flagO2Ready2');
+    expect(afterIdx).toBeLessThan(beforeIdx);
+  });
+
+  test('buildAllSensorsRows reads extra sensors and customPids from _m73Delegate', () => {
+    const profile = { id: 'vaz_auto', name: 'ВАЗ Авто', protocolType: 'vaz_ext' as const };
+    const proto = {
+      isInitialized: true,
+      detectedFamily: { id: 'vaz_m73' },
+      _m73Delegate: {
+        getExtraSupportedSensorIds: () => ['mapKpa', 'stft'],
+        customPids: [{ id: 'm73_extra', title: 'Тест М73', unit: 'В', decimals: 2 }]
+      }
+    };
+    const rows = buildAllSensorsRows({
+      profile,
+      protocol: proto,
+      data: { mapKpa: 101, stft: -1.5, o2_2_amplitude: 0.125, customSensors: { m73_extra: 3.3 } },
+      hasLiveFrame: true
+    });
+    const byId = new Map(rows.map((r) => [r.id, r]));
+    expect(byId.get('mapKpa')?.rawValue).toBe(101);
+    expect(byId.get('stft')?.rawValue).toBe(-1.5);
+    expect(byId.get('o2_2_amplitude')?.rawValue).toBe(0.125);
+    expect(byId.get('m73_extra')?.rawValue).toBe(3.3);
+  });
+});
+
+describe('src/features/passport (recorder 21 05 / 22 00 05)', () => {
+  test('buildEcuInfoSections displays all 6 extended recorder counters', () => {
+    const sections = buildEcuInfoSections({
+      protocol: 'Итэлма М73 (K-Line)',
+      bus: 'K-Line',
+      recorder: {
+        vin: 'XTA217030A0000001',
+        engineCode: '21126',
+        firmwareId: 'I373DA02',
+        programDate: '2010-05',
+        totalMileageKm: 123456.7,
+        totalFuelLiters: 9876.5,
+        totalEngineTimeMin: 54321,
+        overheatTimeMin: 4,
+        knockTimeMin: 12,
+        overRevCount: 3,
+        engineStartsCount: 4200,
+        milTimeMin: 15,
+        misfireTimeMin: 2,
+        o2FaultTimeMin: 7,
+        auxFaultTimeMin: 11,
+        batteryDisconnects: 9,
+        highRpmTimeMin: 18,
+        fullLoadTimeMin: 25,
+        criticalOverheatMin: 1,
+        criticalMisfireMin: 0,
+        recorderActive: true,
+        rawLength: 82,
+        timestamp: 1700000000000
+      }
+    });
+    const recSection = sections.find((s) => s.title.includes('Регистратор'));
+    expect(recSection).toBeDefined();
+    const rowMap = new Map(recSection?.rows);
+    expect(rowMap.get('Время с неисправным ДК')).toBe('7 мин');
+    expect(rowMap.get('Время с прочими ошибками')).toBe('11 мин');
+    expect(rowMap.get('Время на высоких оборотах')).toBe('18 мин');
+    expect(rowMap.get('Время на полной нагрузке')).toBe('25 мин');
+    expect(rowMap.get('Критический перегрев')).toBe('1 мин');
+    expect(rowMap.get('Критические пропуски')).toBe('0 мин');
   });
 });

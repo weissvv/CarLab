@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, test } from 'vitest';
-import { ElmState } from '../src/core/elm-state.ts';
+import { ElmBusTracker } from '../src/core/elm-bus-tracker.ts';
 import {
   VAZ_BODY_GROUPS,
   VAZ_BODY_MODULES,
@@ -81,7 +81,7 @@ describe('VAZ CAN 11-bit body / chassis / transmission modules', () => {
   test('_initCanTarget configures CAN 11-bit ISO-TP, parses multi-frame UDS DTC with FTB symptoms, and cleans up bus', async () => {
     const elm = createMockElm({
       profile: 'obd2',
-      state: new ElmState(),
+      state: new ElmBusTracker(),
       handler: (_cmd, norm) => {
         if (norm === '1003') return '7EB 02 50 03';
         // 22F187 rejected -> fallback to 22F196
@@ -139,7 +139,7 @@ describe('VAZ CAN 11-bit body / chassis / transmission modules', () => {
   test('SRS Takata CAN Vesta/XRay falls back from 10 03 to 10 C0 and strictly blocks all actuators', async () => {
     const elm = createMockElm({
       profile: 'obd2',
-      state: new ElmState(),
+      state: new ElmBusTracker(),
       handler: (_cmd, norm) => {
         if (norm === '1003') return '772 03 7F 10 12';
         if (norm === '10C0') return '772 02 50 C0';
@@ -180,7 +180,7 @@ describe('VAZ CAN 11-bit body / chassis / transmission modules', () => {
   test('AMT ZF and Jatco AY-K3 support KWP-over-CAN (18 02 FF 00 / 17 FF 00) DTC fallback and 14 FF 00 clear', async () => {
     const elm = createMockElm({
       profile: 'obd2',
-      state: new ElmState(),
+      state: new ElmBusTracker(),
       handler: (_cmd, norm) => {
         if (norm === '10C0') return '7E9 02 50 C0';
         if (norm === '2180') return `7E9 07 61 80 ${asciiToHex('ZFAMT')}`;
@@ -215,7 +215,7 @@ describe('VAZ CAN 11-bit body / chassis / transmission modules', () => {
   test('ABS/ESP Vesta CAN parses Renault 17 FF 00 fallback, live wheel speeds, and CAN actuators', async () => {
     const elm = createMockElm({
       profile: 'obd2',
-      state: new ElmState(),
+      state: new ElmBusTracker(),
       handler: (_cmd, norm) => {
         if (norm === '10C0') return '760 02 50 C0';
         if (norm === '2184') return `760 07 61 84 ${asciiToHex('ESP9V')}`;
@@ -256,7 +256,7 @@ describe('VAZ CAN 11-bit body / chassis / transmission modules', () => {
     // CAN actuator execution on abs_b90_can + speed > 0 guard
     const elmAct = createMockElm({
       profile: 'obd2',
-      state: new ElmState(),
+      state: new ElmBusTracker(),
       handler: (_cmd, norm) => {
         if (norm === '1003') return '7EB 02 50 03';
         if (norm.startsWith('3101F004')) return '7EB 05 71 01 F0 04 01';
@@ -293,7 +293,7 @@ describe('VAZ CAN 11-bit body / chassis / transmission modules', () => {
     let curHeader = '';
     const elm = createMockElm({
       profile: 'obd2',
-      state: new ElmState(),
+      state: new ElmBusTracker(),
       handler: (_cmd, norm) => {
         if (norm.startsWith('ATSH')) {
           curHeader = norm.slice(4);
@@ -371,9 +371,9 @@ describe('VAZ CAN 11-bit body / chassis / transmission modules', () => {
     expect(engineRestoreCount).toBe(2);
   });
 
-  test('Registry contains CAN EPS (Vesta/XRay), Climate (Visteon Lux/SuperLux, Vesta) and BCM CAN (Granta/Priora 2) with 9 unique CAN scan addresses', () => {
+  test('Registry contains CAN EPS (Vesta/XRay), Climate (Visteon Lux/SuperLux, Vesta), BCM CAN and 6 Vesta/NG/XRay CAN modules with 15 unique CAN scan addresses', () => {
     const canModules = VAZ_BODY_MODULES.filter((m) => m.bus === 'CAN');
-    expect(canModules.length).toBe(12);
+    expect(canModules.length).toBe(18);
     const canScanReps = canModules.filter((m) => m.scanRepresentative);
     expect(canScanReps.map((m) => `${m.txId}/${m.rxId}`)).toEqual([
       '742/762',
@@ -384,7 +384,13 @@ describe('VAZ CAN 11-bit body / chassis / transmission modules', () => {
       '7E1/7E9',
       '7E4/7EC',
       '744/764',
-      '7E7/7EF'
+      '7E7/7EF',
+      '743/763',
+      '710/730',
+      '74D/76D',
+      '7CA/7DA',
+      '712/732',
+      '74E/76E'
     ]);
 
     const epsVesta = VazBodyScanner.getModuleById('eps_vesta_can');
@@ -454,7 +460,7 @@ describe('VAZ CAN 11-bit body / chassis / transmission modules', () => {
   test('EPS CAN Vesta & XRay initialize on 742/762 (10 C0, 21 80), parse UDS/Renault DTC, clear, and parse live EPS Vesta status DIDs', async () => {
     const elm = createMockElm({
       profile: 'obd2',
-      state: new ElmState(),
+      state: new ElmBusTracker(),
       handler: (_cmd, norm) => {
         if (norm === '10C0') return '762 02 50 C0';
         if (norm === '2180') return `762 07 61 80 ${asciiToHex('EPSVT')}`;
@@ -507,7 +513,7 @@ describe('VAZ CAN 11-bit body / chassis / transmission modules', () => {
   test('Climate CAN Visteon Lux/SuperLux (7E4/7EC) and Vesta (744/764) parse ident, DTC, live params and release actuators in finally', async () => {
     const elmVisteon = createMockElm({
       profile: 'obd2',
-      state: new ElmState(),
+      state: new ElmBusTracker(),
       handler: (_cmd, norm) => {
         if (norm === '1003') return '7EC 02 50 03';
         if (norm === '220002') return `7EC 07 62 00 02 ${asciiToHex('VIST')}`;
@@ -582,7 +588,7 @@ describe('VAZ CAN 11-bit body / chassis / transmission modules', () => {
     // Climate Vesta CAN (744/764, 10 C0, 22 80, 3E 01)
     const elmVesta = createMockElm({
       profile: 'obd2',
-      state: new ElmState(),
+      state: new ElmBusTracker(),
       handler: (_cmd, norm) => {
         if (norm === '10C0') return '764 02 50 C0';
         if (norm === '2280') return `764 07 62 80 ${asciiToHex('CCSVE')}`;
@@ -625,7 +631,7 @@ describe('VAZ CAN 11-bit body / chassis / transmission modules', () => {
   test('BCM CAN Granta / Priora 2 (7E7/7EF) uses VAZ_BCM_CAN_DTC_DICT, parses 220001 telemetry, and guarantees actuator auto-off + 2F000000 release in finally', async () => {
     const elm = createMockElm({
       profile: 'obd2',
-      state: new ElmState(),
+      state: new ElmBusTracker(),
       handler: (_cmd, norm) => {
         if (norm === '1003') return '7EF 02 50 03';
         if (norm === '220091') {
@@ -726,7 +732,7 @@ describe('VAZ CAN 11-bit body / chassis / transmission modules', () => {
     let curHeader = '';
     const elm = createMockElm({
       profile: 'obd2',
-      state: new ElmState(),
+      state: new ElmBusTracker(),
       handler: (_cmd, norm) => {
         if (norm.startsWith('ATSH')) {
           curHeader = norm.slice(4);
@@ -772,5 +778,356 @@ describe('VAZ CAN 11-bit body / chassis / transmission modules', () => {
       'ccs_visteon_lux_can',
       'ccs_vesta_can'
     ]);
+  });
+
+  test('Registry registers all 6 additional Vesta / Vesta NG / XRay CAN modules with exact TX/RX pairs, groups, UDS idents and fast-scan timeouts', () => {
+    expect(VAZ_BODY_GROUPS).toContain('Приборная панель');
+    expect(VAZ_BODY_GROUPS).toContain('Шлюз / Питание');
+    expect(VAZ_BODY_GROUPS).toContain('Мультимедиа / Ассистенты');
+
+    const expectedSpecs = [
+      {
+        id: 'cluster_vesta_can',
+        group: 'Приборная панель',
+        txId: '743',
+        rxId: '763'
+      },
+      {
+        id: 'gateway_vesta_can',
+        group: 'Шлюз / Питание',
+        txId: '710',
+        rxId: '730'
+      },
+      {
+        id: 'ipdm_vesta_can',
+        group: 'Шлюз / Питание',
+        txId: '74D',
+        rxId: '76D'
+      },
+      {
+        id: 'era_glonass_can',
+        group: 'Мультимедиа / Ассистенты',
+        txId: '7CA',
+        rxId: '7DA'
+      },
+      {
+        id: 'multimedia_vesta_can',
+        group: 'Мультимедиа / Ассистенты',
+        txId: '712',
+        rxId: '732'
+      },
+      {
+        id: 'parktronic_vesta_can',
+        group: 'Мультимедиа / Ассистенты',
+        txId: '74E',
+        rxId: '76E'
+      }
+    ] as const;
+
+    for (const spec of expectedSpecs) {
+      const mod = VazBodyScanner.getModuleById(spec.id);
+      expect(mod).toMatchObject({
+        id: spec.id,
+        group: spec.group,
+        bus: 'CAN',
+        txId: spec.txId,
+        rxId: spec.rxId,
+        radr: spec.txId,
+        tadr: spec.rxId,
+        sds: '1003',
+        sdsFallbacks: ['10C0'],
+        dtcProtocol: 'uds19',
+        identCmd: '22F187',
+        identCmds: ['22F187', '22F190', '22F194', '22F195'],
+        collectAllIdents: true,
+        fastScanAtSt: '14',
+        scanRepresentative: true,
+        parserKind: 'uds_ident_can'
+      });
+      expect(mod?.dtcCmds.slice(0, 2)).toEqual(['1902AF', '1902FF']);
+      expect(mod?.clearCmds[0]).toBe('14FFFFFF');
+      expect(mod?.actuators).toHaveLength(0);
+    }
+  });
+
+  test('All 6 new Vesta / Vesta NG / XRay CAN modules configure Flow Control, collect UDS idents with graceful skip, parse UDS DTC+FTB, and clear via 14FFFFFF', async () => {
+    const cases = [
+      {
+        id: 'cluster_vesta_can',
+        txId: '743',
+        rxId: '763',
+        sessionMode: '1003' as const,
+        partNo: '84500325',
+        vin: 'XTAGFL110KY123456',
+        swNum: 'IPC04',
+        swVer: 'V2',
+        dtcCmd: '1902AF' as const,
+        // B1004 (0x90 0x04) FTB 0x13 (Обрыв цепи) + status 0x09
+        dtcBytes: '90 04 13 09',
+        expectedCode: 'B1004-13',
+        expectedDescPart: 'уровня топлива'
+      },
+      {
+        id: 'gateway_vesta_can',
+        txId: '710',
+        rxId: '730',
+        sessionMode: '10C0' as const,
+        partNo: '84500401',
+        vin: '',
+        swNum: 'CGW02',
+        swVer: '11',
+        dtcCmd: '1902AF' as const,
+        // U0155 (0xC1 0x55) FTB 0x87 (Отсутствует сообщение) + status 0x09
+        dtcBytes: 'C1 55 87 09',
+        expectedCode: 'U0155-87',
+        expectedDescPart: 'приборной панелью'
+      },
+      {
+        id: 'ipdm_vesta_can',
+        txId: '74D',
+        rxId: '76D',
+        sessionMode: '10C0' as const,
+        partNo: '284B7888',
+        vin: '',
+        swNum: 'IPDM1',
+        swVer: '',
+        dtcCmd: '1902FF' as const,
+        // B2040 (0xA0 0x40) FTB 0x11 (КЗ на массу) + status 0x08
+        dtcBytes: 'A0 40 11 08',
+        expectedCode: 'B2040-11',
+        expectedDescPart: 'генератором'
+      },
+      {
+        id: 'era_glonass_can',
+        txId: '7CA',
+        rxId: '7DA',
+        sessionMode: '1003' as const,
+        partNo: '84500399',
+        vin: 'XTAGFL110KY123456',
+        swNum: 'ERA31',
+        swVer: '3.4',
+        dtcCmd: '1902AF' as const,
+        // B1401 (0x94 0x01) FTB 0x13 (Обрыв цепи) + status 0x09
+        dtcBytes: '94 01 13 09',
+        expectedCode: 'B1401-13',
+        expectedDescPart: 'ГЛОНАСС / GPS'
+      },
+      {
+        id: 'multimedia_vesta_can',
+        txId: '712',
+        rxId: '732',
+        sessionMode: '1003' as const,
+        partNo: '84500377',
+        vin: '',
+        swNum: 'MMC10',
+        swVer: '2.0',
+        dtcCmd: '1902FF' as const,
+        // B1204 (0x92 0x04) FTB 0x13 (Обрыв цепи) + status 0x09
+        dtcBytes: '92 04 13 09',
+        expectedCode: 'B1204-13',
+        expectedDescPart: 'радиоантенны'
+      },
+      {
+        id: 'parktronic_vesta_can',
+        txId: '74E',
+        rxId: '76E',
+        sessionMode: '10C0' as const,
+        partNo: '84500366',
+        vin: '',
+        swNum: 'PAM05',
+        swVer: '1.2',
+        dtcCmd: '1902AF' as const,
+        // B1280 (0x92 0x80) FTB 0x11 (КЗ на массу) + status 0x09
+        dtcBytes: '92 80 11 09',
+        expectedCode: 'B1280-11',
+        expectedDescPart: 'Задний левый наружный датчик'
+      }
+    ];
+
+    for (const c of cases) {
+      const elm = createMockElm({
+        profile: 'obd2',
+        state: new ElmBusTracker(),
+        handler: (_cmd, norm) => {
+          if (norm === '1003') {
+            return c.sessionMode === '1003' ? `${c.rxId} 02 50 03` : `${c.rxId} 03 7F 10 12`;
+          }
+          if (norm === '10C0') {
+            return `${c.rxId} 02 50 C0`;
+          }
+          if (norm === '22F187') {
+            const hex = asciiToHex(c.partNo);
+            // Multi-frame ISO-TP: 3 header bytes (62 F1 87) + 8 ASCII bytes = 11 (0x0B)
+            return `${c.rxId} 10 0B 62 F1 87 ${hex.slice(0, 6)}\r${c.rxId} 21 ${hex.slice(6)} 00 00`;
+          }
+          if (norm === '22F190') {
+            if (!c.vin) return `${c.rxId} 03 7F 22 31`;
+            const hex = asciiToHex(c.vin); // 17 bytes -> total 20 (0x14)
+            return (
+              `${c.rxId} 10 14 62 F1 90 ${hex.slice(0, 6)}\r` +
+              `${c.rxId} 21 ${hex.slice(6, 20)}\r` +
+              `${c.rxId} 22 ${hex.slice(20, 34)}`
+            );
+          }
+          if (norm === '22F194') {
+            const hex = asciiToHex(c.swNum); // 5 bytes -> total 8 (0x08)
+            return `${c.rxId} 10 08 62 F1 94 ${hex.slice(0, 6)}\r${c.rxId} 21 ${hex.slice(6)} 00 00 00 00 00`;
+          }
+          if (norm === '22F195') {
+            if (!c.swVer) return `${c.rxId} 07 62 F1 95 FF FF FF FF`; // unprogrammed FF must be skipped
+            const hex = asciiToHex(c.swVer);
+            const len = (3 + c.swVer.length).toString(16).toUpperCase().padStart(2, '0');
+            return `${c.rxId} ${len} 62 F1 95 ${hex}`;
+          }
+          if (norm === '22F18A') {
+            return `${c.rxId} 06 62 F1 8A ${asciiToHex('VAZ')}`;
+          }
+          if (norm === '1902AF') {
+            if (c.dtcCmd === '1902AF') return `${c.rxId} 07 59 02 AF ${c.dtcBytes}`;
+            return `${c.rxId} 03 7F 19 12`;
+          }
+          if (norm === '1902FF') {
+            return `${c.rxId} 07 59 02 FF ${c.dtcBytes}`;
+          }
+          if (norm === '14FFFFFF') return `${c.rxId} 01 54`;
+          if (norm.startsWith('AT')) return 'OK';
+          return 'NO DATA';
+        }
+      });
+      await elm.requestAndConnect();
+
+      const res = await VazBodyScanner.readBodyModuleDtc(elm, c.id);
+      expect(res.online).toBe(true);
+      expect(res.identDetails?.['22F187']).toBe(c.partNo);
+      expect(res.identDetails?.['22F194']).toBe(c.swNum);
+      if (c.vin) {
+        expect(res.identDetails?.['22F190']).toBe(c.vin);
+        expect(res.ident).toContain(c.vin);
+      } else {
+        expect(res.identDetails?.['22F190']).toBeUndefined();
+      }
+      if (c.swVer) {
+        expect(res.identDetails?.['22F195']).toBe(c.swVer);
+      } else {
+        expect(res.identDetails?.['22F195']).toBeUndefined();
+      }
+      expect(res.dtcs).toHaveLength(1);
+      expect(res.dtcs[0].code).toBe(c.expectedCode);
+      expect(res.dtcs[0].ftbSymptom).toBeDefined();
+      expect(res.dtcs[0].desc).toContain(c.expectedDescPart);
+      expect(res.dtcs[0].desc).toContain(res.dtcs[0].ftbSymptom as string);
+
+      const sent = elm.sent.map((s) => s.normalized);
+      expect(sent).toContain(`ATSH${c.txId}`);
+      expect(sent).toContain(`ATCRA${c.rxId}`);
+      expect(sent).toContain(`ATFCSH${c.txId}`);
+      expect(sent).toContain('ATFCSD300001');
+      expect(sent).toContain('ATFCSM1');
+      expect(sent.slice(-3)).toEqual(['ATCRA', 'ATFCSM0', 'ATPC']);
+
+      // Clear DTC via 14 FF FF FF
+      expect(await VazBodyScanner.clearBodyModuleDtc(elm, c.id)).toBe(true);
+      expect(elm.sent.some((s) => s.normalized === '14FFFFFF')).toBe(true);
+
+      // Safe standard UDS live passport params (skips unsupported/FF DIDs gracefully)
+      const live = await VazBodyScanner.readBodyModuleParams(elm, c.id);
+      expect(live.params.find((p) => p.id === 'uds_part_number')?.value).toBe(c.partNo);
+      expect(live.params.find((p) => p.id === 'uds_sw_number')?.value).toBe(c.swNum);
+      expect(live.params.find((p) => p.id === 'uds_supplier')?.value).toBe('VAZ');
+      if (!c.vin) {
+        expect(live.params.find((p) => p.id === 'uds_vin')).toBeUndefined();
+      }
+      if (!c.swVer) {
+        expect(live.params.find((p) => p.id === 'uds_sw_version')).toBeUndefined();
+      }
+    }
+  });
+
+  test('Fast CAN scan discovers all 6 new Vesta/NG/XRay modules, uses short AT ST 14 timeout, skips absent modules on first NO DATA, and restores AT ST 40 when online', async () => {
+    let curHeader = '';
+    const sdsSentByHeader: Record<string, string[]> = {};
+    const atStByHeader: Record<string, string[]> = {};
+    let lastAtSt = '';
+
+    const elm = createMockElm({
+      profile: 'obd2',
+      state: new ElmBusTracker(),
+      handler: (_cmd, norm) => {
+        if (norm.startsWith('ATST')) {
+          lastAtSt = norm;
+          if (curHeader) {
+            atStByHeader[curHeader] = atStByHeader[curHeader] || [];
+            atStByHeader[curHeader].push(norm);
+          }
+          return 'OK';
+        }
+        if (norm.startsWith('ATSH')) {
+          curHeader = norm.slice(4);
+          atStByHeader[curHeader] = atStByHeader[curHeader] || [];
+          atStByHeader[curHeader].push(lastAtSt);
+          return 'OK';
+        }
+        if (norm === '1003' || norm === '10C0') {
+          sdsSentByHeader[curHeader] = sdsSentByHeader[curHeader] || [];
+          sdsSentByHeader[curHeader].push(norm);
+        }
+
+        // Online: cluster (743, 1003), gateway (710, 10C0 fallback), era_glonass (7CA, 1003)
+        // Offline: ipdm (74D), multimedia (712), parktronic (74E) -> NO DATA
+        if (curHeader === '743') {
+          if (norm === '1003') return '763 02 50 03';
+          if (norm === '22F187') return `763 07 62 F1 87 ${asciiToHex('CLST')}`;
+          if (norm === '1902AF') return '763 03 59 02 AF';
+        }
+        if (curHeader === '710') {
+          if (norm === '1003') return '730 03 7F 10 12';
+          if (norm === '10C0') return '730 02 50 C0';
+          if (norm === '22F194') return `730 07 62 F1 94 ${asciiToHex('GW01')}`;
+          if (norm === '1902AF') return '730 03 59 02 AF';
+        }
+        if (curHeader === '7CA') {
+          if (norm === '1003') return '7DA 02 50 03';
+          if (norm === '2180') return `7DA 07 61 80 ${asciiToHex('GLON')}`;
+          if (norm === '1902AF') return '7DA 03 59 02 AF';
+        }
+        if (norm.startsWith('AT')) return 'OK';
+        return 'NO DATA';
+      }
+    });
+    await elm.requestAndConnect();
+
+    const found = await VazBodyScanner.scanAllBodyModules(elm, { bus: 'CAN' });
+    expect(found.map((r) => r.module.id)).toEqual([
+      'cluster_vesta_can',
+      'gateway_vesta_can',
+      'era_glonass_can'
+    ]);
+    // 21 80 fallback worked when all 22 F1xx returned NO DATA on era_glonass_can
+    expect(found[2].ident).toBe('GLON');
+
+    // Absent modules with fastScanAtSt='14' must NOT retry 10C0 after initial NO DATA on 1003
+    expect(sdsSentByHeader['74D']).toEqual(['1003']);
+    expect(sdsSentByHeader['712']).toEqual(['1003']);
+    expect(sdsSentByHeader['74E']).toEqual(['1003']);
+    expect(atStByHeader['74D']).toContain('ATST14');
+    expect(atStByHeader['712']).toContain('ATST14');
+    expect(atStByHeader['74E']).toContain('ATST14');
+
+    // Online module that replied with 7F 10 12 MUST proceed to 10C0 and restore AT ST 40
+    expect(sdsSentByHeader['710']).toEqual(['1003', '10C0']);
+    expect(atStByHeader['710']).toContain('ATST14');
+    expect(atStByHeader['710']).toContain('ATST40');
+
+    // Group filter works for each new group and automatically switches bus when needed
+    selectBodyBusAction('KLINE');
+    selectBodyGroupAction('Шлюз / Питание');
+    expect(bodySelectedGroup.value).toBe('Шлюз / Питание');
+    expect(bodySelectedBus.value).toBe('ALL');
+
+    const gwOnly = await VazBodyScanner.scanAllBodyModules(elm, {
+      bus: 'CAN',
+      group: 'Шлюз / Питание'
+    });
+    expect(gwOnly.map((r) => r.module.id)).toEqual(['gateway_vesta_can']);
   });
 });

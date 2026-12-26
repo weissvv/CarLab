@@ -20,10 +20,14 @@ export interface ElmConnectionOptions {
   interCommandDelayMs: number;
   /** Крайний режим K-Line: при true вместо `AT FI` пробует `AT BI` + `81`. */
   bypassKlineInit: boolean;
-  /** Программный (ручной) ISO-TP Flow Control (`AT CAF 0` + `AT CFC 0` + `30 08 00`) для клонов, теряющих длинные CAN-ответы. */
+  /** Программный (ручной) ISO-TP Flow Control (`AT CAF 0` + `AT CFC 0` + `30 00 00`) для клонов, теряющих длинные CAN-ответы. */
   manualCanFlowControl: boolean;
   /** Самообучаемый пакетный опрос UDS Mode 22 (склейка DID в один CAN-запрос). */
   mode22MultiPid: boolean;
+  /** Аппаратная сегментация длинных CAN-кадров на адаптерах STN / vLinker (`STCSEGT1` / `STCSEGR1`) с откатом на ISO-TP при `?`. */
+  stnSegmentation: boolean;
+  /** Оптимизация CAN-фильтра: замена повторяющихся `AT CRA <ID>` / `AT AR` на открытую маску `AT CM 000` (`00000000` для 29-bit). */
+  optimizeAtcraWithAtcm: boolean;
 }
 
 export interface ElmTimingResolution {
@@ -49,7 +53,9 @@ export const DEFAULT_ELM_OPTIONS: Readonly<ElmConnectionOptions> = Object.freeze
   interCommandDelayMs: 0,
   bypassKlineInit: false,
   manualCanFlowControl: false,
-  mode22MultiPid: true
+  mode22MultiPid: true,
+  stnSegmentation: true,
+  optimizeAtcraWithAtcm: false
 });
 
 const VALID_ATST_MODES = new Set<string>(ELM_ATST_VALUES);
@@ -99,6 +105,16 @@ export function normalizeElmOptions(
       ? input.mode22MultiPid
       : DEFAULT_ELM_OPTIONS.mode22MultiPid;
 
+  const stnSegmentation =
+    typeof input.stnSegmentation === 'boolean'
+      ? input.stnSegmentation
+      : DEFAULT_ELM_OPTIONS.stnSegmentation;
+
+  const optimizeAtcraWithAtcm =
+    typeof input.optimizeAtcraWithAtcm === 'boolean'
+      ? input.optimizeAtcraWithAtcm
+      : DEFAULT_ELM_OPTIONS.optimizeAtcraWithAtcm;
+
   return {
     atstMode,
     adaptiveTiming,
@@ -106,7 +122,9 @@ export function normalizeElmOptions(
     interCommandDelayMs,
     bypassKlineInit,
     manualCanFlowControl,
-    mode22MultiPid
+    mode22MultiPid,
+    stnSegmentation,
+    optimizeAtcraWithAtcm
   };
 }
 
@@ -119,7 +137,9 @@ export function isDefaultElmOptions(opts?: Partial<ElmConnectionOptions> | null)
     n.interCommandDelayMs === DEFAULT_ELM_OPTIONS.interCommandDelayMs &&
     n.bypassKlineInit === DEFAULT_ELM_OPTIONS.bypassKlineInit &&
     n.manualCanFlowControl === DEFAULT_ELM_OPTIONS.manualCanFlowControl &&
-    n.mode22MultiPid === DEFAULT_ELM_OPTIONS.mode22MultiPid
+    n.mode22MultiPid === DEFAULT_ELM_OPTIONS.mode22MultiPid &&
+    n.stnSegmentation === DEFAULT_ELM_OPTIONS.stnSegmentation &&
+    n.optimizeAtcraWithAtcm === DEFAULT_ELM_OPTIONS.optimizeAtcraWithAtcm
   );
 }
 

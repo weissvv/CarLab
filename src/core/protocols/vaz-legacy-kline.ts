@@ -9,6 +9,7 @@
 
 import type { AdcProfileKind } from '../adc-evaluator';
 import { lookupDtc as lookupCatalogDtc } from '../dtc-catalog';
+import { logElmCloneWarningIfNeeded } from '../elm-bus-tracker';
 import {
   type ElmConnectionOptions,
   getActiveElmOptions,
@@ -16,9 +17,10 @@ import {
   normalizeElmOptions,
   resolveElmPollingTiming
 } from '../elm-options';
-import { logElmCloneWarningIfNeeded } from '../elm-state';
 import type {
+  CustomPidDef,
   DtcCode,
+  EcuFlagKey,
   EcuInfo,
   ElmTransportLike,
   Recorder2105Data,
@@ -498,6 +500,81 @@ export function parseMp70Frame2103(
   return d;
 }
 
+export const RCO_MIN = -0.5;
+export const RCO_MAX = 0.5;
+export const RCO_STEP = 0.004;
+
+export interface RcoValidationResult {
+  valid: boolean;
+  value?: number;
+  error?: string;
+}
+
+/** Проверяет допустимость коэффициента коррекции СО (RCO) в диапазоне −0.5..+0.5. */
+export function validateRcoValue(value: number): RcoValidationResult {
+  if (typeof value !== 'number' || !Number.isFinite(value)) {
+    return { valid: false, error: 'Некорректное значение коэффициента коррекции СО (RCO)' };
+  }
+  if (value < RCO_MIN - 1e-9 || value > RCO_MAX + 1e-9) {
+    return {
+      valid: false,
+      error: `Коэффициент коррекции СО (${value.toFixed(3)}) вне допустимого диапазона ${RCO_MIN}..+${RCO_MAX}`
+    };
+  }
+  return { valid: true, value: _round3(Math.max(RCO_MIN, Math.min(RCO_MAX, value))) };
+}
+
+/** Кодирует RCO (−0.5..+0.5) в знаковый байт KWP2000 (two's complement 0x00..0xFF). */
+export function encodeRcoByte(value: number, familyId?: string | null): number {
+  const check = validateRcoValue(value);
+  if (!check.valid) {
+    throw new Error(check.error || 'Значение RCO вне диапазона');
+  }
+  const scale = familyId === 'vaz_j72' ? 256 : 255;
+  const signed = Math.max(-128, Math.min(127, Math.round(value * scale)));
+  return signed & 0xff;
+}
+
+/** Декодирует знаковый байт RCO из ответа ЭБУ в коэффициент −0.5..+0.5. */
+export function decodeRcoByte(rawByte: number, familyId?: string | null): number {
+  const scale = familyId === 'vaz_j72' ? 256 : 255;
+  return _round3(_s8(rawByte & 0xff) / scale);
+}
+
+export interface Mp70RamChannelDef {
+  key: 'maf' | 'airTemp' | 'temp' | 'tps' | 'volt' | 'o2' | 'o2_2' | 'roughRoad' | 'knock';
+  cmd: string;
+  label: string;
+  scale: 'volt' | 'adc5v';
+  e3Only?: boolean;
+  customSensorKey?: string;
+}
+
+/** Каналы ReadMemoryByAddress Bosch MP7.0 (сервис `23`, адреса `40000001..40000D01`). */
+export const MP70_RAM_CHANNELS: readonly Mp70RamChannelDef[] = Object.freeze([
+  { key: 'maf', cmd: '2340000001', label: 'АЦП ДМРВ', scale: 'adc5v' },
+  {
+    key: 'airTemp',
+    cmd: '2340000101',
+    label: 'АЦП доп. канала RAM 01',
+    scale: 'adc5v',
+    customSensorKey: 'mp70Ram01'
+  },
+  { key: 'temp', cmd: '2340000201', label: 'АЦП ДТОЖ', scale: 'adc5v' },
+  { key: 'tps', cmd: '2340000301', label: 'АЦП ДПДЗ', scale: 'adc5v' },
+  { key: 'volt', cmd: '2340000401', label: 'АЦП бортсети', scale: 'volt' },
+  { key: 'o2', cmd: '2340000501', label: 'АЦП ДК1', scale: 'adc5v' },
+  { key: 'o2_2', cmd: '2340000601', label: 'АЦП ДК2', scale: 'adc5v', e3Only: true },
+  { key: 'roughRoad', cmd: '2340000701', label: 'АЦП ДНД', scale: 'adc5v', e3Only: true },
+  {
+    key: 'knock',
+    cmd: '2340000D01',
+    label: 'АЦП канала детонации (RAM 0D)',
+    scale: 'adc5v',
+    customSensorKey: 'mp70Ram0D'
+  }
+]);
+
 export function parseMp70ReadMemoryAdcByte(
   rawResp: string,
   requireHeadered = false
@@ -505,6 +582,24 @@ export function parseMp70ReadMemoryAdcByte(
   const b = _extractPayload(rawResp, 0x63, requireHeadered);
   if (!b || b.length < 2) return null;
   return b[1];
+}
+
+/** Разбирает ответ `63 <val>` конкретного RAM-канала Bosch MP7.0 с пересчётом в физическую величину. */
+export function parseMp70ReadMemoryChannel(
+  cmdHex: string,
+  rawResp: string,
+  requireHeadered = false
+): { channel: Mp70RamChannelDef; rawByte: number; value: number } | null {
+  const cleanCmd = String(cmdHex || '')
+    .replace(/\s+/g, '')
+    .toUpperCase();
+  const channel = MP70_RAM_CHANNELS.find((c) => c.cmd === cleanCmd);
+  if (!channel) return null;
+  const rawByte = parseMp70ReadMemoryAdcByte(rawResp, requireHeadered);
+  if (rawByte === null) return null;
+  const value =
+    channel.scale === 'volt' ? _round2(rawByte * 0.0943) : _round3((rawByte * 5.0) / 256);
+  return { channel, rawByte, value };
 }
 
 /**
@@ -548,7 +643,11 @@ export const VazLegacyParsers = {
   parseJ72Frame2104,
   parseMp70Frame2101,
   parseMp70Frame2103,
-  parseMp70ReadMemoryAdcByte
+  parseMp70ReadMemoryAdcByte,
+  parseMp70ReadMemoryChannel,
+  validateRcoValue,
+  encodeRcoByte,
+  decodeRcoByte
 };
 
 /** Таблица ИМ для Январь-5.1 / VS5.1 / Bosch M1.5.4 / Январь 7.2 (KWP2000 IOControl 30 <ID> 06 01/00) */
@@ -710,19 +809,154 @@ const MP70_ACTUATOR_MAP: Readonly<Record<string, LegacyActuatorCommand>> = Objec
 });
 
 /** Каналы ReadMemoryByAddress Bosch MP7.0 для АЦП (23 40 00 xx 01) */
-const MP70_ADC_MEM_CMDS: ReadonlyArray<{
-  key: 'maf' | 'temp' | 'tps' | 'volt' | 'o2' | 'o2_2' | 'roughRoad';
-  cmd: string;
-  e3Only?: boolean;
-}> = [
-  { key: 'maf', cmd: '2340000001' },
-  { key: 'temp', cmd: '2340000201' },
-  { key: 'tps', cmd: '2340000301' },
-  { key: 'volt', cmd: '2340000401' },
-  { key: 'o2', cmd: '2340000501' },
-  { key: 'o2_2', cmd: '2340000601', e3Only: true },
-  { key: 'roughRoad', cmd: '2340000701', e3Only: true }
-];
+const MP70_ADC_MEM_CMDS: readonly Mp70RamChannelDef[] = MP70_RAM_CHANNELS;
+
+/** Неравномерность вращения по цилиндрам 1–4 для Январь 7.2 (кадр `21 04`). */
+export const VAZ_LEGACY_J72_2104_CUSTOM_PIDS: readonly CustomPidDef[] = Object.freeze([
+  {
+    id: 'roughCyl1',
+    title: 'Неравномерность вращения Ц1',
+    shortTitle: 'Неравн. Ц1',
+    cmd: '2104',
+    unit: 'рад/с²',
+    decimals: 3
+  },
+  {
+    id: 'roughCyl2',
+    title: 'Неравномерность вращения Ц2',
+    shortTitle: 'Неравн. Ц2',
+    cmd: '2104',
+    unit: 'рад/с²',
+    decimals: 3
+  },
+  {
+    id: 'roughCyl3',
+    title: 'Неравномерность вращения Ц3',
+    shortTitle: 'Неравн. Ц3',
+    cmd: '2104',
+    unit: 'рад/с²',
+    decimals: 3
+  },
+  {
+    id: 'roughCyl4',
+    title: 'Неравномерность вращения Ц4',
+    shortTitle: 'Неравн. Ц4',
+    cmd: '2104',
+    unit: 'рад/с²',
+    decimals: 3
+  }
+]);
+
+/** Коррекция СО (RCO) из кадра `21 01` для Январь 5.1 / VS5.1 / Bosch M1.5.4 (R83). */
+export const VAZ_LEGACY_R83_CUSTOM_PIDS: readonly CustomPidDef[] = Object.freeze([
+  {
+    id: 'coCorrection',
+    title: 'Коррекция СО',
+    shortTitle: 'Корр. СО',
+    cmd: '2101',
+    unit: 'коэфф.',
+    decimals: 3
+  }
+]);
+
+/** Дополнительные каналы АЦП RAM (сервис `23`) для Bosch MP7.0. */
+export const VAZ_LEGACY_MP70_RAM_CUSTOM_PIDS: readonly CustomPidDef[] = Object.freeze([
+  {
+    id: 'mp70Ram01',
+    title: 'Доп. канал АЦП RAM 01',
+    shortTitle: 'АЦП RAM 01',
+    cmd: '2340000101',
+    unit: 'В',
+    decimals: 3
+  },
+  {
+    id: 'mp70Ram0D',
+    title: 'Канал детонации RAM 0D',
+    shortTitle: 'Детонация 0D',
+    cmd: '2340000D01',
+    unit: 'В',
+    decimals: 3
+  }
+]);
+
+const VAZ_J72_EXTRA_FLAGS: readonly EcuFlagKey[] = Object.freeze([
+  'o2Ready',
+  'purgeActive',
+  'baseAdapt'
+]);
+
+const VAZ_J5_EXTRA_FLAGS: readonly EcuFlagKey[] = Object.freeze([
+  'ac',
+  'o2Ready',
+  'purgeActive',
+  'baseAdapt'
+]);
+
+const VAZ_MP70_EXTRA_SENSORS: readonly string[] = Object.freeze([
+  'o2Volt2',
+  'knockVolt',
+  'purgeRate',
+  'multAdapt',
+  'idleAdapt',
+  'airTargetIdle',
+  'altitudeFactor',
+  'tempAtStart'
+]);
+
+const VAZ_MP70_EXTRA_FLAGS: readonly EcuFlagKey[] = Object.freeze(['ac', 'o2Ready']);
+
+export function getLegacyVazExtraSensorIds(
+  familyId: LegacyVazFamilyId,
+  opts?: { variant?: LegacyVazVariant; supports2104?: boolean | null } | null
+): readonly string[] {
+  if (familyId === 'vaz_j72') {
+    const ids: string[] = [];
+    if (opts?.supports2104 !== false) {
+      ids.push('misfires');
+    }
+    ids.push('targetLambda');
+    return ids;
+  }
+  if (familyId === 'vaz_mp70') {
+    return VAZ_MP70_EXTRA_SENSORS;
+  }
+  if (familyId === 'vaz_j5' || familyId === 'vaz_vs51' || familyId === 'vaz_m154') {
+    return opts?.variant === 'r83' ? [] : ['targetLambda'];
+  }
+  return [];
+}
+
+export function getLegacyVazExtraFlagKeys(familyId: LegacyVazFamilyId): readonly EcuFlagKey[] {
+  if (familyId === 'vaz_j72') return VAZ_J72_EXTRA_FLAGS;
+  if (familyId === 'vaz_mp70') return VAZ_MP70_EXTRA_FLAGS;
+  if (familyId === 'vaz_j5' || familyId === 'vaz_vs51' || familyId === 'vaz_m154') {
+    return VAZ_J5_EXTRA_FLAGS;
+  }
+  return [];
+}
+
+export function getLegacyVazBuiltInCustomPids(
+  familyId: LegacyVazFamilyId,
+  opts?: {
+    variant?: LegacyVazVariant;
+    supports2104?: boolean | null;
+    mp70UseReadMemoryAdc?: boolean;
+    mp70UnsupportedRamCmds?: ReadonlySet<string> | null;
+  } | null
+): CustomPidDef[] {
+  if (familyId === 'vaz_j72') {
+    return opts?.supports2104 === false ? [] : [...VAZ_LEGACY_J72_2104_CUSTOM_PIDS];
+  }
+  if (familyId === 'vaz_j5' || familyId === 'vaz_vs51' || familyId === 'vaz_m154') {
+    return opts?.variant === 'e2' ? [] : [...VAZ_LEGACY_R83_CUSTOM_PIDS];
+  }
+  if (familyId === 'vaz_mp70') {
+    if (opts?.mp70UseReadMemoryAdc === false) return [];
+    const unsupported = opts?.mp70UnsupportedRamCmds;
+    return VAZ_LEGACY_MP70_RAM_CUSTOM_PIDS.filter((p) => !p.cmd || !unsupported?.has(p.cmd));
+  }
+  return [];
+}
 
 export interface VazLegacyProtocolOptions {
   id?: string;
@@ -732,6 +966,7 @@ export interface VazLegacyProtocolOptions {
   firmwareId?: string;
   hardwareId?: string;
   detectedMatch?: FirmwareIdentification | null;
+  customPids?: CustomPidDef[];
   elmOptions?: Partial<ElmConnectionOptions> | null;
 }
 
@@ -751,11 +986,13 @@ export class VazLegacyKlineProtocol extends BaseProtocol {
   _headersFallbackActive = false;
   _desyncResponseCount = 0;
   _mp70UseReadMemoryAdc = true;
+  _mp70UnsupportedRamCmds = new Set<string>();
   _regulatorBusActive = false;
   latestRecorder: Recorder2105Data | null = null;
   private _pollTick = 0;
   private _adcTick = 0;
   private _supports2104: boolean | null = null;
+  private _userCustomPids: CustomPidDef[];
   private _elmOptionsOverride: Partial<ElmConnectionOptions> | null;
 
   constructor(
@@ -777,6 +1014,7 @@ export class VazLegacyKlineProtocol extends BaseProtocol {
     this.detectedFirmware = options?.firmwareId || '';
     this.detectedHardwareId = options?.hardwareId || '';
     this.detectedMatch = options?.detectedMatch || null;
+    this._userCustomPids = Array.isArray(options?.customPids) ? [...options.customPids] : [];
     this._elmOptionsOverride = options?.elmOptions ?? null;
     this._syncVariantFromMatch();
     this.capabilities = BaseProtocol.createDefaultCapabilities({
@@ -888,8 +1126,12 @@ export class VazLegacyKlineProtocol extends BaseProtocol {
     this.isInitialized = false;
     this._headersFallbackActive = Boolean(options?.initialHeadersFallback);
     this._desyncResponseCount = 0;
+    this._mp70UseReadMemoryAdc = true;
+    this._mp70UnsupportedRamCmds.clear();
     this._regulatorBusActive = false;
+    this._pollTick = 0;
     this._adcTick = 0;
+    this._supports2104 = null;
     this.latestData = BaseProtocol.createEmptyData();
 
     const elmOpts = this._getElmOptions();
@@ -1087,6 +1329,49 @@ export class VazLegacyKlineProtocol extends BaseProtocol {
     };
   }
 
+  override getExtraSupportedSensorIds(): readonly string[] {
+    return getLegacyVazExtraSensorIds(this.familyId, {
+      variant: this.variant,
+      supports2104: this._supports2104
+    });
+  }
+
+  override getExtraSupportedFlagKeys(): readonly EcuFlagKey[] {
+    return getLegacyVazExtraFlagKeys(this.familyId);
+  }
+
+  get customPids(): CustomPidDef[] {
+    const builtIn = getLegacyVazBuiltInCustomPids(this.familyId, {
+      variant: this.variant,
+      supports2104: this._supports2104,
+      mp70UseReadMemoryAdc: this._mp70UseReadMemoryAdc,
+      mp70UnsupportedRamCmds: this._mp70UnsupportedRamCmds
+    });
+    const userPids = this._userCustomPids;
+    if (userPids.length === 0) return builtIn;
+    const byId = new Map<string, number>();
+    for (let i = 0; i < builtIn.length; i++) {
+      byId.set(builtIn[i].id, i);
+    }
+    for (const p of userPids) {
+      if (!p?.id) continue;
+      const existingIdx = byId.get(p.id);
+      if (existingIdx !== undefined) {
+        builtIn[existingIdx] = p;
+      } else {
+        byId.set(p.id, builtIn.length);
+        builtIn.push(p);
+      }
+    }
+    return builtIn;
+  }
+
+  addCustomPid(pid: CustomPidDef): void {
+    const idx = this._userCustomPids.findIndex((p) => p.id === pid.id);
+    if (idx >= 0) this._userCustomPids[idx] = { ...pid };
+    else this._userCustomPids.push({ ...pid });
+  }
+
   async checkEcuAlive(): Promise<boolean> {
     if (!this.elm?.isConnected) return false;
     if (this._regulatorBusActive) {
@@ -1136,6 +1421,16 @@ export class VazLegacyKlineProtocol extends BaseProtocol {
             target: this.latestData
           });
     if (!parsed) return null;
+    if (this.variant === 'auto') {
+      const payload = _extractPayload(frameInput, 0x61, false);
+      if (payload && payload[1] === 0x01) {
+        if (this.familyId === 'vaz_mp70') {
+          this.variant = payload.length >= 47 ? 'e3' : 'e2';
+        } else {
+          this.variant = payload.length <= 35 ? 'r83' : 'e2';
+        }
+      }
+    }
     this._lastFrame2101At = Date.now();
     this._pollTick += 1;
 
@@ -1182,28 +1477,40 @@ export class VazLegacyKlineProtocol extends BaseProtocol {
   }
 
   private async _pollMp70AdcCycle(): Promise<TelemetryData | null> {
-    // Сначала пробуем нативные команды ReadMemoryByAddress 23 40 00 xx 01
+    // Сначала пробуем нативные команды ReadMemoryByAddress `23 40 00 xx 01` (40000001..40000D01)
     if (this._mp70UseReadMemoryAdc) {
       await this.elm.send(this._headerForCmd('2340000001'), 500).catch(() => {});
       let okCount = 0;
       const isE3 = this.variant === 'e3';
+      if (!this.latestData.customSensors) this.latestData.customSensors = {};
       try {
         for (const ch of MP70_ADC_MEM_CMDS) {
           if (ch.e3Only && !isE3) continue;
+          if (this._mp70UnsupportedRamCmds.has(ch.cmd)) continue;
           const raw = await this._sendKwp(ch.cmd, 900).catch(() => '');
           const nrc = _checkNegativeResponse(raw, '23');
-          if (nrc === '11' || nrc === '12') {
+          if (nrc === '11') {
+            // Сервис 23 (ReadMemoryByAddress) не поддерживается блоком — откат на 21 03
             this._mp70UseReadMemoryAdc = false;
             break;
+          }
+          if (nrc) {
+            // Конкретный адрес RAM отклонён ЭБУ (NRC 12/22/31/33 и др.) — автоотключение адреса
+            this._mp70UnsupportedRamCmds.add(ch.cmd);
+            continue;
           }
           const val = parseMp70ReadMemoryAdcByte(raw, this._headersFallbackActive);
           if (val === null) continue;
           okCount += 1;
-          if (ch.key === 'volt') {
-            this.latestData.adc.volt = _round2(val * 0.0943);
+          const phys = ch.scale === 'volt' ? _round2(val * 0.0943) : _round3((val * 5.0) / 256);
+          if (ch.key === 'knock') {
+            this.latestData.knockVolt = phys;
+            this.latestData.customSensors.adcKnockBg = phys;
           } else {
-            const v = _round3((val * 5.0) / 256);
-            this.latestData.adc[ch.key] = v;
+            this.latestData.adc[ch.key] = phys;
+          }
+          if (ch.customSensorKey) {
+            this.latestData.customSensors[ch.customSensorKey] = phys;
           }
         }
       } finally {
@@ -1552,6 +1859,131 @@ export class VazLegacyKlineProtocol extends BaseProtocol {
 
   async restoreRegulatorBusConfig(): Promise<boolean> {
     return this.restoreBusConfig();
+  }
+
+  /** Проверяет поддержку регулировки и записи RCO (Январь 5.1 / VS5.1 / M1.5.4 / Январь 7.2 R83/Евро-2). */
+  supportsRcoControl(): boolean {
+    if (this.familyId === 'vaz_mp70') return false;
+    return this.variant !== 'e3';
+  }
+
+  /** Читает текущий коэффициент коррекции СО (RCO) командой `30 61 01`. */
+  async readRcoValue(): Promise<number | null> {
+    if (!this.supportsRcoControl()) return null;
+    await this.elm.send('AT AT 0', 500).catch(() => {});
+    await this.elm.send('AT ST 40', 500).catch(() => {});
+    try {
+      const shResp = await this.elm.send(this._headerForCmd('306101'), 500).catch(() => '');
+      if (!_isAtOk(shResp)) return null;
+      const resp = await this.elm.send('306101', 1200);
+      const b = _extractPayload(resp, 0x70, this._headersFallbackActive);
+      if (!b || b.length < 4 || b[1] !== 0x61) return null;
+      const decoded = decodeRcoByte(b[3], this.familyId);
+      this.latestData.customSensors = {
+        ...(this.latestData.customSensors || {}),
+        coCorrection: decoded
+      };
+      return decoded;
+    } finally {
+      await this.restoreBusConfig();
+    }
+  }
+
+  /** Временная регулировка RCO в ОЗУ (`30 61 07 <s8>`, без записи в EEPROM). */
+  async setRcoTemporary(value: number): Promise<number> {
+    if (!this.supportsRcoControl()) {
+      throw new Error(`Регулировка RCO не поддерживается ЭБУ ${this.detectedFamily.name}`);
+    }
+    const rawByte = encodeRcoByte(value, this.familyId);
+    const byteHex = rawByte.toString(16).toUpperCase().padStart(2, '0');
+    const cmd = `306107${byteHex}`;
+    await this.elm.send('AT AT 0', 500).catch(() => {});
+    await this.elm.send('AT ST 40', 500).catch(() => {});
+    try {
+      const shResp = await this.elm.send(this._headerForCmd(cmd), 500);
+      if (!_isAtOk(shResp)) {
+        throw new Error(`Адаптер не подтвердил заголовок для ${cmd} (${shResp || 'пусто'})`);
+      }
+      const resp = await this.elm.send(cmd, 1500);
+      const nrc = _checkNegativeResponse(resp, '30');
+      if (nrc) {
+        throw new Error(`ЭБУ отклонил установку RCO ${cmd} (7F 30 ${nrc})`);
+      }
+      if (!_hasPositiveSid(resp, '30', '70', this._headersFallbackActive)) {
+        throw new Error(`Нет подтверждения ЭБУ (70) на команду ${cmd}`);
+      }
+      const applied = decodeRcoByte(rawByte, this.familyId);
+      this.latestData.customSensors = {
+        ...(this.latestData.customSensors || {}),
+        coCorrection: applied
+      };
+      return applied;
+    } finally {
+      await this.restoreBusConfig();
+    }
+  }
+
+  /**
+   * Постоянная запись коэффициента коррекции СО (RCO) в энергонезависимую память ЭБУ
+   * командой KWP2000 LongTermAdjustment `30 61 08 <s8>` строго на стоянке (0 км/ч).
+   */
+  async saveRcoToEcu(
+    value: number,
+    options?: { skipSafetyRead?: boolean } | null
+  ): Promise<number> {
+    if (!this.supportsRcoControl()) {
+      throw new Error(`Запись RCO не поддерживается ЭБУ ${this.detectedFamily.name}`);
+    }
+    const rawByte = encodeRcoByte(value, this.familyId);
+
+    if (!options?.skipSafetyRead) {
+      const fresh = await this.pollCycle().catch(() => null);
+      if (!fresh || !Number.isFinite(fresh.speed)) {
+        throw new Error('Не удалось проверить скорость автомобиля перед записью RCO в ЭБУ.');
+      }
+      if (fresh.speed > 0) {
+        throw new Error(
+          `Запись RCO в ЭБУ заблокирована: автомобиль в движении (${fresh.speed} км/ч).`
+        );
+      }
+    }
+
+    const byteHex = rawByte.toString(16).toUpperCase().padStart(2, '0');
+    const cmd = `306108${byteHex}`;
+    await this.elm.send('AT AT 0', 500).catch(() => {});
+    await this.elm.send('AT ST 40', 500).catch(() => {});
+    try {
+      const shResp = await this.elm.send(this._headerForCmd(cmd), 500);
+      if (!_isAtOk(shResp)) {
+        throw new Error(`Адаптер не подтвердил заголовок для ${cmd} (${shResp || 'пусто'})`);
+      }
+      const resp = await this.elm.send(cmd, 1800);
+      const nrc = _checkNegativeResponse(resp, '30');
+      if (nrc) {
+        throw new Error(`ЭБУ отклонил запись RCO в память (7F 30 ${nrc})`);
+      }
+      if (!_hasPositiveSid(resp, '30', '70', this._headersFallbackActive)) {
+        throw new Error(`Нет подтверждения записи RCO (70) от ЭБУ на команду ${cmd}`);
+      }
+      // Возвращаем управление штатной логике ЭБУ после сохранения калибровки
+      const relSh = await this.elm.send(this._headerForCmd('306100'), 500).catch(() => '');
+      if (_isAtOk(relSh)) {
+        await this.elm.send('306100', 1000).catch(() => '');
+      }
+      const saved = decodeRcoByte(rawByte, this.familyId);
+      this.latestData.customSensors = {
+        ...(this.latestData.customSensors || {}),
+        coCorrection: saved
+      };
+      return saved;
+    } finally {
+      await this.restoreBusConfig();
+    }
+  }
+
+  /** Возврат управления RCO контроллеру (`30 61 00`). */
+  async releaseRcoControl(): Promise<boolean> {
+    return this.releaseActuatorControl('61');
   }
 
   async resetWithInit(): Promise<M73ResetResult> {

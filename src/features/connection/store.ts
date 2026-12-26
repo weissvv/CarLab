@@ -68,6 +68,7 @@ export interface ConnectionHost {
   switchTab(tabId: string): void;
   openVehicleProfileModal(): void;
   openSpeedTestModal(): void;
+  openAllSensorsModal?(): void;
   toggleDashboardEditMode(): void;
   isDashboardEditMode(): boolean;
 }
@@ -389,12 +390,6 @@ export async function selectPickerDeviceWithCheck(target: NativeConnectTarget): 
         }
       );
       if (!proceed) return;
-    } else if (cls.isKnownBadElm) {
-      showToast(
-        `${target.name}: известен как урезанный клон ELM327 — при сбоях включите «Продвинутые опции»`,
-        4000,
-        'warn'
-      );
     }
   }
   closeNativeBlePicker(target);

@@ -10,12 +10,15 @@
 
 import { lookupDtcDetail } from '../dtc-catalog';
 import { getActiveElmOptions, getSpacesAtCommand, resolveElmPollingTiming } from '../elm-options';
+import { buildVagMeasuringGroupCustomPids } from '../sensors';
 import type {
+  CustomPidDef,
   DtcCode,
   EcuInfo,
-  ElmStateProtocolLike,
+  ElmBusTrackerLike,
   ElmTransportLike,
   TelemetryData,
+  VagTp20MeasuringGroupSpec,
   VehicleProfile
 } from '../types';
 import { BaseProtocol } from './base';
@@ -106,6 +109,8 @@ export const VAG_TP20_MODULES: VagTp20Module[] = [
   { addr: 0x17, name: 'Панель приборов (17 - Instruments)' },
   { addr: 0x19, name: 'CAN Gateway (19 - CAN Gateway)' }
 ];
+
+const VAG_TP20_TARGET_FIELDS = new Set(['ltft', 'boostKpa', 'oilTemp']);
 
 /**
  * Разбирает сырые CAN 11-bit строки (AT H1, AT CAF 0) в массив { idHex, id, bytes }.
@@ -218,6 +223,9 @@ export class VagTp20Protocol extends BaseProtocol {
   ecuPartNumber = '';
   ecuDescription = '';
   _pollCycleCount = 0;
+  measuringGroups: VagTp20MeasuringGroupSpec[] = [];
+  customPids: CustomPidDef[] = [];
+  private _unsupportedGroups = new Set<number>();
 
   constructor(elm: ElmTransportLike, profile: Partial<VehicleProfile> | null = null) {
     super(elm, {
@@ -233,13 +241,37 @@ export class VagTp20Protocol extends BaseProtocol {
     this.moduleAddr = Number.isFinite(this.profile.moduleAddr)
       ? (this.profile.moduleAddr as number)
       : 0x01;
+    this.measuringGroups = Array.isArray(this.profile.vagMeasuringGroups)
+      ? this.profile.vagMeasuringGroups.map((g) => ({
+          ...g,
+          cells: Array.isArray(g.cells) ? g.cells.map((c) => ({ ...c })) : []
+        }))
+      : [];
+    this.customPids = this._buildGroupCustomPidDefs();
     this.capabilities = BaseProtocol.createDefaultCapabilities({
       obd2: true,
       vagTp20: true
     });
   }
 
-  _getElmState(): ElmStateProtocolLike | null {
+  private _buildGroupCustomPidDefs(): CustomPidDef[] {
+    return buildVagMeasuringGroupCustomPids(this.measuringGroups);
+  }
+
+  override getExtraSupportedSensorIds(): readonly string[] {
+    const out = new Set<string>();
+    for (const grp of this.measuringGroups) {
+      if (this._unsupportedGroups.has(grp.group)) continue;
+      for (const cell of grp.cells) {
+        if (cell.targetField && VAG_TP20_TARGET_FIELDS.has(cell.targetField)) {
+          out.add(cell.targetField);
+        }
+      }
+    }
+    return Array.from(out);
+  }
+
+  _getElmState(): ElmBusTrackerLike | null {
     if (this.elm?.state) return this.elm.state;
     return null;
   }
@@ -295,7 +327,7 @@ export class VagTp20Protocol extends BaseProtocol {
     );
     if (!paramResp) {
       // Закрываем полуоткрытый канал на ЭБУ, чтобы не блокировать повторное подключение
-      await this.elm.send('A80', 400).catch(() => {});
+      await this.elm.send('A8', 400).catch(() => {});
       throw new Error(`Блок VAG 0x${destHex} отклонил согласование параметров TP 2.0 (A0)`);
     }
 
@@ -497,6 +529,7 @@ export class VagTp20Protocol extends BaseProtocol {
     this.isInitialized = false;
     this.channelOpen = false;
     this._pollCycleCount = 0;
+    this._unsupportedGroups.clear();
     this.latestData = BaseProtocol.createEmptyData();
 
     const st = this._getElmState();
@@ -619,55 +652,110 @@ export class VagTp20Protocol extends BaseProtocol {
     return { group: groupNum, cells };
   }
 
-  async pollCycle(): Promise<TelemetryData | null> {
+  async pollCycle(activeSensorIds: string[] | null = null): Promise<TelemetryData | null> {
     if (!this.channelOpen) throw new Error('Канал VAG TP 2.0 закрыт');
     const cycle = this._pollCycleCount;
     let ok = false;
+    const activeSet =
+      Array.isArray(activeSensorIds) && activeSensorIds.length > 0
+        ? new Set(activeSensorIds.map((id) => (id.startsWith('custom:') ? id.slice(7) : id)))
+        : null;
 
-    // Группа 001: Обороты, Температура ОЖ, Лямбда-коррекция
-    const g1 = await this.readMeasuringGroup(1).catch(() => null);
-    if (g1 && g1.cells.length > 0) {
-      ok = true;
-      if (g1.cells[0]) this.latestData.rpm = Math.round(g1.cells[0].value);
-      if (g1.cells[1]) this.latestData.temp = g1.cells[1].value;
-      if (g1.cells[2]) this.latestData.stft = g1.cells[2].value;
-    }
+    if (this.moduleAddr === 0x01) {
+      // Группа 001: Обороты, Температура ОЖ, Лямбда-коррекция
+      const g1 = await this.readMeasuringGroup(1).catch(() => null);
+      if (g1 && g1.cells.length > 0) {
+        ok = true;
+        if (g1.cells[0]) this.latestData.rpm = Math.round(g1.cells[0].value);
+        if (g1.cells[1]) this.latestData.temp = g1.cells[1].value;
+        if (g1.cells[2]) this.latestData.stft = g1.cells[2].value;
+      }
 
-    // Группа 002: Нагрузка, Время впрыска, ДМРВ
-    const g2 = await this.readMeasuringGroup(2).catch(() => null);
-    if (g2 && g2.cells.length > 0) {
-      ok = true;
-      if (g2.cells[1]) this.latestData.calcLoad = g2.cells[1].value;
-      if (g2.cells[2]) this.latestData.injTime = g2.cells[2].value;
-      if (g2.cells[3]) {
-        // VAG ДМРВ обычно в г/с -> переводим в кг/ч
-        const v = g2.cells[3].value;
-        this.latestData.maf = g2.cells[3].unit === 'г/с' ? _round1(v * 3.6) : v;
+      // Группа 002: Нагрузка, Время впрыска, ДМРВ
+      const g2 = await this.readMeasuringGroup(2).catch(() => null);
+      if (g2 && g2.cells.length > 0) {
+        ok = true;
+        if (g2.cells[1]) this.latestData.calcLoad = g2.cells[1].value;
+        if (g2.cells[2]) this.latestData.injTime = g2.cells[2].value;
+        if (g2.cells[3]) {
+          // VAG ДМРВ обычно в г/с -> переводим в кг/ч
+          const v = g2.cells[3].value;
+          this.latestData.maf = g2.cells[3].unit === 'г/с' ? _round1(v * 3.6) : v;
+        }
+      }
+
+      // Группа 003 (каждый 2-й цикл): Дроссель, УОЗ
+      if (cycle === 0 || cycle % 2 === 0) {
+        const g3 = await this.readMeasuringGroup(3).catch(() => null);
+        if (g3 && g3.cells.length > 0) {
+          ok = true;
+          if (g3.cells[2]) this.latestData.throttle = g3.cells[2].value;
+          if (g3.cells[3]) this.latestData.spark = g3.cells[3].value;
+        }
+      }
+
+      // Группа 004 / 005 (каждый 4-й цикл): Напряжение, IAT, Скорость
+      if (cycle === 0 || cycle % 4 === 0) {
+        const g4 = await this.readMeasuringGroup(4).catch(() => null);
+        if (g4 && g4.cells.length > 0) {
+          ok = true;
+          if (g4.cells[1]) this.latestData.voltage = g4.cells[1].value;
+          if (g4.cells[3]) this.latestData.intakeTemp = g4.cells[3].value;
+        }
+        const g5 = await this.readMeasuringGroup(5).catch(() => null);
+        if (g5 && g5.cells.length > 2) {
+          ok = true;
+          this.latestData.speed = Math.round(g5.cells[2].value);
+        }
+      }
+    } else {
+      // Для не-моторных блоков (например 0x02 АКПП/DSG) читаем базовую группу 001
+      const g1 = await this.readMeasuringGroup(1).catch(() => null);
+      if (g1 && g1.cells.length > 0) {
+        ok = true;
+        if (g1.cells[0] && g1.cells[0].unit === 'об/мин') {
+          this.latestData.rpm = Math.round(g1.cells[0].value);
+        }
+        const tempCell = g1.cells.find((c) => c.unit === '°C');
+        if (tempCell) {
+          this.latestData.temp = tempCell.value;
+        }
       }
     }
 
-    // Группа 003 (каждый 2-й цикл): Дроссель, УОЗ
-    if (cycle === 0 || cycle % 2 === 0) {
-      const g3 = await this.readMeasuringGroup(3).catch(() => null);
-      if (g3 && g3.cells.length > 0) {
+    // Расширенные группы измерений профиля (с прореживанием skipCyclesTarget и UpdateOnlyVisible)
+    if (this.measuringGroups.length > 0) {
+      if (!this.latestData.customSensors) this.latestData.customSensors = {};
+      for (const spec of this.measuringGroups) {
+        if (this._unsupportedGroups.has(spec.group)) continue;
+        const period = Math.max(1, Math.floor(spec.skipCyclesTarget || 0) + 1);
+        if (cycle > 0 && cycle % period !== 0) continue;
+        if (
+          cycle > 0 &&
+          activeSet &&
+          !spec.cells.some(
+            (c) => activeSet.has(c.id) || Boolean(c.targetField && activeSet.has(c.targetField))
+          )
+        ) {
+          continue;
+        }
+        const grp = await this.readMeasuringGroup(spec.group).catch(() => null);
+        if (!grp || grp.cells.length === 0) {
+          if (cycle === 0) this._unsupportedGroups.add(spec.group);
+          continue;
+        }
         ok = true;
-        if (g3.cells[2]) this.latestData.throttle = g3.cells[2].value;
-        if (g3.cells[3]) this.latestData.spark = g3.cells[3].value;
-      }
-    }
-
-    // Группа 004 / 005 (каждый 4-й цикл): Напряжение, IAT, Скорость
-    if (cycle === 0 || cycle % 4 === 0) {
-      const g4 = await this.readMeasuringGroup(4).catch(() => null);
-      if (g4 && g4.cells.length > 0) {
-        ok = true;
-        if (g4.cells[1]) this.latestData.voltage = g4.cells[1].value;
-        if (g4.cells[3]) this.latestData.intakeTemp = g4.cells[3].value;
-      }
-      const g5 = await this.readMeasuringGroup(5).catch(() => null);
-      if (g5 && g5.cells.length > 2) {
-        ok = true;
-        this.latestData.speed = Math.round(g5.cells[2].value);
+        for (const cellSpec of spec.cells) {
+          const decoded = grp.cells[cellSpec.cellIndex];
+          if (!decoded || !Number.isFinite(decoded.value)) continue;
+          const dec = Math.max(0, Math.min(4, cellSpec.decimals ?? 1));
+          const k = 10 ** dec;
+          const val = Math.round(decoded.value * k) / k;
+          this.latestData.customSensors[cellSpec.id] = val;
+          if (cellSpec.targetField === 'ltft') this.latestData.ltft = val;
+          else if (cellSpec.targetField === 'boostKpa') this.latestData.boostKpa = val;
+          else if (cellSpec.targetField === 'oilTemp') this.latestData.oilTemp = val;
+        }
       }
     }
 

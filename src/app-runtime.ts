@@ -379,6 +379,9 @@ export function createCarLabRuntime(): CarLabRuntime {
 
     void refreshHistoryCountAction(hosts.logger);
     void refreshRawLogHistoryCount(hosts.terminal);
+    if (session.activeProfile?.catalogStub) {
+      void session.ensureActiveProfileLoaded().catch(() => {});
+    }
 
     return () => {
       disposed = true;

@@ -110,26 +110,62 @@ class WifiTcpTransportManager(private val appContext: Context) : ElmTransport {
     }
 
     @Suppress("DEPRECATION")
-    private fun findActiveWifiNetwork(): Network? {
+    private fun findWifiNetworks(): List<Network> {
         return try {
-            val cm = appContext.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager ?: return null
-            val activeNet = cm.activeNetwork
-            if (activeNet != null) {
-                val caps = cm.getNetworkCapabilities(activeNet)
-                if (caps != null && caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI)) {
-                    return activeNet
+            val cm = appContext.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager ?: return emptyList()
+            val primaryLocal = ArrayList<Network>()
+            val primaryOther = ArrayList<Network>()
+            val fallbackVpnWifi = ArrayList<Network>()
+            val seen = HashSet<Network>()
+
+            fun consider(net: Network?) {
+                if (net == null || !seen.add(net)) return
+                val caps = cm.getNetworkCapabilities(net) ?: return
+                if (!caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI)) return
+                if (caps.hasTransport(NetworkCapabilities.TRANSPORT_VPN)) {
+                    fallbackVpnWifi.add(net)
+                    return
                 }
+                // Адаптер Wi-Fi ELM327 обычно работает как локальная точка доступа без выхода в интернет
+                val hasValidatedInternet = caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED)
+                if (!hasValidatedInternet) {
+                    primaryLocal.add(net)
+                } else {
+                    primaryOther.add(net)
+                }
+            }
+
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+                consider(cm.activeNetwork)
             }
             for (net in cm.allNetworks) {
-                val caps = cm.getNetworkCapabilities(net)
-                if (caps != null && caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI)) {
-                    return net
-                }
+                consider(net)
             }
-            null
+
+            ArrayList<Network>(primaryLocal.size + primaryOther.size + fallbackVpnWifi.size).apply {
+                addAll(primaryLocal)
+                addAll(primaryOther)
+                addAll(fallbackVpnWifi)
+            }
         } catch (_: Exception) {
-            null
+            emptyList()
         }
+    }
+
+    private fun createAndBindSocket(targetNetwork: Network?): Pair<Socket, Boolean> {
+        val sock = Socket()
+        sock.tcpNoDelay = true
+        try { sock.keepAlive = true } catch (_: Exception) {}
+        if (targetNetwork != null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+            return try {
+                targetNetwork.bindSocket(sock)
+                sock to true
+            } catch (e: Exception) {
+                emitLog("warn", "Не удалось привязать TCP-сокет к Wi-Fi сети, используется системный маршрут: ${e.message ?: e}")
+                sock to false
+            }
+        }
+        return sock to false
     }
 
     private fun registerWifiLossWatcher(targetNetwork: Network?, expectedGen: Long) {
@@ -201,38 +237,97 @@ class WifiTcpTransportManager(private val appContext: Context) : ElmTransport {
             }
             closeResources(explicit = true, notify = false)
             emitLog("info", "Подключение Wi-Fi ELM327 TCP $cleanHost:$cleanPort...")
-            var localSock: Socket? = null
-            try {
-                val wifiNetwork = findActiveWifiNetwork()
-                val sock = if (wifiNetwork != null) {
-                    try {
-                        wifiNetwork.socketFactory.createSocket()
-                    } catch (_: Exception) {
-                        Socket().also { s ->
-                            try { wifiNetwork.bindSocket(s) } catch (_: Exception) {}
-                        }
-                    }
-                } else {
-                    Socket()
+            val connectStartMono = SystemClock.elapsedRealtime()
+            val wifiNetworks = findWifiNetworks()
+            val attemptPlan = ArrayList<Network?>()
+            if (wifiNetworks.isNotEmpty()) {
+                attemptPlan.add(wifiNetworks.first())
+                if (wifiNetworks.size > 1) {
+                    attemptPlan.add(wifiNetworks[1])
                 }
-                localSock = sock
-                sock.tcpNoDelay = true
-                try { sock.keepAlive = true } catch (_: Exception) {}
+                // Безопасный fallback на системную маршрутизацию, если привязанный Wi-Fi сокет не смог подключиться
+                attemptPlan.add(null)
+            } else {
+                emitLog("info", "Активная Wi-Fi сеть не обнаружена через ConnectivityManager, используется системный маршрут")
+                attemptPlan.add(null)
+            }
 
-                synchronized(stateLock) {
+            var connectedSock: Socket? = null
+            var connectedNetwork: Network? = null
+            var connectedBound = false
+            var triedUnbound = false
+            var lastError: Exception? = null
+
+            for ((idx, targetNetwork) in attemptPlan.withIndex()) {
+                if (connGen.get() != myGen || destroyedFlag.get()) {
+                    lastError = IOException("Подключение Wi-Fi TCP отменено")
+                    break
+                }
+                if (targetNetwork == null && triedUnbound) {
+                    continue
+                }
+                val elapsed = SystemClock.elapsedRealtime() - connectStartMono
+                val hasMoreAttempts = idx < attemptPlan.lastIndex
+                val attemptTimeout = if (idx == 0 && hasMoreAttempts) {
+                    (safeTimeout / 2).coerceIn(1500, safeTimeout)
+                } else {
+                    (safeTimeout - elapsed).toInt().coerceIn(1500, safeTimeout)
+                }
+
+                var localSock: Socket? = null
+                try {
+                    val (sock, wasBound) = createAndBindSocket(targetNetwork)
+                    localSock = sock
+                    if (!wasBound) {
+                        triedUnbound = true
+                    }
+
+                    synchronized(stateLock) {
+                        if (connGen.get() != myGen || destroyedFlag.get()) {
+                            throw IOException("Подключение Wi-Fi TCP отменено")
+                        }
+                        connectingSocket = sock
+                    }
+
+                    sock.connect(InetSocketAddress(cleanHost, cleanPort), attemptTimeout)
+                    sock.soTimeout = 150
+
                     if (connGen.get() != myGen || destroyedFlag.get()) {
                         throw IOException("Подключение Wi-Fi TCP отменено")
                     }
-                    connectingSocket = sock
+
+                    connectedSock = sock
+                    connectedNetwork = if (wasBound) targetNetwork else null
+                    connectedBound = wasBound
+                    localSock = null // владение передано в connectedSock
+                    break
+                } catch (e: Exception) {
+                    lastError = e
+                    synchronized(stateLock) {
+                        if (connectingSocket === localSock) connectingSocket = null
+                    }
+                    try { localSock?.close() } catch (_: Exception) {}
+                    if (connGen.get() != myGen || destroyedFlag.get()) {
+                        break
+                    }
+                    if (hasMoreAttempts) {
+                        emitLog("warn", "Попытка Wi-Fi TCP #${idx + 1} не удалась (${e.message ?: e}), пробуем резервный маршрут...")
+                    }
                 }
+            }
 
-                sock.connect(InetSocketAddress(cleanHost, cleanPort), safeTimeout)
-                sock.soTimeout = 150
+            val sock = connectedSock
+            if (sock == null) {
+                closeResources(explicit = true, notify = false)
+                val err = lastError
+                dispatchResult(
+                    completion,
+                    Result.failure(M73BleError.PortDiscoveryFailed("Ошибка подключения Wi-Fi TCP ($cleanHost:$cleanPort): ${err?.message ?: err ?: "неизвестная ошибка"}"))
+                )
+                return@safeExecuteIo
+            }
 
-                if (connGen.get() != myGen || destroyedFlag.get()) {
-                    throw IOException("Подключение Wi-Fi TCP отменено")
-                }
-
+            try {
                 val inSt = sock.getInputStream()
                 val outSt = sock.getOutputStream()
                 val info = WifiDeviceInfo(
@@ -248,18 +343,14 @@ class WifiTcpTransportManager(private val appContext: Context) : ElmTransport {
                     outputStream = outSt
                     connectedInfo = info
                 }
-                localSock = null // владение передано в this.socket
                 zeroRxCounter.set(0)
                 connectedFlag.set(true)
-                registerWifiLossWatcher(wifiNetwork, myGen)
-                val netHint = if (wifiNetwork != null) " (Wi-Fi bound)" else ""
+                registerWifiLossWatcher(connectedNetwork, myGen)
+                val netHint = if (connectedBound) " (Wi-Fi bound)" else " (fallback route)"
                 emitLog("info", "Wi-Fi ELM327 подключён: $cleanHost:$cleanPort$netHint")
                 dispatchResult(completion, Result.success(info))
             } catch (e: Exception) {
-                synchronized(stateLock) {
-                    if (connectingSocket === localSock) connectingSocket = null
-                }
-                try { localSock?.close() } catch (_: Exception) {}
+                try { sock.close() } catch (_: Exception) {}
                 closeResources(explicit = true, notify = false)
                 dispatchResult(
                     completion,

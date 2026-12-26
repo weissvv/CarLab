@@ -1,9 +1,9 @@
 /**
  * Универсальный мультимарочный стек диагностики OBD-II (SAE J1979) + CAN ISO-TP (ISO 15765-2/4) + UDS (ISO 14229).
  * Содержит:
- *  - ObdResponseAnalyzer: определение формата шины (CAN 11/29-bit, KWP, ISO 9141, J1850) по AT DPN и структуре кадров
+ *  - BusProtocolDetector: определение формата шины (CAN 11/29-bit, KWP, ISO 9141, J1850) по AT DPN и формату кадров
  *  - IsoTpParser: сборка однокадровых и многокадровых ответов (ISO-TP SF/FF/CF, ELM 0:/1:, разделение по ECU Header)
- *  - ObdQueueOptimizer: пакетный опрос Multi-PID на CAN (до 6 PID в запросе) с автооткатом + обучение числа кадров
+ *  - PollBatchScheduler: планировщик пачек Multi-PID / UDS Mode 22 (в рамках 7-байтного CAN Single Frame или STN-сегментации)
  *  - Obd2Protocol: автоопределение шины, bitmask discovery 0100..01A0, планировщик Fast/Med/Slow, DTC 03/07/0A + UDS 19 02,
  *    Freeze Frame 02, VIN/CalID 09, сканер ЭБУ, поддержка профильных UDS/OBDb/Torque PID.
  */
@@ -17,20 +17,40 @@ import {
   lookupFtbSymptom,
   OBD2_DTC_DICTIONARY
 } from '../dtc-catalog';
+import { ElmBusTracker } from '../elm-bus-tracker';
 import { getActiveElmOptions, getSpacesAtCommand, resolveElmPollingTiming } from '../elm-options';
-import { ElmState } from '../elm-state';
-import { FormulaEngine } from '../formula-engine';
+import {
+  evaluateFormulaGraph,
+  FormulaCycleError,
+  FormulaEngine,
+  parseValueMap,
+  type ResolvedFormulaNode,
+  resolveFormulaOrder
+} from '../formula-engine';
+import {
+  calculateInstantFuelRate,
+  type FuelCalcAvailability,
+  type FuelCalcConfig,
+  type FuelCalcMethod,
+  type FuelCalcSchemeSetting,
+  type FuelType,
+  normalizeFuelCalcConfig,
+  selectFuelCalcMethod
+} from '../fuel-calculator';
 import type {
   BusFormat,
   CustomPidDef,
   DiscoveredEcu,
   DtcCode,
   EcuInfo,
-  ElmStateProtocolLike,
+  ElmBusTrackerLike,
   ElmTransportLike,
   FreezeFrameResult,
+  Mode06SensorMeta,
   Mode06TestResult,
   ObdbBitFormat,
+  ObdOnUdsMode,
+  PidValueMap,
   ReadinessMonitor,
   ReadinessResult,
   SensorDefinition,
@@ -40,24 +60,16 @@ import type {
 } from '../types';
 import { BaseProtocol } from './base';
 import { sendFinalAtReset } from './kline-helpers';
+import {
+  MODE01_BITMASK_OFFSETS,
+  MODE01_BY_HEX,
+  type NumericTelemetryKey,
+  STANDARD_MODE01_PIDS,
+  type StandardMode01PidDef
+} from './obd2-pid-catalog';
 
-export { OBD2_DTC_DICTIONARY };
-
-export type NumericTelemetryKey = {
-  [K in keyof TelemetryData]: TelemetryData[K] extends number ? K : never;
-}[keyof TelemetryData];
-
-export interface StandardMode01PidDef {
-  pid: string;
-  id: string;
-  targetField: NumericTelemetryKey;
-  bytes: number;
-  priority: number;
-  title: string;
-  unit: string;
-  decimals: number;
-  decode: (b: Uint8Array) => number;
-}
+export type { NumericTelemetryKey, StandardMode01PidDef };
+export { OBD2_DTC_DICTIONARY, STANDARD_MODE01_PIDS };
 
 export interface NormalizedCustomPid {
   id: string;
@@ -71,8 +83,14 @@ export interface NormalizedCustomPid {
   unit: string;
   decimals: number;
   priority: number;
+  skipCyclesTarget: number;
   targetField: string | null;
   responsePrefix: string | null;
+  valueMap: PidValueMap | null;
+  mode06: Mode06SensorMeta | null;
+  dependencies: string[];
+  isVirtual: boolean;
+  maxAgeMs: number | null;
   supported: boolean;
 }
 
@@ -83,6 +101,7 @@ export interface ObdPollRequest {
   header: string;
   rxFilter: string;
   priority?: number;
+  skipCyclesTarget?: number;
   def?: StandardMode01PidDef;
   customPid?: NormalizedCustomPid;
 }
@@ -96,11 +115,19 @@ export interface ObdPollBatch {
   items: ObdPollRequest[];
 }
 
-export const OBD_MODE22_LENGTHS_STORAGE_KEY = 'carlab_obd_mode22_lengths_v1';
+export const UDS_DID_LENGTHS_STORAGE_KEY = 'carlab_uds_did_lengths_v1';
+const LEGACY_DID_LENGTHS_STORAGE_KEY = 'carlab_obd_mode22_lengths_v1';
 
 export interface EngineParamsInput {
   displacementL?: number;
   volumetricEfficiency?: number;
+  veMap?: number[];
+  fuelType?: FuelType;
+  fuelCalcScheme?: FuelCalcSchemeSetting;
+  cylinders?: number;
+  injectorFlowCcMin?: number;
+  correctionFactor?: number;
+  detectFuelCut?: boolean;
 }
 
 interface IsoTpFrameEntry {
@@ -175,9 +202,9 @@ export const PROTOCOL_NAMES: Record<string, string> = {
 };
 
 /**
- * Анализатор формата ответа ELM327 (по AT DPN и эвристике заголовков кадров).
+ * Определитель формата шины ELM327 (по AT DPN и детерминированной классификации заголовков кадров).
  */
-export const ObdResponseAnalyzer = {
+export const BusProtocolDetector = {
   parseProtocolNumber(dpnResp: string | null | undefined): string | null {
     const clean = String(dpnResp || '')
       .replace(/[\s\r\n>]/g, '')
@@ -209,27 +236,36 @@ export const ObdResponseAnalyzer = {
       .filter((l) => l.length >= 6);
     if (lines.length === 0) return 'UNKNOWN';
 
-    let can11 = 0;
-    let can29 = 0;
-    let kwp = 0;
+    const counts: Record<'CAN_29BIT' | 'CAN_11BIT' | 'KWP', number> = {
+      CAN_29BIT: 0,
+      CAN_11BIT: 0,
+      KWP: 0
+    };
+
     for (const line of lines) {
-      if (
+      if (/^18D[AB][0-9A-F]{4}/.test(line)) {
+        counts.CAN_29BIT += 1;
+      } else if (
         /^7[E-F][0-9A-F]/.test(line) ||
-        (/^[0-7][0-9A-F]{2}(0[1-7]|1[0-9A-F]|2[0-9A-F])/.test(line) && line.length % 2 === 1)
+        (/^[0-7][0-9A-F]{2}(?:0[1-7]|[12][0-9A-F])/.test(line) && line.length % 2 === 1)
       ) {
-        can11 += 3;
-      }
-      if (/^18DA[0-9A-F]{4}/.test(line) || /^18DB[0-9A-F]{4}/.test(line)) {
-        can29 += 4;
-      }
-      if (/^(486B|8[0-9A-F]F1|C[0-9A-F]F1)/.test(line)) {
-        kwp += 3;
+        counts.CAN_11BIT += 1;
+      } else if (/^(?:486B|[8C][0-9A-F]F1)/.test(line)) {
+        counts.KWP += 1;
       }
     }
-    if (can29 >= can11 && can29 >= kwp && can29 > 0) return 'CAN_29BIT';
-    if (can11 >= kwp && can11 > 0) return 'CAN_11BIT';
-    if (kwp > 0) return 'KWP';
-    return 'UNKNOWN';
+
+    if (
+      counts.CAN_29BIT > 0 &&
+      counts.CAN_29BIT >= counts.CAN_11BIT &&
+      counts.CAN_29BIT >= counts.KWP
+    ) {
+      return 'CAN_29BIT';
+    }
+    if (counts.CAN_11BIT > 0 && counts.CAN_11BIT >= counts.KWP) {
+      return 'CAN_11BIT';
+    }
+    return counts.KWP > 0 ? 'KWP' : 'UNKNOWN';
   }
 };
 
@@ -294,7 +330,7 @@ export const IsoTpParser = {
     // Определяем формат, если не задан явно
     let fmt: BusFormat = formatHint;
     if (!fmt || fmt === 'UNKNOWN') {
-      fmt = ObdResponseAnalyzer.analyzeResponseFormat(cleanLines.join('\n'));
+      fmt = BusProtocolDetector.analyzeResponseFormat(cleanLines.join('\n'));
     }
 
     // Группируем сырые фреймы по ECU ID
@@ -575,15 +611,175 @@ export const IsoTpParser = {
   }
 };
 
+export interface SkipSchedulerChannelState {
+  skippedCycles: number;
+  polledCount: number;
+  skipCyclesTarget: number;
+}
+
+export interface SkipSelectionResult<T extends ObdPollRequest = ObdPollRequest> {
+  due: T[];
+  skipped: T[];
+}
+
+export function resolveSkipCyclesTarget(req: {
+  skipCyclesTarget?: number;
+  priority?: number;
+}): number {
+  if (
+    typeof req.skipCyclesTarget === 'number' &&
+    Number.isFinite(req.skipCyclesTarget) &&
+    req.skipCyclesTarget >= 0
+  ) {
+    return Math.floor(req.skipCyclesTarget);
+  }
+  const prio =
+    typeof req.priority === 'number' && Number.isFinite(req.priority) && req.priority >= 1
+      ? Math.floor(req.priority)
+      : 1;
+  return Math.max(0, prio - 1);
+}
+
+export function getPollRequestKey(req: ObdPollRequest): string {
+  const hdr = req.header || 'DEFAULT';
+  const rx = req.rxFilter || '';
+  if (req.isStandardMode01 && req.pidHex) {
+    return `M01|${hdr}|${rx}|${req.pidHex}`;
+  }
+  if (req.customPid?.id) {
+    return `CUS|${hdr}|${rx}|${req.customPid.id}`;
+  }
+  return `RAW|${hdr}|${rx}|${req.cmd}`;
+}
+
 /**
- * Оптимизатор очереди запросов OBD-II / UDS (SAE J1979 / ISO 15765-4 / ISO 14229):
- * - Склеивает до 6 Mode 01 PID (или до 10 при STN STCSEGT1) в один CAN-запрос
- * - Самообучается длине ответов UDS Mode 22 и склеивает до 3 DID (или до 6 при STN STCSEGT1) в один запрос `22 XX XX YY YY ...`
- * - Упаковывает редкие PID (`priority > 1`) в свободные слоты неполных пачек без доп. запросов
- * - Автоматически откатывает multi-PID при отказе ЭБУ/адаптера
- * - Обучается ожидаемому количеству строк ответа (суффикс 1..N для 0-мс закрытия кадра)
+ * Планировщик приоритетов и прореживания опроса (SkipCyclesTarget):
+ * - В первом цикле сессии (или при появлении нового канала) опрашивает все активные каналы.
+ * - Высокоприоритетные датчики (`skipCyclesTarget === 0`) опрашиваются каждый цикл.
+ * - Медленные датчики (`skipCyclesTarget = N > 0`) пропускают N циклов и опрашиваются раз в N+1 циклов,
+ *   оставаясь в пуле `skipped` для бесплатной упаковки в недозаполненные CAN Multi-PID пачки.
+ * - При единственном активном канале или когда все каналы попали в пропуск, гарантирует непустой такт.
+ * - Метод `select()` не мутирует состояние; счётчики обновляются только в `commit()`.
  */
-export class ObdQueueOptimizer {
+export class PollSkipScheduler {
+  private channelState = new Map<string, SkipSchedulerChannelState>();
+  private cycleIndex = 0;
+
+  reset(): void {
+    this.channelState.clear();
+    this.cycleIndex = 0;
+  }
+
+  getCycleIndex(): number {
+    return this.cycleIndex;
+  }
+
+  getChannelState(key: string): SkipSchedulerChannelState | undefined {
+    const st = this.channelState.get(key);
+    return st ? { ...st } : undefined;
+  }
+
+  select<T extends ObdPollRequest>(allRequests: T[]): SkipSelectionResult<T> {
+    if (allRequests.length === 0) {
+      return { due: [], skipped: [] };
+    }
+    if (this.cycleIndex === 0 || allRequests.length <= 1) {
+      return { due: [...allRequests], skipped: [] };
+    }
+
+    const due: T[] = [];
+    const skipped: T[] = [];
+
+    for (const req of allRequests) {
+      const target = resolveSkipCyclesTarget(req);
+      const key = getPollRequestKey(req);
+      const entry = this.channelState.get(key);
+
+      if (target <= 0 || !entry || entry.polledCount === 0 || entry.skippedCycles === 0) {
+        due.push(req);
+      } else {
+        skipped.push(req);
+      }
+    }
+
+    // Если активны только медленные датчики и все попали в пропуск — продвигаем наиболее «созревший»
+    if (due.length === 0 && skipped.length > 0) {
+      let bestIdx = 0;
+      let bestRatio = -1;
+      let bestTarget = Number.POSITIVE_INFINITY;
+      for (let i = 0; i < skipped.length; i++) {
+        const req = skipped[i];
+        const target = Math.max(1, resolveSkipCyclesTarget(req));
+        const st = this.channelState.get(getPollRequestKey(req));
+        const ratio = (st?.skippedCycles ?? 0) / target;
+        if (ratio > bestRatio || (ratio === bestRatio && target < bestTarget)) {
+          bestRatio = ratio;
+          bestTarget = target;
+          bestIdx = i;
+        }
+      }
+      const [promoted] = skipped.splice(bestIdx, 1);
+      due.push(promoted);
+    }
+
+    return { due, skipped };
+  }
+
+  commit(
+    allRequests: ObdPollRequest[],
+    polledRequests: ObdPollRequest[],
+    successfulKeys?: Set<string> | null
+  ): void {
+    const polledSet = new Set<string>();
+    for (const r of polledRequests) {
+      polledSet.add(getPollRequestKey(r));
+    }
+
+    for (const req of allRequests) {
+      const key = getPollRequestKey(req);
+      const target = resolveSkipCyclesTarget(req);
+      let entry = this.channelState.get(key);
+      if (!entry) {
+        entry = { skippedCycles: 0, polledCount: 0, skipCyclesTarget: target };
+        this.channelState.set(key, entry);
+      }
+      entry.skipCyclesTarget = target;
+
+      if (polledSet.has(key)) {
+        const succeeded = successfulKeys ? successfulKeys.has(key) : true;
+        if (succeeded) {
+          entry.polledCount += 1;
+          entry.skippedCycles = target > 0 ? 1 : 0;
+        } else if (entry.polledCount === 0) {
+          // Ещё ни разу не получили валидное значение — повторим в следующем цикле
+          entry.skippedCycles = 0;
+        } else {
+          entry.skippedCycles = target > 0 ? 1 : 0;
+        }
+      } else if (target <= 0) {
+        entry.skippedCycles = 0;
+      } else {
+        entry.skippedCycles += 1;
+        if (entry.skippedCycles > target) {
+          entry.skippedCycles = 0;
+        }
+      }
+    }
+
+    this.cycleIndex += 1;
+  }
+}
+
+/**
+ * Планировщик пакетных запросов CAN/ISO-TP (PollBatchScheduler):
+ * - Группирует до 6 Mode 01 PID (1 байт SID + 6×1 байт PID = 7 байт CAN Single Frame ISO 15765-2;
+ *   при активной TX-сегментации STN `STCSEGT1` — до 10 PID).
+ * - Кэширует длины полезных данных UDS Mode 22 и объединяет до 3 DID (1 байт SID + 3×2 байт DID = 7 байт
+ *   CAN Single Frame; при STN-сегментации — до 6 DID) в один запрос `22 <DID1><DID2>...`.
+ * - Дополняет недозаполненные пачки низкоприоритетными датчиками без генерации лишних CAN-транзакций.
+ * - Автоматически откатывает пакетный режим при отказе ЭБУ и обучается числу строк ответа (суффикс ELM 1..9).
+ */
+export class PollBatchScheduler {
   multiPidEnabled = true;
   mode22MultiPidEnabled = true;
   maxBatchSize = 6;
@@ -598,7 +794,7 @@ export class ObdQueueOptimizer {
 
   constructor() {
     this.reset();
-    this._loadMode22Lengths();
+    this._loadDidLengths();
   }
 
   reset(clearLearnedMode22 = false): void {
@@ -627,10 +823,12 @@ export class ObdQueueOptimizer {
     return `${hdr}|${normCmd}`;
   }
 
-  private _loadMode22Lengths(): void {
+  private _loadDidLengths(): void {
     try {
       if (typeof localStorage === 'undefined') return;
-      const raw = localStorage.getItem(OBD_MODE22_LENGTHS_STORAGE_KEY);
+      const raw =
+        localStorage.getItem(UDS_DID_LENGTHS_STORAGE_KEY) ||
+        localStorage.getItem(LEGACY_DID_LENGTHS_STORAGE_KEY);
       if (!raw) return;
       const parsed = JSON.parse(raw) as Record<string, unknown>;
       if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return;
@@ -645,7 +843,7 @@ export class ObdQueueOptimizer {
     }
   }
 
-  private _saveMode22Lengths(): void {
+  private _saveDidLengths(): void {
     try {
       if (typeof localStorage === 'undefined') return;
       const obj: Record<string, number> = {};
@@ -655,7 +853,7 @@ export class ObdQueueOptimizer {
         count += 1;
         if (count >= 250) break;
       }
-      localStorage.setItem(OBD_MODE22_LENGTHS_STORAGE_KEY, JSON.stringify(obj));
+      localStorage.setItem(UDS_DID_LENGTHS_STORAGE_KEY, JSON.stringify(obj));
     } catch {
       // ignore storage errors
     }
@@ -705,7 +903,7 @@ export class ObdQueueOptimizer {
     const key = this._mode22Key(headerKey, normCmd);
     if (this.mode22DataLengths.get(key) === dataByteLen) return;
     this.mode22DataLengths.set(key, dataByteLen);
-    if (persist) this._saveMode22Lengths();
+    if (persist) this._saveDidLengths();
   }
 
   getMode22Length(headerKey: string | null | undefined, cmd: string): number | null {
@@ -719,7 +917,8 @@ export class ObdQueueOptimizer {
     if (persist) {
       try {
         if (typeof localStorage !== 'undefined') {
-          localStorage.removeItem(OBD_MODE22_LENGTHS_STORAGE_KEY);
+          localStorage.removeItem(UDS_DID_LENGTHS_STORAGE_KEY);
+          localStorage.removeItem(LEGACY_DID_LENGTHS_STORAGE_KEY);
         }
       } catch {
         // ignore storage errors
@@ -801,11 +1000,23 @@ export class ObdQueueOptimizer {
       const canMulti01 = this.isMultiPidAllowed(hdrKey, busFormat);
       const canMulti22 = this.isMode22MultiAllowed(hdrKey, busFormat);
       const mode01Items: ObdPollRequest[] = [];
+      const obdUdsItems: ObdPollRequest[] = [];
       const mode22Items: ObdPollRequest[] = [];
       const otherItems: ObdPollRequest[] = [];
 
       for (const item of grp.items) {
         if (
+          item.isStandardMode01 &&
+          item.pidHex &&
+          /^[0-9A-F]{2}$/.test(item.pidHex) &&
+          item.cmd.startsWith('22F4')
+        ) {
+          if (canMulti22) {
+            obdUdsItems.push(item);
+          } else {
+            otherItems.push(item);
+          }
+        } else if (
           canMulti01 &&
           item.isStandardMode01 &&
           item.pidHex &&
@@ -832,6 +1043,7 @@ export class ObdQueueOptimizer {
             cand.isStandardMode01 &&
             cand.pidHex &&
             /^[0-9A-F]{2}$/.test(cand.pidHex) &&
+            !cand.cmd.startsWith('22F4') &&
             !existingPids.has(cand.pidHex)
           ) {
             mode01Items.push(cand);
@@ -859,6 +1071,49 @@ export class ObdQueueOptimizer {
             header: grp.header,
             rxFilter: grp.rxFilter,
             cmd: `01${slice[0].pidHex}`,
+            items: slice
+          });
+        }
+      }
+
+      // Упаковка стандартных OBD-on-UDS (22 F4 xx) в мульти-DID пачки по mode22Limit
+      if (canMulti22 && obdUdsItems.length > 0 && obdUdsItems.length % mode22Limit !== 0) {
+        const freeSlots = mode22Limit - (obdUdsItems.length % mode22Limit);
+        const existingPids = new Set(obdUdsItems.map((it) => it.pidHex));
+        let added = 0;
+        for (const cand of groupPool) {
+          if (added >= freeSlots) break;
+          if (
+            cand.isStandardMode01 &&
+            cand.pidHex &&
+            /^[0-9A-F]{2}$/.test(cand.pidHex) &&
+            cand.cmd.startsWith('22F4') &&
+            !existingPids.has(cand.pidHex)
+          ) {
+            obdUdsItems.push(cand);
+            existingPids.add(cand.pidHex);
+            added += 1;
+          }
+        }
+      }
+
+      for (let i = 0; i < obdUdsItems.length; i += mode22Limit) {
+        const slice = obdUdsItems.slice(i, i + mode22Limit);
+        if (slice.length > 1) {
+          batches.push({
+            isMulti: true,
+            multiKind: 'mode22',
+            header: grp.header,
+            rxFilter: grp.rxFilter,
+            cmd: `22${slice.map((s) => `F4${s.pidHex}`).join('')}`,
+            items: slice
+          });
+        } else {
+          batches.push({
+            isMulti: false,
+            header: grp.header,
+            rxFilter: grp.rxFilter,
+            cmd: `22F4${slice[0].pidHex}`,
             items: slice
           });
         }
@@ -912,7 +1167,27 @@ export class ObdQueueOptimizer {
         }
       }
 
+      const otherByCmd = new Map<string, ObdPollRequest[]>();
+      const otherSingles: ObdPollRequest[] = [];
       for (const item of otherItems) {
+        if (!item.isStandardMode01 && item.cmd) {
+          const list = otherByCmd.get(item.cmd) || [];
+          list.push(item);
+          otherByCmd.set(item.cmd, list);
+        } else {
+          otherSingles.push(item);
+        }
+      }
+      for (const [cmd, grouped] of otherByCmd.entries()) {
+        batches.push({
+          isMulti: false,
+          header: grp.header,
+          rxFilter: grp.rxFilter,
+          cmd,
+          items: grouped
+        });
+      }
+      for (const item of otherSingles) {
         batches.push({
           isMulti: false,
           header: grp.header,
@@ -1067,290 +1342,101 @@ const MODE06_TID_NAMES: Record<number, string> = {
   12: 'Счётчик пропусков (текущий цикл вождения)'
 };
 
-// Стандартные PID Mode 01 (SAE J1979) с точными формулами и приоритетом опроса
-export const STANDARD_MODE01_PIDS: StandardMode01PidDef[] = [
-  {
-    pid: '0C',
-    id: 'rpm',
-    targetField: 'rpm',
-    bytes: 2,
-    priority: 1,
-    title: 'Обороты двигателя',
-    unit: 'об/мин',
-    decimals: 0,
-    decode: (b) => Math.round(((b[0] << 8) | b[1]) / 4)
-  },
-  {
-    pid: '0D',
-    id: 'speed',
-    targetField: 'speed',
-    bytes: 1,
-    priority: 1,
-    title: 'Скорость автомобиля',
-    unit: 'км/ч',
-    decimals: 0,
-    decode: (b) => b[0]
-  },
-  {
-    pid: '11',
-    id: 'throttle',
-    targetField: 'throttle',
-    bytes: 1,
-    priority: 1,
-    title: 'Положение дросселя',
-    unit: '%',
-    decimals: 1,
-    decode: (b) => _round1((b[0] * 100) / 255)
-  },
-  {
-    pid: '04',
-    id: 'calcLoad',
-    targetField: 'calcLoad',
-    bytes: 1,
-    priority: 1,
-    title: 'Расчётная нагрузка ДВС',
-    unit: '%',
-    decimals: 1,
-    decode: (b) => _round1((b[0] * 100) / 255)
-  },
-  {
-    pid: '10',
-    id: 'maf',
-    targetField: 'maf',
-    bytes: 2,
-    priority: 1,
-    title: 'Расход воздуха (ДМРВ)',
-    unit: 'кг/ч',
-    decimals: 1,
-    decode: (b) => _round1((((b[0] << 8) | b[1]) / 100) * 3.6)
-  },
-  {
-    pid: '0B',
-    id: 'mapKpa',
-    targetField: 'mapKpa',
-    bytes: 1,
-    priority: 1,
-    title: 'Давление во впуске (MAP)',
-    unit: 'кПа',
-    decimals: 0,
-    decode: (b) => b[0]
-  },
-  {
-    pid: '0E',
-    id: 'spark',
-    targetField: 'spark',
-    bytes: 1,
-    priority: 1,
-    title: 'Угол опережения (УОЗ)',
-    unit: '°',
-    decimals: 1,
-    decode: (b) => _round1(b[0] / 2 - 64)
-  },
+export interface Mode06FormulaSpec {
+  formula: string;
+  unit: string;
+  decimals: number;
+  signed: boolean;
+  mul: number;
+  offset: number;
+}
 
-  {
-    pid: '06',
-    id: 'stft',
-    targetField: 'stft',
-    bytes: 1,
-    priority: 3,
-    title: 'Краткосрочная корр. (STFT)',
-    unit: '%',
-    decimals: 2,
-    decode: (b) => _round2(((b[0] - 128) * 100) / 128)
-  },
-  {
-    pid: '07',
-    id: 'ltft',
-    targetField: 'ltft',
-    bytes: 1,
-    priority: 3,
-    title: 'Долгосрочная корр. (LTFT)',
-    unit: '%',
-    decimals: 2,
-    decode: (b) => _round2(((b[0] - 128) * 100) / 128)
-  },
-  {
-    pid: '14',
-    id: 'o2Volt',
-    targetField: 'o2Volt',
-    bytes: 2,
-    priority: 3,
-    title: 'Датчик кислорода B1S1',
-    unit: 'В',
-    decimals: 3,
-    decode: (b) => _round3(b[0] / 200)
-  },
-  {
-    pid: '15',
-    id: 'o2Volt2',
-    targetField: 'o2Volt2',
-    bytes: 2,
-    priority: 3,
-    title: 'Датчик кислорода B1S2',
-    unit: 'В',
-    decimals: 3,
-    decode: (b) => _round3(b[0] / 200)
-  },
-  {
-    pid: '0A',
-    id: 'fuelPressure',
-    targetField: 'fuelPressureKpa',
-    bytes: 1,
-    priority: 3,
-    title: 'Давление топлива',
-    unit: 'кПа',
-    decimals: 0,
-    decode: (b) => b[0] * 3
-  },
-  {
-    pid: '5E',
-    id: 'fuelRate',
-    targetField: 'fuelRate',
-    bytes: 2,
-    priority: 3,
-    title: 'Расход топлива ДВС',
-    unit: 'л/ч',
-    decimals: 2,
-    decode: (b) => _round2(((b[0] << 8) | b[1]) / 20)
-  },
-  {
-    pid: '44',
-    id: 'targetLambda',
-    targetField: 'targetLambda',
-    bytes: 2,
-    priority: 3,
-    title: 'Заданная лямбда (EQ)',
-    unit: 'λ',
-    decimals: 3,
-    decode: (b) => _round3((((b[0] << 8) | b[1]) * 2) / 65536)
-  },
-  {
-    pid: '2E',
-    id: 'purgeRate',
-    targetField: 'purgeRate',
-    bytes: 1,
-    priority: 3,
-    title: 'Продувка адсорбера (EVAP)',
-    unit: '%',
-    decimals: 1,
-    decode: (b) => _round1((b[0] * 100) / 255)
-  },
-
-  {
-    pid: '05',
-    id: 'temp',
-    targetField: 'temp',
-    bytes: 1,
-    priority: 6,
-    title: 'Температура ОЖ',
-    unit: '°C',
-    decimals: 0,
-    decode: (b) => b[0] - 40
-  },
-  {
-    pid: '0F',
-    id: 'intakeTemp',
-    targetField: 'intakeTemp',
-    bytes: 1,
-    priority: 6,
-    title: 'Температура впуска (IAT)',
-    unit: '°C',
-    decimals: 0,
-    decode: (b) => b[0] - 40
-  },
-  {
-    pid: '42',
-    id: 'voltage',
-    targetField: 'voltage',
-    bytes: 2,
-    priority: 6,
-    title: 'Напряжение ЭБУ',
-    unit: 'В',
-    decimals: 2,
-    decode: (b) => _round2(((b[0] << 8) | b[1]) / 1000)
-  },
-  {
-    pid: '33',
-    id: 'baroKpa',
-    targetField: 'baroKpa',
-    bytes: 1,
-    priority: 8,
-    title: 'Барометрическое давление',
-    unit: 'кПа',
-    decimals: 0,
-    decode: (b) => b[0]
-  },
-  {
-    pid: '2F',
-    id: 'fuelLevel',
-    targetField: 'fuelLevel',
-    bytes: 1,
-    priority: 8,
-    title: 'Уровень топлива',
-    unit: '%',
-    decimals: 1,
-    decode: (b) => _round1((b[0] * 100) / 255)
-  },
-  {
-    pid: '5C',
-    id: 'oilTemp',
-    targetField: 'oilTemp',
-    bytes: 1,
-    priority: 8,
-    title: 'Температура масла ДВС',
-    unit: '°C',
-    decimals: 0,
-    decode: (b) => b[0] - 40
-  },
-  {
-    pid: '46',
-    id: 'ambientTemp',
-    targetField: 'ambientTemp',
-    bytes: 1,
-    priority: 8,
-    title: 'Температура наружного воздуха',
-    unit: '°C',
-    decimals: 0,
-    decode: (b) => b[0] - 40
-  },
-  {
-    pid: '3C',
-    id: 'catTemp1',
-    targetField: 'catTemp1',
-    bytes: 2,
-    priority: 8,
-    title: 'Температура катализатора B1S1',
-    unit: '°C',
-    decimals: 1,
-    decode: (b) => _round1(((b[0] << 8) | b[1]) / 10 - 40)
-  },
-  {
-    pid: '1F',
-    id: 'runTimeSec',
-    targetField: 'runTimeSec',
-    bytes: 2,
-    priority: 8,
-    title: 'Время работы после пуска',
-    unit: 'с',
-    decimals: 0,
-    decode: (b) => (b[0] << 8) | b[1]
-  },
-  {
-    pid: '43',
-    id: 'frlLoad',
-    targetField: 'frlLoad',
-    bytes: 2,
-    priority: 3,
-    title: 'Абсолютная нагрузка',
-    unit: '%',
-    decimals: 1,
-    decode: (b) => _round1((((b[0] << 8) | b[1]) * 100) / 255)
+/**
+ * Формирует безопасную RPN-формулу масштабирования 2-байтного значения Mode 06
+ * по коду единицы измерения UASID (SAE J1979 Table B.1).
+ */
+export function buildMode06Formula(uasid: string | number): Mode06FormulaSpec {
+  const uasidNum =
+    typeof uasid === 'number'
+      ? uasid & 0xff
+      : Number.parseInt(String(uasid || '01').replace(/[^0-9A-Fa-f]/g, ''), 16) & 0xff;
+  const scale: UasidScale = MODE06_UASID_TABLE[uasidNum] || {
+    mul: 1,
+    unit: '',
+    signed: uasidNum >= 0x80
+  };
+  const rawExpr = scale.signed ? 'S16(A, B)' : 'U16(A, B)';
+  const offset = scale.offset || 0;
+  let formula = scale.mul === 1 ? rawExpr : `${rawExpr} * ${scale.mul}`;
+  if (offset > 0) {
+    formula = `${formula} + ${offset}`;
+  } else if (offset < 0) {
+    formula = `${formula} - ${Math.abs(offset)}`;
   }
-];
 
-const MODE01_BY_HEX = new Map<string, StandardMode01PidDef>(
-  STANDARD_MODE01_PIDS.map((p) => [p.pid, p])
-);
+  let decimals = 0;
+  if (scale.mul < 0.001) decimals = 4;
+  else if (scale.mul < 0.01) decimals = 3;
+  else if (scale.mul < 0.1) decimals = 2;
+  else if (scale.mul < 1) decimals = 1;
+
+  return {
+    formula,
+    unit: scale.unit || '',
+    decimals,
+    signed: scale.signed,
+    mul: scale.mul,
+    offset
+  };
+}
+
+/**
+ * Генерирует определение живого пользовательского PID из результата бортового теста Mode 06
+ * (команда `06 <MID>`, разбор нужного `TID` и масштабирование по SAE J1979 UASID).
+ */
+export function createCustomPidFromMode06Test(
+  test: Mode06TestResult,
+  options?: { header?: string; rxFilter?: string }
+): CustomPidDef {
+  const midHex = String(test?.mid || '')
+    .replace(/[^0-9A-Fa-f]/g, '')
+    .toUpperCase()
+    .padStart(2, '0');
+  const tidHex = String(test?.tid || '')
+    .replace(/[^0-9A-Fa-f]/g, '')
+    .toUpperCase()
+    .padStart(2, '0');
+  if (!/^[0-9A-F]{2}$/.test(midHex) || !/^[0-9A-F]{2}$/.test(tidHex)) {
+    throw new Error('Некорректные коды MID/TID теста Mode 06');
+  }
+  const uasidHex = String(test?.uasid || '01')
+    .replace(/[^0-9A-Fa-f]/g, '')
+    .toUpperCase()
+    .padStart(2, '0');
+  const spec = buildMode06Formula(uasidHex);
+  const midLabel = String(test.midName || `MID $${midHex}`).trim();
+  const tidLabel = String(test.tidName || `TID $${tidHex}`).trim();
+  const shortBase = midLabel.length > 22 ? `${midLabel.slice(0, 21)}…` : midLabel;
+
+  return {
+    id: `m6_${midHex.toLowerCase()}_${tidHex.toLowerCase()}`,
+    title: `${midLabel}: ${tidLabel}`,
+    shortTitle: `${shortBase} (${tidHex})`,
+    cmd: `06${midHex}`,
+    header: options?.header ? String(options.header).replace(/\s+/g, '').toUpperCase() : '',
+    rxFilter: options?.rxFilter ? String(options.rxFilter).replace(/\s+/g, '').toUpperCase() : '',
+    formula: spec.formula,
+    unit: String(test.unit || spec.unit || ''),
+    decimals: spec.decimals,
+    priority: 3,
+    mode06: {
+      mid: midHex,
+      tid: tidHex,
+      uasid: uasidHex
+    },
+    supported: true
+  };
+}
 
 // Типовые адреса CAN 11-bit блоков для сканера ЭБУ (ISO 15765-4 / ISO 14229)
 export const STANDARD_CAN11_ECUS: UdsEcuTarget[] = [
@@ -1383,13 +1469,18 @@ export class Obd2Protocol extends BaseProtocol {
 
   profile: Partial<VehicleProfile> & { id: string; name: string };
   formulaEngine: FormulaEngine;
-  optimizer: ObdQueueOptimizer;
+  optimizer: PollBatchScheduler;
+  skipScheduler: PollSkipScheduler;
   detectedProtocolCode: string | null = null;
   detectedProtocolName = 'Не определён';
   busFormat: BusFormat = 'UNKNOWN';
+  obdOnUdsMode: ObdOnUdsMode = 'auto';
+  obdOnUdsActive = false;
+  mode01Prefix: '01' | '22F4' = '01';
   supportedMode01Pids = new Set<string>();
   discoveredEcus: DiscoveredEcu[] = [];
   customPids: NormalizedCustomPid[] = [];
+  formulaMaxAgeMs = 5000;
   _pollCycleCount = 0;
   _lastVoltageAt = 0;
   _activeHeader: string | null = null;
@@ -1397,8 +1488,12 @@ export class Obd2Protocol extends BaseProtocol {
   _lastFuelCalcTs = 0;
   engineDisplacementL: number;
   volumetricEfficiency: number;
-  private _fallbackState: ElmState | null = null;
+  fuelCalcConfig: FuelCalcConfig;
+  activeFuelCalcMethod: FuelCalcMethod = 'none';
+  private _fallbackState: ElmBusTracker | null = null;
   private _warnedUnsafeCustomPids = new Set<string>();
+  private _sensorTimestamps: Record<string, number> = Object.create(null);
+  private _orderedCrossPids: ResolvedFormulaNode<NormalizedCustomPid>[] = [];
 
   constructor(elm: ElmTransportLike, profile: Partial<VehicleProfile> | null = null) {
     super(elm, {
@@ -1416,6 +1511,7 @@ export class Obd2Protocol extends BaseProtocol {
       udsEcus: [],
       ...profile
     };
+    this.obdOnUdsMode = this.profile.obdOnUdsMode || 'auto';
     this.capabilities = BaseProtocol.createDefaultCapabilities({
       freezeFrame: true,
       readiness: true,
@@ -1426,26 +1522,48 @@ export class Obd2Protocol extends BaseProtocol {
     });
 
     this.formulaEngine = new FormulaEngine();
-    this.optimizer = new ObdQueueOptimizer();
+    this.optimizer = new PollBatchScheduler();
+    this.skipScheduler = new PollSkipScheduler();
     this.engineDisplacementL =
       Number(this.profile.engineDisplacementL) > 0 ? Number(this.profile.engineDisplacementL) : 1.6;
     this.volumetricEfficiency =
       Number(this.profile.volumetricEfficiency) > 0
         ? Number(this.profile.volumetricEfficiency)
         : 0.85;
+    this.fuelCalcConfig = normalizeFuelCalcConfig({
+      displacementL: this.engineDisplacementL,
+      volumetricEfficiency: this.volumetricEfficiency,
+      cylinders: this.profile.cylinderCount || 4
+    });
 
     this._loadProfilePids();
   }
 
-  setEngineParams({ displacementL, volumetricEfficiency }: EngineParamsInput = {}): void {
-    const disp = Number(displacementL);
-    const ve = Number(volumetricEfficiency);
-    if (Number.isFinite(disp) && disp >= 0.4 && disp <= 12.0) {
-      this.engineDisplacementL = disp;
-    }
-    if (Number.isFinite(ve) && ve >= 0.3 && ve <= 1.5) {
-      this.volumetricEfficiency = ve;
-    }
+  setEngineParams(params: EngineParamsInput = {}): void {
+    const veExplicit = params.veMap !== undefined;
+    const veScalarProvided =
+      params.volumetricEfficiency !== undefined &&
+      Number.isFinite(Number(params.volumetricEfficiency)) &&
+      !veExplicit;
+    const nextCfg = normalizeFuelCalcConfig({
+      displacementL: params.displacementL ?? this.fuelCalcConfig.displacementL,
+      volumetricEfficiency: params.volumetricEfficiency ?? this.fuelCalcConfig.volumetricEfficiency,
+      veMap: veExplicit ? params.veMap : veScalarProvided ? undefined : this.fuelCalcConfig.veMap,
+      fuelType: params.fuelType ?? this.fuelCalcConfig.fuelType,
+      scheme: params.fuelCalcScheme ?? this.fuelCalcConfig.scheme,
+      cylinders: params.cylinders ?? this.fuelCalcConfig.cylinders,
+      injectorFlowCcMin: params.injectorFlowCcMin ?? this.fuelCalcConfig.injectorFlowCcMin,
+      correctionFactor: params.correctionFactor ?? this.fuelCalcConfig.correctionFactor,
+      detectFuelCut: params.detectFuelCut ?? this.fuelCalcConfig.detectFuelCut
+    });
+    this.fuelCalcConfig = nextCfg;
+    this.engineDisplacementL = nextCfg.displacementL;
+    this.volumetricEfficiency = nextCfg.volumetricEfficiency;
+  }
+
+  resetPollScheduler(): void {
+    this._pollCycleCount = 0;
+    this.skipScheduler.reset();
   }
 
   resetTripFuelStats(): void {
@@ -1458,10 +1576,10 @@ export class Obd2Protocol extends BaseProtocol {
     }
   }
 
-  _getElmState(): ElmStateProtocolLike | null {
+  _getElmState(): ElmBusTrackerLike | null {
     if (this.elm?.state) return this.elm.state;
     if (!this._fallbackState) {
-      this._fallbackState = new ElmState();
+      this._fallbackState = new ElmBusTracker();
     }
     return this._fallbackState;
   }
@@ -1474,8 +1592,112 @@ export class Obd2Protocol extends BaseProtocol {
     return this.elm.send(cmd, timeoutMs);
   }
 
-  _loadProfilePids(): void {
-    this.customPids = [];
+  private _normalizeCustomPid(item: CustomPidDef): NormalizedCustomPid | null {
+    if (!item?.id) return null;
+    const cmd = item.cmd ? String(item.cmd).replace(/\s+/g, '').toUpperCase() : '';
+    const formula = item.formula ? String(item.formula).trim() : null;
+    let dependencies: string[] = [];
+    if (formula) {
+      try {
+        dependencies = this.formulaEngine.extractDependencies(formula);
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : String(err);
+        this.elm?.log('warn', `Ошибка компиляции формулы PID «${item.id}»: ${msg}`);
+        return null;
+      }
+    }
+    const isVirtual = !cmd && Boolean(formula && dependencies.length > 0);
+    if (!cmd && !isVirtual) return null;
+
+    const mode06: Mode06SensorMeta | null =
+      item.mode06?.mid && item.mode06?.tid
+        ? {
+            mid: String(item.mode06.mid)
+              .replace(/[^0-9A-Fa-f]/g, '')
+              .toUpperCase()
+              .padStart(2, '0'),
+            tid: String(item.mode06.tid)
+              .replace(/[^0-9A-Fa-f]/g, '')
+              .toUpperCase()
+              .padStart(2, '0'),
+            ...(item.mode06.uasid
+              ? {
+                  uasid: String(item.mode06.uasid)
+                    .replace(/[^0-9A-Fa-f]/g, '')
+                    .toUpperCase()
+                    .padStart(2, '0')
+                }
+              : {})
+          }
+        : null;
+
+    const priority =
+      item.priority !== undefined && Number.isFinite(item.priority) ? item.priority : 3;
+    return {
+      id: String(item.id),
+      title: String(item.title || item.name || item.id),
+      shortTitle: String(item.shortTitle || item.title || item.id),
+      cmd,
+      header: item.header
+        ? String(item.header).replace(/\s+/g, '').toUpperCase()
+        : this.profile.defaultHeader || '',
+      rxFilter: item.rxFilter ? String(item.rxFilter).replace(/\s+/g, '').toUpperCase() : '',
+      formula,
+      fmt: item.fmt || null,
+      unit: String(item.unit || ''),
+      decimals: item.decimals !== undefined && Number.isFinite(item.decimals) ? item.decimals : 2,
+      priority,
+      skipCyclesTarget: resolveSkipCyclesTarget({
+        skipCyclesTarget: item.skipCyclesTarget,
+        priority
+      }),
+      targetField: item.targetField || null,
+      responsePrefix: item.responsePrefix
+        ? String(item.responsePrefix).replace(/\s+/g, '').toUpperCase()
+        : null,
+      valueMap: parseValueMap(item.valueMap),
+      mode06,
+      dependencies,
+      isVirtual,
+      maxAgeMs:
+        typeof item.maxAgeMs === 'number' && Number.isFinite(item.maxAgeMs) && item.maxAgeMs >= 0
+          ? item.maxAgeMs
+          : null,
+      supported: item.supported !== false
+    };
+  }
+
+  private _rebuildCrossPidGraph(): void {
+    let candidates = this.customPids.filter(
+      (cp) => cp.supported && cp.formula && cp.dependencies.length > 0
+    );
+    const maxAttempts = candidates.length + 1;
+    for (let attempt = 0; attempt < maxAttempts; attempt++) {
+      try {
+        this._orderedCrossPids = resolveFormulaOrder(candidates, this.formulaEngine);
+        return;
+      } catch (err) {
+        if (err instanceof FormulaCycleError) {
+          this.elm?.log('warn', err.message);
+          const cyclicIds = new Set(err.cycle);
+          for (const cp of this.customPids) {
+            if (cyclicIds.has(cp.id)) {
+              cp.supported = false;
+            }
+          }
+          candidates = candidates.filter((cp) => !cyclicIds.has(cp.id));
+          continue;
+        }
+        const msg = err instanceof Error ? err.message : String(err);
+        this.elm?.log('warn', `Ошибка построения графа кросс-PID формул: ${msg}`);
+        this._orderedCrossPids = [];
+        return;
+      }
+    }
+    this._orderedCrossPids = [];
+  }
+
+  private _syncSensorRegistry(): void {
     const defs: SensorDefinition[] = [];
     for (const p of STANDARD_MODE01_PIDS) {
       defs.push({
@@ -1483,42 +1705,19 @@ export class Obd2Protocol extends BaseProtocol {
         title: p.title,
         unit: p.unit,
         decimals: p.decimals,
-        category: 'obd2',
-        targetField: p.targetField,
+        valueMap: p.valueMap ?? null,
+        category: p.category || 'obd2',
+        targetField: p.targetField || `customSensors.${p.id}`,
         pidHex: p.pid
       });
     }
-    const list: CustomPidDef[] = Array.isArray(this.profile.customPids)
-      ? this.profile.customPids
-      : [];
-    for (const item of list) {
-      if (!item?.id || !item.cmd) continue;
-      const pidObj: NormalizedCustomPid = {
-        id: String(item.id),
-        title: String(item.title || item.name || item.id),
-        shortTitle: String(item.shortTitle || item.title || item.id),
-        cmd: String(item.cmd).replace(/\s+/g, '').toUpperCase(),
-        header: item.header
-          ? String(item.header).replace(/\s+/g, '').toUpperCase()
-          : this.profile.defaultHeader || '',
-        rxFilter: item.rxFilter ? String(item.rxFilter).replace(/\s+/g, '').toUpperCase() : '',
-        formula: item.formula || null,
-        fmt: item.fmt || null,
-        unit: String(item.unit || ''),
-        decimals: item.decimals !== undefined && Number.isFinite(item.decimals) ? item.decimals : 2,
-        priority: item.priority !== undefined && Number.isFinite(item.priority) ? item.priority : 3,
-        targetField: item.targetField || null,
-        responsePrefix: item.responsePrefix
-          ? String(item.responsePrefix).replace(/\s+/g, '').toUpperCase()
-          : null,
-        supported: item.supported !== false
-      };
-      this.customPids.push(pidObj);
+    for (const pidObj of this.customPids) {
       defs.push({
         id: pidObj.id,
         title: pidObj.title,
         unit: pidObj.unit,
         decimals: pidObj.decimals,
+        valueMap: pidObj.valueMap,
         category: 'custom',
         targetField: pidObj.targetField || `customSensors.${pidObj.id}`,
         isCustom: true
@@ -1527,24 +1726,66 @@ export class Obd2Protocol extends BaseProtocol {
     this.sensorRegistry.setDefinitions(defs);
   }
 
+  _loadProfilePids(): void {
+    this.customPids = [];
+    const list: CustomPidDef[] = Array.isArray(this.profile.customPids)
+      ? this.profile.customPids
+      : [];
+    for (const item of list) {
+      const pidObj = this._normalizeCustomPid(item);
+      if (!pidObj) continue;
+      this.customPids.push(pidObj);
+    }
+    this._rebuildCrossPidGraph();
+    this._syncSensorRegistry();
+  }
+
+  /** Динамически добавляет или обновляет пользовательский PID на живой сессии без переподключения. */
+  addCustomPid(item: CustomPidDef): NormalizedCustomPid | null {
+    const pidObj = this._normalizeCustomPid(item);
+    if (!pidObj) return null;
+    if (!Array.isArray(this.profile.customPids)) {
+      this.profile.customPids = [];
+    }
+    const rawIdx = this.profile.customPids.findIndex((p) => p.id === item.id);
+    if (rawIdx >= 0) this.profile.customPids[rawIdx] = { ...item };
+    else this.profile.customPids.push({ ...item });
+
+    const normIdx = this.customPids.findIndex((p) => p.id === pidObj.id);
+    if (normIdx >= 0) this.customPids[normIdx] = pidObj;
+    else this.customPids.push(pidObj);
+
+    this._rebuildCrossPidGraph();
+    this._syncSensorRegistry();
+    return pidObj;
+  }
+
   _parseBitmaskSupport(bytes: Uint8Array, baseOffset: number): boolean {
-    // bytes[0] = 0x41, bytes[1] = baseOffset (0x00, 0x20, ...), bytes[2..5] = 4-byte bitmask
+    // Поддерживает классический Mode 01 [0x41, baseOffset, m0..m3]
+    // и OBD-on-UDS / WWH-OBD (ISO 27145) [0x62, 0xF4, baseOffset, m0..m3]
     if (!bytes || bytes.length < 6) return false;
-    let start = 0;
-    if (bytes[0] === 0x41 && bytes[1] === baseOffset) {
+    let start = -1;
+    if (bytes.length >= 7 && bytes[0] === 0x62 && bytes[1] === 0xf4 && bytes[2] === baseOffset) {
+      start = 3;
+    } else if (bytes[0] === 0x41 && bytes[1] === baseOffset) {
       start = 2;
     } else {
-      // Ищем пару [0x41, baseOffset]
-      let found = -1;
-      for (let i = 0; i + 5 < bytes.length; i++) {
-        if (bytes[i] === 0x41 && bytes[i + 1] === baseOffset) {
-          found = i + 2;
+      for (let i = 0; i + 6 < bytes.length; i++) {
+        if (bytes[i] === 0x62 && bytes[i + 1] === 0xf4 && bytes[i + 2] === baseOffset) {
+          start = i + 3;
           break;
         }
       }
-      if (found === -1) return false;
-      start = found;
+      if (start === -1) {
+        for (let i = 0; i + 5 < bytes.length; i++) {
+          if (bytes[i] === 0x41 && bytes[i + 1] === baseOffset) {
+            start = i + 2;
+            break;
+          }
+        }
+      }
     }
+    if (start === -1 || start + 4 > bytes.length) return false;
     for (let byteIdx = 0; byteIdx < 4; byteIdx++) {
       const mask = bytes[start + byteIdx];
       for (let bit = 0; bit < 8; bit++) {
@@ -1559,11 +1800,38 @@ export class Obd2Protocol extends BaseProtocol {
     return this.supportedMode01Pids.has(nextBitPid);
   }
 
+  private async _probeObdOnUds(
+    busHint: BusFormat
+  ): Promise<{ raw: string; parsed: Map<string, Uint8Array> } | null> {
+    // ISO 27145 WWH-OBD: зондируем 22 F8 10 (информация OBD-on-UDS) и 22 F4 00 (маска PID 01..20)
+    await this.elm.send('22F810', 1800).catch(() => '');
+    const rawF400 = await this.elm.send('22F400', 2500).catch(() => '');
+    if (IsoTpParser.isNegativeOrEmpty(rawF400)) return null;
+    const fmt =
+      busHint !== 'UNKNOWN' ? busHint : BusProtocolDetector.analyzeResponseFormat(rawF400);
+    const parsed = IsoTpParser.parse(rawF400, fmt, '22');
+    for (const payload of parsed.values()) {
+      if (
+        payload.length >= 7 &&
+        payload[0] === 0x62 &&
+        payload[1] === 0xf4 &&
+        payload[2] === 0x00
+      ) {
+        return { raw: rawF400, parsed };
+      }
+    }
+    return null;
+  }
+
   async initEcu(): Promise<boolean> {
     this.isInitialized = false;
     this.optimizer.reset();
+    this.skipScheduler.reset();
     this.supportedMode01Pids.clear();
     this.discoveredEcus = [];
+    this.obdOnUdsActive = false;
+    this.mode01Prefix = '01';
+    this.activeFuelCalcMethod = 'none';
     this._pollCycleCount = 0;
     this._activeHeader = null;
     this._activeRxFilter = null;
@@ -1622,25 +1890,84 @@ export class Obd2Protocol extends BaseProtocol {
       this._activeHeader = this.profile.defaultHeader;
     }
 
-    // Пробный запрос 0100 — запускает автопоиск протокола шины и возвращает первую маску поддерживаемых PID
-    this.elm.log('info', 'Автоопределение шины OBD-II (01 00)...');
-    const probeRaw = await this.elm.send('0100', 4500);
-    if (IsoTpParser.isNegativeOrEmpty(probeRaw)) {
-      throw new Error(
-        'ЭБУ автомобиля не ответил на OBD-II запрос 01 00. Проверьте зажигание и выбранный профиль.'
+    const isCanCapableProfile =
+      protoCode === '0' ||
+      protoCode === '6' ||
+      protoCode === '7' ||
+      protoCode === '8' ||
+      protoCode === '9';
+
+    let probeRaw = '';
+    let parsed0100 = new Map<string, Uint8Array>();
+
+    if (this.obdOnUdsMode === 'prefer' && isCanCapableProfile) {
+      this.elm.log('info', 'Проверка OBD-on-UDS / WWH-OBD (22 F8 10 / 22 F4 00)...');
+      const udsProbe = await this._probeObdOnUds(
+        BusProtocolDetector.getFormatFromProtocol(protoCode)
       );
+      if (udsProbe) {
+        this.obdOnUdsActive = true;
+        this.mode01Prefix = '22F4';
+        probeRaw = udsProbe.raw;
+        parsed0100 = udsProbe.parsed;
+      }
+    }
+
+    if (!this.obdOnUdsActive) {
+      // Пробный запрос 0100 — запускает автопоиск протокола шины и возвращает первую маску поддерживаемых PID
+      this.elm.log('info', 'Автоопределение шины OBD-II (01 00)...');
+      probeRaw = await this.elm.send('0100', 4500);
     }
 
     const dpnRaw = await this.elm.send('AT DPN', 600).catch(() => '');
-    this.detectedProtocolCode = ObdResponseAnalyzer.parseProtocolNumber(dpnRaw);
-    this.detectedProtocolName = ObdResponseAnalyzer.getProtocolName(this.detectedProtocolCode);
-    this.busFormat = ObdResponseAnalyzer.getFormatFromProtocol(this.detectedProtocolCode);
-    if (this.busFormat === 'UNKNOWN') {
-      this.busFormat = ObdResponseAnalyzer.analyzeResponseFormat(probeRaw);
+    this.detectedProtocolCode = BusProtocolDetector.parseProtocolNumber(dpnRaw);
+    this.detectedProtocolName = BusProtocolDetector.getProtocolName(this.detectedProtocolCode);
+    this.busFormat = BusProtocolDetector.getFormatFromProtocol(this.detectedProtocolCode);
+    if (this.busFormat === 'UNKNOWN' && probeRaw) {
+      this.busFormat = BusProtocolDetector.analyzeResponseFormat(probeRaw);
     }
 
-    const parsed0100 = IsoTpParser.parse(probeRaw, this.busFormat, '01');
+    if (!this.obdOnUdsActive && !IsoTpParser.isNegativeOrEmpty(probeRaw)) {
+      parsed0100 = IsoTpParser.parse(probeRaw, this.busFormat, '01');
+    }
+
+    // Автоопределение OBD-on-UDS / WWH-OBD (ISO 27145) на CAN-шине, если классический 01 00 не ответил
+    const canTryWwhObd =
+      !this.obdOnUdsActive &&
+      parsed0100.size === 0 &&
+      this.obdOnUdsMode !== 'disable' &&
+      (this._isCanBus() || (this.busFormat === 'UNKNOWN' && isCanCapableProfile));
+
+    if (canTryWwhObd) {
+      this.elm.log(
+        'info',
+        'Классический 01 00 не ответил — проверка OBD-on-UDS (22 F8 10 / 22 F4 00)...'
+      );
+      const udsProbe = await this._probeObdOnUds(this.busFormat);
+      if (udsProbe) {
+        this.obdOnUdsActive = true;
+        this.mode01Prefix = '22F4';
+        probeRaw = udsProbe.raw;
+        parsed0100 = udsProbe.parsed;
+        if (this.busFormat === 'UNKNOWN') {
+          this.busFormat = BusProtocolDetector.analyzeResponseFormat(probeRaw);
+          if (this.busFormat === 'UNKNOWN') {
+            this.busFormat = protoCode === '7' || protoCode === '9' ? 'CAN_29BIT' : 'CAN_11BIT';
+          }
+        }
+        this.elm.log(
+          'info',
+          'Обнаружен OBD-on-UDS / WWH-OBD (ISO 27145): чтение PID переведено на префикс 22 F4 xx'
+        );
+      }
+    }
+
     if (parsed0100.size === 0) {
+      if (IsoTpParser.isNegativeOrEmpty(probeRaw)) {
+        throw new Error(
+          'ЭБУ автомобиля не ответил на OBD-II запрос 01 00 (и WWH-OBD 22 F4 00). Проверьте зажигание и выбранный профиль.'
+        );
+      }
       throw new Error(`Не удалось разобрать ответ 01 00 (${String(probeRaw).slice(0, 48)})`);
     }
 
@@ -1655,15 +1982,15 @@ export class Obd2Protocol extends BaseProtocol {
       }
     }
 
-    // Дочитываем маски поддерживаемых PID 0120, 0140, 0160, 0180, 01A0
-    const maskOffsets = [0x20, 0x40, 0x60, 0x80, 0xa0];
-    for (const off of maskOffsets) {
+    // Дочитываем маски поддерживаемых PID 0120..01C0 (или 22F420..22F4C0 при OBD-on-UDS)
+    const expectedMaskSid = this.obdOnUdsActive ? '22' : '01';
+    for (const off of MODE01_BITMASK_OFFSETS) {
       if (!hasNext) break;
       const pidHex = off.toString(16).toUpperCase().padStart(2, '0');
       try {
-        const resp = await this.elm.send(`01${pidHex}`, 1500);
+        const resp = await this.elm.send(`${this.mode01Prefix}${pidHex}`, 1500);
         if (IsoTpParser.isNegativeOrEmpty(resp)) break;
-        const map = IsoTpParser.parse(resp, this.busFormat, '01');
+        const map = IsoTpParser.parse(resp, this.busFormat, expectedMaskSid);
         hasNext = false;
         for (const payload of map.values()) {
           if (this._parseBitmaskSupport(payload, off)) {
@@ -1675,10 +2002,15 @@ export class Obd2Protocol extends BaseProtocol {
       }
     }
 
-    // На CAN-шине включаем ST-сегментацию (если доступна) и ускоренный адаптивный тайминг
+    // На CAN-шине включаем аппаратную сегментацию STN / vLinker (если доступна) и ускоренный адаптивный тайминг
     this.optimizer.mode22MultiPidEnabled = elmOpts.mode22MultiPid;
     if (this.busFormat === 'CAN_11BIT' || this.busFormat === 'CAN_29BIT') {
-      if (st?.supportsST) {
+      if (st?.configureCanSegmentation) {
+        const seg = await st.configureCanSegmentation(this.elm, {
+          enabled: elmOpts.stnSegmentation
+        });
+        this.optimizer.stnSegmentationActive = Boolean(seg.txEnabled);
+      } else if (st?.supportsST && elmOpts.stnSegmentation) {
         await st.sendIfChanged(this.elm, 'STCSEGR1', 500).catch(() => {});
         await st.sendIfChanged(this.elm, 'STCSEGT1', 500).catch(() => {});
         this.optimizer.stnSegmentationActive = Boolean(st.stnTxSeg);
@@ -1705,9 +2037,10 @@ export class Obd2Protocol extends BaseProtocol {
     }
 
     this.isInitialized = true;
+    const modeTag = this.obdOnUdsActive ? ' [OBD-on-UDS 22F4]' : '';
     this.elm.log(
       'info',
-      `OBD-II готов: ${this.detectedProtocolName} (${this.busFormat}), найдено PID: ${this.supportedMode01Pids.size}, ЭБУ: ${this.discoveredEcus.map((e) => e.rx).join(', ') || '1'}`
+      `OBD-II готов${modeTag}: ${this.detectedProtocolName} (${this.busFormat}), найдено PID: ${this.supportedMode01Pids.size}, ЭБУ: ${this.discoveredEcus.map((e) => e.rx).join(', ') || '1'}`
     );
     return true;
   }
@@ -1781,11 +2114,12 @@ export class Obd2Protocol extends BaseProtocol {
   }
 
   override getKeepAliveCommand(): string {
-    return '01 00';
+    return this.obdOnUdsActive ? '22 F4 00' : '01 00';
   }
 
   override getDisplayName(): string {
-    return this.detectedProtocolName || this.protocolName;
+    const base = this.detectedProtocolName || this.protocolName;
+    return this.obdOnUdsActive ? `${base} (OBD-on-UDS)` : base;
   }
 
   async checkEcuAlive(): Promise<boolean> {
@@ -1793,9 +2127,11 @@ export class Obd2Protocol extends BaseProtocol {
     try {
       const defHdr = this.profile.defaultHeader || (this.busFormat === 'CAN_11BIT' ? '7DF' : '');
       await this._ensureBusTarget(defHdr, '').catch(() => {});
-      const resp = await this.elm.send('0100', 800);
+      const cmd = this.obdOnUdsActive ? '22F400' : '0100';
+      const sid = this.obdOnUdsActive ? '22' : '01';
+      const resp = await this.elm.send(cmd, 800);
       if (IsoTpParser.isNegativeOrEmpty(resp)) return false;
-      const parsed = IsoTpParser.parse(resp, this.busFormat, '01');
+      const parsed = IsoTpParser.parse(resp, this.busFormat, sid);
       return parsed.size > 0;
     } catch {
       return false;
@@ -1817,36 +2153,68 @@ export class Obd2Protocol extends BaseProtocol {
         : targetHdr !== this._activeHeader;
       if (needHeader) {
         const resp = await this._sendAt(`AT SH ${targetHdr}`, 500);
-        if (ElmState.isOkResponse(resp)) {
+        if (ElmBusTracker.isOkResponse(resp)) {
           this._activeHeader = targetHdr;
         }
       }
     }
+    const elmOpts = getActiveElmOptions();
+    const useAtcmOpt = this._isCanBus() && elmOpts.optimizeAtcraWithAtcm;
+
     if (targetRx) {
-      const needRx = st
-        ? !st.isAlreadySet(`AT CRA ${targetRx}`)
-        : targetRx !== this._activeRxFilter;
-      if (needRx) {
-        const resp = await this._sendAt(`AT CRA ${targetRx}`, 500).catch(() => '');
-        if (ElmState.isOkResponse(resp)) {
-          this._activeRxFilter = targetRx;
+      if (st?.applyRxFilter && useAtcmOpt) {
+        const resp = await st
+          .applyRxFilter(this.elm, targetRx, {
+            optimizeAtcraWithAtcm: true,
+            is29Bit: this.busFormat === 'CAN_29BIT',
+            timeoutMs: 500
+          })
+          .catch(() => '');
+        if (ElmBusTracker.isOkResponse(resp)) {
+          this._activeRxFilter = st.isOpenCanMask?.() ? '' : targetRx;
         }
-        if (st && targetHdr && targetHdr !== '7DF') {
+        if (targetHdr && targetHdr !== '7DF') {
           await st.configureFlowControl(this.elm, targetHdr, targetRx);
+        }
+      } else {
+        const needRx = st
+          ? !st.isAlreadySet(`AT CRA ${targetRx}`)
+          : targetRx !== this._activeRxFilter;
+        if (needRx) {
+          const resp = await this._sendAt(`AT CRA ${targetRx}`, 500).catch(() => '');
+          if (ElmBusTracker.isOkResponse(resp)) {
+            this._activeRxFilter = targetRx;
+          }
+          if (st && targetHdr && targetHdr !== '7DF') {
+            await st.configureFlowControl(this.elm, targetHdr, targetRx);
+          }
         }
       }
     } else {
-      const needClearRx = st ? !st.isAlreadySet('AT CRA') : this._activeRxFilter !== '';
-      if (needClearRx) {
-        const resp = await this._sendAt('AT CRA', 500).catch(() => '');
-        if (ElmState.isOkResponse(resp)) {
+      if (st?.applyRxFilter && useAtcmOpt) {
+        const resp = await st
+          .applyRxFilter(this.elm, '', {
+            optimizeAtcraWithAtcm: true,
+            is29Bit: this.busFormat === 'CAN_29BIT',
+            timeoutMs: 500
+          })
+          .catch(() => '');
+        if (ElmBusTracker.isOkResponse(resp)) {
           this._activeRxFilter = '';
         }
+      } else {
+        const needClearRx = st ? !st.isAlreadySet('AT CRA') : this._activeRxFilter !== '';
+        if (needClearRx) {
+          const resp = await this._sendAt('AT CRA', 500).catch(() => '');
+          if (ElmBusTracker.isOkResponse(resp)) {
+            this._activeRxFilter = '';
+          }
+        }
       }
-      const normTargetHdr = ElmState.normalizeCmd(targetHdr);
+      const normTargetHdr = ElmBusTracker.normalizeCmd(targetHdr);
       const isBroadcast = !normTargetHdr || normTargetHdr === '7DF' || normTargetHdr === '18DB33F1';
       const activeFcHdr = (st as { flowControlHeader?: string | null } | null)?.flowControlHeader;
-      const normFcHdr = activeFcHdr ? ElmState.normalizeCmd(activeFcHdr) : '';
+      const normFcHdr = activeFcHdr ? ElmBusTracker.normalizeCmd(activeFcHdr) : '';
       if (
         st &&
         (isBroadcast || (normFcHdr && normFcHdr !== normTargetHdr)) &&
@@ -1858,14 +2226,19 @@ export class Obd2Protocol extends BaseProtocol {
   }
 
   /**
-   * Разбирает мульти-PID или одиночный Mode 01 payload вида: 41 0C 0D 20 0D 3C 05 82 ...
+   * Разбирает мульти-PID или одиночный payload Mode 01 (`41 0C 0D 20 ...`)
+   * и OBD-on-UDS / WWH-OBD (`62 F4 0C 0D 20 F4 0D 3C ...`).
    */
   _decodeMode01Payload(
     bytes: Uint8Array,
     requestedPids: Array<string | null> | null,
     decodedPidsOut?: Set<string> | null
   ): number {
-    if (!bytes || bytes.length < 3 || bytes[0] !== 0x41) return 0;
+    if (!bytes || bytes.length < 3) return 0;
+    const isClassic = bytes[0] === 0x41;
+    const isObdUds = bytes[0] === 0x62 && bytes.length >= 4 && bytes[1] === 0xf4;
+    if (!isClassic && !isObdUds) return 0;
+
     let pos = 1;
     let decodedCount = 0;
     const allowedSet = requestedPids
@@ -1873,6 +2246,10 @@ export class Obd2Protocol extends BaseProtocol {
       : null;
 
     while (pos < bytes.length) {
+      if (isObdUds) {
+        if (pos + 2 > bytes.length || bytes[pos] !== 0xf4) break;
+        pos += 1;
+      }
       const pidHex = bytes[pos].toString(16).toUpperCase().padStart(2, '0');
       const def = MODE01_BY_HEX.get(pidHex);
       if (!def) break; // Неизвестная длина PID — останавливаем разбор пачки безопасно
@@ -1884,7 +2261,15 @@ export class Obd2Protocol extends BaseProtocol {
       if (decodedPidsOut?.has(pidHex)) continue;
       const val = def.decode(slice);
       if (val !== null && val !== undefined && Number.isFinite(val)) {
-        this.latestData[def.targetField] = val;
+        const now = Date.now();
+        if (def.targetField) {
+          this.latestData[def.targetField] = val;
+          this._sensorTimestamps[def.targetField] = now;
+        } else {
+          if (!this.latestData.customSensors) this.latestData.customSensors = {};
+          this.latestData.customSensors[def.id] = val;
+          this._sensorTimestamps[def.id] = now;
+        }
         decodedPidsOut?.add(pidHex);
         decodedCount += 1;
       }
@@ -1893,54 +2278,122 @@ export class Obd2Protocol extends BaseProtocol {
   }
 
   /**
-   * Декодирует пользовательский / профильный PID (UDS 22 xxxx, KWP 21 xx, OBDb bit-signal или формулу).
+   * Извлекает и масштабирует значение заданного теста `(MID, TID)` из полезной нагрузки Mode 06 (`46 ...`).
+   */
+  static decodeMode06TestValue(
+    payloadBytes: Uint8Array,
+    mode06: Mode06SensorMeta,
+    formula: string | null = null,
+    formulaEngine: FormulaEngine = new FormulaEngine()
+  ): number | null {
+    if (!payloadBytes || payloadBytes.length < 10 || payloadBytes[0] !== 0x46) return null;
+    const targetMid = Number.parseInt(mode06.mid, 16);
+    const targetTid = Number.parseInt(mode06.tid, 16);
+    if (!Number.isFinite(targetMid) || !Number.isFinite(targetTid)) return null;
+    const expectedUasid = mode06.uasid ? Number.parseInt(mode06.uasid, 16) : Number.NaN;
+
+    for (let i = 1; i + 8 < payloadBytes.length; i += 9) {
+      const mid = payloadBytes[i];
+      const tid = payloadBytes[i + 1];
+      const uasid = payloadBytes[i + 2];
+      if (mid !== targetMid || tid !== targetTid) continue;
+      const valueBytes = payloadBytes.subarray(i + 3, i + 5);
+      const useStoredFormula = Boolean(
+        formula && (!Number.isFinite(expectedUasid) || uasid === expectedUasid)
+      );
+      const expr = useStoredFormula && formula ? formula : buildMode06Formula(uasid).formula;
+      return formulaEngine.evaluate(expr, valueBytes);
+    }
+    return null;
+  }
+
+  static createCustomPidFromMode06Test = createCustomPidFromMode06Test;
+
+  private _buildSensorValueSnapshot(): Record<string, number> {
+    const snap: Record<string, number> = Object.create(null);
+    const d = this.latestData as unknown as Record<string, unknown>;
+    for (const [key, val] of Object.entries(d)) {
+      if (typeof val === 'number' && Number.isFinite(val)) {
+        snap[key] = val;
+      }
+    }
+    if (this.latestData.customSensors) {
+      for (const [cid, cval] of Object.entries(this.latestData.customSensors)) {
+        if (typeof cval === 'number' && Number.isFinite(cval)) {
+          snap[cid] = cval;
+        }
+      }
+    }
+    return snap;
+  }
+
+  /**
+   * Декодирует пользовательский / профильный PID (UDS 22 xxxx, KWP 21 xx, Mode 06, OBDb bit-signal или формулу).
    */
   _decodeCustomPid(pidObj: NormalizedCustomPid, payloadBytes: Uint8Array): number | null {
     if (!payloadBytes || payloadBytes.length === 0) return null;
-    // Вычисляем положительный префикс ответа (например 22F40D -> 62F40D, 2101 -> 6101, 010C -> 410C)
-    let dataStart = 0;
-    const reqHex = pidObj.cmd;
-    const reqSid = Number.parseInt(reqHex.slice(0, 2), 16);
-    const posSid = (reqSid + 0x40) & 0xff;
-
     if (payloadBytes[0] === 0x7f) return null;
 
-    if (pidObj.responsePrefix) {
-      const prefBytes = _hexToUint8(pidObj.responsePrefix);
-      let match = prefBytes.length <= payloadBytes.length;
-      for (let i = 0; match && i < prefBytes.length; i++) {
-        if (payloadBytes[i] !== prefBytes[i]) match = false;
-      }
-      if (!match) return null;
-      dataStart = prefBytes.length;
-    } else if (payloadBytes[0] === posSid) {
-      // Автоопределение длины эха DID/PID: Mode 22 -> 3 байта (62 HH LL), Mode 01/21 -> 2 байта (41 PP / 61 PP)
-      if (reqSid === 0x22 && reqHex.length >= 6 && payloadBytes.length >= 3) {
-        const d1 = Number.parseInt(reqHex.slice(2, 4), 16);
-        const d2 = Number.parseInt(reqHex.slice(4, 6), 16);
-        if (payloadBytes[1] === d1 && payloadBytes[2] === d2) dataStart = 3;
-        else return null;
-      } else if (reqHex.length >= 4 && payloadBytes.length >= 2) {
-        const p1 = Number.parseInt(reqHex.slice(2, 4), 16);
-        if (payloadBytes[1] === p1) dataStart = 2;
-        else return null;
-      } else {
-        dataStart = 1;
-      }
-    } else {
-      return null;
-    }
-
-    const dataBytes = payloadBytes.subarray(dataStart);
-    if (dataBytes.length === 0) return null;
-
     let val: number | null = null;
-    if (pidObj.fmt && this.formulaEngine) {
-      val = this.formulaEngine.evaluateBitSignal(dataBytes, pidObj.fmt);
-    } else if (pidObj.formula && this.formulaEngine) {
-      val = this.formulaEngine.evaluate(pidObj.formula, dataBytes);
+    if (pidObj.mode06) {
+      val = Obd2Protocol.decodeMode06TestValue(
+        payloadBytes,
+        pidObj.mode06,
+        pidObj.formula,
+        this.formulaEngine
+      );
     } else {
-      val = dataBytes[0];
+      // Вычисляем положительный префикс ответа (например 22F40D -> 62F40D, 2101 -> 6101, 010C -> 410C)
+      let dataStart = 0;
+      const reqHex = pidObj.cmd;
+      const reqSid = Number.parseInt(reqHex.slice(0, 2), 16);
+      const posSid = (reqSid + 0x40) & 0xff;
+
+      if (pidObj.responsePrefix) {
+        const prefBytes = _hexToUint8(pidObj.responsePrefix);
+        let match = prefBytes.length <= payloadBytes.length;
+        for (let i = 0; match && i < prefBytes.length; i++) {
+          if (payloadBytes[i] !== prefBytes[i]) match = false;
+        }
+        if (!match) return null;
+        dataStart = prefBytes.length;
+      } else if (payloadBytes[0] === posSid) {
+        // Автоопределение длины эха DID/PID: Mode 22 -> 3 байта (62 HH LL), Mode 01/21 -> 2 байта (41 PP / 61 PP)
+        if (reqSid === 0x22 && reqHex.length >= 6 && payloadBytes.length >= 3) {
+          const d1 = Number.parseInt(reqHex.slice(2, 4), 16);
+          const d2 = Number.parseInt(reqHex.slice(4, 6), 16);
+          if (payloadBytes[1] === d1 && payloadBytes[2] === d2) dataStart = 3;
+          else return null;
+        } else if (reqHex.length >= 4 && payloadBytes.length >= 2) {
+          const p1 = Number.parseInt(reqHex.slice(2, 4), 16);
+          if (payloadBytes[1] === p1) dataStart = 2;
+          else return null;
+        } else {
+          dataStart = 1;
+        }
+      } else {
+        return null;
+      }
+
+      const dataBytes = payloadBytes.subarray(dataStart);
+      if (dataBytes.length === 0) return null;
+
+      if (pidObj.fmt && this.formulaEngine) {
+        val = this.formulaEngine.evaluateBitSignal(dataBytes, pidObj.fmt);
+      } else if (pidObj.formula && this.formulaEngine) {
+        if (pidObj.dependencies.length > 0) {
+          val = this.formulaEngine.evaluate(pidObj.formula, dataBytes, {
+            sensors: this._buildSensorValueSnapshot(),
+            timestamps: this._sensorTimestamps,
+            now: Date.now(),
+            maxAgeMs: pidObj.maxAgeMs ?? this.formulaMaxAgeMs
+          });
+        } else {
+          val = this.formulaEngine.evaluate(pidObj.formula, dataBytes);
+        }
+      } else {
+        val = dataBytes[0];
+      }
     }
 
     if (val === null || !Number.isFinite(val)) return null;
@@ -1949,40 +2402,181 @@ export class Obd2Protocol extends BaseProtocol {
     return Math.round(val * k) / k;
   }
 
+  _evaluateVirtualCrossPids(now = Date.now()): void {
+    const virtualNodes = this._orderedCrossPids.filter((n) => n.item.isVirtual && n.item.supported);
+    if (virtualNodes.length === 0) return;
+
+    const baseSensors = this._buildSensorValueSnapshot();
+    const results = evaluateFormulaGraph(
+      virtualNodes,
+      {
+        sensors: baseSensors,
+        timestamps: this._sensorTimestamps,
+        now,
+        maxAgeMs: this.formulaMaxAgeMs
+      },
+      this.formulaEngine
+    );
+
+    if (!this.latestData.customSensors) this.latestData.customSensors = {};
+    for (const node of virtualNodes) {
+      const val = results[node.id];
+      if (val === null || val === undefined || !Number.isFinite(val)) continue;
+      const dec = Math.max(
+        0,
+        Math.min(4, Number.isFinite(node.item.decimals) ? node.item.decimals : 2)
+      );
+      const k = 10 ** dec;
+      const rounded = Math.round(val * k) / k;
+      this.latestData.customSensors[node.id] = rounded;
+      this._sensorTimestamps[node.id] = now;
+      if (node.item.targetField && !node.item.targetField.includes('.')) {
+        setTelemetryField(this.latestData, node.item.targetField, rounded);
+        this._sensorTimestamps[node.item.targetField] = now;
+      }
+    }
+  }
+
+  private _getFuelCalcAvailability(): FuelCalcAvailability {
+    const custom = this.latestData.customSensors || {};
+    const hasCustomCycle =
+      typeof custom.cylFuelRateMg === 'number' && Number.isFinite(custom.cylFuelRateMg);
+    const hasCustomInj =
+      (Number.isFinite(this.latestData.injTime) && this.latestData.injTime > 0) ||
+      this.customPids.some(
+        (cp) => cp.supported && (cp.targetField === 'injTime' || cp.id === 'injTime')
+      );
+    return {
+      hasFuelRate5E: this.supportedMode01Pids.has('5E'),
+      hasFuelRate9D: this.supportedMode01Pids.has('9D'),
+      hasCycleFuel: this.supportedMode01Pids.has('A2') || hasCustomCycle,
+      hasHardwareMaf: this.supportedMode01Pids.has('10') || this.supportedMode01Pids.has('66'),
+      hasMap: this.supportedMode01Pids.has('0B'),
+      hasRpm: this.supportedMode01Pids.has('0C') || this.latestData.rpm > 0,
+      hasLoadAbs: this.supportedMode01Pids.has('43'),
+      hasInjector: hasCustomInj
+    };
+  }
+
+  private _resolveBestLambda(): number | null {
+    const c = this.latestData.customSensors;
+    if (c) {
+      for (const key of ['o2WbLambda1', 'o2WbCurLambda1', 'o2WideRangeB1S1']) {
+        const v = c[key];
+        if (typeof v === 'number' && Number.isFinite(v) && v >= 0.5 && v <= 2.5) {
+          return v;
+        }
+      }
+    }
+    if (
+      this.supportedMode01Pids.has('44') &&
+      Number.isFinite(this.latestData.targetLambda) &&
+      this.latestData.targetLambda >= 0.5 &&
+      this.latestData.targetLambda <= 2.5
+    ) {
+      return this.latestData.targetLambda;
+    }
+    return null;
+  }
+
   _updateDerivedMetrics(integrateFuelAndDistance = true): void {
     const d = this.latestData;
+    const nowTs = Date.now();
     // Наддув (кПа): MAP - BARO
     if (Number.isFinite(d.mapKpa) && d.mapKpa > 0) {
       const baro = Number.isFinite(d.baroKpa) && d.baroKpa > 50 ? d.baroKpa : 101.3;
       d.boostKpa = _round1(d.mapKpa - baro);
+      if (this._sensorTimestamps.mapKpa) {
+        this._sensorTimestamps.boostKpa = this._sensorTimestamps.mapKpa;
+      }
     }
     // Совместимость с виджетами CarLab (адаптации, мощность, момент, цикловой воздух, флаги)
     if (Number.isFinite(d.stft)) {
       d.lambdaCorr = _round3(1 + d.stft / 100);
       d.addAdapt = d.stft;
+      if (this._sensorTimestamps.stft) {
+        this._sensorTimestamps.lambdaCorr = this._sensorTimestamps.stft;
+        this._sensorTimestamps.addAdapt = this._sensorTimestamps.stft;
+      }
     }
     if (Number.isFinite(d.ltft)) {
       d.multAdapt = _round3(1 + d.ltft / 100);
+      if (this._sensorTimestamps.ltft) {
+        this._sensorTimestamps.multAdapt = this._sensorTimestamps.ltft;
+      }
     }
 
-    // Speed-Density расчёт расхода воздуха для иномарок без ДМРВ (MAP + IAT + RPM + объём ДВС + VE)
-    const hasHardwareMaf = this.supportedMode01Pids.has('10');
-    if (!hasHardwareMaf && d.rpm > 100 && Number.isFinite(d.mapKpa) && d.mapKpa > 5) {
-      const iatC =
-        this.supportedMode01Pids.has('0F') && Number.isFinite(d.intakeTemp) ? d.intakeTemp : 25;
-      const tempK = Math.max(200, iatC + 273.15);
-      // V_flow (л/с) = (Displacement_L * RPM / 120) * VE; m_air (г/с) = (MAP_kPa * V_flow * 28.97) / (8.31446 * T_K)
-      const vFlowLs = ((this.engineDisplacementL * d.rpm) / 120) * this.volumetricEfficiency;
-      const mafGs = (d.mapKpa * vFlowLs * 28.97) / (8.31446 * tempK);
-      if (Number.isFinite(mafGs) && mafGs >= 0) {
-        d.maf = _round1(mafGs * 3.6); // в канонические кг/ч
+    const custom = d.customSensors || {};
+    const availability = this._getFuelCalcAvailability();
+    const hardwareMaf = this.supportedMode01Pids.has('10')
+      ? d.maf
+      : this.supportedMode01Pids.has('66') && typeof custom.mafSensorA === 'number'
+        ? custom.mafSensorA
+        : null;
+    if (!this.supportedMode01Pids.has('10') && typeof hardwareMaf === 'number' && hardwareMaf > 0) {
+      d.maf = hardwareMaf;
+    }
+
+    // 6-уровневый каскадный расчёт расхода топлива + Speed-Density MAF с 8-точечной картой VE
+    const fuelResult = calculateInstantFuelRate(
+      {
+        rpm: d.rpm,
+        speed: d.speed,
+        throttle: d.throttle,
+        calcLoad: d.calcLoad,
+        directFuelRateLph: availability.hasFuelRate5E ? d.fuelRate : null,
+        directFuelRateGs:
+          availability.hasFuelRate9D && typeof custom.fuelRateMultiGs === 'number'
+            ? custom.fuelRateMultiGs
+            : null,
+        cycleFuelMg: typeof custom.cylFuelRateMg === 'number' ? custom.cylFuelRateMg : null,
+        hardwareMafKgh: hardwareMaf,
+        mapKpa: availability.hasMap ? d.mapKpa : null,
+        intakeTempC:
+          this.supportedMode01Pids.has('0F') && Number.isFinite(d.intakeTemp) ? d.intakeTemp : null,
+        baroKpa:
+          this.supportedMode01Pids.has('33') && Number.isFinite(d.baroKpa) ? d.baroKpa : null,
+        ambientTempC:
+          this.supportedMode01Pids.has('46') && Number.isFinite(d.ambientTemp)
+            ? d.ambientTemp
+            : null,
+        loadAbsPct: availability.hasLoadAbs ? d.frlLoad : null,
+        injTimeMs: availability.hasInjector && Number.isFinite(d.injTime) ? d.injTime : null,
+        lambda: this._resolveBestLambda(),
+        fuelSystemStatus:
+          typeof custom.fuelSystemStatus === 'number' ? custom.fuelSystemStatus : null,
+        obdFuelTypeCode: typeof custom.fuelTypeCode === 'number' ? custom.fuelTypeCode : null,
+        fuelCutFlag: Boolean(d.flags?.fuelCut && !this.supportedMode01Pids.has('03')),
+        availability
+      },
+      this.fuelCalcConfig
+    );
+
+    if (!availability.hasHardwareMaf) {
+      if (fuelResult.estimatedMafKgh !== null && d.rpm > 100) {
+        d.maf = fuelResult.estimatedMafKgh;
         d.mafEstimated = true;
+        if (this._sensorTimestamps.rpm && this._sensorTimestamps.mapKpa) {
+          this._sensorTimestamps.maf = Math.min(
+            this._sensorTimestamps.rpm,
+            this._sensorTimestamps.mapKpa
+          );
+        }
+      } else {
+        d.mafEstimated = false;
+        if (d.rpm <= 100) d.maf = 0;
       }
     } else {
       d.mafEstimated = false;
-      if (!hasHardwareMaf && d.rpm <= 100) {
-        d.maf = 0;
-      }
+    }
+
+    this.activeFuelCalcMethod = fuelResult.method;
+    d.fuelCalcMethod = fuelResult.method;
+    if (fuelResult.method !== 'none') {
+      d.fuelRate = fuelResult.fuelRateLph;
+      this._sensorTimestamps.fuelRate = nowTs;
+    } else if (!this.supportedMode01Pids.has('5E')) {
+      d.fuelRate = 0;
     }
 
     if (d.rpm > 100 && d.maf > 0) {
@@ -1990,22 +2584,20 @@ export class Obd2Protocol extends BaseProtocol {
       const rawPower = d.maf / 3.49;
       d.enginePower = _round2(rawPower);
       d.engineTorque = d.rpm > 200 ? _round2((rawPower * 7016.0) / d.rpm) : 0;
-      // Оценка расхода топлива по ДМРВ / Speed-Density (если PID 5E не поддерживается авто)
-      if (!this.supportedMode01Pids.has('5E')) {
-        // ~14.7 AFR, плотность бензина 0.745 кг/л -> maf (кг/ч) / (14.7 * 0.745) ≈ maf / 10.95
-        d.fuelRate = _round2(d.maf / 10.95);
+      if (this._sensorTimestamps.rpm && this._sensorTimestamps.maf) {
+        const tsMin = Math.min(this._sensorTimestamps.rpm, this._sensorTimestamps.maf);
+        this._sensorTimestamps.cycleAir = tsMin;
+        this._sensorTimestamps.enginePower = tsMin;
+        this._sensorTimestamps.engineTorque = tsMin;
       }
     } else {
       d.cycleAir = 0;
       d.enginePower = 0;
       d.engineTorque = 0;
-      if (!this.supportedMode01Pids.has('5E')) {
-        d.fuelRate = 0;
-      }
     }
 
     // Расчёт мгновенного и среднего расхода топлива (л/100 км)
-    const nowMs = Date.now();
+    const nowMs = nowTs;
     const fuelLph = Number.isFinite(d.fuelRate) && d.fuelRate >= 0 ? d.fuelRate : 0;
     const spd = Number.isFinite(d.speed) && d.speed >= 0 ? d.speed : 0;
     if (spd >= 3 && fuelLph > 0) {
@@ -2031,24 +2623,103 @@ export class Obd2Protocol extends BaseProtocol {
       d.flags.idle = d.rpm > 350 && d.rpm < 1100 && d.throttle < 18 && d.speed === 0;
       d.flags.fullLoad = d.throttle > 75 || d.calcLoad > 85;
       d.flags.lambda = this.supportedMode01Pids.has('06') && d.rpm > 350;
+      d.flags.fuelCut = fuelResult.fuelCutActive;
     }
   }
 
   _expandActiveSensorIds(activeSensorIds: string[] | null | undefined): Set<string> | null {
-    if (!Array.isArray(activeSensorIds) || activeSensorIds.length === 0) return null;
+    if (activeSensorIds === null || activeSensorIds === undefined) return null;
+    if (!Array.isArray(activeSensorIds)) return null;
+    if (activeSensorIds.length === 0) return new Set<string>();
     const expanded = new Set<string>();
+    const customById = new Map<string, NormalizedCustomPid>();
+    for (const cp of this.customPids) {
+      customById.set(cp.id, cp);
+    }
+    const queue: string[] = [];
+    const enqueue = (sensorId: string): void => {
+      if (!sensorId || expanded.has(sensorId)) return;
+      expanded.add(sensorId);
+      queue.push(sensorId);
+    };
+    const fuelMethod = selectFuelCalcMethod(
+      this._getFuelCalcAvailability(),
+      this.fuelCalcConfig.scheme
+    );
+    const enqueueFuelDeps = (): void => {
+      switch (fuelMethod) {
+        case 'fuel_rate_5e':
+          if (this.supportedMode01Pids.has('5E')) enqueue('fuelRate');
+          else if (this.supportedMode01Pids.has('9D')) enqueue('fuelRateMultiGs');
+          break;
+        case 'cycle_fuel':
+          enqueue('cylFuelRateMg');
+          enqueue('rpm');
+          break;
+        case 'maf_lambda':
+          enqueue(this.supportedMode01Pids.has('10') ? 'maf' : 'mafSensorA');
+          enqueue('rpm');
+          if (this.supportedMode01Pids.has('24')) enqueue('o2WbLambda1');
+          else if (this.supportedMode01Pids.has('34')) enqueue('o2WbCurLambda1');
+          else if (this.supportedMode01Pids.has('44')) enqueue('targetLambda');
+          if (this.supportedMode01Pids.has('03')) enqueue('fuelSystemStatus');
+          break;
+        case 'map_sd':
+          enqueue('mapKpa');
+          enqueue('intakeTemp');
+          enqueue('rpm');
+          if (this.supportedMode01Pids.has('33')) enqueue('baroKpa');
+          if (this.supportedMode01Pids.has('03')) enqueue('fuelSystemStatus');
+          break;
+        case 'load_abs':
+          enqueue('frlLoad');
+          enqueue('rpm');
+          if (this.supportedMode01Pids.has('33')) enqueue('baroKpa');
+          if (this.supportedMode01Pids.has('46')) enqueue('ambientTemp');
+          if (this.supportedMode01Pids.has('03')) enqueue('fuelSystemStatus');
+          break;
+        case 'injector':
+          enqueue('injTime');
+          enqueue('rpm');
+          if (this.supportedMode01Pids.has('03')) enqueue('fuelSystemStatus');
+          break;
+        default:
+          enqueue('fuelRate');
+          enqueue('maf');
+          enqueue('mapKpa');
+          enqueue('intakeTemp');
+          enqueue('rpm');
+          break;
+      }
+    };
+
     for (const rawId of activeSensorIds) {
       if (!rawId) continue;
-      const id = String(rawId).replace(/^custom:/, '');
-      expanded.add(id);
+      enqueue(String(rawId).replace(/^(?:custom|obd):/, ''));
+    }
+    while (queue.length > 0) {
+      const id = queue.shift() as string;
+      if (id === 'fuelRate' || id === 'fuelInst100' || id === 'fuelAvg100') {
+        if (id !== 'fuelRate') enqueue('speed');
+        enqueueFuelDeps();
+        continue;
+      }
       const deps = DERIVED_SENSOR_DEPENDENCIES[id];
       if (deps) {
-        for (const dep of deps) expanded.add(dep);
+        for (const dep of deps) enqueue(dep);
       }
       if (id === 'maf' && !this.supportedMode01Pids.has('10')) {
-        expanded.add('mapKpa');
-        expanded.add('intakeTemp');
-        expanded.add('rpm');
+        if (this.supportedMode01Pids.has('66')) {
+          enqueue('mafSensorA');
+        } else {
+          enqueue('mapKpa');
+          enqueue('intakeTemp');
+          enqueue('rpm');
+        }
+      }
+      const cp = customById.get(id);
+      if (cp && cp.dependencies.length > 0) {
+        for (const dep of cp.dependencies) enqueue(dep);
       }
     }
     return expanded;
@@ -2057,78 +2728,112 @@ export class Obd2Protocol extends BaseProtocol {
   _onIsoTpWarn(msg: string): void {
     this.elm?.log('warn', msg);
     if (/truncated\s+multi-frame/i.test(msg)) {
-      this._getElmState()?.recordMultiframeLoss?.(1);
+      this._getElmState()?.recordTruncatedMultiFrame?.(1);
     }
   }
 
   /**
-   * Программный (ручной) ISO-TP Flow Control (AT CAF 0 + AT CFC 0 + ручная отправка 30 08 00)
-   * для проблемных клонов ELM327, теряющих длинные многокадровые CAN-ответы.
+   * Программное управление потоком ISO 15765-2 (Clear-To-Send `30 00 00` поверх `AT CAF 0` / `AT CFC 0`)
+   * для адаптеров ELM327, теряющих Consecutive Frames при аппаратном Flow Control.
+   * Отслеживает фактически полученные байты полезной нагрузки и номера последовательных кадров (SN 0x20..0x2F).
    */
-  async _sendCanManualFlowControl(cmd: string, timeoutMs = 2000): Promise<string> {
+  async _sendCanSoftwareFlowControl(cmd: string, timeoutMs = 2000): Promise<string> {
     const cleanCmd = String(cmd || '')
       .replace(/[^0-9A-Fa-f]/g, '')
       .toUpperCase();
     if (!cleanCmd || cleanCmd.length % 2 !== 0 || cleanCmd.length > 14) {
       return this.elm.send(cmd, timeoutMs);
     }
-    const maxBlockFrames = 8;
-    const fcCmd = `30${maxBlockFrames.toString(16).toUpperCase().padStart(2, '0')}00`;
-    const byteLenHex = (cleanCmd.length / 2).toString(16).toUpperCase().padStart(2, '0');
-    const collectedLines: string[] = [];
+
+    const isoTpCtsFrame = '300000'; // ISO 15765-2 Flow Control: CTS (0x30), BS=0 (unlimited), STmin=0
+    const sfPciHex = (cleanCmd.length / 2).toString(16).toUpperCase().padStart(2, '0');
+    const isCan29 = this.busFormat === 'CAN_29BIT';
+    const headerHexLen = isCan29 ? 8 : 3;
+    const rawFrameLines: string[] = [];
+
+    const extractDataField = (line: string): string => {
+      const compact = line.replace(/[^0-9A-Fa-f]/g, '').toUpperCase();
+      if (compact.length > headerHexLen + 2 && (isCan29 || compact.length % 2 === 1)) {
+        return compact.slice(headerHexLen);
+      }
+      return compact;
+    };
+
+    const splitCleanLines = (raw: string): string[] =>
+      String(raw || '')
+        .split(/[\r\n]+/)
+        .map((l) => l.trim())
+        .filter((l) => l.length >= 4 && !/SEARCHING|BUS\s*INIT|OK/i.test(l));
 
     await this._sendAt('AT CAF 0', 500).catch(() => {});
     await this._sendAt('AT CFC 0', 500).catch(() => {});
     await this._sendAt('AT AL', 500).catch(() => {});
 
     try {
-      const firstRaw = await this.elm.send(`${byteLenHex}${cleanCmd}`, Math.max(timeoutMs, 1800));
-      if (IsoTpParser.isNegativeOrEmpty(firstRaw)) {
-        return firstRaw;
+      const initialRaw = await this.elm.send(`${sfPciHex}${cleanCmd}`, Math.max(timeoutMs, 1800));
+      if (IsoTpParser.isNegativeOrEmpty(initialRaw)) {
+        return initialRaw;
       }
-      const firstLines = String(firstRaw)
-        .split(/[\r\n]+/)
-        .map((l) => l.trim())
-        .filter((l) => l.length >= 4 && !/SEARCHING|BUS\s*INIT|OK/i.test(l));
-      collectedLines.push(...firstLines);
 
-      // Ищем ISO-TP First Frame (PCI 0x1X YY) для определения числа последующих CF
-      const isCan29 = this.busFormat === 'CAN_29BIT';
-      const hdrChars = isCan29 ? 8 : 3;
-      let expectedBytes = 0;
-      for (const line of firstLines) {
-        const hex = line.replace(/[^0-9A-Fa-f]/g, '').toUpperCase();
-        const dataHex =
-          hex.length > hdrChars + 4 && (isCan29 || hex.length % 2 === 1)
-            ? hex.slice(hdrChars)
-            : hex;
-        if (dataHex.length >= 4) {
-          const pci0 = Number.parseInt(dataHex.slice(0, 2), 16);
-          if ((pci0 & 0xf0) === 0x10) {
-            const pci1 = Number.parseInt(dataHex.slice(2, 4), 16);
-            expectedBytes = ((pci0 & 0x0f) << 8) | pci1;
-            break;
+      const initialLines = splitCleanLines(initialRaw);
+      rawFrameLines.push(...initialLines);
+
+      let expectedLen = 0;
+      let receivedPayloadBytes = 0;
+      let expectedSeq = 1;
+
+      for (const line of initialLines) {
+        const dataHex = extractDataField(line);
+        if (dataHex.length < 4) continue;
+        const pci0 = Number.parseInt(dataHex.slice(0, 2), 16);
+        const frameType = pci0 & 0xf0;
+        if (frameType === 0x10 && expectedLen === 0) {
+          const pci1 = Number.parseInt(dataHex.slice(2, 4), 16);
+          expectedLen = ((pci0 & 0x0f) << 8) | pci1;
+          const ffDataBytes = Math.max(0, Math.floor((dataHex.length - 4) / 2));
+          receivedPayloadBytes = Math.min(expectedLen, Math.min(6, ffDataBytes));
+          expectedSeq = 1;
+        } else if (frameType === 0x20 && expectedLen > 0) {
+          const seq = pci0 & 0x0f;
+          if (seq === expectedSeq) {
+            const cfBytes = Math.max(0, Math.floor((dataHex.length - 2) / 2));
+            receivedPayloadBytes += Math.min(7, cfBytes);
+            expectedSeq = (expectedSeq + 1) & 0x0f;
           }
         }
       }
 
-      if (expectedBytes > 6) {
-        const remainingBytes = Math.max(0, expectedBytes - 6);
-        const totalCf = Math.ceil(remainingBytes / 7);
-        const cycles = Math.max(1, Math.min(32, Math.ceil(totalCf / maxBlockFrames)));
-        for (let c = 0; c < cycles; c++) {
-          const cfRaw = await this.elm.send(fcCmd, Math.max(timeoutMs, 1800));
-          if (IsoTpParser.isNegativeOrEmpty(cfRaw)) break;
-          const cfLines = String(cfRaw)
-            .split(/[\r\n]+/)
-            .map((l) => l.trim())
-            .filter((l) => l.length >= 4 && !/SEARCHING|BUS\s*INIT|OK/i.test(l));
-          if (cfLines.length === 0) break;
-          collectedLines.push(...cfLines);
-          if (collectedLines.length - 1 >= totalCf) break;
+      const maxFlowControlRounds = 16;
+      for (
+        let round = 0;
+        expectedLen > 6 && receivedPayloadBytes < expectedLen && round < maxFlowControlRounds;
+        round++
+      ) {
+        const nextRaw = await this.elm.send(isoTpCtsFrame, Math.max(timeoutMs, 1800));
+        if (IsoTpParser.isNegativeOrEmpty(nextRaw)) break;
+        const nextLines = splitCleanLines(nextRaw);
+        if (nextLines.length === 0) break;
+
+        let progressed = false;
+        for (const line of nextLines) {
+          rawFrameLines.push(line);
+          const dataHex = extractDataField(line);
+          if (dataHex.length < 4) continue;
+          const pci0 = Number.parseInt(dataHex.slice(0, 2), 16);
+          if ((pci0 & 0xf0) === 0x20) {
+            const seq = pci0 & 0x0f;
+            if (seq === expectedSeq) {
+              const cfBytes = Math.max(0, Math.floor((dataHex.length - 2) / 2));
+              receivedPayloadBytes += Math.min(7, cfBytes);
+              expectedSeq = (expectedSeq + 1) & 0x0f;
+              progressed = true;
+            }
+          }
         }
+        if (!progressed) break;
       }
-      return collectedLines.join('\r');
+
+      return rawFrameLines.join('\r');
     } finally {
       await this._sendAt('AT CAF 1', 500).catch(() => {});
       await this._sendAt('AT CFC 1', 500).catch(() => {});
@@ -2137,14 +2842,14 @@ export class Obd2Protocol extends BaseProtocol {
 
   async _sendCanQuery(cmd: string, timeoutMs = 1400, allowManualFc = true): Promise<string> {
     if (allowManualFc && this._isCanBus() && getActiveElmOptions().manualCanFlowControl) {
-      return this._sendCanManualFlowControl(cmd, timeoutMs);
+      return this._sendCanSoftwareFlowControl(cmd, timeoutMs);
     }
     return this.elm.send(cmd, timeoutMs);
   }
 
   /**
    * Разбирает пакетный UDS Mode 22 payload: `62 <DID1_HI> <DID1_LO> <DATA1...> <DID2_HI> <DID2_LO> <DATA2...>`
-   * с использованием обученной таблицы длин DID в `ObdQueueOptimizer`.
+   * с использованием кэша длин DID в `PollBatchScheduler`.
    */
   _decodeMode22MultiPayload(
     bytes: Uint8Array,
@@ -2190,8 +2895,10 @@ export class Obd2Protocol extends BaseProtocol {
         if (val !== null) {
           if (!this.latestData.customSensors) this.latestData.customSensors = {};
           this.latestData.customSensors[req.customPid.id] = val;
+          this._sensorTimestamps[req.customPid.id] = Date.now();
           if (req.customPid.targetField && !req.customPid.targetField.includes('.')) {
             setTelemetryField(this.latestData, req.customPid.targetField, val);
+            this._sensorTimestamps[req.customPid.targetField] = Date.now();
           }
           decodedCount += 1;
           didDecoded = true;
@@ -2204,7 +2911,7 @@ export class Obd2Protocol extends BaseProtocol {
 
   /**
    * Извлекает длину полезных байт одиночного UDS 22 ответа (`62 <DID_HI> <DID_LO> <DATA...>`)
-   * и обучает `ObdQueueOptimizer` для последующего пакетного опроса.
+   * и обновляет кэш `PollBatchScheduler` для последующего пакетного опроса.
    */
   _learnMode22LengthFromPayload(
     pidObj: NormalizedCustomPid,
@@ -2222,68 +2929,71 @@ export class Obd2Protocol extends BaseProtocol {
     }
   }
 
-  /**
-   * Собирает активный список запросов для текущего такта планировщика (Fast / Medium / Slow).
-   * Если передан activeSensorIds — опрашивает строго видимые/активные датчики и их зависимости.
-   * Редкие датчики (`priority > 1`), чья очередь ещё не подошла, передаются в пул упаковки `lowPriorityPool`
-   * и бесплатно добавляются в недозаполненные CAN-пачки без создания новых запросов.
-   */
-  buildPollPlan(activeSensorIds: string[] | null = null): ObdPollBatch[] {
-    this.optimizer.mode22MultiPidEnabled = getActiveElmOptions().mode22MultiPid;
-    const cycle = this._pollCycleCount;
-    const requests: ObdPollRequest[] = [];
-    const lowPriorityPool: ObdPollRequest[] = [];
+  private _collectActivePollRequests(activeSensorIds: string[] | null = null): ObdPollRequest[] {
+    const allRequests: ObdPollRequest[] = [];
     const activeSet = this._expandActiveSensorIds(activeSensorIds);
 
-    // 1. Стандартные поддерживаемые Mode 01 PID
+    // 1. Стандартные поддерживаемые Mode 01 / OBD-on-UDS (22 F4 xx) PID
     for (const p of STANDARD_MODE01_PIDS) {
       if (!this.supportedMode01Pids.has(p.pid)) continue;
-      if (activeSet && !activeSet.has(p.id) && !activeSet.has(p.targetField)) continue;
-      const req: ObdPollRequest = {
+      if (activeSet && !activeSet.has(p.id) && !(p.targetField && activeSet.has(p.targetField))) {
+        continue;
+      }
+      allRequests.push({
         isStandardMode01: true,
         pidHex: p.pid,
-        cmd: `01${p.pid}`,
+        cmd: `${this.mode01Prefix}${p.pid}`,
         header: this.profile.defaultHeader || '',
         rxFilter: '',
         priority: p.priority,
+        skipCyclesTarget: p.skipCyclesTarget,
         def: p
-      };
-      if (cycle === 0 || cycle % p.priority === 0) {
-        requests.push(req);
-      } else {
-        lowPriorityPool.push(req);
-      }
+      });
     }
 
-    // 2. Активные кастомные / профильные UDS/OBDb PID
+    // 2. Активные кастомные / профильные UDS/OBDb PID (виртуальные кросс-PID опрос по шине не требуют)
     for (const cp of this.customPids) {
-      if (!cp.supported) continue;
+      if (!cp.supported || cp.isVirtual) continue;
       if (!this._isReadOnlyCustomPid(cp)) continue;
       if (activeSet && !activeSet.has(cp.id)) continue;
-      const req: ObdPollRequest = {
+      allRequests.push({
         isStandardMode01: false,
         pidHex: null,
         cmd: cp.cmd,
         header: cp.header || '',
         rxFilter: cp.rxFilter || '',
         priority: cp.priority,
+        skipCyclesTarget: cp.skipCyclesTarget,
         customPid: cp
-      };
-      if (cycle === 0 || cycle % cp.priority === 0) {
-        requests.push(req);
-      } else {
-        lowPriorityPool.push(req);
-      }
+      });
     }
 
-    return this.optimizer.buildBatches(requests, this.busFormat, lowPriorityPool);
+    return allRequests;
+  }
+
+  /**
+   * Собирает активный список запросов для текущего такта планировщика (SkipCyclesTarget).
+   * Не мутирует счётчики прореживания — продвижение выполняется после фактического выполнения в `pollCycle()`.
+   * Медленные датчики (`skipCyclesTarget > 0`), чья очередь ещё не подошла, передаются в пул `lowPriorityPool`
+   * и бесплатно добавляются в недозаполненные CAN-пачки без создания новых запросов.
+   */
+  buildPollPlan(activeSensorIds: string[] | null = null): ObdPollBatch[] {
+    this.optimizer.mode22MultiPidEnabled = getActiveElmOptions().mode22MultiPid;
+    const allRequests = this._collectActivePollRequests(activeSensorIds);
+    const { due, skipped } = this.skipScheduler.select(allRequests);
+    return this.optimizer.buildBatches(due, this.busFormat, skipped);
   }
 
   /**
    * Выполняет один цикл планировщика опроса OBD-II / UDS.
    */
   async pollCycle(activeSensorIds: string[] | null = null): Promise<TelemetryData | null> {
-    const batches = this.buildPollPlan(activeSensorIds);
+    this.optimizer.mode22MultiPidEnabled = getActiveElmOptions().mode22MultiPid;
+    const allRequests = this._collectActivePollRequests(activeSensorIds);
+    const { due, skipped } = this.skipScheduler.select(allRequests);
+    const batches = this.optimizer.buildBatches(due, this.busFormat, skipped);
+    const polledRequests: ObdPollRequest[] = [];
+    const successfulKeys = new Set<string>();
     let anySuccess = false;
     if (batches.length === 0) {
       await this.delay(100);
@@ -2318,6 +3028,7 @@ export class Obd2Protocol extends BaseProtocol {
             if (this._decodeMode01Payload(payload, [singleItem.pidHex]) > 0) {
               anySuccess = true;
               singleOk = true;
+              successfulKeys.add(getPollRequestKey(singleItem));
               break;
             }
           } else if (singleItem.customPid) {
@@ -2326,14 +3037,17 @@ export class Obd2Protocol extends BaseProtocol {
               this._learnMode22LengthFromPayload(singleItem.customPid, payload, singleItem.header);
               if (!this.latestData.customSensors) this.latestData.customSensors = {};
               this.latestData.customSensors[singleItem.customPid.id] = val;
+              this._sensorTimestamps[singleItem.customPid.id] = Date.now();
               if (
                 singleItem.customPid.targetField &&
                 !singleItem.customPid.targetField.includes('.')
               ) {
                 setTelemetryField(this.latestData, singleItem.customPid.targetField, val);
+                this._sensorTimestamps[singleItem.customPid.targetField] = Date.now();
               }
               anySuccess = true;
               singleOk = true;
+              successfulKeys.add(getPollRequestKey(singleItem));
             }
           }
         }
@@ -2360,6 +3074,7 @@ export class Obd2Protocol extends BaseProtocol {
       if (!this.elm?.isConnected) {
         throw new Error('Адаптер не подключен');
       }
+      polledRequests.push(...batch.items);
       await this._ensureBusTarget(batch.header, batch.rxFilter);
 
       const isMode22Multi = batch.isMulti && batch.multiKind === 'mode22';
@@ -2379,7 +3094,7 @@ export class Obd2Protocol extends BaseProtocol {
       const wireCmd = useManualFc ? batch.cmd : this.optimizer.getOptimizedWireCmd(batch.cmd);
       let usedBatchSuffix = !useManualFc && this.optimizer.hasSuffixApplied(batch.cmd, wireCmd);
       let raw = useManualFc
-        ? await this._sendCanManualFlowControl(batch.cmd, 1800)
+        ? await this._sendCanSoftwareFlowControl(batch.cmd, 1800)
         : await this.elm.send(wireCmd, batch.isMulti ? 1400 : 1200);
       if (
         usedBatchSuffix &&
@@ -2426,10 +3141,20 @@ export class Obd2Protocol extends BaseProtocol {
           if (decodedPids.size >= batch.items.length) break;
         }
         batchDecoded = decodedPids.size;
+        for (const it of batch.items) {
+          if (it.pidHex && decodedPids.has(it.pidHex)) {
+            successfulKeys.add(getPollRequestKey(it));
+          }
+        }
       } else if (isMode22Multi) {
         for (const [, payload] of prioritized) {
           batchDecoded += this._decodeMode22MultiPayload(payload, batch.items, batch.header);
           if (batchDecoded >= batch.items.length) break;
+        }
+        if (batchDecoded >= batch.items.length) {
+          for (const it of batch.items) {
+            successfulKeys.add(getPollRequestKey(it));
+          }
         }
       } else {
         for (const [, payload] of prioritized) {
@@ -2440,9 +3165,12 @@ export class Obd2Protocol extends BaseProtocol {
               this._learnMode22LengthFromPayload(item.customPid, payload, batch.header);
               if (!this.latestData.customSensors) this.latestData.customSensors = {};
               this.latestData.customSensors[item.customPid.id] = val;
+              this._sensorTimestamps[item.customPid.id] = Date.now();
               if (item.customPid.targetField && !item.customPid.targetField.includes('.')) {
                 setTelemetryField(this.latestData, item.customPid.targetField, val);
+                this._sensorTimestamps[item.customPid.targetField] = Date.now();
               }
+              successfulKeys.add(getPollRequestKey(item));
               batchDecoded += 1;
             }
           }
@@ -2504,6 +3232,7 @@ export class Obd2Protocol extends BaseProtocol {
         if (m) {
           this.latestData.voltage = _round2(Number.parseFloat(m[1]));
           this._lastVoltageAt = Date.now();
+          this._sensorTimestamps.voltage = this._lastVoltageAt;
         }
       } catch {
         // ignore AT RV error
@@ -2523,7 +3252,10 @@ export class Obd2Protocol extends BaseProtocol {
       activeExpanded.has('fuelInst100') ||
       activeExpanded.has('fuelAvg100');
     this._updateDerivedMetrics(integrateFuel);
-    this.latestData.timestamp = Date.now();
+    const now = Date.now();
+    this._evaluateVirtualCrossPids(now);
+    this.latestData.timestamp = now;
+    this.skipScheduler.commit(allRequests, polledRequests, successfulKeys);
     this._pollCycleCount += 1;
     return this.latestData;
   }
@@ -2551,6 +3283,10 @@ export class Obd2Protocol extends BaseProtocol {
   async testProfilePids(): Promise<number> {
     let okCount = 0;
     for (const cp of this.customPids) {
+      if (cp.isVirtual) {
+        if (cp.supported) okCount += 1;
+        continue;
+      }
       if (!this._isReadOnlyCustomPid(cp)) {
         cp.supported = false;
         continue;
@@ -2716,7 +3452,7 @@ export class Obd2Protocol extends BaseProtocol {
       }
 
       // UDS 19 02 09 по расширенным блокам (если включено в профиле)
-      if (this.profile.enableUdsScan && this.busFormat === 'CAN_11BIT') {
+      if (this.profile.enableUdsScan && this._isCanBus()) {
         const udsList = await this.readUdsDtcs();
         addAll(udsList);
       }
@@ -2741,7 +3477,8 @@ export class Obd2Protocol extends BaseProtocol {
         await this._ensureBusTarget(ecu.tx, ecu.rx);
         const raw = await this._sendCanQuery('190209', 1800, true);
         if (IsoTpParser.isNegativeOrEmpty(raw)) continue;
-        const parsed = IsoTpParser.parse(raw, 'CAN_11BIT', '19');
+        const parseFmt = this.busFormat === 'CAN_29BIT' ? 'CAN_29BIT' : 'CAN_11BIT';
+        const parsed = IsoTpParser.parse(raw, parseFmt, '19');
         for (const bytes of parsed.values()) {
           // UDS 59 02 <availMask> [<DTC_HI> <DTC_MID> <DTC_LO> <STATUS>]...
           if (!bytes || bytes.length < 7 || bytes[0] !== 0x59 || bytes[1] !== 0x02) continue;
@@ -2805,7 +3542,7 @@ export class Obd2Protocol extends BaseProtocol {
         else if (bytes && bytes[0] === 0x7f) sawReject = true;
       }
       if (!ok && sawReject) return false;
-      if (ok && this.profile.enableUdsScan && this.busFormat === 'CAN_11BIT') {
+      if (ok && this.profile.enableUdsScan && this._isCanBus()) {
         const targets =
           Array.isArray(this.profile.udsEcus) && this.profile.udsEcus.length > 0
             ? this.profile.udsEcus
@@ -2880,7 +3617,8 @@ export class Obd2Protocol extends BaseProtocol {
         ? this.profile.udsEcus
         : STANDARD_CAN11_ECUS;
     const found: DiscoveredEcu[] = [];
-    if (this.busFormat !== 'CAN_11BIT') return found;
+    if (!this._isCanBus()) return found;
+    const parseFmt = this.busFormat === 'CAN_29BIT' ? 'CAN_29BIT' : 'CAN_11BIT';
 
     await this._sendAt('AT AT 0', 500).catch(() => {});
     await this._sendAt('AT ST 25', 500).catch(() => {});
@@ -2891,7 +3629,7 @@ export class Obd2Protocol extends BaseProtocol {
         let partNumber = '';
         let alive = false;
         if (!IsoTpParser.isNegativeOrEmpty(raw)) {
-          const map = IsoTpParser.parse(raw, 'CAN_11BIT', '22');
+          const map = IsoTpParser.parse(raw, parseFmt, '22');
           for (const bytes of map.values()) {
             if (bytes[0] === 0x62 && bytes.length > 3) {
               partNumber = _bytesToAscii(bytes, 3);
@@ -2904,7 +3642,7 @@ export class Obd2Protocol extends BaseProtocol {
         if (!alive) {
           const tp = await this.elm.send('3E00', 500).catch(() => '');
           if (!IsoTpParser.isNegativeOrEmpty(tp)) {
-            const map = IsoTpParser.parse(tp, 'CAN_11BIT', '3E');
+            const map = IsoTpParser.parse(tp, parseFmt, '3E');
             for (const bytes of map.values()) {
               if (bytes[0] === 0x7e || bytes[0] === 0x7f) alive = true;
             }
@@ -2922,7 +3660,8 @@ export class Obd2Protocol extends BaseProtocol {
   }
 
   /**
-   * Чтение паспорта автомобиля OBD-II (Mode 09: VIN 0902, Calibration ID 0904, ECU Name 090A) + UDS F190 fallback.
+   * Чтение паспорта автомобиля OBD-II (Mode 09: VIN 0902, Calibration ID 0904, ECU Name 090A)
+   * и OBD-on-UDS / WWH-OBD (ISO 27145: 22 F8 02 / 22 F8 04 / 22 F8 0A) + UDS F190 fallback.
    */
   async readEcuInfo(): Promise<EcuInfo> {
     await this._sendAt('AT AT 0', 500).catch(() => {});
@@ -2931,31 +3670,68 @@ export class Obd2Protocol extends BaseProtocol {
     let calibrationId = '';
     let ecuName = '';
 
+    const parseUdsF8String = (
+      raw: string,
+      didLow: number,
+      maxCountPrefix: number,
+      vinMode = false
+    ): string => {
+      if (IsoTpParser.isNegativeOrEmpty(raw)) return '';
+      const map = IsoTpParser.parse(raw, this.busFormat, '22', (w) => this.elm?.log('warn', w));
+      for (const [, bytes] of this._prioritizeEcuPayloads(map)) {
+        if (bytes.length >= 5 && bytes[0] === 0x62 && bytes[1] === 0xf8 && bytes[2] === didLow) {
+          const off = bytes[3] <= maxCountPrefix ? 4 : 3;
+          const rawStr = _bytesToAscii(bytes, off);
+          if (vinMode) {
+            const cand = rawStr.replace(/[^A-HJ-NPR-Z0-9]/gi, '');
+            if (cand.length >= 11) return cand.slice(0, 17);
+          } else if (rawStr) {
+            return rawStr;
+          }
+        }
+      }
+      return '';
+    };
+
     try {
       await this._ensureBusTarget(
         this.profile.defaultHeader || (this.busFormat === 'CAN_11BIT' ? '7DF' : ''),
         ''
       );
 
-      // 09 02 — VIN
-      const rawVin = await this.elm.send('0902', 2200).catch(() => '');
-      if (!IsoTpParser.isNegativeOrEmpty(rawVin)) {
-        const map = IsoTpParser.parse(rawVin, this.busFormat, '09', (w) =>
-          this.elm?.log('warn', w)
-        );
-        for (const [, bytes] of this._prioritizeEcuPayloads(map)) {
-          if (bytes.length >= 6 && bytes[0] === 0x49 && bytes[1] === 0x02) {
-            const off = bytes[2] <= 0x05 ? 3 : 2;
-            const cand = _bytesToAscii(bytes, off).replace(/[^A-HJ-NPR-Z0-9]/gi, '');
-            if (cand.length >= 11) {
-              vin = cand.slice(0, 17);
-              break;
+      if (this.obdOnUdsActive) {
+        // ISO 27145 (WWH-OBD): чтение VIN / CalID / ECU Name через UDS 22 F8 02 / 04 / 0A
+        const rawUdsVin = await this.elm.send('22F802', 2200).catch(() => '');
+        vin = parseUdsF8String(rawUdsVin, 0x02, 0x05, true);
+
+        const rawUdsCal = await this.elm.send('22F804', 2000).catch(() => '');
+        calibrationId = parseUdsF8String(rawUdsCal, 0x04, 0x10, false);
+
+        const rawUdsName = await this.elm.send('22F80A', 1800).catch(() => '');
+        ecuName = parseUdsF8String(rawUdsName, 0x0a, 0x05, false);
+      }
+
+      // Классический Mode 09 (основной при Mode 01 или fallback при OBD-on-UDS)
+      if (!vin) {
+        const rawVin = await this.elm.send('0902', 2200).catch(() => '');
+        if (!IsoTpParser.isNegativeOrEmpty(rawVin)) {
+          const map = IsoTpParser.parse(rawVin, this.busFormat, '09', (w) =>
+            this.elm?.log('warn', w)
+          );
+          for (const [, bytes] of this._prioritizeEcuPayloads(map)) {
+            if (bytes.length >= 6 && bytes[0] === 0x49 && bytes[1] === 0x02) {
+              const off = bytes[2] <= 0x05 ? 3 : 2;
+              const cand = _bytesToAscii(bytes, off).replace(/[^A-HJ-NPR-Z0-9]/gi, '');
+              if (cand.length >= 11) {
+                vin = cand.slice(0, 17);
+                break;
+              }
             }
           }
         }
       }
 
-      // UDS fallback 22 F1 90 для VIN, если Mode 09 не ответил
+      // UDS fallback 22 F1 90 для VIN, если Mode 09 / 22 F8 02 не ответили
       if (!vin && this.busFormat === 'CAN_11BIT') {
         await this._ensureBusTarget('7E0', '7E8');
         const rawUdsVin = await this.elm.send('22F190', 1500).catch(() => '');
@@ -2974,27 +3750,31 @@ export class Obd2Protocol extends BaseProtocol {
       }
 
       // 09 04 — Calibration ID
-      const rawCal = await this.elm.send('0904', 2000).catch(() => '');
-      if (!IsoTpParser.isNegativeOrEmpty(rawCal)) {
-        const map = IsoTpParser.parse(rawCal, this.busFormat, '09');
-        for (const [, bytes] of this._prioritizeEcuPayloads(map)) {
-          if (bytes.length >= 6 && bytes[0] === 0x49 && bytes[1] === 0x04) {
-            const off = bytes[2] <= 0x10 ? 3 : 2;
-            calibrationId = _bytesToAscii(bytes, off);
-            if (calibrationId) break;
+      if (!calibrationId) {
+        const rawCal = await this.elm.send('0904', 2000).catch(() => '');
+        if (!IsoTpParser.isNegativeOrEmpty(rawCal)) {
+          const map = IsoTpParser.parse(rawCal, this.busFormat, '09');
+          for (const [, bytes] of this._prioritizeEcuPayloads(map)) {
+            if (bytes.length >= 6 && bytes[0] === 0x49 && bytes[1] === 0x04) {
+              const off = bytes[2] <= 0x10 ? 3 : 2;
+              calibrationId = _bytesToAscii(bytes, off);
+              if (calibrationId) break;
+            }
           }
         }
       }
 
       // 09 0A — ECU Name
-      const rawName = await this.elm.send('090A', 1800).catch(() => '');
-      if (!IsoTpParser.isNegativeOrEmpty(rawName)) {
-        const map = IsoTpParser.parse(rawName, this.busFormat, '09');
-        for (const [, bytes] of this._prioritizeEcuPayloads(map)) {
-          if (bytes.length >= 6 && bytes[0] === 0x49 && bytes[1] === 0x0a) {
-            const off = bytes[2] <= 0x05 ? 3 : 2;
-            ecuName = _bytesToAscii(bytes, off);
-            if (ecuName) break;
+      if (!ecuName) {
+        const rawName = await this.elm.send('090A', 1800).catch(() => '');
+        if (!IsoTpParser.isNegativeOrEmpty(rawName)) {
+          const map = IsoTpParser.parse(rawName, this.busFormat, '09');
+          for (const [, bytes] of this._prioritizeEcuPayloads(map)) {
+            if (bytes.length >= 6 && bytes[0] === 0x49 && bytes[1] === 0x0a) {
+              const off = bytes[2] <= 0x05 ? 3 : 2;
+              ecuName = _bytesToAscii(bytes, off);
+              if (ecuName) break;
+            }
           }
         }
       }
@@ -3003,10 +3783,13 @@ export class Obd2Protocol extends BaseProtocol {
       return {
         protocol: this.profile.name,
         bus: `${this.detectedProtocolName} (${this.busFormat})`,
+        ...(this.obdOnUdsActive ? { telemetryModeLabel: 'OBD-on-UDS / WWH-OBD (22 F4 xx)' } : {}),
         vin: vin || '—',
         calibrationId: calibrationId || '—',
         ecuName: ecuName || 'OBD-II ECM',
         supportedPidCount: this.supportedMode01Pids.size,
+        obdOnUdsActive: this.obdOnUdsActive,
+        fuelCalcMethod: this.activeFuelCalcMethod,
         multiPidActive: this.optimizer.isMultiPidAllowed(
           this.profile.defaultHeader || 'DEFAULT',
           this.busFormat
@@ -3021,7 +3804,7 @@ export class Obd2Protocol extends BaseProtocol {
   }
 
   /**
-   * Чтение мониторов готовности OBD-II (Mode 01 PID 01 — SAE J1979).
+   * Чтение мониторов готовности OBD-II (Mode 01 PID 01 / OBD-on-UDS 22 F4 01 — SAE J1979 / ISO 27145).
    */
   async readReadinessMonitors(): Promise<ReadinessResult> {
     await this._sendAt('AT AT 0', 500).catch(() => {});
@@ -3031,22 +3814,43 @@ export class Obd2Protocol extends BaseProtocol {
         this.profile.defaultHeader || (this.busFormat === 'CAN_11BIT' ? '7DF' : ''),
         ''
       );
-      const raw = await this.elm.send('0101', 1800);
+      const cmd = this.obdOnUdsActive ? '22F401' : '0101';
+      const sid = this.obdOnUdsActive ? '22' : '01';
+      const raw = await this.elm.send(cmd, 1800);
       if (IsoTpParser.isNegativeOrEmpty(raw)) {
-        throw new Error('ЭБУ не ответил на запрос мониторов готовности (01 01)');
+        throw new Error(`ЭБУ не ответил на запрос мониторов готовности (${cmd})`);
       }
-      const map = IsoTpParser.parse(raw, this.busFormat, '01');
+      const map = IsoTpParser.parse(raw, this.busFormat, sid);
+      let dataOff = -1;
       let bytes: Uint8Array | null = null;
       for (const [, payload] of this._prioritizeEcuPayloads(map)) {
+        if (
+          this.obdOnUdsActive &&
+          payload &&
+          payload.length >= 7 &&
+          payload[0] === 0x62 &&
+          payload[1] === 0xf4 &&
+          payload[2] === 0x01
+        ) {
+          bytes = payload;
+          dataOff = 3;
+          break;
+        }
         if (payload && payload.length >= 6 && payload[0] === 0x41 && payload[1] === 0x01) {
           bytes = payload;
+          dataOff = 2;
           break;
         }
       }
-      if (!bytes) {
-        throw new Error('Некорректный формат ответа 01 01');
+      if (!bytes || dataOff < 0) {
+        throw new Error(`Некорректный формат ответа ${cmd}`);
       }
-      return Obd2Protocol.decodeReadinessBytes(bytes[2], bytes[3], bytes[4], bytes[5]);
+      return Obd2Protocol.decodeReadinessBytes(
+        bytes[dataOff],
+        bytes[dataOff + 1],
+        bytes[dataOff + 2],
+        bytes[dataOff + 3]
+      );
     } finally {
       await this._restorePollingBusConfig(true);
     }

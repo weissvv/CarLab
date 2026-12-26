@@ -9,6 +9,7 @@ export type ModalId =
   | 'history'
   | 'tripViewer'
   | 'widgetGallery'
+  | 'allSensors'
   | 'adcReference'
   | 'oscilloscope'
   | 'flagsEditor'

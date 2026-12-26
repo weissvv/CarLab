@@ -50,6 +50,428 @@ import { parseRecorder2105Bytes } from './vaz-recorder';
 export type VazCanResetResult = 'ok' | 'uncertain' | 'failed';
 export type VazCanIoControlPrefix = '2F00' | '2FA8' | '30';
 
+/** Стандартные поля из `22 00 01`, скрытые в базовой группе `m73`. */
+export const VAZ_CAN_NATIVE_EXTRA_SENSOR_IDS: readonly string[] = Object.freeze([
+  'mapKpa',
+  'baroKpa',
+  'boostKpa',
+  'stft',
+  'ltft'
+]);
+
+const CNG_FUEL_MODE_VALUE_MAP = Object.freeze({
+  '0': 'Бензин',
+  '1': 'Газ'
+});
+
+const CNG_VALVE_STATE_VALUE_MAP = Object.freeze({
+  '0': 'Закрыт',
+  '1': 'Открыт'
+});
+
+const ME17_GEAR_VALUE_MAP = Object.freeze({
+  '0': 'Нейтр.',
+  '1': '1',
+  '2': '2',
+  '3': '3',
+  '4': '4',
+  '5': '5',
+  '6': '6'
+});
+
+/** Пользовательские параметры из основного кадра `22 00 01`. */
+export const VAZ_CAN_220001_CUSTOM_PIDS: readonly CustomPidDef[] = Object.freeze([
+  {
+    id: 'pedalPos',
+    title: 'Положение педали газа',
+    shortTitle: 'Педаль газа',
+    cmd: '220001',
+    unit: '%',
+    decimals: 1
+  }
+]);
+
+/** Неравномерность вращения по цилиндрам из кадра `22 00 02`. */
+export const VAZ_CAN_220002_CUSTOM_PIDS: readonly CustomPidDef[] = Object.freeze([
+  {
+    id: 'roughCyl1',
+    title: 'Неравномерность вращения Ц1',
+    shortTitle: 'Неравн. Ц1',
+    cmd: '220002',
+    unit: 'рад/с²',
+    decimals: 3
+  },
+  {
+    id: 'roughCyl2',
+    title: 'Неравномерность вращения Ц2',
+    shortTitle: 'Неравн. Ц2',
+    cmd: '220002',
+    unit: 'рад/с²',
+    decimals: 3
+  },
+  {
+    id: 'roughCyl3',
+    title: 'Неравномерность вращения Ц3',
+    shortTitle: 'Неравн. Ц3',
+    cmd: '220002',
+    unit: 'рад/с²',
+    decimals: 3
+  },
+  {
+    id: 'roughCyl4',
+    title: 'Неравномерность вращения Ц4',
+    shortTitle: 'Неравн. Ц4',
+    cmd: '220002',
+    unit: 'рад/с²',
+    decimals: 3
+  }
+]);
+
+/** Параметры детонации и поцилиндровых отскоков УОЗ из кадра `22 00 07` (без дублей `egasCh1..4`). */
+export const VAZ_CAN_220007_CUSTOM_PIDS: readonly CustomPidDef[] = Object.freeze([
+  {
+    id: 'knockLevelCyl1',
+    title: 'Уровень ДД Ц1',
+    shortTitle: 'ДД Ц1',
+    cmd: '220007',
+    unit: 'В',
+    decimals: 3
+  },
+  {
+    id: 'knockLevelCyl2',
+    title: 'Уровень ДД Ц2',
+    shortTitle: 'ДД Ц2',
+    cmd: '220007',
+    unit: 'В',
+    decimals: 3
+  },
+  {
+    id: 'knockLevelCyl3',
+    title: 'Уровень ДД Ц3',
+    shortTitle: 'ДД Ц3',
+    cmd: '220007',
+    unit: 'В',
+    decimals: 3
+  },
+  {
+    id: 'knockLevelCyl4',
+    title: 'Уровень ДД Ц4',
+    shortTitle: 'ДД Ц4',
+    cmd: '220007',
+    unit: 'В',
+    decimals: 3
+  },
+  {
+    id: 'knockNoiseAvg',
+    title: 'Фоновый шум ДД',
+    shortTitle: 'Шум ДД',
+    cmd: '220007',
+    unit: 'В',
+    decimals: 3
+  },
+  {
+    id: 'sparkRetardCyl1',
+    title: 'Отскок УОЗ Ц1',
+    shortTitle: 'Отскок Ц1',
+    cmd: '220007',
+    unit: '°',
+    decimals: 2
+  },
+  {
+    id: 'sparkRetardCyl2',
+    title: 'Отскок УОЗ Ц2',
+    shortTitle: 'Отскок Ц2',
+    cmd: '220007',
+    unit: '°',
+    decimals: 2
+  },
+  {
+    id: 'sparkRetardCyl3',
+    title: 'Отскок УОЗ Ц3',
+    shortTitle: 'Отскок Ц3',
+    cmd: '220007',
+    unit: '°',
+    decimals: 2
+  },
+  {
+    id: 'sparkRetardCyl4',
+    title: 'Отскок УОЗ Ц4',
+    shortTitle: 'Отскок Ц4',
+    cmd: '220007',
+    unit: '°',
+    decimals: 2
+  },
+  {
+    id: 'knockRetardBase',
+    title: 'Базовый отскок УОЗ',
+    shortTitle: 'Баз. отскок',
+    cmd: '220007',
+    unit: '°',
+    decimals: 2
+  },
+  {
+    id: 'knockRetardMax',
+    title: 'Максимальный отскок УОЗ',
+    shortTitle: 'Макс. отскок',
+    cmd: '220007',
+    unit: '°',
+    decimals: 2
+  }
+]);
+
+/** Газовые параметры М86 CNG / УАЗ М86 ГБО из кадра `22 00 0C`. */
+export const VAZ_CAN_22000C_CNG_CUSTOM_PIDS: readonly CustomPidDef[] = Object.freeze([
+  {
+    id: 'cngActiveFuelMode',
+    title: 'Активное топливо (ГБО)',
+    shortTitle: 'Топливо ГБО',
+    cmd: '22000C',
+    unit: '',
+    decimals: 0,
+    valueMap: CNG_FUEL_MODE_VALUE_MAP
+  },
+  {
+    id: 'cngTankPressBar',
+    title: 'Давление газа в баллоне (ГБО)',
+    shortTitle: 'Баллон ГБО',
+    cmd: '22000C',
+    unit: 'бар',
+    decimals: 1
+  },
+  {
+    id: 'cngLowPressMbar',
+    title: 'Давление газа в рампе (ГБО)',
+    shortTitle: 'Рампа ГБО',
+    cmd: '22000C',
+    unit: 'мбар',
+    decimals: 0
+  },
+  {
+    id: 'cngGasTemp',
+    title: 'Температура газа (ГБО)',
+    shortTitle: 'Т газа ГБО',
+    cmd: '22000C',
+    unit: '°C',
+    decimals: 1
+  },
+  {
+    id: 'cngReducerTemp',
+    title: 'Температура редуктора (ГБО)',
+    shortTitle: 'Т ред. ГБО',
+    cmd: '22000C',
+    unit: '°C',
+    decimals: 1
+  },
+  {
+    id: 'cngGasLevelPct',
+    title: 'Уровень газа (ГБО)',
+    shortTitle: 'Уров. газа',
+    cmd: '22000C',
+    unit: '%',
+    decimals: 1
+  },
+  {
+    id: 'cngPetrolLevelPct',
+    title: 'Уровень бензина (ГБО)',
+    shortTitle: 'Уров. бенз.',
+    cmd: '22000C',
+    unit: '%',
+    decimals: 1
+  },
+  {
+    id: 'cngGasInjTimeMs',
+    title: 'Время газового впрыска (ГБО)',
+    shortTitle: 'Впрыск ГБО',
+    cmd: '22000C',
+    unit: 'мс',
+    decimals: 2
+  },
+  {
+    id: 'cngGasMassMg',
+    title: 'Цикловая подача газа (ГБО)',
+    shortTitle: 'Подача ГБО',
+    cmd: '22000C',
+    unit: 'мг',
+    decimals: 1
+  },
+  {
+    id: 'cngGasMixPct',
+    title: 'Доля газа в смеси (ГБО)',
+    shortTitle: 'Доля газа',
+    cmd: '22000C',
+    unit: '%',
+    decimals: 0
+  },
+  {
+    id: 'cngRelAirFillPct',
+    title: 'Относ. наполнение воздухом (ГБО)',
+    shortTitle: 'Наполн. ГБО',
+    cmd: '22000C',
+    unit: '%',
+    decimals: 1
+  },
+  {
+    id: 'cngFuelTypeReq',
+    title: 'Запрос вида топлива (ГБО)',
+    shortTitle: 'Запр. топл.',
+    cmd: '22000C',
+    unit: '',
+    decimals: 0,
+    valueMap: CNG_FUEL_MODE_VALUE_MAP
+  },
+  {
+    id: 'cngReducerValveState',
+    title: 'Клапан редуктора (ГБО)',
+    shortTitle: 'Кл. редукт.',
+    cmd: '22000C',
+    unit: '',
+    decimals: 0,
+    valueMap: CNG_VALVE_STATE_VALUE_MAP
+  },
+  {
+    id: 'cngShutoffValveState',
+    title: 'Запорный клапан баллона (ГБО)',
+    shortTitle: 'Кл. баллона',
+    cmd: '22000C',
+    unit: '',
+    decimals: 0,
+    valueMap: CNG_VALVE_STATE_VALUE_MAP
+  },
+  {
+    id: 'cngGasAddAdapt',
+    title: 'Аддитивная коррекция газа (ГБО)',
+    shortTitle: 'Адд. ГБО',
+    cmd: '22000C',
+    unit: '',
+    decimals: 3
+  },
+  {
+    id: 'cngGasMultAdapt',
+    title: 'Мультипликативная коррекция газа (ГБО)',
+    shortTitle: 'Мульт. ГБО',
+    cmd: '22000C',
+    unit: '',
+    decimals: 3
+  },
+  {
+    id: 'cngGasImbalanceCyl1',
+    title: 'Дисбаланс газа Ц1 (ГБО)',
+    shortTitle: 'Дисб. ГБО 1',
+    cmd: '22000C',
+    unit: '',
+    decimals: 3
+  },
+  {
+    id: 'cngGasImbalanceCyl2',
+    title: 'Дисбаланс газа Ц2 (ГБО)',
+    shortTitle: 'Дисб. ГБО 2',
+    cmd: '22000C',
+    unit: '',
+    decimals: 3
+  },
+  {
+    id: 'cngGasImbalanceCyl3',
+    title: 'Дисбаланс газа Ц3 (ГБО)',
+    shortTitle: 'Дисб. ГБО 3',
+    cmd: '22000C',
+    unit: '',
+    decimals: 3
+  },
+  {
+    id: 'cngGasImbalanceCyl4',
+    title: 'Дисбаланс газа Ц4 (ГБО)',
+    shortTitle: 'Дисб. ГБО 4',
+    cmd: '22000C',
+    unit: '',
+    decimals: 3
+  },
+  {
+    id: 'cngVoltage',
+    title: 'Напряжение бортсети (ГБО)',
+    shortTitle: 'Бортсеть ГБО',
+    cmd: '22000C',
+    unit: 'В',
+    decimals: 1
+  },
+  {
+    id: 'cngRpm',
+    title: 'Обороты двигателя (ГБО)',
+    shortTitle: 'Обороты ГБО',
+    cmd: '22000C',
+    unit: 'об/мин',
+    decimals: 0
+  },
+  {
+    id: 'cngCoolantTemp',
+    title: 'Температура ОЖ (ГБО)',
+    shortTitle: 'ТОЖ ГБО',
+    cmd: '22000C',
+    unit: '°C',
+    decimals: 1
+  },
+  {
+    id: 'cngIntakeTemp',
+    title: 'Температура впуска (ГБО)',
+    shortTitle: 'Т вп. ГБО',
+    cmd: '22000C',
+    unit: '°C',
+    decimals: 1
+  }
+]);
+
+/** Дополнительные параметры Bosch ME17.9.7 / ME17.9.71 CAN из кадра `22 00 06`. */
+export const VAZ_CAN_220006_ME17_CUSTOM_PIDS: readonly CustomPidDef[] = Object.freeze([
+  {
+    id: 'me17Gear',
+    title: 'Передача',
+    shortTitle: 'Передача',
+    cmd: '220006',
+    unit: '',
+    decimals: 0,
+    valueMap: ME17_GEAR_VALUE_MAP
+  },
+  {
+    id: 'me17BatteryChargePct',
+    title: 'Заряд АКБ',
+    shortTitle: 'Заряд АКБ',
+    cmd: '220006',
+    unit: '%',
+    decimals: 1
+  },
+  {
+    id: 'me17AltLoad',
+    title: 'Нагрузка генератора',
+    shortTitle: 'Нагр. ген.',
+    cmd: '220006',
+    unit: '',
+    decimals: 2
+  },
+  {
+    id: 'me17FuelRate06',
+    title: 'Расход топлива (кадр 06)',
+    shortTitle: 'Расход 06',
+    cmd: '220006',
+    unit: 'л/ч',
+    decimals: 2
+  },
+  {
+    id: 'me17AirTargetIdle',
+    title: 'Желаемый воздух ХХ',
+    shortTitle: 'Возд. ХХ',
+    cmd: '220006',
+    unit: 'кг/ч',
+    decimals: 2
+  },
+  {
+    id: 'me17Flags06',
+    title: 'Флаги состояния (кадр 06)',
+    shortTitle: 'Флаги 06',
+    cmd: '220006',
+    unit: '',
+    decimals: 0
+  }
+]);
+
 /** Дополнительные UDS DID ЭБУ М86 / М86 CNG (ISO 14229). */
 export const M86_EXTRA_DIDS: readonly string[] = Object.freeze([
   '2035',
@@ -282,6 +704,12 @@ const ME1797_ACTUATOR_MAP: Readonly<Record<string, ActuatorDef>> = Object.freeze
   mil_test: { id: '0C', duration: 3500, name: 'Лампа Check Engine (MIL)' },
   fan2_on: { id: '0D', duration: 4000, name: 'Вентилятор охлаждения 2' },
   adapt_throttle: { id: '50', duration: 4000, name: 'Адаптация дроссельной заслонки' }
+});
+
+/** УАЗ Bosch ME17.9.71 CAN: все ИМ ME17.9.7 + блокировка заднего дифференциала `60`. */
+const UAZ_ME1797_ACTUATOR_MAP: Readonly<Record<string, ActuatorDef>> = Object.freeze({
+  ...ME1797_ACTUATOR_MAP,
+  diff_lock_on: { id: '60', duration: 4000, name: 'Блокировка дифференциала' }
 });
 
 const ALLOWED_ON_RUNNING_ACTUATORS = new Set<string>(['fan1_on', 'fan2_on', 'mil_test']);
@@ -545,6 +973,8 @@ export const VazCanFrameParsers = {
       Boolean(opts?.isMap) ||
       opts?.familyId === 'vaz_m74_can_map' ||
       opts?.familyId === 'vaz_m86' ||
+      opts?.familyId === 'vaz_m86_cng' ||
+      opts?.familyId === 'uaz_m86' ||
       rawAirAdc <= 1023;
     d.adc.maf = useVoltsScale ? _round3((rawAirAdc * 5) / 1023) : _round3(rawAirAdc / 10);
 
@@ -568,6 +998,35 @@ export const VazCanFrameParsers = {
     d.adc.roughRoadG = d.adc.roughRoad !== null ? _round2((d.adc.roughRoad - 2.5) / 0.3) : null;
     d.adc.valvePurge = p.length > 23 ? _round3(p[23] * 0.0942) : null;
 
+    // Расширенные каналы АЦП CAN-блоков (M74 / M74.8 / M74.9 / M86 / ME17.9.7, до 24 каналов)
+    if (p.length > 24) {
+      d.customSensors.adcIgnDiag = p[24];
+    }
+    if (p.length > 25) {
+      const sw = p[25];
+      d.customSensors.adcBrakeSwitch1 = (sw & 0x01) !== 0 ? 1 : 0;
+      d.customSensors.adcBrakeSwitch2 = (sw & 0x02) !== 0 ? 1 : 0;
+      d.customSensors.adcClutchSwitch = (sw & 0x04) !== 0 ? 1 : 0;
+      d.customSensors.adcAcSwitch = (sw & 0x08) !== 0 ? 1 : 0;
+      d.customSensors.adcDiagFlag4 = (sw & 0x10) !== 0 ? 1 : 0;
+      d.customSensors.adcDiagFlag5 = (sw & 0x20) !== 0 ? 1 : 0;
+    }
+    if (p.length > 26) {
+      d.customSensors.adcAcPressureV = _round3((p[26] * 5) / 256);
+    }
+    if (p.length > 27) {
+      d.customSensors.adcAcPressureBar = _round2(p[27] / 10);
+    }
+    if (p.length > 28) {
+      d.customSensors.adcExtraTemp = p[28] - 40;
+    }
+    if (p.length > 29) {
+      d.customSensors.adcExtraRpm = p[29] * 40;
+    }
+    if (p.length > 30) {
+      d.customSensors.adcHumidityV = _round3((p[30] * 5) / 256);
+    }
+
     d.timestamp = Date.now();
     return d;
   },
@@ -584,9 +1043,10 @@ export const VazCanFrameParsers = {
   },
 
   /**
-   * Разбирает кадр `22 00 07` -> `62 00 07 ...` (UDS CAN: М74 / М75 / М86):
-   *  - каналы е-газ / ДД `p[18..25]` (u16be / 13107 В)
-   *  - отскоки УОЗ по цилиндрам 1..4 `p[26..29]` (u8 * 0.75 °ПКВ)
+   * Разбирает кадр детонации `22 00 07` -> `62 00 07 ...` (UDS CAN: М74 / М74.8 / М74.9 / М75 / М86 / ME17.9.7):
+   *  - нормализованные уровни / фоновый шум ДД по цилиндрам 1..4 `p[18..25]` (u16be / 13107 В)
+   *  - поцилиндровые отскоки УОЗ при детонации `p[26..29]` (u8 * 0.75 °ПКВ)
+   *  - базовый и максимальный отскок УОЗ `p[30..31]` (u8 * 0.75 °ПКВ)
    */
   parseFrame220007(
     rawOrBytes: string | Uint8Array,
@@ -598,10 +1058,26 @@ export const VazCanFrameParsers = {
     const d = target || BaseProtocol.createEmptyData();
     if (!d.customSensors) d.customSensors = {};
 
-    d.customSensors.egasCh1 = _round3(_u16be(p[18], p[19]) / 13107);
-    d.customSensors.egasCh2 = _round3(_u16be(p[20], p[21]) / 13107);
-    d.customSensors.egasCh3 = _round3(_u16be(p[22], p[23]) / 13107);
-    d.customSensors.egasCh4 = _round3(_u16be(p[24], p[25]) / 13107);
+    const k1 = _round3(_u16be(p[18], p[19]) / 13107);
+    const k2 = _round3(_u16be(p[20], p[21]) / 13107);
+    const k3 = _round3(_u16be(p[22], p[23]) / 13107);
+    const k4 = _round3(_u16be(p[24], p[25]) / 13107);
+    const knockAvg = _round3((k1 + k2 + k3 + k4) / 4);
+
+    // Обратная совместимость + явные ключи фонового шума / АЦП детонации по цилиндрам
+    d.customSensors.egasCh1 = k1;
+    d.customSensors.egasCh2 = k2;
+    d.customSensors.egasCh3 = k3;
+    d.customSensors.egasCh4 = k4;
+    d.customSensors.knockLevelCyl1 = k1;
+    d.customSensors.knockLevelCyl2 = k2;
+    d.customSensors.knockLevelCyl3 = k3;
+    d.customSensors.knockLevelCyl4 = k4;
+    d.customSensors.knockNoiseAvg = knockAvg;
+    d.customSensors.adcKnockBg = knockAvg;
+    if (d.knockVolt === 0 && knockAvg > 0) {
+      d.knockVolt = knockAvg;
+    }
 
     if (p.length > 29) {
       const r1 = _round2(p[26] * 0.75);
@@ -616,6 +1092,12 @@ export const VazCanFrameParsers = {
       if (maxRetard > 0 && d.sparkRetard === 0) {
         d.sparkRetard = _round1(maxRetard);
       }
+    }
+    if (p.length > 30) {
+      d.customSensors.knockRetardBase = _round2(p[30] * 0.75);
+    }
+    if (p.length > 31) {
+      d.customSensors.knockRetardMax = _round2(p[31] * 0.75);
     }
 
     d.timestamp = Date.now();
@@ -671,7 +1153,7 @@ export const VazCanFrameParsers = {
   },
 
   /**
-   * Разбирает кадр АЦП газовой системы М86 CNG `22 00 04` -> `62 00 04 ...`.
+   * Разбирает кадр АЦП газовой системы М86 CNG / УАЗ М86 `22 00 04` -> `62 00 04 ...`.
    */
   parseFrame220004Cng(
     rawOrBytes: string | Uint8Array,
@@ -690,12 +1172,17 @@ export const VazCanFrameParsers = {
     d.customSensors.cngAdcGasLevel = _round3((p[6] * 5) / 256);
     d.customSensors.cngAdcHighPress = _round3((p[7] * 5) / 256);
     d.customSensors.cngAdcReducerTemp = _round3((p[8] * 5) / 256);
+    if (p.length > 9) {
+      d.customSensors.cngAdcRefuelSwitch = _round3((p[9] * 5) / 256);
+    }
     d.timestamp = Date.now();
     return d;
   },
 
   /**
-   * Разбирает кадр параметров М86 CNG `22 00 0C` -> `62 00 0C ...`.
+   * Разбирает кадр параметров М86 CNG / УАЗ М86 ГБО `22 00 0C` -> `62 00 0C ...`:
+   * высокое/низкое давление газа, температуры газа и редуктора, время газовпрыска,
+   * состав смеси, клапаны, а также коррекции и поцилиндровый дисбаланс на газе (при расширенном кадре).
    */
   parseFrame22000CCng(
     rawOrBytes: string | Uint8Array,
@@ -724,6 +1211,23 @@ export const VazCanFrameParsers = {
     d.customSensors.cngReducerValveState = p[23];
     d.customSensors.cngShutoffValveState = p[24];
     d.customSensors.cngReducerTemp = _round1(p[25] * 0.75 - 48);
+    d.customSensors.cngActiveFuelMode =
+      d.customSensors.cngGasMixPct > 0 || d.customSensors.cngFuelTypeReq > 0 ? 1 : 0;
+
+    // Расширенный хвост 62 00 0C: газовые коррекции топливоподачи и дисбаланс цилиндров на газе
+    if (p.length > 27) {
+      d.customSensors.cngGasAddAdapt = _round3((_s16be(p[26], p[27]) * 4) / 10000);
+    }
+    if (p.length > 29) {
+      d.customSensors.cngGasMultAdapt = _round3(_u16be(p[28], p[29]) / 32768);
+    }
+    if (p.length > 37) {
+      d.customSensors.cngGasImbalanceCyl1 = _round3(_s16be(p[30], p[31]) / 32768);
+      d.customSensors.cngGasImbalanceCyl2 = _round3(_s16be(p[32], p[33]) / 32768);
+      d.customSensors.cngGasImbalanceCyl3 = _round3(_s16be(p[34], p[35]) / 32768);
+      d.customSensors.cngGasImbalanceCyl4 = _round3(_s16be(p[36], p[37]) / 32768);
+    }
+
     d.timestamp = Date.now();
     return d;
   },
@@ -787,66 +1291,122 @@ export const VazCanFrameParsers = {
     const d = target || BaseProtocol.createEmptyData();
     if (!d.customSensors) d.customSensors = {};
 
-    d.customSensors.m86Aux200D = p.length > 3 ? _u16be(p[2], p[3]) : p[2];
+    const rawVal = p.length > 3 ? _u16be(p[2], p[3]) : p[2];
+    d.customSensors.m86Aux200D = rawVal;
+    d.customSensors.adcAux200D = _round2(rawVal / 100);
     d.timestamp = Date.now();
     return d;
   },
 
   /**
    * Разбирает один из опциональных доп. DID ЭБУ М86 (`2035..2A01`).
+   * При передаче `target` также сохраняет числовое представление в `target.customSensors`.
    */
   parseM86ExtraDid(
-    rawOrBytes: string | Uint8Array
-  ): { did: string; label: string; value: string | number | boolean } | null {
+    rawOrBytes: string | Uint8Array,
+    target?: TelemetryData | null
+  ): {
+    did: string;
+    label: string;
+    value: string | number | boolean;
+    sensorKey: string;
+    numericValue: number;
+  } | null {
     const raw = _extractUdsPayload(rawOrBytes, '22', 0x62);
     if (!raw || raw.length < 4) return null;
     const p = raw.subarray(1);
     const didNum = _u16be(p[0], p[1]);
     const did = didNum.toString(16).toUpperCase().padStart(4, '0');
+    const sensorKey = `m86Did${did}`;
 
+    let parsed: { label: string; value: string | number | boolean; numericValue: number } | null =
+      null;
     switch (didNum) {
       case 0x2035:
-        return { did, label: 'DID 2035 (статус/режим)', value: p[2] };
+        parsed = { label: 'DID 2035 (статус/режим)', value: p[2], numericValue: p[2] };
+        break;
       case 0x2039:
-        return p.length > 3
-          ? {
-              did,
-              label: 'DID 2039 (напряжение/канал, В)',
-              value: _round3(_u16be(p[2], p[3]) / 1000)
-            }
-          : null;
-      case 0x203a:
-        return { did, label: 'DID 203A (флаг 1)', value: (p[2] & 1) !== 0 };
-      case 0x203b:
-        return { did, label: 'DID 203B (флаг 2)', value: (p[2] & 1) !== 0 };
-      case 0x203c:
-        return { did, label: 'DID 203C (концевик/состояние)', value: (p[2] & 1) !== 0 };
-      case 0x203e:
-        return { did, label: 'DID 203E (флаг 3)', value: (p[2] & 1) !== 0 };
-      case 0x2041:
-        return { did, label: 'DID 2041 (флаг 4)', value: (p[2] & 1) !== 0 };
-      case 0x2042:
-        return { did, label: 'DID 2042 (флаг 5)', value: (p[2] & 1) !== 0 };
-      case 0x2043:
-        return { did, label: 'DID 2043 (флаг 6)', value: (p[2] & 1) !== 0 };
+        if (p.length > 3) {
+          const v = _round3(_u16be(p[2], p[3]) / 1000);
+          parsed = { label: 'DID 2039 (напряжение/канал, В)', value: v, numericValue: v };
+        }
+        break;
+      case 0x203a: {
+        const flag = (p[2] & 1) !== 0;
+        parsed = { label: 'DID 203A (флаг 1)', value: flag, numericValue: flag ? 1 : 0 };
+        break;
+      }
+      case 0x203b: {
+        const flag = (p[2] & 1) !== 0;
+        parsed = { label: 'DID 203B (флаг 2)', value: flag, numericValue: flag ? 1 : 0 };
+        break;
+      }
+      case 0x203c: {
+        const flag = (p[2] & 1) !== 0;
+        parsed = {
+          label: 'DID 203C (концевик/состояние)',
+          value: flag,
+          numericValue: flag ? 1 : 0
+        };
+        break;
+      }
+      case 0x203e: {
+        const flag = (p[2] & 1) !== 0;
+        parsed = { label: 'DID 203E (флаг 3)', value: flag, numericValue: flag ? 1 : 0 };
+        break;
+      }
+      case 0x2041: {
+        const flag = (p[2] & 1) !== 0;
+        parsed = { label: 'DID 2041 (флаг 4)', value: flag, numericValue: flag ? 1 : 0 };
+        break;
+      }
+      case 0x2042: {
+        const flag = (p[2] & 1) !== 0;
+        parsed = { label: 'DID 2042 (флаг 5)', value: flag, numericValue: flag ? 1 : 0 };
+        break;
+      }
+      case 0x2043: {
+        const flag = (p[2] & 1) !== 0;
+        parsed = { label: 'DID 2043 (флаг 6)', value: flag, numericValue: flag ? 1 : 0 };
+        break;
+      }
       case 0x2093: {
         const mode = p[2] & 3;
         const map = ['NO', '-', 'OK', 'OK/NO'];
-        return { did, label: 'DID 2093 (статус обучения)', value: map[mode] };
+        parsed = { label: 'DID 2093 (статус обучения)', value: map[mode], numericValue: mode };
+        break;
       }
       case 0x222a:
-        return p.length > 3
-          ? { did, label: 'DID 222A (параметр, ×0.1)', value: _round1(_u16be(p[2], p[3]) / 10) }
-          : null;
-      case 0x222f:
-        return { did, label: 'DID 222F (флаг 7)', value: (p[2] & 1) !== 0 };
-      case 0x2a00:
-        return { did, label: 'DID 2A00 (флаг 8)', value: (p[2] & 1) !== 0 };
-      case 0x2a01:
-        return { did, label: 'DID 2A01 (флаг 9)', value: (p[2] & 1) !== 0 };
+        if (p.length > 3) {
+          const v = _round1(_u16be(p[2], p[3]) / 10);
+          parsed = { label: 'DID 222A (параметр, ×0.1)', value: v, numericValue: v };
+        }
+        break;
+      case 0x222f: {
+        const flag = (p[2] & 1) !== 0;
+        parsed = { label: 'DID 222F (флаг 7)', value: flag, numericValue: flag ? 1 : 0 };
+        break;
+      }
+      case 0x2a00: {
+        const flag = (p[2] & 1) !== 0;
+        parsed = { label: 'DID 2A00 (флаг 8)', value: flag, numericValue: flag ? 1 : 0 };
+        break;
+      }
+      case 0x2a01: {
+        const flag = (p[2] & 1) !== 0;
+        parsed = { label: 'DID 2A01 (флаг 9)', value: flag, numericValue: flag ? 1 : 0 };
+        break;
+      }
       default:
         return null;
     }
+
+    if (!parsed) return null;
+    if (target) {
+      if (!target.customSensors) target.customSensors = {};
+      target.customSensors[sensorKey] = parsed.numericValue;
+    }
+    return { did, sensorKey, ...parsed };
   },
 
   /**
@@ -912,6 +1472,7 @@ export class VazCanUdsProtocol extends BaseProtocol {
   static M74_ACTUATOR_MAP = M74_ACTUATOR_MAP;
   static M7489_ACTUATOR_MAP = M7489_ACTUATOR_MAP;
   static ME1797_ACTUATOR_MAP = ME1797_ACTUATOR_MAP;
+  static UAZ_ME1797_ACTUATOR_MAP = UAZ_ME1797_ACTUATOR_MAP;
   static M86_EXTRA_DIDS = M86_EXTRA_DIDS;
 
   ecuFamily: string;
@@ -926,6 +1487,7 @@ export class VazCanUdsProtocol extends BaseProtocol {
   detectedHardwareId = '';
   detectedMatch: EcuDetectedMeta | null = null;
   latestRecorder: Recorder2105Data | null = null;
+  latestM86ExtraDids: Record<string, string | number | boolean> = {};
   _lastFrame2101At = 0;
   _abortActuatorTest = false;
   _busConfigDirty = false;
@@ -933,6 +1495,8 @@ export class VazCanUdsProtocol extends BaseProtocol {
 
   private _pollTick = 0;
   private _adcTick = 0;
+  private _extraDidCursor = 0;
+  private _unsupportedExtraDids = new Set<string>();
   private _supports220002: boolean | null = null;
   private _supports220004: boolean | null = null;
   private _supports220006: boolean | null = null;
@@ -981,8 +1545,60 @@ export class VazCanUdsProtocol extends BaseProtocol {
     return this._obdFallback?.supportedMode01Pids;
   }
 
+  override getExtraSupportedSensorIds(): readonly string[] {
+    if (this.nativeUdsActive) {
+      return VAZ_CAN_NATIVE_EXTRA_SENSOR_IDS;
+    }
+    return this._obdFallback ? this._obdFallback.getExtraSupportedSensorIds() : [];
+  }
+
   get customPids(): CustomPidDef[] {
-    return this._obdFallback?.customPids || this._options.customPids || [];
+    if (this._obdFallback) {
+      return this._obdFallback.customPids;
+    }
+    const userPids = this._options.customPids || [];
+    if (!this.nativeUdsActive) {
+      return userPids;
+    }
+    const builtIn: CustomPidDef[] = [...VAZ_CAN_220001_CUSTOM_PIDS];
+    if (this._supports220002 !== false) {
+      builtIn.push(...VAZ_CAN_220002_CUSTOM_PIDS);
+    }
+    if (this._supports220007 !== false) {
+      builtIn.push(...VAZ_CAN_220007_CUSTOM_PIDS);
+    }
+    if (this.isCngCandidate && this._supports22000C !== false) {
+      builtIn.push(...VAZ_CAN_22000C_CNG_CUSTOM_PIDS);
+    }
+    if (this.isMe1797 && this._supports220006 !== false) {
+      builtIn.push(...VAZ_CAN_220006_ME17_CUSTOM_PIDS);
+    }
+    if (userPids.length === 0) return builtIn;
+    const byId = new Map<string, number>();
+    for (let i = 0; i < builtIn.length; i++) {
+      byId.set(builtIn[i].id, i);
+    }
+    for (const p of userPids) {
+      if (!p?.id) continue;
+      const existingIdx = byId.get(p.id);
+      if (existingIdx !== undefined) {
+        builtIn[existingIdx] = p;
+      } else {
+        byId.set(p.id, builtIn.length);
+        builtIn.push(p);
+      }
+    }
+    return builtIn;
+  }
+
+  addCustomPid(pid: CustomPidDef): void {
+    if (!Array.isArray(this._options.customPids)) {
+      this._options.customPids = [];
+    }
+    const idx = this._options.customPids.findIndex((p) => p.id === pid.id);
+    if (idx >= 0) this._options.customPids[idx] = { ...pid };
+    else this._options.customPids.push({ ...pid });
+    this._obdFallback?.addCustomPid(pid);
   }
 
   get isM7489(): boolean {
@@ -1005,6 +1621,10 @@ export class VazCanUdsProtocol extends BaseProtocol {
     );
   }
 
+  get isCngCandidate(): boolean {
+    return this.isM86Cng || this.ecuFamily === 'uaz_m86';
+  }
+
   get isMe1797(): boolean {
     return this.ecuFamily === 'vaz_me1797' || this.ecuFamily === 'uaz_me1797';
   }
@@ -1021,6 +1641,7 @@ export class VazCanUdsProtocol extends BaseProtocol {
   }
 
   private _getActuatorMap(): Readonly<Record<string, ActuatorDef>> {
+    if (this.ecuFamily === 'uaz_me1797') return UAZ_ME1797_ACTUATOR_MAP;
     if (this.isMe1797) return ME1797_ACTUATOR_MAP;
     if (this.isM7489) return M7489_ACTUATOR_MAP;
     return M74_ACTUATOR_MAP;
@@ -1129,6 +1750,9 @@ export class VazCanUdsProtocol extends BaseProtocol {
     this._obdAuxHelper = null;
     this._pollTick = 0;
     this._adcTick = 0;
+    this._extraDidCursor = 0;
+    this._unsupportedExtraDids.clear();
+    this.latestM86ExtraDids = {};
     this._supports220002 = null;
     this._supports220004 = null;
     this._supports220006 = null;
@@ -1338,13 +1962,37 @@ export class VazCanUdsProtocol extends BaseProtocol {
       }
     }
 
-    // Для M86 CNG: раз в 3 цикла подмешиваем газовые параметры `22 00 0C`
-    if (this.isM86Cng && this._supports22000C !== false && this._pollTick % 3 === 0) {
+    // Для M86 CNG / УАЗ M86 ГБО: раз в 3 цикла подмешиваем газовые параметры `22 00 0C` (при NRC отключается)
+    if (this.isCngCandidate && this._supports22000C !== false && this._pollTick % 3 === 0) {
       const raw0c = await this.elm.send('22000C', 1100).catch(() => '');
       if (VazCanFrameParsers.parseFrame22000CCng(raw0c, this.latestData)) {
         this._supports22000C = true;
       } else if (_extractNegativeResponse(raw0c, '22')) {
         this._supports22000C = false;
+      }
+    }
+
+    // Редкий цикл опроса доп. DID ЭБУ M86 (`22 2035..2A01`): по 2 DID раз в 12 циклов с автоотключением при NRC
+    if (
+      this.isM86 &&
+      this._pollTick % 12 === 0 &&
+      this._unsupportedExtraDids.size < M86_EXTRA_DIDS.length
+    ) {
+      let polled = 0;
+      let checked = 0;
+      while (polled < 2 && checked < M86_EXTRA_DIDS.length) {
+        const did = M86_EXTRA_DIDS[this._extraDidCursor % M86_EXTRA_DIDS.length];
+        this._extraDidCursor = (this._extraDidCursor + 1) % M86_EXTRA_DIDS.length;
+        checked += 1;
+        if (this._unsupportedExtraDids.has(did)) continue;
+        polled += 1;
+        const rawExtra = await this.elm.send(`22${did}`, 900).catch(() => '');
+        const parsedExtra = VazCanFrameParsers.parseM86ExtraDid(rawExtra, this.latestData);
+        if (parsedExtra) {
+          this.latestM86ExtraDids[parsedExtra.label] = parsedExtra.value;
+        } else if (_extractNegativeResponse(rawExtra, '22')) {
+          this._unsupportedExtraDids.add(did);
+        }
       }
     }
 
@@ -1398,13 +2046,22 @@ export class VazCanUdsProtocol extends BaseProtocol {
     const adcData = await this.readAdc220003();
     if (adcData) {
       this._adcTick += 1;
-      // Для M86 CNG дополнительно читаем АЦП газовых датчиков `22 00 04`
-      if (this.isM86Cng && this._supports220004 !== false) {
+      // Для M86 CNG / УАЗ M86 ГБО дополнительно читаем АЦП газовых датчиков `22 00 04` (при NRC отключается)
+      if (this.isCngCandidate && this._supports220004 !== false) {
         const raw04 = await this.elm.send('220004', 1100).catch(() => '');
         if (VazCanFrameParsers.parseFrame220004Cng(raw04, this.latestData)) {
           this._supports220004 = true;
         } else if (_extractNegativeResponse(raw04, '22')) {
           this._supports220004 = false;
+        }
+      }
+      // Раз в 2 цикла АЦП подмешиваем фоновый шум ДД `22 00 07` (если поддерживается блоком)
+      if (this._supports220007 !== false && this._adcTick % 2 === 0) {
+        const raw07 = await this.elm.send('220007', 1000).catch(() => '');
+        if (VazCanFrameParsers.parseFrame220007(raw07, this.latestData)) {
+          this._supports220007 = true;
+        } else if (_extractNegativeResponse(raw07, '22')) {
+          this._supports220007 = false;
         }
       }
       // Для M86 дополнительно читаем вспомогательный кадр `22 20 0D`
@@ -1443,11 +2100,14 @@ export class VazCanUdsProtocol extends BaseProtocol {
     if (!this.nativeUdsActive) return result;
     for (const did of dids) {
       const cleanDid = did.replace(/[^0-9A-Fa-f]/g, '').toUpperCase();
-      if (cleanDid.length !== 4) continue;
+      if (cleanDid.length !== 4 || this._unsupportedExtraDids.has(cleanDid)) continue;
       const raw = await this.elm.send(`22${cleanDid}`, 900).catch(() => '');
-      const parsed = VazCanFrameParsers.parseM86ExtraDid(raw);
+      const parsed = VazCanFrameParsers.parseM86ExtraDid(raw, this.latestData);
       if (parsed) {
         result[parsed.label] = parsed.value;
+        this.latestM86ExtraDids[parsed.label] = parsed.value;
+      } else if (_extractNegativeResponse(raw, '22')) {
+        this._unsupportedExtraDids.add(cleanDid);
       }
     }
     return result;

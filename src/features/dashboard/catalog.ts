@@ -3,6 +3,7 @@
  * для приборной панели CarLab. Построен напрямую на базе `src/core/sensors.ts`.
  */
 
+import { STANDARD_MODE01_PIDS } from '../../core/protocols/obd2-pid-catalog';
 import {
   obdHasFuelPer100,
   obdHasFuelRate,
@@ -11,6 +12,7 @@ import {
 } from '../../core/sensors';
 import type {
   ObdPidPredicate,
+  PidValueMap,
   ProfileGroup,
   SensorCategory,
   SensorDefinition
@@ -32,11 +34,14 @@ export interface DashboardWidgetMeta {
   defaultSize?: WidgetSize;
   system?: boolean;
   isExtra?: boolean;
+  isExtendedObd?: boolean;
   isCustom?: boolean;
   customId?: string;
+  obdPid?: string;
   field?: string;
   unit?: string;
   decimals?: number;
+  valueMap?: PidValueMap | null;
   supported?: boolean;
   obdCheck?: ObdPidPredicate;
 }
@@ -297,6 +302,33 @@ function buildExtraSensorsCatalog(defs: readonly SensorDefinition[]): DashboardW
 
 export const EXTRA_SENSORS_CATALOG: readonly DashboardWidgetMeta[] = Object.freeze(
   buildExtraSensorsCatalog(SENSOR_DEFINITIONS)
+);
+
+function buildExtendedMode01WidgetsCatalog(): DashboardWidgetMeta[] {
+  const out: DashboardWidgetMeta[] = [];
+  for (const p of STANDARD_MODE01_PIDS) {
+    if (p.targetField) continue;
+    out.push({
+      id: `obd:${p.id}`,
+      customId: p.id,
+      obdPid: p.pid,
+      title: p.title,
+      desc: `OBD-II PID 01 ${p.pid}${p.unit ? ` (${p.unit})` : ''}`,
+      unit: p.unit,
+      decimals: p.decimals,
+      valueMap: p.valueMap ?? null,
+      category: p.category || 'obd2',
+      groups: ['obd2'],
+      isExtra: true,
+      isExtendedObd: true,
+      obdCheck: (hasPid) => hasPid(p.pid)
+    });
+  }
+  return out;
+}
+
+export const EXTENDED_MODE01_WIDGETS_CATALOG: readonly DashboardWidgetMeta[] = Object.freeze(
+  buildExtendedMode01WidgetsCatalog()
 );
 
 export {

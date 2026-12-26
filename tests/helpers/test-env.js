@@ -7,15 +7,15 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import vm from 'node:vm';
 import { evaluateAdcHealth } from '../../src/core/adc-evaluator.ts';
-import { ElmState } from '../../src/core/elm-state.ts';
+import { ElmBusTracker } from '../../src/core/elm-bus-tracker.ts';
 import { createUnitConverter, FormulaEngine } from '../../src/core/formula-engine.ts';
 import { BaseProtocol } from '../../src/core/protocols/base.ts';
 import { ItelmaM73Protocol } from '../../src/core/protocols/m73.ts';
 import {
+  BusProtocolDetector,
   IsoTpParser,
   Obd2Protocol,
-  ObdQueueOptimizer,
-  ObdResponseAnalyzer
+  PollBatchScheduler
 } from '../../src/core/protocols/obd2.ts';
 import { VagTp20Protocol } from '../../src/core/protocols/vag-tp20.ts';
 import { VazBodyScanner, VazExtendedProtocol } from '../../src/core/protocols/vaz.ts';
@@ -645,15 +645,15 @@ function loadAppContext(extraGlobals = {}) {
   }
 
   win.evaluateAdcHealth = evaluateAdcHealth;
-  win.ElmState = ElmState;
+  win.ElmBusTracker = ElmBusTracker;
   win.FormulaEngine = FormulaEngine;
   win.UnitConverter = createUnitConverter(() => win.localStorage);
   win.SensorRegistry = SensorRegistry;
   win.BaseProtocol = BaseProtocol;
   win.ItelmaM73Protocol = CtxItelmaM73Protocol;
-  win.ObdResponseAnalyzer = ObdResponseAnalyzer;
+  win.BusProtocolDetector = BusProtocolDetector;
   win.IsoTpParser = IsoTpParser;
-  win.ObdQueueOptimizer = ObdQueueOptimizer;
+  win.PollBatchScheduler = PollBatchScheduler;
   win.Obd2Protocol = Obd2Protocol;
   win.VazExtendedProtocol = VazExtendedProtocol;
   win.VazBodyScanner = VazBodyScanner;

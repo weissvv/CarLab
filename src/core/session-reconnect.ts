@@ -2,12 +2,12 @@
  * Обработка неожиданного разрыва связи, авто-реконнекта и смены видимости/фокуса.
  */
 
-import type { ActiveRegulatorState, SessionInternalContext } from './session-types';
+import type { ActiveRegulatorState, EngineParams, SessionInternalContext } from './session-types';
 
 export interface ReconnectHost extends SessionInternalContext {
   wakeLockMgr: { request(): Promise<void> | void; reapplyIfNeeded(): Promise<void> | void };
   bgKeeper: { resumeIfNeeded(): void };
-  engineParams: { displacementL: number; volumetricEfficiency: number };
+  engineParams: EngineParams;
   _hadConnectedSession: boolean;
   _connectedAt: number;
   handleDisconnectedState(): Promise<void>;

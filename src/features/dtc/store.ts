@@ -5,19 +5,52 @@
 import { batch, computed, effect, signal } from '@preact/signals';
 import { ensureDtcCatalogLoaded } from '../../core/dtc-catalog';
 import {
+  type BcmConfigModuleId,
+  type BcmConfigValue,
+  type BcmConfigValues,
+  type BcmConfigWriteOptions,
+  type BcmConfigWriteResult,
+  buildBcmConfigConfirmText,
+  cloneRawSlots,
+  computeBcmConfigDiff,
+  encodeBcmConfigRmw,
+  hexMapToRawSlots,
+  isBcmConfigSupported,
+  readBcmConfig,
+  validateBcmConfigValues,
+  writeBcmConfig
+} from '../../core/protocols/vaz-bcm-config';
+import {
   VAZ_BODY_MODULES,
   type VazBodyBus,
   type VazBodyBusFilter,
+  VazBodyFrameParsers,
   type VazBodyGroup,
   type VazBodyLiveData,
   type VazBodyModule,
   VazBodyScanner,
   type VazBodyScanResult
 } from '../../core/protocols/vaz-body-modules';
+import {
+  type AmtKissPointCheckResult,
+  type AmtKissPointRunResult,
+  checkAmtKissPointPreconditions,
+  type JatcoOilCounterReadResult,
+  type JatcoOilResetRunResult,
+  readJatcoOilAgingCounter,
+  runAmtKissPointAdaptation,
+  runJatcoOilAgingReset,
+  type TransmissionServiceSnapshot
+} from '../../core/protocols/vaz-transmission-service';
 import type { DtcCode, ElmTransportLike, ProtocolCapabilities } from '../../core/types';
 import type { AlertOptions, ConfirmOptions } from '../../state/modals';
 import { activeProfile, activeTab, capabilities, isConnected } from '../../state/session';
 import { dtcCount } from '../../state/telemetry';
+import {
+  type BcmConfigBackupSnapshot,
+  ensureInitialBcmConfigBackup,
+  getBcmConfigBackup
+} from './bcm-config-backup';
 
 export type DtcViewMode = 'idle' | 'loading' | 'clean' | 'list' | 'error';
 
@@ -74,6 +107,7 @@ export const bodyScanBusy = signal<boolean>(false);
 export const bodyScanResults = signal<VazBodyScanResult[]>([]);
 export const bodyScanStatus = signal<string>('');
 export const bodyActiveModuleId = signal<string | null>(null);
+export const bodyParamGroupId = signal<string | null>(null);
 export const bodyLiveData = signal<VazBodyLiveData | null>(null);
 export const BODY_LIVE_POLL_INTERVAL_MS = 400;
 
@@ -82,6 +116,26 @@ export const bodyLiveError = signal<string>('');
 export const bodyLivePollingActive = signal<boolean>(false);
 export const bodyLivePollingPaused = signal<boolean>(false);
 export const bodyRunningActuatorId = signal<string | null>(null);
+
+// Состояние сервисных процедур трансмиссий (АМТ ZF / Jatco)
+export const transServiceBusy = signal<boolean>(false);
+export const transServiceSnapshot = signal<TransmissionServiceSnapshot | null>(null);
+export const amtCheckResult = signal<AmtKissPointCheckResult | null>(null);
+export const jatcoOilBefore = signal<JatcoOilCounterReadResult | null>(null);
+let _transServiceAbortController: AbortController | null = null;
+
+// Состояние редактора конфигурации модулей ЦБКЭ
+export const bcmConfigBusy = signal<boolean>(false);
+export const bcmConfigWriting = signal<boolean>(false);
+export const bcmConfigModuleId = signal<BcmConfigModuleId | null>(null);
+export const bcmConfigOriginalRaw = signal<Record<string, Uint8Array> | null>(null);
+export const bcmConfigCurrentValues = signal<BcmConfigValues | null>(null);
+export const bcmConfigDraftValues = signal<BcmConfigValues | null>(null);
+export const bcmConfigBackup = signal<BcmConfigBackupSnapshot | null>(null);
+export const bcmConfigReadAt = signal<number | null>(null);
+export const bcmConfigError = signal<string>('');
+export const bcmConfigStatus = signal<string>('');
+export const bcmConfigLastVerified = signal<boolean | null>(null);
 
 let _bodyLivePollTimer: ReturnType<typeof setTimeout> | null = null;
 let _bodyLivePollToken = 0;
@@ -178,6 +232,7 @@ async function runBodyLivePollTick(token: number): Promise<void> {
     bodyLiveBusy.value ||
     bodyRunningActuatorId.value ||
     bodyScanBusy.value ||
+    transServiceBusy.value ||
     host.isActuatorBusy() ||
     !host.isEcuChannelReady()
   ) {
@@ -750,7 +805,12 @@ export async function readBodyModuleParamsAction(
     if (!fromLivePoll) host.showToast('Идёт инициализация или переподключение ЭБУ, подождите');
     return false;
   }
-  if (host.isActuatorBusy() || bodyLiveBusy.value) {
+  if (
+    host.isActuatorBusy() ||
+    bodyLiveBusy.value ||
+    transServiceBusy.value ||
+    bcmConfigBusy.value
+  ) {
     if (!fromLivePoll) host.showToast('Шина занята другой операцией, подождите');
     return false;
   }
@@ -758,22 +818,39 @@ export async function readBodyModuleParamsAction(
   const mod = VazBodyScanner.getModuleById(moduleId);
   if (!mod) return false;
 
+  const effectiveGroupId =
+    mod.paramGroups && mod.paramGroups.length > 0
+      ? bodyParamGroupId.value &&
+        (bodyParamGroupId.value === 'ALL' ||
+          mod.paramGroups.some((g) => g.id === bodyParamGroupId.value))
+        ? bodyParamGroupId.value
+        : mod.defaultParamGroupId || mod.paramGroups[0].id
+      : undefined;
+
   host.beginBusyOperation();
   batch(() => {
     bodyActiveModuleId.value = moduleId;
+    if (effectiveGroupId && bodyParamGroupId.value !== effectiveGroupId) {
+      bodyParamGroupId.value = effectiveGroupId;
+    }
     bodyLiveBusy.value = true;
     if (!fromLivePoll) {
       bodyLiveError.value = '';
     }
   });
   if (!fromLivePoll) {
-    host.logSys('sys', `ACTION readBodyModuleParams(${moduleId})`);
+    host.logSys(
+      'sys',
+      `ACTION readBodyModuleParams(${moduleId}${effectiveGroupId ? `, group=${effectiveGroupId}` : ''})`
+    );
   }
   const prevPolling = host.isPollingOrShouldBeConnected();
   await host.stopPolling();
 
   try {
-    const live = await VazBodyScanner.readBodyModuleParams(elm, moduleId);
+    const live = await VazBodyScanner.readBodyModuleParams(elm, moduleId, {
+      ...(effectiveGroupId ? { paramGroupId: effectiveGroupId } : {})
+    });
     batch(() => {
       bodyLiveData.value = live;
       bodyLiveError.value = '';
@@ -793,17 +870,79 @@ export async function readBodyModuleParamsAction(
   }
 }
 
+export function resetTransmissionServiceState(): void {
+  if (_transServiceAbortController) {
+    _transServiceAbortController.abort();
+    _transServiceAbortController = null;
+  }
+  batch(() => {
+    transServiceBusy.value = false;
+    transServiceSnapshot.value = null;
+    amtCheckResult.value = null;
+    jatcoOilBefore.value = null;
+  });
+}
+
+export function abortTransmissionServiceAction(): void {
+  if (_transServiceAbortController) {
+    _transServiceAbortController.abort();
+  }
+}
+
+export function selectBodyParamGroupAction(host: DtcHost, moduleId: string, groupId: string): void {
+  const mod = VazBodyScanner.getModuleById(moduleId);
+  if (!mod?.paramGroups?.length) return;
+  bodyParamGroupId.value = groupId;
+
+  // Для АКПП Jatco все 56 параметров уже находятся в одном кадре `2101` — перепарсиваем мгновенно без запроса на шину
+  const currentLive = bodyLiveData.value;
+  if (
+    mod.parserKind === 'at_jatco_can' &&
+    currentLive &&
+    currentLive.moduleId === moduleId &&
+    currentLive.rawFrames['2101']
+  ) {
+    const reparsed = VazBodyFrameParsers.parseForModule(mod, currentLive.rawFrames, groupId);
+    bodyLiveData.value = {
+      ...currentLive,
+      paramGroupId: groupId,
+      params: reparsed
+    };
+    return;
+  }
+
+  if (
+    host.getElm()?.isConnected &&
+    host.isEcuChannelReady() &&
+    !bodyLivePollingActive.value &&
+    !bodyLiveBusy.value &&
+    !transServiceBusy.value
+  ) {
+    void readBodyModuleParamsAction(host, moduleId);
+  }
+}
+
 export function openBodyModuleDetailsAction(host: DtcHost, moduleId: string): void {
   const mod = VazBodyScanner.getModuleById(moduleId);
   if (!mod) return;
-  if (bodyActiveModuleId.value !== moduleId) {
+  const switching = bodyActiveModuleId.value !== moduleId;
+  if (switching) {
     stopBodyModuleLivePollAction();
+    resetTransmissionServiceState();
+    resetBcmConfigState();
   }
+  const defaultGroup = mod.defaultParamGroupId ?? mod.paramGroups?.[0]?.id ?? null;
   batch(() => {
     bodyActiveModuleId.value = moduleId;
+    if (switching || !bodyParamGroupId.value) {
+      bodyParamGroupId.value = defaultGroup;
+    }
     bodyLiveError.value = '';
     if (bodyLiveData.value?.moduleId !== moduleId) {
       bodyLiveData.value = null;
+    }
+    if (isBcmConfigSupported(moduleId)) {
+      bcmConfigBackup.value = getBcmConfigBackup(moduleId);
     }
   });
   if (host.getElm()?.isConnected && host.isEcuChannelReady() && mod.paramCmds.length > 0) {
@@ -813,10 +952,396 @@ export function openBodyModuleDetailsAction(host: DtcHost, moduleId: string): vo
 
 export function closeBodyModuleDetailsAction(): void {
   stopBodyModuleLivePollAction();
+  resetTransmissionServiceState();
+  resetBcmConfigState();
   batch(() => {
     bodyActiveModuleId.value = null;
+    bodyParamGroupId.value = null;
     bodyLiveError.value = '';
   });
+}
+
+// ---------- Безопасные сервисные процедуры трансмиссий (АМТ ZF / Jatco) ----------
+
+export async function checkAmtKissPointPreconditionsAction(
+  host: DtcHost
+): Promise<AmtKissPointCheckResult | null> {
+  const elm = host.getElm();
+  if (!elm?.isConnected) {
+    host.showToast('Сначала подключитесь к адаптеру');
+    return null;
+  }
+  if (!host.isEcuChannelReady()) {
+    host.showToast('Идёт инициализация или переподключение ЭБУ, подождите');
+    return null;
+  }
+  if (host.isActuatorBusy() || bodyLiveBusy.value || transServiceBusy.value || bodyScanBusy.value) {
+    host.showToast('Шина занята другой операцией, подождите');
+    return null;
+  }
+
+  stopBodyModuleLivePollAction();
+  host.beginBusyOperation();
+  batch(() => {
+    transServiceBusy.value = true;
+    amtCheckResult.value = null;
+    transServiceSnapshot.value = {
+      procedureId: 'amt_kiss_point_adaptation',
+      phase: 'checking_preconditions',
+      progress: 20,
+      message: 'Проверка условий безопасности и чтение точки касания АМТ...'
+    };
+  });
+  host.logSys('sys', 'ACTION checkAmtKissPointPreconditions()');
+  const prevPolling = host.isPollingOrShouldBeConnected();
+  await host.stopPolling();
+
+  try {
+    let engineSpeedKmh: number | undefined;
+    let engineRpm: number | undefined;
+    if (typeof host.readFresh2101ForSafety === 'function') {
+      const fresh = await host.readFresh2101ForSafety({ checkRegCancel: false }).catch(() => null);
+      if (fresh) {
+        if (Number.isFinite(fresh.speed)) engineSpeedKmh = fresh.speed;
+        if (Number.isFinite(fresh.rpm)) engineRpm = fresh.rpm;
+      }
+    }
+
+    const res = await checkAmtKissPointPreconditions(elm, {
+      ...(engineSpeedKmh !== undefined ? { engineSpeedKmh } : {}),
+      ...(engineRpm !== undefined ? { engineRpm } : {})
+    });
+
+    batch(() => {
+      amtCheckResult.value = res;
+      transServiceSnapshot.value = {
+        procedureId: 'amt_kiss_point_adaptation',
+        phase: res.canProceed ? 'ready_to_confirm' : 'preconditions_failed',
+        progress: res.canProceed ? 100 : 0,
+        message: res.canProceed
+          ? 'Условия безопасности выполнены. Подтвердите удержание педали тормоза и запустите адаптацию.'
+          : 'Не все обязательные условия выполнены — устраните замечания и повторите проверку.',
+        ...(res.initialKissPoint
+          ? {
+              beforeLabel: `${res.initialKissPoint.rawInc} inc (индекс ${res.initialKissPoint.index.toFixed(2)})`
+            }
+          : {})
+      };
+    });
+    return res;
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : String(err);
+    transServiceSnapshot.value = {
+      procedureId: 'amt_kiss_point_adaptation',
+      phase: 'error',
+      progress: 0,
+      message: `Ошибка проверки условий: ${msg}`
+    };
+    host.showToast(`Ошибка проверки условий АМТ: ${msg}`);
+    return null;
+  } finally {
+    transServiceBusy.value = false;
+    const restored = await restoreEngineChannelAfterBodyOp(host);
+    await host.finishBusy(prevPolling, { forceRestartPolling: !restored });
+  }
+}
+
+export async function runAmtKissPointAdaptationAction(
+  host: DtcHost
+): Promise<AmtKissPointRunResult | null> {
+  const elm = host.getElm();
+  if (!elm?.isConnected) {
+    host.showToast('Сначала подключитесь к адаптеру');
+    return null;
+  }
+  if (!host.isEcuChannelReady()) {
+    host.showToast('Идёт инициализация или переподключение ЭБУ, подождите');
+    return null;
+  }
+  if (host.isActuatorBusy() || bodyLiveBusy.value || transServiceBusy.value || bodyScanBusy.value) {
+    host.showToast('Шина занята другой операцией, подождите');
+    return null;
+  }
+
+  const check = amtCheckResult.value;
+  if (!check?.canProceed) {
+    host.showToast('Сначала выполните проверку условий безопасности АМТ');
+    return null;
+  }
+
+  const confirmed = await host.showConfirm(
+    'ВНИМАНИЕ! Запустить адаптацию точки касания сцепления АМТ ZF?\n\n' +
+      '• Автомобиль неподвижен (0 км/ч), стояночный тормоз затянут\n' +
+      '• КПП в нейтральном положении (N), двигатель работает на ХХ\n' +
+      '• НАЖМИТЕ И УДЕРЖИВАЙТЕ ПЕДАЛЬ ТОРМОЗА до окончания процедуры (~15 сек)\n' +
+      '• После завершения выключите зажигание минимум на 60 секунд!',
+    {
+      title: 'Адаптация точки касания сцепления АМТ',
+      confirmText: 'Запустить адаптацию',
+      danger: true
+    }
+  );
+  if (!confirmed) return null;
+  if (!host.isEcuChannelReady() || host.isActuatorBusy()) return null;
+
+  stopBodyModuleLivePollAction();
+  host.beginBusyOperation();
+  transServiceBusy.value = true;
+  const abortController = new AbortController();
+  _transServiceAbortController = abortController;
+  host.logSys('sys', 'ACTION runAmtKissPointAdaptation()');
+  const prevPolling = host.isPollingOrShouldBeConnected();
+  await host.stopPolling();
+
+  let pendingAlert: string | null = null;
+  try {
+    let verifiedSpeed: number | null = null;
+    if (typeof host.readFresh2101ForSafety === 'function') {
+      const fresh = await host.readFresh2101ForSafety({ checkRegCancel: false }).catch(() => null);
+      if (fresh && Number.isFinite(fresh.speed)) {
+        verifiedSpeed = fresh.speed;
+      }
+    }
+    if (verifiedSpeed === null) {
+      const speedCheck = check.checks.find((c) => c.id === 'vehicle_stopped');
+      if (speedCheck?.status === 'pass') {
+        verifiedSpeed = 0;
+      }
+    }
+    if (verifiedSpeed !== 0) {
+      pendingAlert =
+        'Адаптация точки касания АМТ заблокирована: не подтверждена нулевая скорость автомобиля (0 км/ч)!';
+      transServiceSnapshot.value = {
+        procedureId: 'amt_kiss_point_adaptation',
+        phase: 'error',
+        progress: 0,
+        message: pendingAlert
+      };
+      return null;
+    }
+
+    const res = await runAmtKissPointAdaptation(elm, {
+      speed: verifiedSpeed,
+      confirmed: true,
+      initialKissPoint: check.initialKissPoint,
+      signal: abortController.signal,
+      onStateChange: (snap) => {
+        transServiceSnapshot.value = snap;
+      }
+    });
+
+    if (res.ok) {
+      host.showToast('Адаптация точки касания сцепления АМТ завершена');
+    } else if (res.aborted) {
+      host.showToast('Адаптация АМТ прервана пользователем');
+    } else {
+      pendingAlert = res.message;
+    }
+    return res;
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : String(err);
+    pendingAlert = `Ошибка адаптации АМТ: ${msg}`;
+    transServiceSnapshot.value = {
+      procedureId: 'amt_kiss_point_adaptation',
+      phase: 'error',
+      progress: 0,
+      message: pendingAlert
+    };
+    return null;
+  } finally {
+    if (_transServiceAbortController === abortController) {
+      _transServiceAbortController = null;
+    }
+    transServiceBusy.value = false;
+    const restored = await restoreEngineChannelAfterBodyOp(host);
+    await host.finishBusy(prevPolling, { forceRestartPolling: !restored });
+    if (pendingAlert) {
+      host.showAlert(pendingAlert, { title: 'Адаптация АМТ ZF' });
+    }
+  }
+}
+
+export async function readJatcoOilAgingCounterAction(
+  host: DtcHost
+): Promise<JatcoOilCounterReadResult | null> {
+  const elm = host.getElm();
+  if (!elm?.isConnected) {
+    host.showToast('Сначала подключитесь к адаптеру');
+    return null;
+  }
+  if (!host.isEcuChannelReady()) {
+    host.showToast('Идёт инициализация или переподключение ЭБУ, подождите');
+    return null;
+  }
+  if (host.isActuatorBusy() || bodyLiveBusy.value || transServiceBusy.value || bodyScanBusy.value) {
+    host.showToast('Шина занята другой операцией, подождите');
+    return null;
+  }
+
+  stopBodyModuleLivePollAction();
+  host.beginBusyOperation();
+  batch(() => {
+    transServiceBusy.value = true;
+    jatcoOilBefore.value = null;
+    transServiceSnapshot.value = {
+      procedureId: 'jatco_oil_aging_reset',
+      phase: 'reading_before',
+      progress: 25,
+      message: 'Чтение счётчика старения масла Jatco (21 03)...'
+    };
+  });
+  host.logSys('sys', 'ACTION readJatcoOilAgingCounter()');
+  const prevPolling = host.isPollingOrShouldBeConnected();
+  await host.stopPolling();
+
+  try {
+    const res = await readJatcoOilAgingCounter(elm);
+    batch(() => {
+      jatcoOilBefore.value = res;
+      transServiceSnapshot.value = res.ok
+        ? {
+            procedureId: 'jatco_oil_aging_reset',
+            phase: 'ready_to_confirm',
+            progress: 100,
+            message: `Текущий счётчик старения масла: ${res.counter}. Можно выполнить сброс после замены жидкости.`,
+            beforeLabel: String(res.counter)
+          }
+        : {
+            procedureId: 'jatco_oil_aging_reset',
+            phase: 'error',
+            progress: 0,
+            message: res.error || 'Не удалось прочитать счётчик старения масла',
+            nrc: res.nrc,
+            nrcHex: res.nrcHex
+          };
+    });
+    return res;
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : String(err);
+    transServiceSnapshot.value = {
+      procedureId: 'jatco_oil_aging_reset',
+      phase: 'error',
+      progress: 0,
+      message: `Ошибка чтения счётчика масла: ${msg}`
+    };
+    host.showToast(`Ошибка чтения счётчика Jatco: ${msg}`);
+    return null;
+  } finally {
+    transServiceBusy.value = false;
+    const restored = await restoreEngineChannelAfterBodyOp(host);
+    await host.finishBusy(prevPolling, { forceRestartPolling: !restored });
+  }
+}
+
+export async function runJatcoOilAgingResetAction(
+  host: DtcHost
+): Promise<JatcoOilResetRunResult | null> {
+  const elm = host.getElm();
+  if (!elm?.isConnected) {
+    host.showToast('Сначала подключитесь к адаптеру');
+    return null;
+  }
+  if (!host.isEcuChannelReady()) {
+    host.showToast('Идёт инициализация или переподключение ЭБУ, подождите');
+    return null;
+  }
+  if (host.isActuatorBusy() || bodyLiveBusy.value || transServiceBusy.value || bodyScanBusy.value) {
+    host.showToast('Шина занята другой операцией, подождите');
+    return null;
+  }
+
+  const prevRead = jatcoOilBefore.value;
+  const beforeTxt =
+    prevRead?.ok && prevRead.counter !== null
+      ? `${prevRead.counter}`
+      : 'будет считано перед сбросом';
+
+  const confirmed = await host.showConfirm(
+    `Выполнить сброс счётчика старения масла CVT / АКПП Jatco?\n\n` +
+      `• Текущее значение: ${beforeTxt}\n` +
+      `• Условия: автомобиль неподвижен (0 км/ч), зажигание ВКЛ, двигатель ЗАГЛУШЁН (0 об/мин)\n` +
+      `• Выполняйте процедуру только после фактической замены трансмиссионной жидкости.`,
+    {
+      title: 'Сброс счётчика старения масла Jatco',
+      confirmText: 'Сбросить счётчик',
+      danger: true
+    }
+  );
+  if (!confirmed) return null;
+  if (!host.isEcuChannelReady() || host.isActuatorBusy()) return null;
+
+  stopBodyModuleLivePollAction();
+  host.beginBusyOperation();
+  transServiceBusy.value = true;
+  host.logSys('sys', 'ACTION runJatcoOilAgingReset()');
+  const prevPolling = host.isPollingOrShouldBeConnected();
+  await host.stopPolling();
+
+  let pendingAlert: string | null = null;
+  try {
+    let speed = 0;
+    let rpm: number | undefined;
+    if (typeof host.readFresh2101ForSafety === 'function') {
+      const fresh = await host.readFresh2101ForSafety({ checkRegCancel: false }).catch(() => null);
+      if (!fresh || !Number.isFinite(fresh.speed)) {
+        pendingAlert =
+          'Не удалось проверить скорость автомобиля (нет ответа ЭБУ ДВС). Сброс счётчика масла заблокирован в целях безопасности.';
+        transServiceSnapshot.value = {
+          procedureId: 'jatco_oil_aging_reset',
+          phase: 'error',
+          progress: 0,
+          message: pendingAlert
+        };
+        return null;
+      }
+      speed = fresh.speed;
+      if (Number.isFinite(fresh.rpm)) rpm = fresh.rpm;
+    }
+
+    const res = await runJatcoOilAgingReset(elm, {
+      speed,
+      ...(rpm !== undefined ? { rpm } : {}),
+      confirmed: true,
+      beforeCounter: prevRead?.ok ? prevRead.counter : null,
+      onStateChange: (snap) => {
+        transServiceSnapshot.value = snap;
+      }
+    });
+
+    if (res.ok) {
+      if (res.afterCounter !== null) {
+        jatcoOilBefore.value = {
+          ok: true,
+          supported: true,
+          counter: res.afterCounter,
+          sentCommands: res.sentCommands
+        };
+      }
+      host.showToast(
+        res.verifiedZero ? 'Счётчик старения масла обнулён' : 'Команда сброса принята ЭБУ'
+      );
+    } else {
+      pendingAlert = res.message;
+    }
+    return res;
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : String(err);
+    pendingAlert = `Ошибка сброса счётчика Jatco: ${msg}`;
+    transServiceSnapshot.value = {
+      procedureId: 'jatco_oil_aging_reset',
+      phase: 'error',
+      progress: 0,
+      message: pendingAlert
+    };
+    return null;
+  } finally {
+    transServiceBusy.value = false;
+    const restored = await restoreEngineChannelAfterBodyOp(host);
+    await host.finishBusy(prevPolling, { forceRestartPolling: !restored });
+    if (pendingAlert) {
+      host.showAlert(pendingAlert, { title: 'Сброс счётчика масла Jatco' });
+    }
+  }
 }
 
 export async function runBodyModuleActuatorAction(
@@ -948,8 +1473,413 @@ export async function runBodyModuleActuatorAction(
   }
 }
 
+// ---------- Редактор конфигурации модулей ЦБКЭ ----------
+
+export function resetBcmConfigState(): void {
+  batch(() => {
+    bcmConfigBusy.value = false;
+    bcmConfigWriting.value = false;
+    bcmConfigModuleId.value = null;
+    bcmConfigOriginalRaw.value = null;
+    bcmConfigCurrentValues.value = null;
+    bcmConfigDraftValues.value = null;
+    bcmConfigBackup.value = null;
+    bcmConfigReadAt.value = null;
+    bcmConfigError.value = '';
+    bcmConfigStatus.value = '';
+    bcmConfigLastVerified.value = null;
+  });
+}
+
+export function setBcmConfigDraftValueAction(paramId: string, value: BcmConfigValue): void {
+  const currentDraft = bcmConfigDraftValues.value;
+  if (!currentDraft) return;
+  bcmConfigDraftValues.value = {
+    ...currentDraft,
+    [paramId]: value
+  };
+}
+
+export function resetBcmConfigDraftAction(): void {
+  const current = bcmConfigCurrentValues.value;
+  if (!current) return;
+  bcmConfigDraftValues.value = { ...current };
+  bcmConfigError.value = '';
+}
+
+export async function readBcmConfigAction(
+  host: DtcHost,
+  moduleId: string,
+  options?: { delayFn?: (ms: number) => Promise<void> }
+): Promise<boolean> {
+  if (!isBcmConfigSupported(moduleId)) {
+    host.showToast('Редактор конфигурации не поддерживается данным блоком');
+    return false;
+  }
+  const elm = host.getElm();
+  if (!elm?.isConnected) {
+    host.showToast('Сначала подключитесь к адаптеру');
+    return false;
+  }
+  if (!host.isEcuChannelReady()) {
+    host.showToast('Идёт инициализация или переподключение ЭБУ, подождите');
+    return false;
+  }
+  if (
+    host.isActuatorBusy() ||
+    bodyLiveBusy.value ||
+    transServiceBusy.value ||
+    bcmConfigBusy.value
+  ) {
+    host.showToast('Шина занята другой операцией, подождите');
+    return false;
+  }
+
+  const mod = VazBodyScanner.getModuleById(moduleId);
+  if (!mod) return false;
+
+  stopBodyModuleLivePollAction();
+  host.beginBusyOperation();
+  batch(() => {
+    bcmConfigBusy.value = true;
+    bcmConfigWriting.value = false;
+    bcmConfigError.value = '';
+    bcmConfigStatus.value = `Чтение конфигурации «${mod.shortName}»...`;
+  });
+  host.logSys('sys', `ACTION readBcmConfig(${moduleId})`);
+  const prevPolling = host.isPollingOrShouldBeConnected();
+  await host.stopPolling();
+
+  try {
+    const prevWriteByte =
+      moduleId === 'bcm_41' && bcmConfigModuleId.value === 'bcm_41'
+        ? bcmConfigOriginalRaw.value?.write_cfg?.[0]
+        : undefined;
+    const res = await readBcmConfig(elm, moduleId, {
+      ...(options?.delayFn ? { delayFn: options.delayFn } : {}),
+      ...(prevWriteByte !== undefined ? { prevPrioraWriteByte: prevWriteByte } : {})
+    });
+    const backup = getBcmConfigBackup(moduleId);
+    batch(() => {
+      bcmConfigModuleId.value = moduleId;
+      bcmConfigOriginalRaw.value = cloneRawSlots(res.rawSlots);
+      bcmConfigCurrentValues.value = { ...res.values };
+      bcmConfigDraftValues.value = { ...res.values };
+      bcmConfigBackup.value = backup;
+      bcmConfigReadAt.value = res.readAt;
+      bcmConfigError.value = '';
+      bcmConfigStatus.value = `Конфигурация «${mod.shortName}» считана`;
+      bcmConfigLastVerified.value = null;
+    });
+    return true;
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : String(err);
+    batch(() => {
+      bcmConfigError.value = msg;
+      bcmConfigStatus.value = '';
+    });
+    host.showToast(`Ошибка чтения конфигурации: ${msg}`);
+    return false;
+  } finally {
+    bcmConfigBusy.value = false;
+    const restored = await restoreEngineChannelAfterBodyOp(host);
+    await host.finishBusy(prevPolling, { forceRestartPolling: !restored });
+  }
+}
+
+export async function writeBcmConfigAction(
+  host: DtcHost,
+  moduleId: string,
+  options?: BcmConfigWriteOptions
+): Promise<BcmConfigWriteResult | null> {
+  if (!isBcmConfigSupported(moduleId)) return null;
+  const elm = host.getElm();
+  if (!elm?.isConnected) {
+    host.showToast('Сначала подключитесь к адаптеру');
+    return null;
+  }
+  if (!host.isEcuChannelReady()) {
+    host.showToast('Идёт инициализация или переподключение ЭБУ, подождите');
+    return null;
+  }
+  if (
+    host.isActuatorBusy() ||
+    bodyLiveBusy.value ||
+    transServiceBusy.value ||
+    bcmConfigBusy.value
+  ) {
+    host.showToast('Шина занята другой операцией, подождите');
+    return null;
+  }
+
+  const mod = VazBodyScanner.getModuleById(moduleId);
+  const originalRaw = bcmConfigOriginalRaw.value;
+  const currentValues = bcmConfigCurrentValues.value;
+  const draftValues = bcmConfigDraftValues.value;
+  if (
+    !mod ||
+    bcmConfigModuleId.value !== moduleId ||
+    !originalRaw ||
+    !currentValues ||
+    !draftValues
+  ) {
+    host.showToast('Сначала считайте текущую конфигурацию блока');
+    return null;
+  }
+
+  const validationErrors = validateBcmConfigValues(moduleId, draftValues);
+  const firstErr = Object.values(validationErrors)[0];
+  if (firstErr) {
+    bcmConfigError.value = firstErr;
+    host.showToast(firstErr);
+    return null;
+  }
+
+  const previewEncoded = encodeBcmConfigRmw(moduleId, originalRaw, draftValues);
+  const diff = computeBcmConfigDiff(
+    moduleId,
+    currentValues,
+    draftValues,
+    originalRaw,
+    previewEncoded.nextRawSlots
+  );
+  if (diff.length === 0) {
+    host.showToast('Нет изменений для записи в блок');
+    return null;
+  }
+
+  const confirmMessage = buildBcmConfigConfirmText(mod.name, diff, 'write');
+  const confirmed = await host.showConfirm(confirmMessage, {
+    title: `Запись конфигурации: ${mod.shortName}`,
+    confirmText: 'Записать в блок',
+    cancelText: 'Отмена',
+    danger: true
+  });
+  if (!confirmed) return null;
+  if (!host.isEcuChannelReady() || host.isActuatorBusy()) return null;
+
+  // Автоматически сохраняем снимок исходных байтов перед первой записью
+  const { snapshot: initialBackup, created: backupCreated } = ensureInitialBcmConfigBackup({
+    moduleId,
+    moduleName: mod.name,
+    rawSlots: originalRaw,
+    values: currentValues
+  });
+  bcmConfigBackup.value = initialBackup;
+  if (backupCreated) {
+    host.logSys(
+      'sys',
+      `Saved initial BCM config backup for ${moduleId} (${initialBackup.savedAtIso})`
+    );
+  }
+
+  stopBodyModuleLivePollAction();
+  host.beginBusyOperation();
+  batch(() => {
+    bcmConfigBusy.value = true;
+    bcmConfigWriting.value = true;
+    bcmConfigError.value = '';
+    bcmConfigStatus.value = `Запись и верификация конфигурации «${mod.shortName}»...`;
+  });
+  host.logSys(
+    'sys',
+    `ACTION writeBcmConfig(${moduleId}, changed=${diff.map((d) => d.paramId).join(',')})`
+  );
+  const prevPolling = host.isPollingOrShouldBeConnected();
+  await host.stopPolling();
+
+  let pendingAlert: string | null = null;
+  try {
+    const res = await writeBcmConfig(elm, moduleId, originalRaw, draftValues, options);
+    batch(() => {
+      if (res.verifiedRawSlots) {
+        bcmConfigOriginalRaw.value = cloneRawSlots(res.verifiedRawSlots);
+      }
+      if (res.verifiedValues) {
+        bcmConfigCurrentValues.value = { ...res.verifiedValues };
+        bcmConfigDraftValues.value = { ...res.verifiedValues };
+      }
+      bcmConfigReadAt.value = Date.now();
+      bcmConfigLastVerified.value = res.verified;
+      if (res.verified) {
+        bcmConfigError.value = '';
+        bcmConfigStatus.value = `Конфигурация «${mod.shortName}» записана и верифицирована`;
+      } else {
+        const details = res.mismatches
+          .map((m) => `• ${m.label}: ожидалось «${m.expected}», считано «${m.actual}»`)
+          .join('\n');
+        bcmConfigError.value = res.error || 'Верификация выявила расхождения';
+        bcmConfigStatus.value = 'Требуется проверка конфигурации после записи';
+        pendingAlert = `Команда записи выполнена, но повторное чтение выявило расхождения:\n\n${details}`;
+      }
+    });
+    host.showToast(
+      res.verified
+        ? `Конфигурация «${mod.shortName}» записана и подтверждена`
+        : `Внимание: верификация «${mod.shortName}» выявила расхождения`
+    );
+    return res;
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : String(err);
+    batch(() => {
+      bcmConfigError.value = msg;
+      bcmConfigStatus.value = '';
+      bcmConfigLastVerified.value = false;
+    });
+    pendingAlert = `Не удалось записать конфигурацию «${mod.shortName}»:\n\n${msg}`;
+    return null;
+  } finally {
+    batch(() => {
+      bcmConfigBusy.value = false;
+      bcmConfigWriting.value = false;
+    });
+    const restored = await restoreEngineChannelAfterBodyOp(host);
+    await host.finishBusy(prevPolling, { forceRestartPolling: !restored });
+    if (pendingAlert) {
+      host.showAlert(pendingAlert, { title: `Конфигурация ЦБКЭ: ${mod.shortName}` });
+    }
+  }
+}
+
+export async function restoreBcmConfigBackupAction(
+  host: DtcHost,
+  moduleId: string,
+  options?: BcmConfigWriteOptions
+): Promise<BcmConfigWriteResult | null> {
+  if (!isBcmConfigSupported(moduleId)) return null;
+  const elm = host.getElm();
+  if (!elm?.isConnected) {
+    host.showToast('Сначала подключитесь к адаптеру');
+    return null;
+  }
+  if (!host.isEcuChannelReady()) {
+    host.showToast('Идёт инициализация или переподключение ЭБУ, подождите');
+    return null;
+  }
+  if (
+    host.isActuatorBusy() ||
+    bodyLiveBusy.value ||
+    transServiceBusy.value ||
+    bcmConfigBusy.value
+  ) {
+    host.showToast('Шина занята другой операцией, подождите');
+    return null;
+  }
+
+  const mod = VazBodyScanner.getModuleById(moduleId);
+  if (!mod) return null;
+
+  const backup = getBcmConfigBackup(moduleId);
+  if (!backup) {
+    host.showToast('Исходный снимок конфигурации для этого блока ещё не сохранён');
+    return null;
+  }
+
+  const baseRaw =
+    bcmConfigModuleId.value === moduleId && bcmConfigOriginalRaw.value
+      ? bcmConfigOriginalRaw.value
+      : hexMapToRawSlots(backup.rawHexSlots);
+  const currentValues =
+    bcmConfigModuleId.value === moduleId && bcmConfigCurrentValues.value
+      ? bcmConfigCurrentValues.value
+      : backup.values;
+
+  const encodedRestore = encodeBcmConfigRmw(moduleId, baseRaw, backup.values);
+  const diff = computeBcmConfigDiff(
+    moduleId,
+    currentValues,
+    backup.values,
+    baseRaw,
+    encodedRestore.nextRawSlots
+  );
+
+  if (diff.length === 0) {
+    bcmConfigDraftValues.value = { ...currentValues };
+    host.showToast('Текущая конфигурация блока уже совпадает с исходным снимком');
+    return null;
+  }
+
+  const confirmMessage = buildBcmConfigConfirmText(mod.name, diff, 'restore');
+  const confirmed = await host.showConfirm(confirmMessage, {
+    title: `Восстановление исходной конфигурации: ${mod.shortName}`,
+    confirmText: 'Восстановить',
+    cancelText: 'Отмена',
+    danger: true
+  });
+  if (!confirmed) return null;
+  if (!host.isEcuChannelReady() || host.isActuatorBusy()) return null;
+
+  stopBodyModuleLivePollAction();
+  host.beginBusyOperation();
+  batch(() => {
+    bcmConfigBusy.value = true;
+    bcmConfigWriting.value = true;
+    bcmConfigError.value = '';
+    bcmConfigStatus.value = `Восстановление исходной конфигурации «${mod.shortName}»...`;
+  });
+  host.logSys('sys', `ACTION restoreBcmConfigBackup(${moduleId})`);
+  const prevPolling = host.isPollingOrShouldBeConnected();
+  await host.stopPolling();
+
+  let pendingAlert: string | null = null;
+  try {
+    const res = await writeBcmConfig(elm, moduleId, baseRaw, backup.values, options);
+    batch(() => {
+      bcmConfigModuleId.value = moduleId;
+      if (res.verifiedRawSlots) {
+        bcmConfigOriginalRaw.value = cloneRawSlots(res.verifiedRawSlots);
+      }
+      if (res.verifiedValues) {
+        bcmConfigCurrentValues.value = { ...res.verifiedValues };
+        bcmConfigDraftValues.value = { ...res.verifiedValues };
+      }
+      bcmConfigBackup.value = backup;
+      bcmConfigReadAt.value = Date.now();
+      bcmConfigLastVerified.value = res.verified;
+      if (res.verified) {
+        bcmConfigError.value = '';
+        bcmConfigStatus.value = `Исходная конфигурация «${mod.shortName}» восстановлена и верифицирована`;
+      } else {
+        const details = res.mismatches
+          .map((m) => `• ${m.label}: ожидалось «${m.expected}», считано «${m.actual}»`)
+          .join('\n');
+        bcmConfigError.value = res.error || 'Верификация отката выявила расхождения';
+        bcmConfigStatus.value = 'Требуется проверка конфигурации после отката';
+        pendingAlert = `Откат выполнен, но верификация выявила расхождения:\n\n${details}`;
+      }
+    });
+    host.showToast(
+      res.verified
+        ? `Исходная конфигурация «${mod.shortName}» восстановлена`
+        : `Внимание: верификация отката «${mod.shortName}» выявила расхождения`
+    );
+    return res;
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : String(err);
+    batch(() => {
+      bcmConfigError.value = msg;
+      bcmConfigStatus.value = '';
+      bcmConfigLastVerified.value = false;
+    });
+    pendingAlert = `Ошибка восстановления конфигурации «${mod.shortName}»:\n\n${msg}`;
+    return null;
+  } finally {
+    batch(() => {
+      bcmConfigBusy.value = false;
+      bcmConfigWriting.value = false;
+    });
+    const restored = await restoreEngineChannelAfterBodyOp(host);
+    await host.finishBusy(prevPolling, { forceRestartPolling: !restored });
+    if (pendingAlert) {
+      host.showAlert(pendingAlert, { title: `Откат ЦБКЭ: ${mod.shortName}` });
+    }
+  }
+}
+
 export function resetDtcFeatureState(): void {
   stopBodyModuleLivePollAction();
+  resetTransmissionServiceState();
+  resetBcmConfigState();
   batch(() => {
     dtcViewMode.value = 'idle';
     dtcCodes.value = [];
@@ -962,6 +1892,7 @@ export function resetDtcFeatureState(): void {
     bodyScanResults.value = [];
     bodyScanStatus.value = '';
     bodyActiveModuleId.value = null;
+    bodyParamGroupId.value = null;
     bodyLiveData.value = null;
     bodyLiveBusy.value = false;
     bodyLiveError.value = '';
@@ -988,12 +1919,28 @@ export const dtcStore = {
   bodyScanResults,
   bodyScanStatus,
   bodyActiveModuleId,
+  bodyParamGroupId,
   bodyLiveData,
   bodyLiveBusy,
   bodyLiveError,
   bodyLivePollingActive,
   bodyLivePollingPaused,
   bodyRunningActuatorId,
+  transServiceBusy,
+  transServiceSnapshot,
+  amtCheckResult,
+  jatcoOilBefore,
+  bcmConfigBusy,
+  bcmConfigWriting,
+  bcmConfigModuleId,
+  bcmConfigOriginalRaw,
+  bcmConfigCurrentValues,
+  bcmConfigDraftValues,
+  bcmConfigBackup,
+  bcmConfigReadAt,
+  bcmConfigError,
+  bcmConfigStatus,
+  bcmConfigLastVerified,
   resetDtcErrorToIdle,
   readDtcAction,
   clearDtcAction,
@@ -1003,6 +1950,7 @@ export const dtcStore = {
   selectBodyGroupAction,
   selectBodyBusAction,
   selectBodyModuleAction,
+  selectBodyParamGroupAction,
   scanBodyModulesAction,
   connectSingleBodyModuleAction,
   clearBodyModuleDtcAction,
@@ -1013,5 +1961,17 @@ export const dtcStore = {
   stopBodyModuleLivePollAction,
   toggleBodyModuleLivePollAction,
   runBodyModuleActuatorAction,
+  checkAmtKissPointPreconditionsAction,
+  runAmtKissPointAdaptationAction,
+  readJatcoOilAgingCounterAction,
+  runJatcoOilAgingResetAction,
+  abortTransmissionServiceAction,
+  resetTransmissionServiceState,
+  readBcmConfigAction,
+  setBcmConfigDraftValueAction,
+  resetBcmConfigDraftAction,
+  writeBcmConfigAction,
+  restoreBcmConfigBackupAction,
+  resetBcmConfigState,
   resetDtcFeatureState
 };

@@ -7,7 +7,7 @@
 import { batch, computed, signal } from '@preact/signals';
 import type { AdcEvaluationResult } from '../core/adc-evaluator';
 import { BaseProtocol } from '../core/protocols/base';
-import type { AdcData, EcuFlags, MisfiresData, TelemetryData } from '../core/types';
+import type { AdcData, EcuFlags, FuelCalcMethod, MisfiresData, TelemetryData } from '../core/types';
 
 function createInitialTelemetry(): TelemetryData {
   const empty = BaseProtocol.createEmptyData();
@@ -75,6 +75,7 @@ export const sparkRetard = signal<number>(0);
 export const injTime = signal<number>(0);
 export const dutyCycle = signal<number>(0);
 export const fuelRate = signal<number>(0);
+export const fuelCalcMethod = signal<FuelCalcMethod>('none');
 export const fuelInst100 = signal<number>(0);
 export const fuelAvg100 = signal<number>(0);
 export const tripDistanceKm = signal<number>(0);
@@ -162,6 +163,7 @@ export function updateTelemetry(data: Partial<TelemetryData> | null | undefined)
       dutyCycle.value = toFiniteNumber(data.dutyCycle, dutyCycle.value);
     }
     if (data.fuelRate !== undefined) fuelRate.value = toFiniteNumber(data.fuelRate, fuelRate.value);
+    if (data.fuelCalcMethod !== undefined) fuelCalcMethod.value = data.fuelCalcMethod;
     if (data.fuelInst100 !== undefined) {
       fuelInst100.value = toFiniteNumber(data.fuelInst100, fuelInst100.value);
     }
@@ -316,6 +318,16 @@ export function updateAdc(
       adcData.value = nextAdcSnapshot;
     }
 
+    if ('customSensors' in input && input.customSensors) {
+      const nextCustom: Record<string, number> = {
+        ...customSensors.value,
+        ...input.customSensors
+      };
+      if (!shallowEqualRecord(customSensors.value, nextCustom)) {
+        customSensors.value = nextCustom;
+      }
+    }
+
     if (health !== undefined) {
       adcHealth.value = health;
     }
@@ -365,6 +377,7 @@ export function resetTelemetryState(): void {
     injTime.value = 0;
     dutyCycle.value = 0;
     fuelRate.value = 0;
+    fuelCalcMethod.value = 'none';
     fuelInst100.value = 0;
     fuelAvg100.value = 0;
     tripDistanceKm.value = 0;
@@ -435,6 +448,7 @@ export const telemetryStore = {
   injTime,
   dutyCycle,
   fuelRate,
+  fuelCalcMethod,
   fuelInst100,
   fuelAvg100,
   tripDistanceKm,

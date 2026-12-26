@@ -4,7 +4,7 @@
  */
 
 import { Capacitor, type PluginListenerHandle } from '@capacitor/core';
-import { ElmState } from '../core/elm-state';
+import { ElmBusTracker } from '../core/elm-bus-tracker';
 import {
   isOnlyPending78Response,
   MAX_PENDING78_EXTENSIONS,
@@ -18,9 +18,9 @@ import type {
   ElmLogHandler,
   ElmLogLevel,
   ElmLogMeta,
-  ElmStateLike,
   ElmStatusHandler,
-  ElmTransport
+  ElmTransport,
+  TransportBusTrackerLike
 } from './types';
 
 const LAST_DEVICE_STORAGE_KEY = 'm73_last_ble_device';
@@ -558,10 +558,10 @@ export class NativeElm327BLE implements ElmTransport {
   _listenerHandles: PluginListenerHandle[] = [];
   _sendQueue: Promise<unknown> = Promise.resolve();
   private _waitResponseUnsupported = false;
-  state: ElmStateLike | null;
+  state: TransportBusTrackerLike | null;
 
   constructor() {
-    this.state = new ElmState();
+    this.state = new ElmBusTracker();
     this._ensurePluginListeners();
   }
 
@@ -639,7 +639,7 @@ export class NativeElm327BLE implements ElmTransport {
         typeof this.state.isUnexpectedResetResponse === 'function' &&
         this.state.isUnexpectedResetResponse('', resp)
       ) {
-        this.state.unexpectedResetCount = (this.state.unexpectedResetCount || 0) + 1;
+        this.state.adapterResets = (this.state.adapterResets || 0) + 1;
         this.state.resetBusState?.();
       }
       if (this.onStreamFrame) {

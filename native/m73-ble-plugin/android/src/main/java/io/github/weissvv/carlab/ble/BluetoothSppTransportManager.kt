@@ -40,6 +40,8 @@ class BluetoothSppTransportManager(private val appContext: Context) : ElmTranspo
         val SPP_UUID: UUID = UUID.fromString("00001101-0000-1000-8000-00805F9B34FB")
         private val OBD_NAME_REGEX = Regex("OBD|ELM|V-?LINK|VGATE|KONNWEI|VEEPEAK|IOS|CAR|ECU|DIAG|STN|SCAN|BT", RegexOption.IGNORE_CASE)
         private const val MAX_RX_BUFFER_BYTES = 65536
+        private const val MAX_WRITE_CHUNK_BYTES = 17
+        private const val INTER_CHUNK_DELAY_MS = 6L
         private const val RESPONSE_PENDING_TIMEOUT_MS = 5000L
         private const val MAX_PENDING78_EXTENSIONS = 4
         private const val TIMEOUT_RESYNC_DELAY_MS = 220L
@@ -249,15 +251,21 @@ class BluetoothSppTransportManager(private val appContext: Context) : ElmTranspo
                 emitLog("info", "Подключение BT Classic SPP к \"$devName\" ($normalizedAddr)...")
 
                 val totalTimeoutMs = timeoutMs.coerceIn(3000, 25000)
-                val attemptTimeoutMs = (totalTimeoutMs / 2).coerceAtLeast(2500)
+                val deadlineMono = SystemClock.elapsedRealtime() + totalTimeoutMs
+                val primaryAttemptTimeoutMs = (totalTimeoutMs / 2).coerceAtLeast(2500)
                 var connectedSocket: BluetoothSocket? = null
                 var lastErr: Exception? = null
+
+                fun remainingAttemptTimeout(capMs: Int): Int {
+                    val left = (deadlineMono - SystemClock.elapsedRealtime()).toInt()
+                    return left.coerceIn(2000, capMs.coerceAtLeast(2000))
+                }
 
                 // 1) Стандартный защищённый RFCOMM SPP канал
                 if (connGen.get() == myGen && !destroyedFlag.get()) {
                     try {
                         val s = device.createRfcommSocketToServiceRecord(SPP_UUID)
-                        connectSocketWithTimeout(s, attemptTimeoutMs, myGen)
+                        connectSocketWithTimeout(s, remainingAttemptTimeout(primaryAttemptTimeoutMs), myGen)
                         connectedSocket = s
                     } catch (e: Exception) {
                         lastErr = e
@@ -268,10 +276,36 @@ class BluetoothSppTransportManager(private val appContext: Context) : ElmTranspo
                 if (connectedSocket == null && connGen.get() == myGen && !destroyedFlag.get()) {
                     try {
                         val s = device.createInsecureRfcommSocketToServiceRecord(SPP_UUID)
-                        connectSocketWithTimeout(s, attemptTimeoutMs, myGen)
+                        connectSocketWithTimeout(s, remainingAttemptTimeout(primaryAttemptTimeoutMs), myGen)
                         connectedSocket = s
                     } catch (e: Exception) {
                         lastErr = e
+                    }
+                }
+
+                // 3) Fallback: прямой RFCOMM канал 1 (защищённый), если SDP-поиск UUID не сработал
+                if (connectedSocket == null && connGen.get() == myGen && !destroyedFlag.get()) {
+                    val s = createDirectRfcommSocket(device, channel = 1, insecure = false)
+                    if (s != null) {
+                        try {
+                            connectSocketWithTimeout(s, remainingAttemptTimeout(3500), myGen)
+                            connectedSocket = s
+                        } catch (e: Exception) {
+                            lastErr = e
+                        }
+                    }
+                }
+
+                // 4) Fallback: прямой RFCOMM канал 1 (незащищённый) для бюджетных SPP-адаптеров
+                if (connectedSocket == null && connGen.get() == myGen && !destroyedFlag.get()) {
+                    val s = createDirectRfcommSocket(device, channel = 1, insecure = true)
+                    if (s != null) {
+                        try {
+                            connectSocketWithTimeout(s, remainingAttemptTimeout(3500), myGen)
+                            connectedSocket = s
+                        } catch (e: Exception) {
+                            lastErr = e
+                        }
                     }
                 }
 
@@ -306,6 +340,47 @@ class BluetoothSppTransportManager(private val appContext: Context) : ElmTranspo
         }
         if (!scheduled) {
             dispatchResult(completion, Result.failure(M73BleError.PortDiscoveryFailed("BT Classic SPP транспорт остановлен")))
+        }
+    }
+
+    private fun createDirectRfcommSocket(
+        device: BluetoothDevice,
+        channel: Int,
+        insecure: Boolean
+    ): BluetoothSocket? {
+        return try {
+            val methodName = if (insecure) "createInsecureRfcommSocket" else "createRfcommSocket"
+            val method = device.javaClass.getMethod(methodName, Int::class.javaPrimitiveType)
+            method.invoke(device, channel) as? BluetoothSocket
+        } catch (_: Exception) {
+            null
+        }
+    }
+
+    @Throws(IOException::class)
+    private fun writePayloadChunked(outSt: OutputStream, payload: ByteArray) {
+        if (payload.size <= MAX_WRITE_CHUNK_BYTES) {
+            outSt.write(payload)
+            outSt.flush()
+            return
+        }
+        var offset = 0
+        while (offset < payload.size) {
+            if (!connectedFlag.get()) {
+                throw IOException("BT Classic SPP поток закрыт адаптером")
+            }
+            val chunkLen = minOf(MAX_WRITE_CHUNK_BYTES, payload.size - offset)
+            outSt.write(payload, offset, chunkLen)
+            outSt.flush()
+            offset += chunkLen
+            if (offset < payload.size) {
+                try {
+                    Thread.sleep(INTER_CHUNK_DELAY_MS)
+                } catch (_: InterruptedException) {
+                    Thread.currentThread().interrupt()
+                    throw IOException("Передача команды BT Classic SPP прервана")
+                }
+            }
         }
     }
 
@@ -492,8 +567,7 @@ class BluetoothSppTransportManager(private val appContext: Context) : ElmTranspo
                 val startMono = SystemClock.elapsedRealtime()
                 var deadline = startMono + timeoutMs.coerceIn(200, 15000).toLong()
 
-                outSt.write(payload)
-                outSt.flush()
+                writePayloadChunked(outSt, payload)
 
                 val acc = ByteArrayOutputStream(256)
                 var gotPrompt = false

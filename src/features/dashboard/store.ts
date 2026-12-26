@@ -6,8 +6,14 @@
  */
 
 import { batch, signal } from '@preact/signals';
-import { UnitConverter } from '../../core/formula-engine';
-import { resolveProfileGroup } from '../../core/sensors';
+import { parseValueMap, UnitConverter } from '../../core/formula-engine';
+import {
+  getProtocolCustomPids,
+  getProtocolExtraFlagKeys,
+  getProtocolExtraSensorIds,
+  getSensorById,
+  resolveProfileGroup
+} from '../../core/sensors';
 import type {
   ObdPidPredicate,
   ProfileGroup,
@@ -16,10 +22,16 @@ import type {
 } from '../../core/types';
 import { closeModal, isModalOpen, openModal } from '../../state/modals';
 import {
+  type AllSensorsProtocolHint,
+  getAllSensorsActivePollIds,
+  resetAllSensorsState
+} from './all-sensors-store';
+import {
   collectActiveObdSensorIds,
   type DashboardLayoutEntry,
   type DashboardWidgetMeta,
   DEFAULT_GROUP_LAYOUTS,
+  EXTENDED_MODE01_WIDGETS_CATALOG,
   EXTRA_SENSORS_CATALOG,
   STANDARD_WIDGETS_CATALOG
 } from './catalog';
@@ -31,11 +43,15 @@ import {
   saveRemovedCustomIds,
   writeSavedLayoutForGroup
 } from './layout-storage';
-import { getObdSource, type OscProtocolHint } from './osc-channels';
+import { getObdSource } from './osc-channels';
 import { oscEngine } from './osc-engine';
 
-export interface DashboardProtocolHint extends OscProtocolHint {}
+export interface DashboardProtocolHint extends AllSensorsProtocolHint {}
 export { getStorageKeyForGroup };
+
+export function getActiveProtocolRef(): DashboardProtocolHint | null {
+  return activeProtocolRef;
+}
 
 function vibrateSafe(pattern: number | number[]): void {
   try {
@@ -47,11 +63,21 @@ function vibrateSafe(pattern: number | number[]): void {
   }
 }
 
+export interface EmsPollPresetOption {
+  id: string;
+  label: string;
+  shortLabel: string;
+  description?: string;
+}
+
 export const activeProfileGroup = signal<ProfileGroup>('m73');
+export const protocolContextSeq = signal<number>(0);
 export const dashboardLayout = signal<DashboardLayoutEntry[]>(
   DEFAULT_GROUP_LAYOUTS.m73.map((e) => ({ ...e }))
 );
 export const customWidgetsCatalog = signal<DashboardWidgetMeta[]>([]);
+export const emsPollPresets = signal<EmsPollPresetOption[]>([]);
+export const activeEmsPollPreset = signal<string>('');
 export const isEditMode = signal<boolean>(false);
 export const gallerySearchQuery = signal<string>('');
 export const unitPrefs = signal<UnitPreferences>(UnitConverter.getPreferences());
@@ -78,21 +104,25 @@ function getObdFilterPredicate(
   return null;
 }
 
+function collectExtraSupportedWidgetIds(protocol?: DashboardProtocolHint | null): Set<string> {
+  const sensorIds = getProtocolExtraSensorIds(protocol);
+  const widgetIds = new Set<string>();
+  for (const sid of sensorIds) {
+    widgetIds.add(sid);
+    const def = getSensorById(sid);
+    if (def?.widgetId) {
+      widgetIds.add(def.widgetId);
+    }
+  }
+  return widgetIds;
+}
+
 function rebuildCustomWidgetsCatalog(
   profile?: Partial<VehicleProfile> | null,
   protocol?: DashboardProtocolHint | null
 ): DashboardWidgetMeta[] {
   const group = resolveProfileGroup(profile, protocol);
-  if (group !== 'obd2') {
-    customWidgetsCatalog.value = [];
-    return [];
-  }
-  const obdProto = getObdSource(protocol);
-  const customList = Array.isArray(obdProto?.customPids)
-    ? obdProto.customPids
-    : Array.isArray(profile?.customPids)
-      ? profile.customPids
-      : [];
+  const customList = getProtocolCustomPids(protocol, profile);
 
   const out: DashboardWidgetMeta[] = [];
   const seen = new Set<string>();
@@ -106,8 +136,9 @@ function rebuildCustomWidgetsCatalog(
       desc: String(cp.title || `Пользовательский датчик${cp.unit ? ` (${cp.unit})` : ''}`),
       unit: String(cp.unit || ''),
       decimals: Number.isFinite(cp.decimals) ? Number(cp.decimals) : 2,
+      valueMap: parseValueMap(cp.valueMap),
       category: 'custom',
-      groups: ['obd2'],
+      groups: [group],
       isCustom: true,
       supported: cp.supported !== false
     });
@@ -121,6 +152,7 @@ export function getWidgetMeta(widgetId: string): DashboardWidgetMeta | null {
   return (
     STANDARD_WIDGETS_CATALOG.find((w) => w.id === widgetId) ||
     EXTRA_SENSORS_CATALOG.find((w) => w.id === widgetId) ||
+    EXTENDED_MODE01_WIDGETS_CATALOG.find((w) => w.id === widgetId) ||
     customWidgetsCatalog.value.find((w) => w.id === widgetId) ||
     null
   );
@@ -134,7 +166,19 @@ export function isWidgetSupported(
   const group = resolveProfileGroup(profile, protocol);
   const meta = getWidgetMeta(widgetId);
   if (!meta) return false;
-  if (meta.isCustom) return group === 'obd2' && meta.supported !== false;
+  if (meta.isCustom) {
+    if (meta.supported === false) return false;
+    const customList = getProtocolCustomPids(protocol, profile);
+    const match = customList.find((cp) => cp?.id === meta.customId);
+    return Boolean(match && match.supported !== false);
+  }
+  const extraWidgetIds = collectExtraSupportedWidgetIds(protocol);
+  if (extraWidgetIds.has(meta.id)) {
+    return true;
+  }
+  if (meta.id === 'ecu-flags' && getProtocolExtraFlagKeys(protocol).size > 0) {
+    return true;
+  }
   if (Array.isArray(meta.groups) && !meta.groups.includes(group)) return false;
   if (group === 'obd2' && typeof meta.obdCheck === 'function') {
     const hasPid = getObdFilterPredicate(group, protocol);
@@ -150,12 +194,27 @@ export function getSupportedWidgetsCatalog(
   return [
     ...STANDARD_WIDGETS_CATALOG,
     ...EXTRA_SENSORS_CATALOG,
+    ...EXTENDED_MODE01_WIDGETS_CATALOG,
     ...customWidgetsCatalog.value
   ].filter((item) => isWidgetSupported(item.id, profile, protocol));
 }
 
 export function saveCurrentLayout(): void {
   writeSavedLayoutForGroup(activeProfileGroup.value, dashboardLayout.value, hiddenByCapability);
+}
+
+function isVagTp20DsgContext(
+  profile?: Partial<VehicleProfile> | null,
+  protocol?: DashboardProtocolHint | null
+): boolean {
+  if (profile?.protocolType !== 'vag_tp20') return false;
+  const protoAddr = (protocol as { moduleAddr?: unknown } | null)?.moduleAddr;
+  const addr = Number.isFinite(protoAddr)
+    ? Number(protoAddr)
+    : Number.isFinite(profile.moduleAddr)
+      ? Number(profile.moduleAddr)
+      : 0x01;
+  return addr === 0x02;
 }
 
 export function applyProfileContext(
@@ -168,7 +227,10 @@ export function applyProfileContext(
   const group = resolveProfileGroup(activeProfileRef, activeProtocolRef);
 
   const customList = rebuildCustomWidgetsCatalog(activeProfileRef, activeProtocolRef);
-  const saved = options?.forceDefault ? null : readSavedLayoutForGroup(group, getWidgetMeta);
+  const extraSupportedWidgetIds = collectExtraSupportedWidgetIds(activeProtocolRef);
+  const saved = options?.forceDefault
+    ? null
+    : readSavedLayoutForGroup(group, getWidgetMeta, extraSupportedWidgetIds);
   const baseLayout: DashboardLayoutEntry[] = saved
     ? saved.map((x) => ({ id: x.id, size: x.size }))
     : (DEFAULT_GROUP_LAYOUTS[group] || DEFAULT_GROUP_LAYOUTS.m73).map((x) => ({
@@ -180,7 +242,8 @@ export function applyProfileContext(
     baseLayout.push({ id: 'logger-card', size: 'wide' });
   }
 
-  if (group === 'obd2' && customList.length > 0) {
+  const isVagDsg = isVagTp20DsgContext(activeProfileRef, activeProtocolRef);
+  if ((group === 'obd2' || isVagDsg) && customList.length > 0) {
     const presentIds = new Set(baseLayout.map((x) => x.id));
     const toInsert: DashboardLayoutEntry[] = [];
     for (const cw of customList) {
@@ -191,7 +254,9 @@ export function applyProfileContext(
       }
     }
     if (toInsert.length > 0) {
-      let insertIdx = baseLayout.findIndex((x) => x.id === 'o2-volt' || x.id === 'logger-card');
+      let insertIdx = isVagDsg
+        ? baseLayout.findIndex((x) => x.id === 'hero-gauges') + 1
+        : baseLayout.findIndex((x) => x.id === 'o2-volt' || x.id === 'logger-card');
       if (insertIdx < 0) insertIdx = baseLayout.length;
       baseLayout.splice(insertIdx, 0, ...toInsert);
     }
@@ -208,12 +273,42 @@ export function applyProfileContext(
   }
   hiddenByCapability = hiddenItems;
 
+  const protoSrc = getObdSource(activeProtocolRef);
+  const nextPresets =
+    typeof protoSrc?.getPollPresets === 'function'
+      ? protoSrc.getPollPresets().map((p) => ({
+          id: p.id,
+          label: p.label,
+          shortLabel: p.shortLabel,
+          description: p.description
+        }))
+      : [];
+  const nextActivePreset =
+    nextPresets.length > 0 && typeof protoSrc?.getActivePollPreset === 'function'
+      ? protoSrc.getActivePollPreset()
+      : '';
+
   batch(() => {
     activeProfileGroup.value = group;
+    protocolContextSeq.value += 1;
     dashboardLayout.value = visibleItems;
+    emsPollPresets.value = nextPresets;
+    activeEmsPollPreset.value = nextActivePreset;
   });
 
   oscEngine.syncChannelsForProfile(activeProfileRef, activeProtocolRef);
+}
+
+export function selectEmsPollPreset(presetId: string): boolean {
+  const protoSrc = getObdSource(activeProtocolRef);
+  if (!protoSrc || typeof protoSrc.setActivePollPreset !== 'function') return false;
+  const ok = protoSrc.setActivePollPreset(presetId);
+  if (!ok) return false;
+  activeEmsPollPreset.value = presetId;
+  protocolContextSeq.value += 1;
+  rebuildCustomWidgetsCatalog(activeProfileRef, activeProtocolRef);
+  oscEngine.syncChannelsForProfile(activeProfileRef, activeProtocolRef);
+  return true;
 }
 
 export function enterEditMode(): void {
@@ -297,7 +392,10 @@ export function resetDashboardLayout(): void {
   } catch {
     // ignore
   }
-  if (activeProfileGroup.value === 'obd2') {
+  if (
+    activeProfileGroup.value === 'obd2' ||
+    isVagTp20DsgContext(activeProfileRef, activeProtocolRef)
+  ) {
     removedCustomIds.clear();
     saveRemovedCustomIds(removedCustomIds);
   }
@@ -322,6 +420,10 @@ export function refreshDashboardUnits(nextPrefs?: UnitPreferences): void {
 }
 
 export function getActiveObdSensorIds(isSpeedTestActiveOrOpen = false): string[] | null {
+  const allSensorsIds = getAllSensorsActivePollIds();
+  if (allSensorsIds !== undefined) {
+    return allSensorsIds;
+  }
   return collectActiveObdSensorIds({
     visibleWidgetIds: dashboardLayout.value.map((w) => w.id),
     oscChannelId: oscEngine.oscChannel,
@@ -337,11 +439,15 @@ export function resetDashboardFeatureState(): void {
   removedCustomIds = loadRemovedCustomIds();
   batch(() => {
     activeProfileGroup.value = 'm73';
+    protocolContextSeq.value = 0;
     dashboardLayout.value = DEFAULT_GROUP_LAYOUTS.m73.map((e) => ({ ...e }));
     customWidgetsCatalog.value = [];
+    emsPollPresets.value = [];
+    activeEmsPollPreset.value = '';
     isEditMode.value = false;
     gallerySearchQuery.value = '';
     unitPrefs.value = UnitConverter.getPreferences();
   });
   reloadFlagsLayoutFromStorage();
+  resetAllSensorsState();
 }

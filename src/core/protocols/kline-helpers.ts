@@ -6,7 +6,7 @@
  *  - isLegacyElmV13(): проверка ELM327 v1.3 и ниже (пропуск AT FI, сразу 81)
  */
 
-import { evaluateElmCloneCompatibility } from '../elm-state';
+import { evaluateElmCloneCompatibility } from '../elm-bus-tracker';
 import type { ElmTransportLike } from '../types';
 import { stripDataErrorTail } from './kwp-frame';
 

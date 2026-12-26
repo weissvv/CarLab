@@ -5,6 +5,7 @@
  */
 
 import { lookupDtc, M73_DTC_DICTIONARY } from '../dtc-catalog';
+import { logElmCloneWarningIfNeeded } from '../elm-bus-tracker';
 import {
   type ElmConnectionOptions,
   getActiveElmOptions,
@@ -12,12 +13,13 @@ import {
   normalizeElmOptions,
   resolveElmPollingTiming
 } from '../elm-options';
-import { logElmCloneWarningIfNeeded } from '../elm-state';
 import type {
   ActuatorDef,
   DtcCode,
   EcuInfo,
   ElmTransportLike,
+  ReadinessMonitor,
+  ReadinessResult,
   Recorder2105Data,
   TelemetryData
 } from '../types';
@@ -39,6 +41,36 @@ import {
 } from './kwp-frame';
 import { identifyEcuFirmware } from './vaz-firmware-registry';
 import { parseRecorder2105Bytes } from './vaz-recorder';
+
+const KLINE_READINESS_FRESH_MS = 5000;
+
+/**
+ * Преобразует флаги готовности K-Line кадра `21 01` (М73 / Bosch M7.9.7+ / М74 / М75)
+ * в стандартный `ReadinessResult` для модалки «Паспорт ЭБУ».
+ */
+export function buildKlineReadinessResult(data: TelemetryData): ReadinessResult {
+  const rd = data.readiness;
+  const makeMon = (id: string, name: string, ready: boolean): ReadinessMonitor => ({
+    id,
+    name,
+    supported: true,
+    ready: Boolean(ready),
+    statusText: ready ? 'Готов (OK)' : 'Не завершён'
+  });
+
+  return {
+    milOn: Boolean(data.flags?.mil),
+    dtcCount: Number.isFinite(data.dtcCount) ? data.dtcCount : 0,
+    ignitionType: 'Бензин (SI)',
+    isDiesel: false,
+    monitors: [
+      makeMon('catalyst', 'Катализатор', Boolean(rd?.cat)),
+      makeMon('evap', 'Система EVAP (пары топлива)', Boolean(rd?.purge)),
+      makeMon('o2Sensor', 'Датчики кислорода (O2)', Boolean(rd?.o2)),
+      makeMon('o2Heater', 'Нагреватели датчиков O2', Boolean(rd?.o2Heater))
+    ]
+  };
+}
 
 export interface M73ProtocolOptions {
   isBgFrozen?: () => boolean;
@@ -160,6 +192,7 @@ export class ItelmaM73Protocol extends BaseProtocol {
       regulators: true,
       resetWithInit: true,
       recorder2105: true,
+      readiness: true,
       vazBodyScan: true
     });
     this.latestData.flags.idle = true;
@@ -999,6 +1032,22 @@ export class ItelmaM73Protocol extends BaseProtocol {
 
   async pollCycle(): Promise<TelemetryData | null> {
     return this.readConfiguredCycle('2101');
+  }
+
+  /**
+   * Чтение мониторов готовности K-Line М73 / Bosch M7.9.7+ из байта 52 кадра `21 01`.
+   * При отсутствии свежего кадра выполняет `pollCycle()`.
+   */
+  async readReadinessMonitors(): Promise<ReadinessResult> {
+    const isFresh =
+      this._lastFrame2101At > 0 && Date.now() - this._lastFrame2101At <= KLINE_READINESS_FRESH_MS;
+    if (!isFresh) {
+      const polled = await this.pollCycle();
+      if (!polled) {
+        throw new Error('ЭБУ М73 не ответил на запрос кадра 21 01 для чтения мониторов готовности');
+      }
+    }
+    return buildKlineReadinessResult(this.latestData);
   }
 
   static parseSharedFrame2101(rawStr: string, target?: TelemetryData | null): TelemetryData | null {

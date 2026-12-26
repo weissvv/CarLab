@@ -2,6 +2,7 @@
  * Форматирование секций отчёта для модального окна «Паспорт автомобиля».
  */
 
+import { FUEL_METHOD_LABELS } from '../../core/fuel-calculator';
 import type { VazBodyScanResult } from '../../core/protocols/vaz';
 import {
   type DetectedVazBus,
@@ -60,6 +61,13 @@ function _formatEuroLabel(euroClass: string): string {
 
 export type PassportRow = [string, string | number];
 
+export interface PassportRowAction {
+  kind: 'addMode06Sensor';
+  sensorId: string;
+  buttonLabel: string;
+  test: Mode06TestResult;
+}
+
 export interface PassportClearAction {
   moduleId: string;
   moduleName: string;
@@ -69,16 +77,25 @@ export interface PassportClearAction {
 export interface PassportSection {
   title: string;
   rows: PassportRow[];
+  rowActions?: Array<PassportRowAction | null>;
   clearAction?: PassportClearAction;
 }
 
 export function buildEcuInfoSections(info: EcuInfo): PassportSection[] {
   const generalRows: PassportRow[] = [
     ['Профиль', info.protocol || '—'],
-    ['Шина', info.bus || '—'],
-    ['VIN', info.vin || '—'],
-    ['Калибровка / Прошивка', info.calibrationId || '—']
+    ['Шина', info.bus || '—']
   ];
+  if (info.telemetryModeLabel) {
+    generalRows.push(['Режим телеметрии', info.telemetryModeLabel]);
+  }
+  if (info.fuelCalcMethod && info.fuelCalcMethod !== 'none') {
+    generalRows.push([
+      'Расчёт расхода топлива',
+      FUEL_METHOD_LABELS[info.fuelCalcMethod] || info.fuelCalcMethod
+    ]);
+  }
+  generalRows.push(['VIN', info.vin || '—'], ['Калибровка / Прошивка', info.calibrationId || '—']);
   if (info.hardwareId && info.hardwareId !== '—') {
     generalRows.push(['Каталожный номер ЭБУ', info.hardwareId]);
   }
@@ -146,7 +163,19 @@ export function buildEcuInfoSections(info: EcuInfo): PassportSection[] {
         ['Превышения оборотов', r.overRevCount !== null ? r.overRevCount : '—'],
         ['Время с лампой MIL', r.milTimeMin !== null ? `${r.milTimeMin} мин` : '—'],
         ['Время с пропусками', r.misfireTimeMin !== null ? `${r.misfireTimeMin} мин` : '—'],
+        ['Время с неисправным ДК', r.o2FaultTimeMin != null ? `${r.o2FaultTimeMin} мин` : '—'],
+        ['Время с прочими ошибками', r.auxFaultTimeMin != null ? `${r.auxFaultTimeMin} мин` : '—'],
         ['Отключения АКБ', r.batteryDisconnects !== null ? r.batteryDisconnects : '—'],
+        ['Время на высоких оборотах', r.highRpmTimeMin != null ? `${r.highRpmTimeMin} мин` : '—'],
+        ['Время на полной нагрузке', r.fullLoadTimeMin != null ? `${r.fullLoadTimeMin} мин` : '—'],
+        [
+          'Критический перегрев',
+          r.criticalOverheatMin != null ? `${r.criticalOverheatMin} мин` : '—'
+        ],
+        [
+          'Критические пропуски',
+          r.criticalMisfireMin != null ? `${r.criticalMisfireMin} мин` : '—'
+        ],
         ['Регистратор активен', r.recorderActive === null ? '—' : r.recorderActive ? 'Да' : 'Нет']
       ]
     });
@@ -175,6 +204,13 @@ export function buildEcuInfoSections(info: EcuInfo): PassportSection[] {
         rows
       });
     }
+  }
+
+  if (info.emsConfigFlags && info.emsConfigFlags.length > 0) {
+    sections.push({
+      title: 'Комплектация EMS3132 (блок 21 AE)',
+      rows: info.emsConfigFlags.map((item) => [item.label, item.value])
+    });
   }
 
   if (info.m86ExtraDids && Object.keys(info.m86ExtraDids).length > 0) {
@@ -206,17 +242,17 @@ export function buildEcuInfoSections(info: EcuInfo): PassportSection[] {
 
   if (info.adapter) {
     const errParts: string[] = [];
-    if (info.adapter.unexpectedResetCount > 0) {
-      errParts.push(`сбросов: ${info.adapter.unexpectedResetCount}`);
+    if (info.adapter.adapterResets > 0) {
+      errParts.push(`сбросов: ${info.adapter.adapterResets}`);
     }
-    if (info.adapter.badElmErrors > 0) {
-      errParts.push(`отказов AT: ${info.adapter.badElmErrors}`);
+    if (info.adapter.atCommandFailures > 0) {
+      errParts.push(`отказов AT: ${info.adapter.atCommandFailures}`);
     }
-    if ((info.adapter.lostCanMultiframeCount || 0) > 0) {
-      errParts.push(`потерь CAN MF: ${info.adapter.lostCanMultiframeCount}`);
+    if ((info.adapter.truncatedMultiFrames || 0) > 0) {
+      errParts.push(`неполных CAN-кадров: ${info.adapter.truncatedMultiFrames}`);
     }
-    if ((info.adapter.noFinishCharErrors || 0) > 0) {
-      errParts.push(`обрывов: ${info.adapter.noFinishCharErrors}`);
+    if ((info.adapter.promptFramingErrors || 0) > 0) {
+      errParts.push(`сбоев кадрирования: ${info.adapter.promptFramingErrors}`);
     }
     sections.push({
       title: 'Адаптер ELM327 / STN',
@@ -308,15 +344,36 @@ export function buildMode06Sections(list: Mode06TestResult[]): PassportSection[]
       }
     ];
   }
-  const grouped = new Map<string, PassportRow[]>();
+  const grouped = new Map<
+    string,
+    { rows: PassportRow[]; rowActions: Array<PassportRowAction | null> }
+  >();
   for (const t of list) {
-    const rows = grouped.get(t.midName) || [];
+    const bucket = grouped.get(t.midName) || { rows: [], rowActions: [] };
     const u = t.unit ? ` ${t.unit}` : '';
     const status = t.passed ? 'OK' : 'ВНЕ НОРМЫ';
-    rows.push([t.tidName, `${t.value}${u} [${t.min}..${t.max}] • ${status}`]);
-    grouped.set(t.midName, rows);
+    const midHex = String(t.mid || '')
+      .replace(/[^0-9A-Fa-f]/g, '')
+      .toLowerCase()
+      .padStart(2, '0');
+    const tidHex = String(t.tid || '')
+      .replace(/[^0-9A-Fa-f]/g, '')
+      .toLowerCase()
+      .padStart(2, '0');
+    bucket.rows.push([t.tidName, `${t.value}${u} [${t.min}..${t.max}] • ${status}`]);
+    bucket.rowActions.push({
+      kind: 'addMode06Sensor',
+      sensorId: `m6_${midHex}_${tidHex}`,
+      buttonLabel: 'Добавить как датчик',
+      test: t
+    });
+    grouped.set(t.midName, bucket);
   }
-  return Array.from(grouped.entries()).map(([title, rows]) => ({ title, rows }));
+  return Array.from(grouped.entries()).map(([title, bucket]) => ({
+    title,
+    rows: bucket.rows,
+    rowActions: bucket.rowActions
+  }));
 }
 
 export function buildFreezeFrameSections(ff: FreezeFrameResult): PassportSection[] {

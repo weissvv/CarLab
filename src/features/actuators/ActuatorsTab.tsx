@@ -9,32 +9,43 @@ import { useEffect, useMemo } from 'preact/hooks';
 import { activeProfile, connectionState } from '../../state/session';
 import {
   formatDeltaRpm,
+  formatRcoValue,
   formatRegulatorValue,
   getActuatorCatalogForFamily,
   type InjectorActuatorTestId,
   type RegulatorKey,
   type RelayActuatorTestId
 } from './catalog';
+import { MikasServicePanel } from './MikasServicePanel';
 import {
   type ActuatorsHost,
   activeRegulatorKey,
+  adjustRcoAction,
   adjustRegulatorAction,
+  applyRcoTemporaryAction,
   applyRegulatorAction,
   clearCylinderBalanceResultsAction,
   cylinderBalanceMode,
   cylinderBalanceResults,
+  mikasV8Enabled,
+  rcoActive,
+  rcoSaving,
+  rcoValue,
   regulatorValues,
+  releaseRcoAction,
   releaseRegulatorAction,
   resetConfigurationAction,
   resetControllerAction,
   resetWithInitAction,
   runningActuatorTest,
+  saveRcoToEcuAction,
   supportsActuators,
   supportsAnyActuatorFeature,
   supportsRegulators,
   supportsResetWithInit,
   testActuatorAction,
-  toggleCylinderBalanceModeAction
+  toggleCylinderBalanceModeAction,
+  toggleMikasV8ModeAction
 } from './store';
 import { createVibroTapController } from './vibroTap';
 
@@ -202,6 +213,7 @@ function RelayIcon({ id }: { id: RelayActuatorTestId }) {
       );
     case 'starter_on':
     case 'lever_lock_on':
+    case 'diff_lock_on':
       return (
         <svg
           width="18"
@@ -219,6 +231,10 @@ function RelayIcon({ id }: { id: RelayActuatorTestId }) {
       );
     case 'intake_valve_on':
     case 'purge_valve_on':
+    case 'gas_valve1_on':
+    case 'gas_valve2_on':
+    case 'gas_valve3_on':
+    case 'gas_reducer_valve_on':
       return (
         <svg
           width="18"
@@ -235,6 +251,26 @@ function RelayIcon({ id }: { id: RelayActuatorTestId }) {
           <path d="M20 8v8l-8-4 8-4z" fill="currentColor" fillOpacity="0.18" />
           <line x1="12" y1="12" x2="12" y2="6" />
           <rect x="8.5" y="3" width="7" height="3.5" rx="1" />
+        </svg>
+      );
+    case 'gas_switch_gas':
+    case 'gas_switch_petrol':
+      return (
+        <svg
+          width="18"
+          height="18"
+          viewBox="0 0 24 24"
+          fill="none"
+          stroke="currentColor"
+          strokeWidth="1.9"
+          strokeLinecap="round"
+          strokeLinejoin="round"
+          aria-hidden="true"
+        >
+          <path d="M16 3l4 4-4 4" />
+          <path d="M20 7H4" />
+          <path d="M8 21l-4-4 4-4" />
+          <path d="M4 17h16" />
         </svg>
       );
     case 'o2_heater1_on':
@@ -285,13 +321,18 @@ export function ActuatorsTab({ host }: ActuatorsTabProps) {
 
   const regVals = regulatorValues.value;
   const activeKey = activeRegulatorKey.value;
+  const curRco = rcoValue.value;
+  const isRcoActive = rcoActive.value;
+  const isRcoSaving = rcoSaving.value;
   const runningTest = runningActuatorTest.value;
   const balanceMode = cylinderBalanceMode.value;
   const balanceMap = cylinderBalanceResults.value;
   const hasBalanceResults = Object.keys(balanceMap).length > 0;
+  const v8Toggle = mikasV8Enabled.value;
   const profile = activeProfile.value;
   // Подписка на connectionState гарантирует обновление каталога после автоопределения ЭБУ (vaz_auto / mikas_auto)
   void connectionState.value;
+  const activeProto = host.getActiveProtocol();
   const activeFamily = host.getActiveEcuFamily?.() || profile.ecuFamily || profile.id || 'vaz_m73';
   const activeBus: 'CAN' | 'KLINE' = host.isCanActuatorBus
     ? host.isCanActuatorBus()
@@ -300,9 +341,24 @@ export function ActuatorsTab({ host }: ActuatorsTabProps) {
     : profile.protocolCode === '6'
       ? 'CAN'
       : 'KLINE';
+  const isBifuel = Boolean(
+    activeFamily === 'mikas_12_cng' || profile.bifuel || activeProto?.isBifuelActive?.()
+  );
+  const effectiveCylinders: 4 | 8 =
+    activeFamily === 'mikas_12_3_v8' ||
+    profile.cylinderCount === 8 ||
+    activeProto?.getCylinderCount?.() === 8 ||
+    v8Toggle
+      ? 8
+      : 4;
   const catalog = useMemo(
-    () => getActuatorCatalogForFamily(activeFamily, { bus: activeBus }),
-    [activeFamily, activeBus]
+    () =>
+      getActuatorCatalogForFamily(activeFamily, {
+        bus: activeBus,
+        bifuel: isBifuel,
+        cylinders: effectiveCylinders
+      }),
+    [activeFamily, activeBus, isBifuel, effectiveCylinders]
   );
 
   const vibroTap = useMemo(
@@ -337,8 +393,8 @@ export function ActuatorsTab({ host }: ActuatorsTabProps) {
         <p class="panel-sub">
           Ручное управление вентиляторами, форсунками, регуляторами и сбросами работает на
           поддерживаемых ЭБУ ВАЗ / LADA (Январь 5.1 / 7.2, VS5.1, M1.5.4, MP7.0, М73, Bosch 7.9.7+,
-          М74 / М75 / М86 / ME17.9.7) и ГАЗ / УАЗ / ЗАЗ (Микас 7.6 / 10.3 / 11) и отключено для
-          остальных авто в целях безопасности.
+          М74 / М75 / М86 / ME17.9.7) и ГАЗ / УАЗ / ЗАЗ (Микас 7.6 / 10.3 / 11 / 12 / 12.3 / 12.48)
+          и отключено для остальных авто в целях безопасности.
         </p>
         <div class="obd-notice-actions">
           <button
@@ -454,6 +510,121 @@ export function ActuatorsTab({ host }: ActuatorsTabProps) {
                 </div>
               );
             })}
+
+            {catalog.rco
+              ? (() => {
+                  const rco = catalog.rco;
+                  return (
+                    <div
+                      class={isRcoActive ? 'regulator-card regulator-active' : 'regulator-card'}
+                      id="regCardRco"
+                    >
+                      <div class="regulator-header">
+                        <div class="regulator-title-group">
+                          <div
+                            class="act-icon-box act-icon-purge"
+                            title="Коэффициент коррекции СО (RCO)"
+                          >
+                            <RegulatorIcon regKey="purge" />
+                          </div>
+                          <div>
+                            <div class="regulator-title">{rco.title}</div>
+                            <div class="regulator-sub">{rco.subtitle}</div>
+                          </div>
+                        </div>
+                        <span
+                          class={`badge-health ${isRcoActive ? 'badge-health-ok' : 'badge-health-neutral'}`}
+                          id="regStatusRco"
+                        >
+                          <span class="badge-dot" />
+                          {isRcoSaving
+                            ? 'Запись...'
+                            : isRcoActive
+                              ? 'Изменён (ОЗУ)'
+                              : 'Штатно (ЭБУ)'}
+                        </span>
+                      </div>
+
+                      <div class="regulator-body">
+                        <div class="regulator-controls-row" style={{ gap: '6px' }}>
+                          <button
+                            class="glass-btn reg-step-btn"
+                            type="button"
+                            disabled={isRcoSaving}
+                            onClick={() => adjustRcoAction(-rco.coarseStep)}
+                          >
+                            −0.02
+                          </button>
+                          <button
+                            class="glass-btn reg-step-btn"
+                            type="button"
+                            disabled={isRcoSaving}
+                            onClick={() => adjustRcoAction(-rco.step)}
+                          >
+                            −0.004
+                          </button>
+                          <div class="reg-value-display" id="regValRco">
+                            {formatRcoValue(curRco)}
+                          </div>
+                          <button
+                            class="glass-btn reg-step-btn"
+                            type="button"
+                            disabled={isRcoSaving}
+                            onClick={() => adjustRcoAction(rco.step)}
+                          >
+                            +0.004
+                          </button>
+                          <button
+                            class="glass-btn reg-step-btn"
+                            type="button"
+                            disabled={isRcoSaving}
+                            onClick={() => adjustRcoAction(rco.coarseStep)}
+                          >
+                            +0.02
+                          </button>
+                        </div>
+                        <div class="regulator-actions-row">
+                          <button
+                            class="glass-btn btn-primary-glass reg-action-btn"
+                            type="button"
+                            data-rco-apply="true"
+                            disabled={isRcoSaving}
+                            onClick={() => {
+                              void applyRcoTemporaryAction(host);
+                            }}
+                          >
+                            Применить
+                          </button>
+                          <button
+                            class="glass-btn btn-glass-secondary reg-action-btn"
+                            type="button"
+                            data-rco-release="true"
+                            disabled={isRcoSaving}
+                            onClick={() => {
+                              void releaseRcoAction(host);
+                            }}
+                          >
+                            Штатно (ЭБУ)
+                          </button>
+                        </div>
+                        <div class="regulator-actions-row" style={{ marginTop: '6px' }}>
+                          <button
+                            class="glass-btn btn-glass-danger reg-action-btn"
+                            type="button"
+                            data-rco-save="true"
+                            disabled={isRcoSaving}
+                            onClick={() => {
+                              void saveRcoToEcuAction(host);
+                            }}
+                          >
+                            {isRcoSaving ? 'Сохранение в ЭБУ...' : 'Сохранить в ЭБУ'}
+                          </button>
+                        </div>
+                      </div>
+                    </div>
+                  );
+                })()
+              : null}
           </div>
         </div>
       ) : null}
@@ -518,7 +689,132 @@ export function ActuatorsTab({ host }: ActuatorsTabProps) {
         </div>
       ) : null}
 
-      {/* БЛОК 3: ФОРСУНКИ И КАТУШКИ ЗАЖИГАНИЯ (8 МЕХАНИЗМОВ В 2 КОЛОНКИ) */}
+      {/* БЛОК 2Б: ГАЗОВЫЕ ИМ (ТОЛЬКО ПРИ АКТИВНОМ ПРОФИЛЕ МИКАС 12 CNG / БИТОПЛИВО) */}
+      {canTestActuators &&
+      catalog.isBifuel &&
+      ((catalog.gasRelays && catalog.gasRelays.length > 0) ||
+        (catalog.gasInjectors && catalog.gasInjectors.length > 0)) ? (
+        <div class="glass-card mb-3" id="mikas12GasActuatorsCard">
+          <div class="panel-header">
+            <div>
+              <h2 class="panel-heading">Газовая система ГБО (Микас 12 CNG / LPG)</h2>
+              <p class="panel-sub">
+                Газовые форсунки 1–4, запорные клапаны 1–3, клапан редуктора и переключение
+                Газ/Бензин (строго 0 км/ч, 0 об/мин)
+              </p>
+            </div>
+          </div>
+
+          {catalog.gasRelays && catalog.gasRelays.length > 0 ? (
+            <div class="actuator-list" style={{ marginBottom: '12px' }}>
+              {catalog.gasRelays.map((item) => {
+                const isRunning = runningTest === item.id;
+                return (
+                  <div
+                    key={item.id}
+                    class={
+                      isRunning
+                        ? 'actuator-item-glass actuator-item-running'
+                        : 'actuator-item-glass'
+                    }
+                  >
+                    <div class="act-item-left">
+                      <div class={`act-icon-box ${item.iconClass}`} title={item.iconTitle}>
+                        <RelayIcon id={item.id} />
+                      </div>
+                      <div class="act-details">
+                        <strong>{item.title}</strong>
+                        <span>{item.subtitle}</span>
+                      </div>
+                    </div>
+                    <button
+                      class={
+                        isRunning
+                          ? 'glass-btn btn-glass-secondary actuator-btn-running'
+                          : 'glass-btn btn-glass-secondary'
+                      }
+                      type="button"
+                      data-actuator-test={item.id}
+                      disabled={isRunning}
+                      onClick={() => {
+                        void testActuatorAction(host, item.id);
+                      }}
+                    >
+                      {isRunning ? (
+                        <>
+                          <span class="act-spinner" />
+                          Активно...
+                        </>
+                      ) : (
+                        'Тест'
+                      )}
+                    </button>
+                  </div>
+                );
+              })}
+            </div>
+          ) : null}
+
+          {catalog.gasInjectors && catalog.gasInjectors.length > 0 ? (
+            <div class="actuator-grid-2col">
+              <div class="actuator-group-label">
+                <span class="act-group-icon act-icon-inj" aria-hidden="true">
+                  <svg
+                    width="13"
+                    height="13"
+                    viewBox="0 0 24 24"
+                    fill="none"
+                    stroke="currentColor"
+                    strokeWidth="2"
+                    strokeLinecap="round"
+                    strokeLinejoin="round"
+                    aria-hidden="true"
+                  >
+                    <path d="M9 3h6v4l-1.5 2v5h-3V9L9 7V3z" />
+                    <path d="M12 14v3M9 18l-2 3M12 18v3M15 18l2 3" />
+                  </svg>
+                </span>
+                <span>Газовые форсунки 1–4</span>
+              </div>
+              {catalog.gasInjectors.map((item) => {
+                const isRunning = runningTest === item.id;
+                return (
+                  <div
+                    key={item.id}
+                    class={
+                      isRunning
+                        ? 'actuator-card-compact actuator-item-running'
+                        : 'actuator-card-compact'
+                    }
+                  >
+                    <div class="act-compact-info">
+                      <strong>{item.title}</strong>
+                      <span>{item.subtitle}</span>
+                    </div>
+                    <button
+                      class={
+                        isRunning
+                          ? 'glass-btn btn-glass-secondary btn-sm actuator-btn-running'
+                          : 'glass-btn btn-glass-secondary btn-sm'
+                      }
+                      type="button"
+                      data-actuator-test={item.id}
+                      disabled={isRunning}
+                      onClick={() => {
+                        void testActuatorAction(host, item.id);
+                      }}
+                    >
+                      {isRunning ? <span class="act-spinner" style={{ margin: 0 }} /> : 'Тест'}
+                    </button>
+                  </div>
+                );
+              })}
+            </div>
+          ) : null}
+        </div>
+      ) : null}
+
+      {/* БЛОК 3: ФОРСУНКИ И КАТУШКИ ЗАЖИГАНИЯ (4 ИЛИ 8 ЦИЛИНДРОВ ДЛЯ V8) */}
       {canTestActuators && (catalog.injectors.length > 0 || catalog.coils.length > 0) ? (
         <div class="glass-card mb-3">
           <div class="panel-header">
@@ -531,6 +827,26 @@ export function ActuatorsTab({ host }: ActuatorsTabProps) {
               </p>
             </div>
           </div>
+
+          {catalog.supportsV8Option ? (
+            <div class="cyl-balance-box" style={{ marginBottom: '8px' }}>
+              <label class="auto-rec-label cyl-balance-toggle" htmlFor="chkMikasV8Mode">
+                <input
+                  id="chkMikasV8Mode"
+                  type="checkbox"
+                  checked={effectiveCylinders === 8}
+                  disabled={Boolean(runningTest)}
+                  onChange={(e) => {
+                    toggleMikasV8ModeAction(host, (e.currentTarget as HTMLInputElement).checked);
+                  }}
+                />
+                <span class="switch-slider" />
+                <span class="cyl-balance-label-text">
+                  Конфигурация V8 (8 форсунок и 8 каналов зажигания)
+                </span>
+              </label>
+            </div>
+          ) : null}
 
           <div class={balanceMode ? 'cyl-balance-box cyl-balance-box-active' : 'cyl-balance-box'}>
             <label class="auto-rec-label cyl-balance-toggle" htmlFor="chkCylinderBalanceMode">
@@ -704,6 +1020,18 @@ export function ActuatorsTab({ host }: ActuatorsTabProps) {
             })}
           </div>
         </div>
+      ) : null}
+
+      {/* БЛОК 3Б: КАЛИБРОВКИ И СЕРВИСНЫЕ ПРОЦЕДУРЫ МИКАС */}
+      {(catalog.mikasCalibrations && catalog.mikasCalibrations.length > 0) ||
+      (catalog.mikasServiceProcedures && catalog.mikasServiceProcedures.length > 0) ? (
+        <MikasServicePanel
+          host={host}
+          familyId={catalog.familyId}
+          familyLabel={catalog.familyLabel}
+          calibrations={catalog.mikasCalibrations || []}
+          procedures={catalog.mikasServiceProcedures || []}
+        />
       ) : null}
 
       {/* БЛОК 4: СЕРВИСНЫЕ СБРОСЫ ЭБУ */}

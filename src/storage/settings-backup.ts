@@ -19,6 +19,7 @@ const MAX_BACKUP_TEXT_BYTES = 5 * 1024 * 1024;
 export const CARLAB_BACKUP_KEYS: readonly string[] = Object.freeze([
   'carlab_active_profile_id_v1',
   'carlab_custom_profiles_v1',
+  'carlab_profile_user_pids_v1',
   'carlab_elm_options_v1',
   'carlab_unit_prefs_v1',
   'carlab_engine_params_v1',
@@ -27,13 +28,14 @@ export const CARLAB_BACKUP_KEYS: readonly string[] = Object.freeze([
   'carlab_dashboard_layout_v3_vag',
   'carlab_dashboard_layout_v3_obd2',
   'carlab_dashboard_removed_custom_v1',
+  'carlab_all_sensors_update_only_visible_v1',
   'carlab_flags_layout_v1',
   'carlab_speedtest_history_v1',
   'carlab_wifi_elm_addr',
   'carlab_osc_channel',
   'carlab_osc_points',
   'carlab_osc_autoscale',
-  'carlab_obd_mode22_lengths_v1',
+  'carlab_uds_did_lengths_v1',
   'm73_autorecord',
   'm73_native_bg_audio',
   'm73_euro2_mode'
@@ -43,6 +45,7 @@ const ALLOWED_BACKUP_KEY_SET = new Set<string>(CARLAB_BACKUP_KEYS);
 
 const JSON_ENCODED_KEYS = new Set<string>([
   'carlab_custom_profiles_v1',
+  'carlab_profile_user_pids_v1',
   'carlab_elm_options_v1',
   'carlab_unit_prefs_v1',
   'carlab_engine_params_v1',
@@ -97,7 +100,7 @@ function resolveStorage(storage?: KeyValueStorage | null): KeyValueStorage | nul
  */
 export function exportSettingsBackup(
   storage?: KeyValueStorage | null,
-  appVersion = '61.7.0'
+  appVersion = '61.8.0'
 ): CarLabSettingsBackup {
   const st = resolveStorage(storage);
   const entries: Record<string, string> = {};

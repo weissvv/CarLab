@@ -18,6 +18,7 @@ import {
   adcTps,
   adcValvePurge,
   adcVolt,
+  customSensors,
   hasAdcFrame,
   isEuro2Mode
 } from '../../state/telemetry';
@@ -26,7 +27,11 @@ import {
   ADC_CHANNELS,
   type AdcChannelKey,
   type AdcChannelMeta,
-  formatAdcChannelValue
+  CNG_ADC_CHANNELS,
+  EXTENDED_ADC_CHANNELS,
+  type ExtendedAdcChannelMeta,
+  formatAdcChannelValue,
+  formatExtendedAdcValue
 } from './channels';
 import {
   type AdcHost,
@@ -164,12 +169,48 @@ function AdcChannelRow({ meta, adcProfile, hasFrame, awaitingFrame, euro2 }: Adc
   );
 }
 
+function ExtendedAdcRow({ meta, value }: { meta: ExtendedAdcChannelMeta; value: number }) {
+  const isFlag = meta.unit === 'flag';
+  const ratio = isFlag
+    ? value !== 0
+      ? 1
+      : 0
+    : Math.max(0, Math.min(1, value / Math.max(meta.maxScale, 0.001)));
+  const badgeStatus = isFlag ? (value !== 0 ? 'ok' : 'neutral') : 'info';
+  const badgeText = isFlag ? (value !== 0 ? 'Активен' : 'Неактивен') : 'Канал АЦП';
+
+  return (
+    <div class="adc-row-glass" id={`rowExtAdc_${meta.key}`}>
+      <div class="adc-info">
+        <div class="adc-title-line">
+          <strong>{meta.title}</strong>
+          <span class={`badge-health badge-health-${badgeStatus}`}>
+            <span class="badge-dot" />
+            {badgeText}
+          </span>
+        </div>
+        <span class="adc-subtext">{meta.desc}</span>
+      </div>
+      <div class="adc-val-wrap">
+        <span class="adc-number">{formatExtendedAdcValue(meta, value)}</span>
+        <div class="adc-mini-track" aria-hidden="true">
+          <div
+            class={`adc-mini-fill ${isFlag && value !== 0 ? 'fill-ok' : 'fill-info'}`}
+            style={{ transform: `scaleX(${ratio.toFixed(3)})` }}
+          />
+        </div>
+      </div>
+    </div>
+  );
+}
+
 export function AdcTab({ host }: AdcTabProps) {
   const canReadAdc = supportsAdc.value;
   const hasFrame = hasAdcFrame.value;
   const awaitingFrame = adcPendingAwaitingFrame.value;
   const euro2 = isEuro2Mode.value;
   const health = adcHealth.value;
+  const extraSensors = customSensors.value;
   // Подписка на профиль и фазу подключения обновляет заголовки каналов АЦП после автоопределения ЭБУ
   const profile = activeProfile.value;
   void connectionState.value;
@@ -179,6 +220,13 @@ export function AdcTab({ host }: AdcTabProps) {
       ? host.isCanAdcBus()
       : profile.protocolCode === '6' &&
         (adcProfile === 'vaz_can_uds' || adcProfile === 'vaz_can_map');
+
+  const activeExtendedChannels = hasFrame
+    ? EXTENDED_ADC_CHANNELS.filter((ch) => Number.isFinite(extraSensors[ch.key]))
+    : [];
+  const activeCngChannels = hasFrame
+    ? CNG_ADC_CHANNELS.filter((ch) => Number.isFinite(extraSensors[ch.key]))
+    : [];
 
   if (!canReadAdc) {
     return (
@@ -312,6 +360,44 @@ export function AdcTab({ host }: AdcTabProps) {
             ))}
           </div>
         </div>
+
+        {activeExtendedChannels.length > 0 ? (
+          <div class="adc-stack-wrap" id="adcExtendedSection" style={{ marginTop: '12px' }}>
+            <div class="glass-card" style={{ marginBottom: '8px', padding: '10px 14px' }}>
+              <h3 class="panel-heading" style={{ fontSize: '0.95rem', marginBottom: '2px' }}>
+                Расширенные каналы АЦП ({ADC_CHANNELS.length + activeExtendedChannels.length} из{' '}
+                {ADC_CHANNELS.length + EXTENDED_ADC_CHANNELS.length})
+              </h3>
+              <div class="adc-summary-subtitle">
+                E-Gas (ДПДЗ / педаль), фоновый шум ДД, кондиционер и концевики
+              </div>
+            </div>
+            <div class="adc-stack">
+              {activeExtendedChannels.map((meta) => (
+                <ExtendedAdcRow key={meta.key} meta={meta} value={extraSensors[meta.key]} />
+              ))}
+            </div>
+          </div>
+        ) : null}
+
+        {activeCngChannels.length > 0 ? (
+          <div class="adc-stack-wrap" id="adcCngSection" style={{ marginTop: '12px' }}>
+            <div class="glass-card" style={{ marginBottom: '8px', padding: '10px 14px' }}>
+              <h3 class="panel-heading" style={{ fontSize: '0.95rem', marginBottom: '2px' }}>
+                АЦП заводского ГБО (CNG)
+              </h3>
+              <div class="adc-summary-subtitle">
+                Датчики высокого/низкого давления газа, температуры и уровня (кадр{' '}
+                {isCanAdc ? '22\u00A000\u00A004' : '21\u00A009'})
+              </div>
+            </div>
+            <div class="adc-stack">
+              {activeCngChannels.map((meta) => (
+                <ExtendedAdcRow key={meta.key} meta={meta} value={extraSensors[meta.key]} />
+              ))}
+            </div>
+          </div>
+        ) : null}
       </div>
 
       <AdcReferenceModal />

@@ -1,5 +1,5 @@
 /**
- * Регрессионные тесты протокола M73, транспорта Elm327BLE, ElmState и оркестрации M73Application.
+ * Регрессионные тесты протокола M73, транспорта Elm327BLE, ElmBusTracker и оркестрации M73Application.
  */
 
 import assert from 'node:assert';
@@ -27,6 +27,7 @@ import {
   resetElmOptions,
   updateElmOptions
 } from '../src/features/connection/store.ts';
+import { buildReadinessSections } from '../src/features/passport/sections.ts';
 import { createMockElm } from '../src/transports/mock-elm.ts';
 import { loadAppContext, makeTestApp, makeFakeElm, buildSample6101Hex } from './helpers/test-env.js';
 
@@ -849,10 +850,10 @@ test('ItelmaM73Protocol safety: BUSINIT+7F3078 keeps actuator OFF, header check 
   await assert.rejects(() => m73.setActuatorSetpoint('41', NaN), /Некорректное значение/);
 });
 
-// 64. ElmState: кэширование AT-состояния, пропуск дубликатов, детекция STN/vLinker и неожиданный сброс
-test('ElmState caches AT state, skips redundant sends, detects STN/vLinker, and resets on unexpected ELM reset', async () => {
+// 64. ElmBusTracker: кэширование AT-состояния, пропуск дубликатов, детекция STN/vLinker и неожиданный сброс
+test('ElmBusTracker caches AT state, skips redundant sends, detects STN/vLinker, and resets on unexpected ELM reset', async () => {
   const { ctx } = loadAppContext();
-  const state = new ctx.ElmState();
+  const state = new ctx.ElmBusTracker();
   const elm = makeFakeElm((cmd) => {
     const up = cmd.replace(/\s+/g, '').toUpperCase();
     if (up === 'ATI') return 'ELM327 v1.5';
@@ -1041,10 +1042,10 @@ test('P0 orchestration: non-M73 protocols isolate m73.isInitialized, _finishBusy
   assert.strictEqual(ctx.CarLabState.session.capabilities.value.canScan, false, 'VAG TP 2.0 must disable unsupported CAN ECU scan');
 });
 
-// 77. P1 регрессии ElmState и NativeElm327BLE: AT CRA после resetBusState, смена STN->ELM, очередь send/_connGen и валидация Wi-Fi
-test('P1 ElmState & NativeElm327BLE: AT CRA resets after resetBusState, STN->ELM clears caps, send serializes and validates Wi-Fi', async () => {
+// 77. P1 регрессии ElmBusTracker и NativeElm327BLE: AT CRA после resetBusState, смена STN->ELM, очередь send/_connGen и валидация Wi-Fi
+test('P1 ElmBusTracker & NativeElm327BLE: AT CRA resets after resetBusState, STN->ELM clears caps, send serializes and validates Wi-Fi', async () => {
   const { ctx } = loadAppContext();
-  const st = new ctx.ElmState();
+  const st = new ctx.ElmBusTracker();
   let mode = 'stn';
   const elm = makeFakeElm((cmd) => {
     const up = cmd.replace(/\s+/g, '').toUpperCase();
@@ -1135,7 +1136,7 @@ test('MockElm327Adapter simulates M73 2101/2103/2105/1800FF00, 7F..78 pending, a
     m73: { rpm: 1200, temp: 93, speed: 50 },
     m73Adc: { maf: 1.02, tps: 0.55 },
     m73Dtcs: [{ code: 'P0301', statusByte: 0x60 }],
-    state: new ctx.ElmState()
+    state: new ctx.ElmBusTracker()
   });
   const m73 = new ctx.ItelmaM73Protocol(mockElm);
   m73.isInitialized = true;
@@ -1567,4 +1568,65 @@ test('Stage 3: session-poll-recovery watchdog trips at >=1500ms on NO DATA/BUS E
   } finally {
     Date.now = origDateNow;
   }
+});
+
+// 89. Мониторы готовности K-Line М73 (capabilities.readiness + readReadinessMonitors)
+test('ItelmaM73Protocol exposes capabilities.readiness and readReadinessMonitors() from frame 21 01 byte 52', async () => {
+  const { ctx } = loadAppContext();
+  const payload = new Uint8Array(74);
+  payload[0] = 0x61;
+  payload[1] = 0x01;
+  payload[2 + 0] = 2; // dtcCount = 2
+  payload[2 + 2] = 184; // temp = 90°C
+  payload[2 + 7] = 21; // rpm = 840
+  payload[2 + 52] = 0x01 | 0x20 | 0x40; // cat=true, purge=false, o2=true, o2Heater=true
+  payload[2 + 62] = 0x81; // idle=true, mil=true
+  const frameHex = Array.from(payload, (b) => b.toString(16).toUpperCase().padStart(2, '0')).join('');
+
+  let pollRequests = 0;
+  const elm = makeFakeElm((cmd) => {
+    const up = cmd.replace(/\s+/g, '').toUpperCase();
+    if (up === '2101' || up === '21011') {
+      pollRequests += 1;
+      return frameHex;
+    }
+    return 'OK';
+  });
+
+  const m73 = new ctx.ItelmaM73Protocol(elm);
+  m73.delay = async () => {};
+  assert.strictEqual(m73.capabilities.readiness, true, 'M73 capabilities.readiness must be true');
+
+  // 1) При отсутствии свежего кадра (_lastFrame2101At === 0) вызывает pollCycle() и декодирует 4 монитора
+  const res = await m73.readReadinessMonitors();
+  assert.strictEqual(pollRequests, 1, 'readReadinessMonitors must poll 2101 when no fresh frame exists');
+  assert.strictEqual(res.milOn, true);
+  assert.strictEqual(res.dtcCount, 2);
+  assert.strictEqual(res.isDiesel, false);
+  assert.strictEqual(res.ignitionType, 'Бензин (SI)');
+  assert.strictEqual(res.monitors.length, 4);
+
+  const byId = new Map(res.monitors.map((m) => [m.id, m]));
+  assert.strictEqual(byId.get('catalyst')?.ready, true);
+  assert.strictEqual(byId.get('catalyst')?.statusText, 'Готов (OK)');
+  assert.strictEqual(byId.get('evap')?.ready, false);
+  assert.strictEqual(byId.get('evap')?.statusText, 'Не завершён');
+  assert.strictEqual(byId.get('o2Sensor')?.ready, true);
+  assert.strictEqual(byId.get('o2Heater')?.ready, true);
+
+  // Совместимость с Паспортом ЭБУ (buildReadinessSections)
+  const sections = buildReadinessSections(res);
+  assert.strictEqual(sections.length, 2);
+  assert.strictEqual(sections[1].rows.length, 4);
+
+  // 2) Повторный вызов при свежем кадре не делает лишний запрос 2101
+  const cached = await m73.readReadinessMonitors();
+  assert.strictEqual(pollRequests, 1, 'Fresh frame within 5s must avoid redundant 2101 poll');
+  assert.strictEqual(cached.dtcCount, 2);
+
+  // 3) При устаревшем кадре и отказе ЭБУ (NO DATA) метод бросает ошибку
+  const failingElm = makeFakeElm(() => 'NO DATA');
+  const m73Fail = new ctx.ItelmaM73Protocol(failingElm);
+  m73Fail.delay = async () => {};
+  await assert.rejects(() => m73Fail.readReadinessMonitors(), /21 01/);
 });

@@ -2,6 +2,32 @@
  * Публичная точка входа вертикального среза «Приборная панель, осциллограф и логгер».
  */
 
+export { AllSensorsModal } from './AllSensorsModal';
+export {
+  ALL_SENSORS_DEBOUNCE_MS,
+  ALL_SENSORS_UPDATE_ONLY_VISIBLE_KEY,
+  type AllSensorRowItem,
+  type AllSensorsProtocolHint,
+  allSensorsFilteredIds,
+  allSensorsSearchQuery,
+  allSensorsUpdateOnlyVisible,
+  allSensorsVisibleIds,
+  buildAllSensorsRows,
+  closeAllSensorsModal,
+  exportAllSensorsSnapshotAction,
+  filterAllSensorRows,
+  formatAllSensorsSnapshotText,
+  getAllSensorsActivePollIds,
+  openAllSensorsModal,
+  resetAllSensorsState,
+  resolveAllSensorsPollIds,
+  type SnapshotExportMeta,
+  setAllSensorsFilteredIds,
+  setAllSensorsUpdateOnlyVisible,
+  setAllSensorsVisibleIds,
+  type VisibilitySampleEntry,
+  VisibleSensorTracker
+} from './all-sensors-store';
 export {
   CUSTOM_OSC_PALETTE,
   collectActiveObdSensorIds,
@@ -9,6 +35,7 @@ export {
   type DashboardWidgetMeta,
   DEFAULT_GROUP_LAYOUTS,
   type EcuFlagMeta,
+  EXTENDED_MODE01_WIDGETS_CATALOG,
   EXTRA_SENSORS_CATALOG,
   FLAGS_CATALOG,
   FLAGS_STORAGE_KEY,
@@ -85,6 +112,7 @@ export {
   type PointerDndOptions
 } from './pointer-dnd';
 export {
+  activeEmsPollPreset,
   activeProfileGroup,
   addWidget,
   applyProfileContext,
@@ -92,21 +120,26 @@ export {
   customWidgetsCatalog,
   type DashboardProtocolHint,
   dashboardLayout,
+  type EmsPollPresetOption,
+  emsPollPresets,
   enterEditMode,
   exitEditMode,
   gallerySearchQuery,
   getActiveObdSensorIds,
+  getActiveProtocolRef,
   getStorageKeyForGroup,
   getSupportedWidgetsCatalog,
   getWidgetMeta,
   isEditMode,
   isWidgetSupported,
   openWidgetGallery,
+  protocolContextSeq,
   refreshDashboardUnits,
   removeWidget,
   resetDashboardFeatureState,
   resetDashboardLayout,
   saveCurrentLayout,
+  selectEmsPollPreset,
   swapWidgets,
   toggleEditMode,
   toggleWidgetSize,

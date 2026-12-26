@@ -3,14 +3,15 @@
  * и маппинг видимых виджетов в список активных OBD-II датчиков.
  */
 
-import type { EcuFlags, ProfileGroup } from '../../core/types';
+import type { EcuFlagKey, ProfileGroup } from '../../core/types';
 import type { DashboardLayoutEntry } from './catalog';
 
 export interface EcuFlagMeta {
   id: string;
-  flagKey: keyof EcuFlags | 'ac';
+  flagKey: EcuFlagKey;
   label: string;
   alert?: boolean;
+  defaultHidden?: boolean;
   groups: readonly ProfileGroup[];
 }
 
@@ -135,7 +136,42 @@ export const FLAGS_CATALOG: readonly EcuFlagMeta[] = Object.freeze([
   },
   { id: 'flagPurgeActive', flagKey: 'purgeActive', label: 'Продувка бака', groups: ['m73'] },
   { id: 'flagRoughRoad', flagKey: 'roughRoadFlag', label: 'Неровная дорога', groups: ['m73'] },
-  { id: 'flagO2Loop2', flagKey: 'o2_2_loop', label: 'Контроль ката', groups: ['m73'] }
+  { id: 'flagO2Loop2', flagKey: 'o2_2_loop', label: 'Контроль ката', groups: ['m73'] },
+  {
+    id: 'flagO2Ready2',
+    flagKey: 'o2_2_ready',
+    label: 'Лямбда 2 готова',
+    groups: ['m73'],
+    defaultHidden: true
+  },
+  {
+    id: 'flagChassis',
+    flagKey: 'chassis',
+    label: 'Движение авто',
+    groups: ['m73'],
+    defaultHidden: true
+  },
+  {
+    id: 'flagStartChar',
+    flagKey: 'startChar',
+    label: 'Пуск завершён',
+    groups: ['m73'],
+    defaultHidden: true
+  },
+  {
+    id: 'flagBaseAdapt',
+    flagKey: 'baseAdapt',
+    label: 'Базовая адаптация',
+    groups: ['m73', 'vaz_kline'],
+    defaultHidden: true
+  },
+  {
+    id: 'flagMisfirePaused',
+    flagKey: 'misfirePaused',
+    label: 'Пауза пропусков',
+    groups: ['m73'],
+    defaultHidden: true
+  }
 ]);
 
 const WIDGET_TO_OBD_SENSORS: Readonly<Record<string, readonly string[]>> = {
@@ -173,7 +209,9 @@ const WIDGET_TO_OBD_SENSORS: Readonly<Record<string, readonly string[]>> = {
   'extra-baro': ['baroKpa'],
   'extra-run-time': ['runTimeSec'],
   'extra-power': ['enginePower'],
-  'extra-torque': ['engineTorque']
+  'extra-torque': ['engineTorque'],
+  'extra-trip-distance': ['speed'],
+  'extra-trip-fuel': ['fuelRate']
 };
 
 export function collectActiveObdSensorIds(params: {
@@ -183,9 +221,12 @@ export function collectActiveObdSensorIds(params: {
   isSpeedTestActiveOrOpen: boolean;
 }): string[] | null {
   const ids = new Set<string>();
+  const stripPrefix = (raw: string): string =>
+    raw.startsWith('custom:') ? raw.slice(7) : raw.startsWith('obd:') ? raw.slice(4) : raw;
   const addOscChannel = (chId: string): void => {
     if (!chId) return;
-    ids.add(chId.startsWith('custom:') ? chId.slice(7) : chId);
+    const clean = stripPrefix(chId);
+    if (clean) ids.add(clean);
   };
 
   for (const wid of params.visibleWidgetIds) {
@@ -193,8 +234,8 @@ export function collectActiveObdSensorIds(params: {
     if (wid === 'o2-volt') {
       addOscChannel(params.oscChannelId);
     }
-    if (wid.startsWith('custom:')) {
-      const cid = wid.slice(7);
+    if (wid.startsWith('custom:') || wid.startsWith('obd:')) {
+      const cid = stripPrefix(wid);
       if (cid) ids.add(cid);
       continue;
     }

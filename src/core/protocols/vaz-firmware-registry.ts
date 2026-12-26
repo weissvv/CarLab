@@ -293,6 +293,19 @@ export const VAZ_ECU_FAMILIES: Record<string, VazEcuFamily> = {
     protocolCode: '6',
     fwPatterns: [/\bI7(?:3[2-9]|[4-7]\d|8[0-6])\w*/i, /\bM86\b/i]
   },
+  vaz_m86_cng: {
+    id: 'vaz_m86_cng',
+    brand: 'vaz',
+    name: 'Итэлма М86 CNG (ГБО, CAN)',
+    shortBadge: 'М86 ГБО',
+    bus: 'CAN',
+    euroClass: 'E5',
+    throttleType: 'electronic',
+    txHeader: '7E0',
+    rxHeader: '7E8',
+    protocolCode: '6',
+    fwPatterns: [/\bI765(?:G|BZ|LG)\w*/i, /\bM86\s*CNG\b/i]
+  },
   vaz_me1797: {
     id: 'vaz_me1797',
     brand: 'vaz',

@@ -119,7 +119,7 @@ public final class BleTransportManager: NSObject, CBCentralManagerDelegate, CBPe
     private static let diagnosticNamePrefixes = [
         "OBD", "OBDII", "IOS", "VIECAR", "V-LINK", "VLINKER", "VEEPEAK",
         "VGATE", "ELM", "ICAR", "KONNWEI", "CARISTA", "ANDROID", "K-LINE",
-        "BT05", "MLT-BT05", "JDY-", "AT-09", "CARSCANNER", "BLE", "V1.5", "M73"
+        "BT05", "MLT-BT05", "JDY-", "AT-09", "BLE", "V1.5", "M73"
     ]
 
     private static let ignoredServicePrefixes = ["1800", "1801", "180A", "180F"]
@@ -190,6 +190,7 @@ public final class BleTransportManager: NSObject, CBCentralManagerDelegate, CBPe
         }
     }
 
+    private static let safeWriteChunkBytes = 17
     private static let maxRxBufferBytes = 65_536
     private static let responsePendingTimeoutMs = 5000
     private static let maxPending78Extensions = 4
@@ -1022,7 +1023,8 @@ public final class BleTransportManager: NSObject, CBCentralManagerDelegate, CBPe
         let useWithResponse = (!supportsNoResp || forceWriteWithResponse) && supportsWithResp
         let writeType: CBCharacteristicWriteType = useWithResponse ? .withResponse : .withoutResponse
 
-        let maxLen = useWithResponse ? cachedMaxWriteWithResp : cachedMaxWriteNoResp
+        let negotiatedMaxLen = useWithResponse ? cachedMaxWriteWithResp : cachedMaxWriteNoResp
+        let maxLen = min(Self.safeWriteChunkBytes, max(1, negotiatedMaxLen))
         let chunkSize = max(1, min(payload.count, maxLen))
         clearActiveChunkWriteLocked()
 

@@ -7,6 +7,8 @@
 import { isModalOpen } from '../../state/modals';
 import { capabilities } from '../../state/session';
 import {
+  addedMode06SensorIds,
+  addMode06TestAsSensorAction,
   clearVazBodyModuleAction,
   closeEcuPassportModalAction,
   type PassportHost,
@@ -30,6 +32,7 @@ export function EcuPassportModal({ host }: EcuPassportModalProps) {
   const viewMode = passportViewMode.value;
   const message = passportMessage.value;
   const sections = passportSections.value;
+  const addedSensors = addedMode06SensorIds.value;
   const caps = capabilities.value;
   const proto = host.getActiveProtocol();
 
@@ -81,14 +84,43 @@ export function EcuPassportModal({ host }: EcuPassportModalProps) {
                     <div class="passport-section-title" key={`h-${sec.title}`}>
                       {sec.title}
                     </div>
-                    {sec.rows.map(([k, v], idx) => (
-                      <div class="passport-row" key={`${sec.title}-${idx}`}>
-                        <span class="passport-key">{String(k)}</span>
-                        <span class="passport-val">
-                          {v === null || v === undefined || v === '' ? '—' : String(v)}
-                        </span>
-                      </div>
-                    ))}
+                    {sec.rows.map(([k, v], idx) => {
+                      const rowAction = sec.rowActions?.[idx] ?? null;
+                      const valText = v === null || v === undefined || v === '' ? '—' : String(v);
+                      if (!rowAction) {
+                        return (
+                          <div class="passport-row" key={`${sec.title}-${idx}`}>
+                            <span class="passport-key">{String(k)}</span>
+                            <span class="passport-val">{valText}</span>
+                          </div>
+                        );
+                      }
+                      const isAdded = Boolean(addedSensors[rowAction.sensorId]);
+                      return (
+                        <div
+                          class="passport-row passport-row-with-action"
+                          key={`${sec.title}-${idx}`}
+                        >
+                          <div class="passport-row-main">
+                            <span class="passport-key">{String(k)}</span>
+                            <span class="passport-val">{valText}</span>
+                          </div>
+                          <button
+                            type="button"
+                            class={
+                              isAdded
+                                ? 'glass-btn btn-glass-secondary btn-compact passport-row-action-btn'
+                                : 'glass-btn btn-primary-glass btn-compact passport-row-action-btn'
+                            }
+                            onClick={() => {
+                              addMode06TestAsSensorAction(host, rowAction.test);
+                            }}
+                          >
+                            {isAdded ? '✓ В профиле' : rowAction.buttonLabel}
+                          </button>
+                        </div>
+                      );
+                    })}
                     {sec.clearAction && (
                       <button
                         key={`clr-${sec.clearAction.moduleId}`}

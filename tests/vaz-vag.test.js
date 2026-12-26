@@ -17,7 +17,8 @@ import {
   resetActiveElmOptions,
   setActiveElmOptions
 } from '../src/core/elm-options.ts';
-import { ElmState } from '../src/core/elm-state.ts';
+import { ElmBusTracker } from '../src/core/elm-bus-tracker.ts';
+import { loadCatalogProfile } from '../src/core/profiles-catalog/index.ts';
 import { computeKwpChecksum } from '../src/core/protocols/kwp-frame.ts';
 import { ItelmaM73Protocol } from '../src/core/protocols/m73.ts';
 import { OBD2_DTC_DICTIONARY, Obd2Protocol } from '../src/core/protocols/obd2.ts';
@@ -36,6 +37,7 @@ import {
 } from '../src/core/protocols/vaz.ts';
 import { BUILTIN_PROFILES } from '../src/core/vehicle-profiles.ts';
 import { getActuatorCatalogForFamily } from '../src/features/actuators/catalog.ts';
+import { collectActiveObdSensorIds } from '../src/features/dashboard/layout-presets.ts';
 import { buildEcuInfoSections } from '../src/features/passport/sections.ts';
 import { buildSample6101Hex, makeFakeElm, makeTestApp } from './helpers/test-env.js';
 
@@ -220,7 +222,7 @@ test('P0/P1 protocols: VAG TP 2.0 final ACK 0/500ms + split ACK B1 + VAG DTC, M7
   const elmVag = {
     sent: [],
     isConnected: true,
-    state: new ElmState(),
+    state: new ElmBusTracker(),
     log() {},
     async send(cmd, timeout = 1500) {
       const up = cmd.replace(/\s+/g, '').toUpperCase();
@@ -1474,7 +1476,10 @@ test('Stage 6: K-Line body modules registry, ABS/EPS/Climate/BCM live param pars
     'SRS',
     'КПП / Трансмиссия',
     'Климат / САУО',
-    'Электропакет / ЦБКЭ'
+    'Электропакет / ЦБКЭ',
+    'Приборная панель',
+    'Шлюз / Питание',
+    'Мультимедиа / Ассистенты'
   ]);
   const byGroup = VazBodyScanner.getModulesByGroup();
   assert.ok(byGroup['АБС'].length >= 6, 'Must include K-Line (8.0/5.3/8.1/9.0) and CAN (9.0/9.1, Vesta) ABS');
@@ -1705,7 +1710,9 @@ test('ADC and Actuator capabilities matrix across all BUILTIN_PROFILES + K-Line 
     'mikas_11_mt',
     'mikas_11_et',
     'mikas_12',
+    'mikas_12_cng',
     'mikas_12_3',
+    'mikas_12_3_v8',
     'mikas_12_48'
   ]);
   const expectedDisabledIds = new Set([
@@ -2680,4 +2687,234 @@ test('Expanded DTC catalog & firmware registry: extended VAZ body/chassis/powert
   assert.ok(m74mMapHw);
   assert.strictEqual(m74mMapHw.familyId, 'vaz_m74m');
   assert.ok(m74mMapHw.name.includes('MAP'));
+});
+
+test('VAG TP 2.0: getExtraSupportedSensorIds() and pollCycle(activeSensorIds) filtering for vag_tp20_ext, vag_tp20_dsg, and targetField', async () => {
+  const vagExt = await loadCatalogProfile('vag_tp20_ext');
+  const vagDsg = await loadCatalogProfile('vag_tp20_dsg');
+  assert.ok(vagExt && vagDsg, 'Catalog profiles vag_tp20_ext and vag_tp20_dsg must load');
+
+  // 1) Базовый vag_tp20 без measuringGroups не открывает extra-датчики
+  const baseProto = new VagTp20Protocol(makeFakeElm(() => 'OK'), {
+    id: 'vag_tp20',
+    name: 'VAG TP 2.0',
+    moduleAddr: 0x01
+  });
+  assert.deepStrictEqual(baseProto.getExtraSupportedSensorIds(), []);
+
+  // Хелпер для сборки фейкового ELM под TP 2.0 с ответами по номеру группы
+  const makeTp20Elm = (moduleAddr, groupResponses, queriedGroups) => {
+    let curSh = '';
+    const destHex = moduleAddr.toString(16).toUpperCase().padStart(2, '0');
+    const setupRxHex = (0x200 + moduleAddr).toString(16).toUpperCase().padStart(3, '0');
+    return makeFakeElm((cmd) => {
+      const up = cmd.replace(/\s+/g, '').toUpperCase();
+      if (up.startsWith('ATSH')) {
+        curSh = up.slice(4);
+        return 'OK';
+      }
+      if (curSh === '200' && up === `${destHex}C00010000301`) {
+        return `${setupRxHex} 00 D0 00 03 40 07 01`;
+      }
+      if (curSh === '740' && up.startsWith('A0')) return '300 A1 0F 8A FF 32 FF';
+      if (curSh === '740' && up.endsWith('00021089')) return '300 10 00 02 50 89';
+      if (curSh === '740' && up.endsWith('00021A9B')) return '300 11 00 06 5A 9B 31 32 33 34';
+      if (curSh === '740' && /^B[0-9A-F]0?$/.test(up)) return 'NO DATA';
+      const m = up.match(/000221([0-9A-F]{2})$/);
+      if (curSh === '740' && m) {
+        const grp = Number.parseInt(m[1], 16);
+        queriedGroups.push(grp);
+        return groupResponses[grp] || 'NO DATA';
+      }
+      return 'NO DATA';
+    });
+  };
+
+  // 2) vag_tp20_ext: 13 датчиков, getExtraSupportedSensorIds() -> ['ltft'], фильтрация pollCycle по activeSensorIds
+  const extQueried = [];
+  const extResponses = {
+    1: '300 12 00 05 61 01 01 14 D2', // RPM=840
+    15: ['300 23 00 0B 61 0F 5F 01 02', '300 14 5F 01 01 5F 01 00'].join('\r\n'), // mis c1=2, c2=1, c3=0
+    16: '300 12 00 05 61 10 5F 01 03', // mis c4=3
+    20: [
+      '300 23 00 0E 61 14 03 0A FA',
+      '300 24 03 0A C8 03 0A 96 03',
+      '300 15 0A 64'
+    ].join('\r\n'), // kr c1..c4
+    32: ['300 23 00 08 61 20 14 0A 8A', '300 14 14 0A 90'].join('\r\n'), // ltft idle + part
+    93: [
+      '300 23 00 0B 61 5D 01 0A 0A',
+      '300 14 02 0A 0A 04 0A 78'
+    ].join('\r\n'), // cam phase cell 2
+    115: [
+      '300 25 00 0E 61 73 01 0A 0A',
+      '300 26 02 0A 0A 12 FA 64 12',
+      '300 17 FA 78'
+    ].join('\r\n') // boost req=1000, act=1200
+  };
+  const protoExt = new VagTp20Protocol(makeTp20Elm(0x01, extResponses, extQueried), vagExt);
+  protoExt.delay = async () => {};
+  await protoExt.initEcu();
+  assert.strictEqual(protoExt.customPids.length, 13);
+  assert.deepStrictEqual(protoExt.getExtraSupportedSensorIds(), ['ltft']);
+
+  // cycle 0 опрашивает все группы
+  const extFrame0 = await protoExt.pollCycle();
+  assert.ok(extFrame0);
+  assert.strictEqual(extFrame0.customSensors.vag_tp20_mis_c1, 2);
+  assert.strictEqual(extFrame0.customSensors.vag_tp20_mis_c4, 3);
+  assert.strictEqual(extFrame0.customSensors.vag_tp20_boost_act, 1200);
+  assert.ok(Math.abs(extFrame0.ltft - 1.3) < 0.15);
+
+  // Пропускаем cycle 1; на cycle 2 период группы 115 = 2: без виджета 115 не опрашивается
+  await protoExt.pollCycle(['rpm', 'temp']);
+  extQueried.length = 0;
+  const idleIds = collectActiveObdSensorIds({
+    visibleWidgetIds: ['hero-gauges', 'temp'],
+    oscChannelId: 'rpm',
+    isOscModalOpen: false,
+    isSpeedTestActiveOrOpen: false
+  });
+  await protoExt.pollCycle(idleIds); // cycle 2
+  assert.strictEqual(extQueried.includes(115), false, 'Group 115 must be skipped when no boost widget is active');
+
+  // cycle 3: период 3 для групп 15/16/20 -> добавляем custom:vag_tp20_mis_c1 и custom:vag_tp20_kr_c2 через collectActiveObdSensorIds
+  extQueried.length = 0;
+  const misAndKrIds = collectActiveObdSensorIds({
+    visibleWidgetIds: ['hero-gauges', 'custom:vag_tp20_mis_c1', 'custom:vag_tp20_kr_c2'],
+    oscChannelId: 'rpm',
+    isOscModalOpen: false,
+    isSpeedTestActiveOrOpen: false
+  });
+  await protoExt.pollCycle(misAndKrIds); // cycle 3
+  assert.strictEqual(extQueried.includes(15), true, 'Group 15 must be polled when custom:vag_tp20_mis_c1 is active');
+  assert.strictEqual(extQueried.includes(20), true, 'Group 20 must be polled when custom:vag_tp20_kr_c2 is active');
+  assert.strictEqual(extQueried.includes(16), false, 'Group 16 must stay skipped when custom:vag_tp20_mis_c4 is inactive');
+
+  // cycle 4: период 2 для 115 -> работает и прямой префикс custom:
+  extQueried.length = 0;
+  await protoExt.pollCycle(['custom:vag_tp20_boost_act']); // cycle 4
+  assert.strictEqual(extQueried.includes(115), true, 'Group 115 must accept custom:-prefixed activeSensorIds');
+
+  // cycle 5, 6 -> cycle 7 (период 7 для групп 32 и 93): extra-ltft включает группу 32, custom:vag_tp20_cam_phase включает группу 93
+  await protoExt.pollCycle(['rpm']); // cycle 5
+  await protoExt.pollCycle(['rpm']); // cycle 6
+  extQueried.length = 0;
+  const ltftAndCamIds = collectActiveObdSensorIds({
+    visibleWidgetIds: ['hero-gauges', 'extra-ltft', 'custom:vag_tp20_cam_phase'],
+    oscChannelId: 'rpm',
+    isOscModalOpen: false,
+    isSpeedTestActiveOrOpen: false
+  });
+  await protoExt.pollCycle(ltftAndCamIds); // cycle 7
+  assert.strictEqual(extQueried.includes(32), true, 'Group 32 must be polled when extra-ltft (ltft) is active');
+  assert.strictEqual(extQueried.includes(93), true, 'Group 93 must be polled when custom:vag_tp20_cam_phase is active');
+
+  // 3) vag_tp20_dsg (0x02): 6 датчиков, oilTemp в getExtraSupportedSensorIds(), фильтрация групп 004 и 019
+  const dsgQueried = [];
+  const dsgResponses = {
+    1: '300 12 00 05 61 01 01 14 D2', // RPM=840
+    4: ['300 23 00 0B 61 04 5F 01 03', '300 14 5F 01 00 0E 64 28'].join('\r\n'), // gear=3, press=0.005*100*40=20 bar
+    19: [
+      '300 23 00 0E 61 13 05 0A B4',
+      '300 24 05 0A B9 05 0A BE 05',
+      '300 15 0A C3'
+    ].join('\r\n') // oil=80C, mech=85C, c1=90C, c2=95C
+  };
+  const protoDsg = new VagTp20Protocol(makeTp20Elm(0x02, dsgResponses, dsgQueried), vagDsg);
+  protoDsg.delay = async () => {};
+  await protoDsg.initEcu();
+  assert.strictEqual(protoDsg.customPids.length, 6);
+  assert.deepStrictEqual(protoDsg.getExtraSupportedSensorIds(), ['oilTemp']);
+
+  const dsgFrame0 = await protoDsg.pollCycle();
+  assert.ok(dsgFrame0);
+  assert.strictEqual(dsgFrame0.customSensors.vag_dsg_tp20_gear, 3);
+  assert.strictEqual(dsgFrame0.customSensors.vag_dsg_tp20_press, 20);
+  assert.strictEqual(dsgFrame0.customSensors.vag_dsg_tp20_t_oil, 80);
+  assert.strictEqual(dsgFrame0.customSensors.vag_dsg_tp20_t_mech, 85);
+  assert.strictEqual(dsgFrame0.customSensors.vag_dsg_tp20_t_c1, 90);
+  assert.strictEqual(dsgFrame0.customSensors.vag_dsg_tp20_t_c2, 95);
+  assert.strictEqual(dsgFrame0.oilTemp, 80);
+
+  // cycle 1 пропустит 004 (период 2) и 019 (период 5); на cycle 2 проверяем 004 с custom:vag_dsg_tp20_gear
+  await protoDsg.pollCycle(['rpm']); // cycle 1
+  dsgQueried.length = 0;
+  const dsgGearIds = collectActiveObdSensorIds({
+    visibleWidgetIds: ['hero-gauges', 'custom:vag_dsg_tp20_gear'],
+    oscChannelId: 'rpm',
+    isOscModalOpen: false,
+    isSpeedTestActiveOrOpen: false
+  });
+  await protoDsg.pollCycle(dsgGearIds); // cycle 2
+  assert.strictEqual(dsgQueried.includes(4), true, 'DSG group 004 must be polled when custom:vag_dsg_tp20_gear is active');
+  assert.strictEqual(dsgQueried.includes(19), false);
+
+  // На cycle 5 проверяем группу 019 через extra-oil-temp (targetField: oilTemp)
+  await protoDsg.pollCycle(['rpm']); // cycle 3
+  await protoDsg.pollCycle(['rpm']); // cycle 4
+  dsgQueried.length = 0;
+  const dsgOilIds = collectActiveObdSensorIds({
+    visibleWidgetIds: ['hero-gauges', 'extra-oil-temp'],
+    oscChannelId: 'rpm',
+    isOscModalOpen: false,
+    isSpeedTestActiveOrOpen: false
+  });
+  await protoDsg.pollCycle(dsgOilIds); // cycle 5
+  assert.strictEqual(dsgQueried.includes(19), true, 'DSG group 019 must be polled when extra-oil-temp (oilTemp) is active');
+
+  // 4) Все три targetField (ltft, boostKpa, oilTemp) и исключение неподдерживаемой группы после cycle 0
+  const allTargetsProfile = {
+    id: 'vag_tp20_targets_test',
+    name: 'VAG TP 2.0 Targets',
+    protocolType: 'vag_tp20',
+    moduleAddr: 0x01,
+    vagMeasuringGroups: [
+      {
+        group: 32,
+        title: 'LTFT',
+        skipCyclesTarget: 0,
+        cells: [{ cellIndex: 0, id: 't_ltft', title: 'LTFT', unit: '%', decimals: 1, targetField: 'ltft' }]
+      },
+      {
+        group: 115,
+        title: 'Boost',
+        skipCyclesTarget: 0,
+        cells: [{ cellIndex: 0, id: 't_boost', title: 'Boost', unit: 'кПа', decimals: 1, targetField: 'boostKpa' }]
+      },
+      {
+        group: 134,
+        title: 'Oil',
+        skipCyclesTarget: 0,
+        cells: [{ cellIndex: 0, id: 't_oil', title: 'Oil', unit: '°C', decimals: 1, targetField: 'oilTemp' }]
+      }
+    ]
+  };
+  const targetsQueried = [];
+  const targetsProto = new VagTp20Protocol(
+    makeTp20Elm(
+      0x01,
+      {
+        1: '300 12 00 05 61 01 01 14 D2',
+        32: '300 12 00 05 61 20 14 0A 90',
+        115: '300 12 00 05 61 73 08 0A 78'
+        // группа 134 намеренно отсутствует -> NO DATA
+      },
+      targetsQueried
+    ),
+    allTargetsProfile
+  );
+  targetsProto.delay = async () => {};
+  await targetsProto.initEcu();
+  assert.deepStrictEqual(
+    targetsProto.getExtraSupportedSensorIds(),
+    ['ltft', 'boostKpa', 'oilTemp'],
+    'getExtraSupportedSensorIds must expose all three targetFields before cycle 0'
+  );
+  await targetsProto.pollCycle();
+  assert.deepStrictEqual(
+    targetsProto.getExtraSupportedSensorIds(),
+    ['ltft', 'boostKpa'],
+    'Unsupported group 134 must be excluded from getExtraSupportedSensorIds after cycle 0'
+  );
 });

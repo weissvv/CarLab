@@ -40,7 +40,8 @@ export function saveRemovedCustomIds(ids: Set<string>): void {
 
 export function readSavedLayoutForGroup(
   group: ProfileGroup,
-  getWidgetMeta: (id: string) => DashboardWidgetMeta | null
+  getWidgetMeta: (id: string) => DashboardWidgetMeta | null,
+  extraSupportedWidgetIds?: ReadonlySet<string>
 ): DashboardLayoutEntry[] | null {
   const key = getStorageKeyForGroup(group);
   let saved: unknown = null;
@@ -84,8 +85,14 @@ export function readSavedLayoutForGroup(
     if (seenIds.has(targetId)) continue;
     const isCustomId = targetId.startsWith('custom:');
     const meta = getWidgetMeta(targetId);
-    if (!meta && !(group === 'obd2' && isCustomId)) continue;
-    if (meta && !meta.isCustom && Array.isArray(meta.groups) && !meta.groups.includes(group)) {
+    if (!meta && !isCustomId) continue;
+    if (
+      meta &&
+      !meta.isCustom &&
+      !extraSupportedWidgetIds?.has(targetId) &&
+      Array.isArray(meta.groups) &&
+      !meta.groups.includes(group)
+    ) {
       continue;
     }
     seenIds.add(targetId);

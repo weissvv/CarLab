@@ -14,8 +14,8 @@ export type ElmStatusLevel = 'normal' | 'info' | 'warn' | 'danger';
 
 export type ElmStatusHandler = (text: string, level?: ElmStatusLevel) => void;
 
-export interface ElmStateLike {
-  unexpectedResetCount?: number;
+export interface TransportBusTrackerLike {
+  adapterResets?: number;
   shouldSkipAtFi?(): boolean;
   reset(clearIdentity?: boolean): void;
   resetBusState?(): void;
@@ -49,7 +49,7 @@ export interface ElmTransport {
   onDisconnect: (() => void) | null;
   consecutiveZeroRxTimeouts: number;
   interCommandDelayMs?: number;
-  state: ElmStateLike | null;
+  state: TransportBusTrackerLike | null;
   log(type: ElmLogLevel, msg: string, meta?: ElmLogMeta | null): void;
   requestAndConnect(): Promise<void>;
   silentReconnect(): Promise<boolean>;

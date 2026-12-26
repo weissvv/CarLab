@@ -6,11 +6,18 @@
 import type { RawCommandLogger } from '../storage/raw-logger';
 import type { TripLogger, TripMeta } from '../storage/trip-logger';
 import type { ElmTransport } from '../transports/types';
+import type { FuelCalcMethod, FuelCalcSchemeSetting, FuelType } from './fuel-calculator';
 import type { ItelmaM73Protocol } from './protocols/m73';
-import type { ProtocolCapabilities, TelemetryData, VehicleProfile } from './types';
+import type {
+  CustomPidDef,
+  EcuFlagKey,
+  ProtocolCapabilities,
+  TelemetryData,
+  VehicleProfile
+} from './types';
 import type { VehicleProfileManager } from './vehicle-profiles';
 
-export const APP_VERSION = 'v61.7';
+export const APP_VERSION = 'v61.8';
 
 export type SessionTabId =
   'tab-dashboard' | 'tab-dtc' | 'tab-adc' | 'tab-actuators' | 'tab-terminal';
@@ -23,7 +30,7 @@ export type SessionBannerLevel = 'normal' | 'info' | 'warn' | 'danger';
 export type SessionLinkHealth = 'ok' | 'ecu_silent' | 'adapter_silent';
 
 export interface ActiveRegulatorState {
-  key: 'idleRpm' | 'rxx' | 'purge' | 'throttleOpen';
+  key: 'idleRpm' | 'rxx' | 'purge' | 'throttleOpen' | 'gasReducerValve';
   idHex: string;
   rawByte: number;
 }
@@ -31,6 +38,13 @@ export interface ActiveRegulatorState {
 export interface EngineParams {
   displacementL: number;
   volumetricEfficiency: number;
+  veMap?: number[];
+  fuelType?: FuelType;
+  fuelCalcScheme?: FuelCalcSchemeSetting;
+  cylinders?: number;
+  injectorFlowCcMin?: number;
+  correctionFactor?: number;
+  detectFuelCut?: boolean;
 }
 
 export interface SessionConfirmOptions {
@@ -124,7 +138,12 @@ export interface SessionProtocolLike {
   detectedProtocolName?: string;
   detectedFamily?: { id?: string; shortBadge?: string } | null;
   supportedMode01Pids?: Set<string>;
+  obdOnUdsActive?: boolean;
+  activeFuelCalcMethod?: FuelCalcMethod;
   customPids?: unknown[];
+  addCustomPid?(pid: CustomPidDef): unknown;
+  getExtraSupportedSensorIds?(): readonly string[];
+  getExtraSupportedFlagKeys?(): readonly EcuFlagKey[];
   _canDelegate?: SessionProtocolLike | null;
   _ems31xxDelegate?: SessionProtocolLike | null;
   _obdFallback?: { resetTripFuelStats?(): void } | null;
@@ -145,6 +164,15 @@ export interface SessionProtocolLike {
   getKlineReinitConfig?(): { iiaCmd: string; initHeader: string } | null;
   restoreBusConfig?(): Promise<unknown>;
   restoreRegulatorBusConfig?(): Promise<unknown>;
+  resetPollScheduler?(): void;
+  getPollPresets?(): readonly {
+    id: string;
+    label: string;
+    shortLabel: string;
+    description?: string;
+  }[];
+  getActivePollPreset?(): string;
+  setActivePollPreset?(presetId: string): boolean;
   pollCycle?(activeSensorIds?: string[] | null): Promise<TelemetryData | null>;
   pollAdcCycle?(): Promise<TelemetryData | null>;
   setEngineParams?(params: EngineParams): void;

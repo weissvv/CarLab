@@ -10,6 +10,7 @@ import { describe, test } from 'vitest';
 import { computeKwpChecksum } from '../src/core/protocols/kwp-frame.ts';
 import {
   detectKwpSecurityAccessDenied,
+  MIKAS12_BIFUEL_CUSTOM_PIDS,
   MikasFrameParsers,
   MikasKwpProtocol,
   MikasSecurityAccessError
@@ -18,6 +19,9 @@ import { VazExtendedProtocol } from '../src/core/protocols/vaz.ts';
 import { identifyEcuFirmware } from '../src/core/protocols/vaz-firmware-registry.ts';
 import {
   getLegacyVazBusConfig,
+  VAZ_LEGACY_J72_2104_CUSTOM_PIDS,
+  VAZ_LEGACY_MP70_RAM_CUSTOM_PIDS,
+  VAZ_LEGACY_R83_CUSTOM_PIDS,
   VazLegacyKlineProtocol,
   VazLegacyParsers
 } from '../src/core/protocols/vaz-legacy-kline.ts';
@@ -1003,7 +1007,12 @@ describe('Этап 5: ГАЗ / УАЗ / ЗАЗ Микас KWP2000 (7.6, 10.3/11.
     assert.strictEqual(adc.adc.volt, 14.1);
     assert.strictEqual(adc.adc.o2Resist1, 120);
     assert.strictEqual(adc.adc.o2Resist2, 140);
-    assert.strictEqual(adc.customSensors.adc_tps2, 4.375);
+    assert.strictEqual(adc.customSensors.adcTps2, 4.375);
+    assert.strictEqual(adc.customSensors.adcPedal1, 0.752);
+    assert.strictEqual(adc.customSensors.adcPedal2, 0.376);
+    assert.strictEqual(adc.customSensors.adc_tps2, undefined);
+    assert.strictEqual(adc.customSensors.adc_pedal1, undefined);
+    assert.strictEqual(adc.customSensors.adc_pedal2, undefined);
 
     const mis = await proto.pollMisfiresCycle();
     assert.ok(mis);
@@ -1382,5 +1391,341 @@ describe('Этап 5: ГАЗ / УАЗ / ЗАЗ Микас KWP2000 (7.6, 10.3/11.
     }
     // Отсутствие ложных срабатываний на произвольной строке
     assert.strictEqual(identifyEcuFirmware({ softwareId: 'UNKNOWN_9999' }), null);
+  });
+
+  test('Микас 12: периодический опрос 21 09 (раз в 3) и 21 04 (раз в 4), автоотключение при NRC и протокольные хинты всех семейств', async () => {
+    const m12Frame = new Uint8Array(89);
+    m12Frame[0] = 0x61;
+    m12Frame[1] = 0x07;
+    writeU16LE(m12Frame, 2, 1680); // 840 rpm
+    writeS16LE(m12Frame, 4, 86 * 128);
+    writeU16LE(m12Frame, 18, 2800);
+    m12Frame[52] = 2;
+
+    const m12Mis = new Uint8Array(54);
+    m12Mis[0] = 0x61;
+    m12Mis[1] = 0x04;
+    writeU16LE(m12Mis, 30, 5);
+    writeU16LE(m12Mis, 46, 2);
+    writeU16LE(m12Mis, 48, 0);
+    writeU16LE(m12Mis, 50, 3);
+    writeU16LE(m12Mis, 52, 0);
+
+    const m12Gas = new Uint8Array(36);
+    m12Gas[0] = 0x61;
+    m12Gas[1] = 0x09;
+    writeU16LE(m12Gas, 2, 512); // adcGasTempV = 2.5V
+    writeS16LE(m12Gas, 16, 44 * 128);
+    writeU16LE(m12Gas, 18, 720); // 180.0 kPa
+    m12Gas[20] = 1; // gas
+    m12Gas[21] = 0x04;
+
+    // 1) Живой Микас 12 с поддержкой 21 04 и 21 09: тики 1..2 только 21 07, тик 3 -> 21 09, тик 4 -> 21 04
+    const sentOk: string[] = [];
+    const elmOk = makeFakeElm((cmd) => {
+      const up = cmd.replace(/\s+/g, '').toUpperCase();
+      sentOk.push(up);
+      if (up === 'ATFI') return 'BUS INIT: OK';
+      if (up === '2107') return toHex(m12Frame);
+      if (up === '2109') return toHex(m12Gas);
+      if (up === '2104') return toHex(m12Mis);
+      return 'OK';
+    });
+    const protoOk = new MikasKwpProtocol(elmOk, {
+      id: 'mikas_12',
+      name: 'Микас 12',
+      ecuFamily: 'mikas_12'
+    });
+    protoOk.delay = async () => {};
+    await protoOk.initEcu();
+    sentOk.length = 0;
+
+    await protoOk.pollCycle();
+    await protoOk.pollCycle();
+    assert.ok(!sentOk.includes('2109'), 'Cycles 1..2 must not poll 21 09');
+    assert.ok(!sentOk.includes('2104'), 'Cycles 1..2 must not poll 21 04');
+
+    const d3 = await protoOk.pollCycle();
+    assert.ok(sentOk.includes('2109'), '3rd cycle must poll 21 09');
+    assert.ok(!sentOk.includes('2104'), '3rd cycle must not poll 21 04');
+    assert.strictEqual(protoOk._supports2109, true);
+    assert.strictEqual(protoOk.isBifuelProfile, true);
+    assert.strictEqual(d3?.fuelPressureKpa, 180);
+    assert.strictEqual(d3?.customSensors.mikas12_gas_temp, 44);
+    assert.ok(protoOk.getExtraSupportedSensorIds().includes('fuelPressureKpa'));
+
+    const d4 = await protoOk.pollCycle();
+    assert.ok(sentOk.includes('2104'), '4th cycle must poll 21 04');
+    assert.strictEqual(protoOk._supports2104, true);
+    assert.strictEqual(d4?.misfires.cyl1, 2);
+    assert.strictEqual(d4?.misfires.cyl3, 3);
+    assert.strictEqual(d4?.misfires.total, 5);
+
+    // 2) Автоотключение 21 04 и 21 09 при NRC (7F 21 12 / 7F 21 31)
+    const sentNrc: string[] = [];
+    const elmNrc = makeFakeElm((cmd) => {
+      const up = cmd.replace(/\s+/g, '').toUpperCase();
+      sentNrc.push(up);
+      if (up === 'ATFI') return 'BUS INIT: OK';
+      if (up === '2107') return toHex(m12Frame);
+      if (up === '2104') return '7F 21 12';
+      if (up === '2109') return '7F 21 31';
+      return 'OK';
+    });
+    const protoNrc = new MikasKwpProtocol(elmNrc, {
+      id: 'mikas_12_cng',
+      name: 'Микас 12 CNG',
+      ecuFamily: 'mikas_12_cng',
+      bifuel: true
+    });
+    protoNrc.delay = async () => {};
+    await protoNrc.initEcu();
+    assert.strictEqual(protoNrc.customPids.length, MIKAS12_BIFUEL_CUSTOM_PIDS.length);
+    assert.ok(protoNrc.getExtraSupportedSensorIds().includes('misfires'));
+    assert.ok(protoNrc.getExtraSupportedSensorIds().includes('fuelPressureKpa'));
+
+    sentNrc.length = 0;
+    for (let i = 0; i < 8; i++) {
+      await protoNrc.pollCycle();
+    }
+    assert.strictEqual(
+      sentNrc.filter((c) => c === '2109').length,
+      1,
+      'After 7F 21 31, 21 09 must not be polled again'
+    );
+    assert.strictEqual(
+      sentNrc.filter((c) => c === '2104').length,
+      1,
+      'After 7F 21 12, 21 04 must not be polled again'
+    );
+    assert.strictEqual(protoNrc._supports2109, false);
+    assert.strictEqual(protoNrc._supports2104, false);
+    assert.deepStrictEqual(protoNrc.customPids, []);
+    assert.ok(!protoNrc.getExtraSupportedSensorIds().includes('misfires'));
+    assert.ok(!protoNrc.getExtraSupportedSensorIds().includes('fuelPressureKpa'));
+
+    // Повторный initEcu() сбрасывает счётчик и флаги поддержки
+    await protoNrc.initEcu();
+    assert.strictEqual(protoNrc._pollTick, 0);
+    assert.strictEqual(protoNrc._supports2104, null);
+    assert.strictEqual(protoNrc._supports2109, null);
+
+    // 3) Матрица getExtraSupportedSensorIds() и getExtraSupportedFlagKeys() по семействам Микас
+    const dummyElm = makeFakeElm(() => 'OK');
+    const m76 = new MikasKwpProtocol(dummyElm, { id: 'zaz_mikas76', ecuFamily: 'zaz_mikas76' });
+    assert.deepStrictEqual(m76.getExtraSupportedSensorIds(), ['mapKpa']);
+    assert.deepStrictEqual(m76.getExtraSupportedFlagKeys(), ['ac', 'purgeActive', 'o2Ready']);
+    assert.deepStrictEqual(m76.customPids, []);
+
+    const m103 = new MikasKwpProtocol(dummyElm, { id: 'mikas_10_3', ecuFamily: 'mikas_10_3' });
+    assert.deepStrictEqual(m103.getExtraSupportedSensorIds(), ['mapKpa', 'o2Volt2']);
+    assert.deepStrictEqual(m103.getExtraSupportedFlagKeys(), ['ac', 'purgeActive', 'o2Ready']);
+    assert.deepStrictEqual(m103.customPids, []);
+
+    const m123 = new MikasKwpProtocol(dummyElm, { id: 'mikas_12_3', ecuFamily: 'mikas_12_3' });
+    assert.deepStrictEqual(m123.getExtraSupportedSensorIds(), ['mapKpa', 'o2Volt2']);
+    assert.deepStrictEqual(m123.getExtraSupportedFlagKeys(), ['ac', 'purgeActive', 'o2Ready']);
+    assert.deepStrictEqual(m123.customPids, []);
+
+    const m11 = new MikasKwpProtocol(dummyElm, { id: 'mikas_11_et', ecuFamily: 'mikas_11_et' });
+    assert.deepStrictEqual(m11.getExtraSupportedSensorIds(), [
+      'purgeRate',
+      'multAdapt',
+      'addAdapt',
+      'knockVolt'
+    ]);
+    assert.deepStrictEqual(m11.getExtraSupportedFlagKeys(), ['ac', 'purgeActive']);
+    assert.deepStrictEqual(m11.customPids, []);
+
+    const m12 = new MikasKwpProtocol(dummyElm, { id: 'mikas_12', ecuFamily: 'mikas_12' });
+    assert.deepStrictEqual(m12.getExtraSupportedSensorIds(), [
+      'mapKpa',
+      'baroKpa',
+      'o2Volt2',
+      'purgeRate',
+      'multAdapt',
+      'addAdapt',
+      'knockVolt',
+      'misfires'
+    ]);
+    assert.deepStrictEqual(m12.getExtraSupportedFlagKeys(), [
+      'ac',
+      'purgeActive',
+      'o2Ready',
+      'o2_2_ready'
+    ]);
+    assert.strictEqual(m12.customPids.length, MIKAS12_BIFUEL_CUSTOM_PIDS.length);
+
+    const m12Cng = new MikasKwpProtocol(dummyElm, {
+      id: 'mikas_12_cng',
+      ecuFamily: 'mikas_12_cng',
+      bifuel: true
+    });
+    assert.deepStrictEqual(m12Cng.getExtraSupportedSensorIds(), [
+      'mapKpa',
+      'baroKpa',
+      'o2Volt2',
+      'purgeRate',
+      'multAdapt',
+      'addAdapt',
+      'knockVolt',
+      'misfires',
+      'fuelPressureKpa'
+    ]);
+
+    const m1248 = new MikasKwpProtocol(dummyElm, { id: 'mikas_12_48', ecuFamily: 'mikas_12_48' });
+    assert.deepStrictEqual(m1248.getExtraSupportedSensorIds(), [
+      'o2Volt2',
+      'purgeRate',
+      'multAdapt',
+      'addAdapt',
+      'knockVolt',
+      'misfires'
+    ]);
+    assert.deepStrictEqual(m1248.getExtraSupportedFlagKeys(), []);
+  });
+
+  test('VazLegacyKlineProtocol exposes per-family extra sensors, ECU flags, customPids and NRC auto-disable with VazExtendedProtocol forwarding', async () => {
+    const dummyElm = makeFakeElm(() => 'OK');
+
+    // 1) Январь 7.2: misfires + targetLambda, флаги o2Ready/purgeActive/baseAdapt, customPids roughCyl1..4
+    const j72Frame01 = new Uint8Array(37);
+    j72Frame01[0] = 0x61;
+    j72Frame01[1] = 0x01;
+    j72Frame01[10] = 130;
+    j72Frame01[11] = 128;
+    j72Frame01[13] = 21;
+
+    const elmJ72Nrc = makeFakeElm((cmd) => {
+      const up = cmd.replace(/\s+/g, '').toUpperCase();
+      if (up === 'ATFI') return 'BUS INIT: OK';
+      if (up === '2101') return toHex(j72Frame01);
+      if (up === '2104') return '7F 21 12';
+      return 'OK';
+    });
+    const j72 = new VazLegacyKlineProtocol(elmJ72Nrc, { id: 'vaz_j72', ecuFamily: 'vaz_j72' });
+    j72.delay = async () => {};
+    assert.deepStrictEqual(j72.getExtraSupportedSensorIds(), ['misfires', 'targetLambda']);
+    assert.deepStrictEqual(j72.getExtraSupportedFlagKeys(), [
+      'o2Ready',
+      'purgeActive',
+      'baseAdapt'
+    ]);
+    assert.deepStrictEqual(
+      j72.customPids.map((p) => p.id),
+      VAZ_LEGACY_J72_2104_CUSTOM_PIDS.map((p) => p.id)
+    );
+
+    // 4 цикла с NRC на 21 04 -> скрывает misfires и roughCyl1..4
+    for (let i = 0; i < 4; i++) {
+      await j72.pollCycle();
+    }
+    assert.deepStrictEqual(j72.getExtraSupportedSensorIds(), ['targetLambda']);
+    assert.deepStrictEqual(j72.customPids, []);
+
+    // Повторный initEcu восстанавливает поддержку 21 04
+    await j72.initEcu({ skipFastInit: true });
+    assert.deepStrictEqual(j72.getExtraSupportedSensorIds(), ['misfires', 'targetLambda']);
+    assert.strictEqual(j72.customPids.length, 4);
+
+    // 2) Январь 5.1 / VS5.1 / Bosch M1.5.4 (E2 vs R83 + автодетекция по длине кадра 21 01)
+    for (const fam of ['vaz_j5', 'vaz_vs51', 'vaz_m154'] as const) {
+      const e2 = new VazLegacyKlineProtocol(dummyElm, { id: fam, ecuFamily: fam, variant: 'e2' });
+      assert.deepStrictEqual(e2.getExtraSupportedSensorIds(), ['targetLambda']);
+      assert.deepStrictEqual(e2.getExtraSupportedFlagKeys(), [
+        'ac',
+        'o2Ready',
+        'purgeActive',
+        'baseAdapt'
+      ]);
+      assert.deepStrictEqual(e2.customPids, []);
+
+      const r83 = new VazLegacyKlineProtocol(dummyElm, { id: fam, ecuFamily: fam, variant: 'r83' });
+      assert.deepStrictEqual(r83.getExtraSupportedSensorIds(), []);
+      assert.deepStrictEqual(r83.getExtraSupportedFlagKeys(), [
+        'ac',
+        'o2Ready',
+        'purgeActive',
+        'baseAdapt'
+      ]);
+      assert.deepStrictEqual(
+        r83.customPids.map((p) => p.id),
+        VAZ_LEGACY_R83_CUSTOM_PIDS.map((p) => p.id)
+      );
+      assert.strictEqual(r83.customPids[0].title, 'Коррекция СО');
+      assert.strictEqual(r83.customPids[0].unit, 'коэфф.');
+    }
+
+    // Автодетекция R83 по 34-байтному кадру 61 01 в pollCycle
+    const r83Frame01 = new Uint8Array(34);
+    r83Frame01[0] = 0x61;
+    r83Frame01[1] = 0x01;
+    r83Frame01[10] = 130;
+    r83Frame01[11] = 0xf3;
+    r83Frame01[13] = 20;
+    const elmR83Auto = makeFakeElm((cmd) =>
+      cmd.replace(/\s+/g, '').toUpperCase() === '2101' ? toHex(r83Frame01) : 'OK'
+    );
+    const j5Auto = new VazLegacyKlineProtocol(elmR83Auto, { id: 'vaz_j5', ecuFamily: 'vaz_j5' });
+    j5Auto.delay = async () => {};
+    await j5Auto.pollCycle();
+    assert.strictEqual(j5Auto.variant, 'r83');
+    assert.deepStrictEqual(j5Auto.getExtraSupportedSensorIds(), []);
+    assert.deepStrictEqual(
+      j5Auto.customPids.map((p) => p.id),
+      ['coCorrection']
+    );
+
+    // 3) Bosch MP7.0: 7 extra sensors, флаги ac/o2Ready, customPids mp70Ram01 + mp70Ram0D с автоотключением при NRC
+    const elmMp70 = makeFakeElm((cmd) => {
+      const up = cmd.replace(/\s+/g, '').toUpperCase();
+      if (up === '2340000001') return '6333';
+      if (up === '2340000101') return '7F2331';
+      if (up === '2340000201') return '6328';
+      if (up === '2340000301') return '6318';
+      if (up === '2340000401') return '6394';
+      if (up === '2340000501') return '6319';
+      if (up === '2340000D01') return '6340';
+      return 'OK';
+    });
+    const mp70 = new VazLegacyKlineProtocol(elmMp70, {
+      id: 'vaz_mp70',
+      ecuFamily: 'vaz_mp70',
+      variant: 'e2'
+    });
+    mp70.delay = async () => {};
+    assert.deepStrictEqual(mp70.getExtraSupportedSensorIds(), [
+      'o2Volt2',
+      'knockVolt',
+      'purgeRate',
+      'multAdapt',
+      'idleAdapt',
+      'airTargetIdle',
+      'altitudeFactor',
+      'tempAtStart'
+    ]);
+    assert.deepStrictEqual(mp70.getExtraSupportedFlagKeys(), ['ac', 'o2Ready']);
+    assert.deepStrictEqual(
+      mp70.customPids.map((p) => p.id),
+      VAZ_LEGACY_MP70_RAM_CUSTOM_PIDS.map((p) => p.id)
+    );
+
+    await mp70.pollAdcCycle();
+    assert.deepStrictEqual(
+      mp70.customPids.map((p) => p.id),
+      ['mp70Ram0D'],
+      'NRC on 2340000101 must hide mp70Ram01 while keeping mp70Ram0D'
+    );
+
+    // 4) Проброс от активного _legacyDelegate в VazExtendedProtocol
+    const vazWrap = new VazExtendedProtocol(elmMp70, { id: 'vaz_mp70', ecuFamily: 'vaz_mp70' });
+    vazWrap._legacyDelegate = mp70;
+    vazWrap.isInitialized = true;
+    assert.deepStrictEqual(vazWrap.getExtraSupportedSensorIds(), mp70.getExtraSupportedSensorIds());
+    assert.deepStrictEqual(vazWrap.getExtraSupportedFlagKeys(), ['ac', 'o2Ready']);
+    assert.deepStrictEqual(
+      vazWrap.customPids.map((p) => p.id),
+      ['mp70Ram0D']
+    );
   });
 });

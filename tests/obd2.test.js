@@ -442,7 +442,7 @@ test('MockElm327Adapter simulates OBD-II 0100/Mode 01/03/09, 7F..78 pending, and
     obd2: { rpm: 1500, speed: 60, temp: 88, mapKpa: 140, voltage: 14.1 },
     obd2Dtcs: ['P0171'],
     obd2PendingDtcs: ['P0300'],
-    state: new ctx.ElmState()
+    state: new ctx.ElmBusTracker()
   });
   const obd = new ctx.Obd2Protocol(mockElm, {
     id: 'obd2_mock',

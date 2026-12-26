@@ -15,6 +15,7 @@ import {
   NavbarHeader
 } from './features/connection/index';
 import {
+  AllSensorsModal,
   DashboardTab,
   FlagsEditorModal,
   isEditMode,
@@ -147,6 +148,7 @@ function AppContent({ runtime }: AppProps) {
       <TripHistoryModal host={hosts.logger} />
       <TripViewerModal host={hosts.logger} />
       <WidgetGalleryModal />
+      <AllSensorsModal />
       <OscilloscopeModal />
       <FlagsEditorModal />
       <GlobalDialogs />

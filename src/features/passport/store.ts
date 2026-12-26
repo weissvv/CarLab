@@ -8,15 +8,18 @@
 
 import { batch, signal } from '@preact/signals';
 import { ensureDtcCatalogLoaded } from '../../core/dtc-catalog';
+import { createCustomPidFromMode06Test } from '../../core/protocols/obd2';
 import { VazBodyScanner } from '../../core/protocols/vaz';
 import type {
+  CustomPidDef,
   DiscoveredEcu,
   EcuInfo,
   ElmTransportLike,
   FreezeFrameResult,
   Mode06TestResult,
   ProtocolCapabilities,
-  ReadinessResult
+  ReadinessResult,
+  VehicleProfile
 } from '../../core/types';
 import { type ConfirmOptions, closeModal, openModal } from '../../state/modals';
 import {
@@ -28,14 +31,16 @@ import {
   buildVazBodySections,
   type PassportClearAction,
   type PassportRow,
+  type PassportRowAction,
   type PassportSection
 } from './sections';
 
-export type { PassportClearAction, PassportRow, PassportSection };
+export type { PassportClearAction, PassportRow, PassportRowAction, PassportSection };
 
 export interface PassportProtocolLike {
   isInitialized?: boolean;
   capabilities?: Partial<ProtocolCapabilities>;
+  customPids?: Array<{ id?: string }>;
   initEcu?(options?: unknown): Promise<unknown>;
   readEcuInfo?(): Promise<EcuInfo>;
   readReadinessMonitors?(): Promise<ReadinessResult>;
@@ -60,6 +65,9 @@ export interface PassportHost {
   ): Promise<void>;
   showToast(message: string, durationMs?: number): void;
   showConfirm(message: string, options?: ConfirmOptions): Promise<boolean>;
+  addCustomPidToActiveProfile?(
+    pid: CustomPidDef
+  ): { profile: VehicleProfile; pid: CustomPidDef; alreadyExists: boolean } | null;
 }
 
 export type PassportViewMode = 'idle' | 'loading' | 'sections';
@@ -67,6 +75,7 @@ export type PassportViewMode = 'idle' | 'loading' | 'sections';
 export const passportViewMode = signal<PassportViewMode>('idle');
 export const passportMessage = signal<string>('Нажмите «Обновить» для чтения данных автомобиля');
 export const passportSections = signal<PassportSection[]>([]);
+export const addedMode06SensorIds = signal<Record<string, boolean>>({});
 
 function setLoading(message: string): void {
   batch(() => {
@@ -263,6 +272,13 @@ export async function runMode06Action(host: PassportHost): Promise<void> {
   await host.stopPolling();
 
   try {
+    const existingMap: Record<string, boolean> = {};
+    if (Array.isArray(proto.customPids)) {
+      for (const cp of proto.customPids) {
+        if (cp?.id) existingMap[cp.id] = true;
+      }
+    }
+    addedMode06SensorIds.value = existingMap;
     setSections(buildMode06Sections(await proto.readMode06Tests()));
   } catch (err) {
     const msg = err instanceof Error ? err.message : String(err);
@@ -325,10 +341,44 @@ export async function runCanEcuScanAction(host: PassportHost): Promise<void> {
   }
 }
 
+export function addMode06TestAsSensorAction(
+  host: PassportHost,
+  test: Mode06TestResult
+): CustomPidDef | null {
+  try {
+    const pid = createCustomPidFromMode06Test(test);
+    if (typeof host.addCustomPidToActiveProfile !== 'function') {
+      host.showToast('Сохранение датчика недоступно в текущем режиме');
+      return null;
+    }
+    const saved = host.addCustomPidToActiveProfile(pid);
+    if (!saved) {
+      host.showToast('Не удалось добавить датчик в активный профиль');
+      return null;
+    }
+    addedMode06SensorIds.value = {
+      ...addedMode06SensorIds.value,
+      [saved.pid.id]: true
+    };
+    const label = saved.pid.shortTitle || saved.pid.title;
+    host.showToast(
+      saved.alreadyExists
+        ? `Датчик «${label}» обновлён в профиле и доступен в галерее виджетов`
+        : `Датчик «${label}» добавлен в профиль и доступен в галерее виджетов`
+    );
+    return saved.pid;
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : String(err);
+    host.showToast(`Ошибка создания датчика Mode 06: ${msg}`);
+    return null;
+  }
+}
+
 export function resetPassportFeatureState(): void {
   batch(() => {
     passportViewMode.value = 'idle';
     passportMessage.value = 'Нажмите «Обновить» для чтения данных автомобиля';
     passportSections.value = [];
+    addedMode06SensorIds.value = {};
   });
 }

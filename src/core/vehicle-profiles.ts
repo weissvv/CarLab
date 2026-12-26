@@ -6,6 +6,15 @@
  */
 
 import { FormulaEngine } from './formula-engine';
+import {
+  buildCatalogStubProfile,
+  getCachedCatalogProfile,
+  getCatalogEntryById,
+  getCatalogIndex,
+  isCatalogProfileId,
+  loadCatalogProfile,
+  type ProfileCatalogIndexEntry
+} from './profiles-catalog';
 import type { BaseProtocol } from './protocols/base';
 import { ItelmaM73Protocol, type M73ProtocolOptions } from './protocols/m73';
 import { MikasKwpProtocol } from './protocols/mikas-kwp';
@@ -23,6 +32,7 @@ import type {
 
 const STORAGE_ACTIVE_PROFILE = 'carlab_active_profile_id_v1';
 const STORAGE_CUSTOM_PROFILES = 'carlab_custom_profiles_v1';
+const STORAGE_PROFILE_USER_PIDS = 'carlab_profile_user_pids_v1';
 
 export const READ_ONLY_DIAG_SIDS: ReadonlySet<string> = new Set([
   '01',
@@ -312,16 +322,44 @@ export const BUILTIN_PROFILES: VehicleProfile[] = [
     builtin: true
   },
   {
+    id: 'mikas_12_cng',
+    name: 'Микас 12 CNG / LPG (ГАЗ, битопливо ГБО)',
+    shortBadge: 'М12 ГБО',
+    category: 'gaz',
+    group: 'ГАЗ / УАЗ / ЗАЗ (Микас)',
+    description:
+      'ГАЗель Бизнес / Next CNG/LPG (УМЗ-421647, EvoTech A274 битопливо): газовые параметры 21 09, газовые форсунки 1–4, запорные клапаны 1–3, клапан редуктора, переключение Газ/Бензин и сервис дросселя.',
+    protocolType: 'mikas_kwp',
+    ecuFamily: 'mikas_12_cng',
+    protocolCode: '5',
+    bifuel: true,
+    builtin: true
+  },
+  {
     id: 'mikas_12_3',
     name: 'Микас 12.3 (ГАЗ: УМЗ-42164, е-газ)',
     shortBadge: 'М12.3',
     category: 'gaz',
     group: 'ГАЗ / УАЗ / ЗАЗ (Микас)',
     description:
-      'ГАЗель Бизнес (УМЗ-42164, Евро-4): телеметрия 21 E1, АЦП 21 F0 / 21 03, ошибки DTC, тесты ИМ и регуляторы ХХ/РХХ/КПА.',
+      'ГАЗель Бизнес (УМЗ-42164, Евро-4): телеметрия 21 E1, АЦП 21 F0 / 21 03, ошибки DTC, тесты ИМ, калибровки УОЗ/RCOD/RCOK/октан-корректор и калибровка дросселя.',
     protocolType: 'mikas_kwp',
     ecuFamily: 'mikas_12_3',
     protocolCode: '5',
+    builtin: true
+  },
+  {
+    id: 'mikas_12_3_v8',
+    name: 'Микас 12.3 V8 (ГАЗ-3307 / ПАЗ, 8 цилиндров)',
+    shortBadge: 'М12.3 V8',
+    category: 'gaz',
+    group: 'ГАЗ / УАЗ / ЗАЗ (Микас)',
+    description:
+      'ГАЗ / ПАЗ с ДВС V8 (ЗМЗ-511 / 523, Микас 12.3): телеметрия 21 E1, 8 форсунок и 8 каналов зажигания, калибровки УОЗ/RCOD/RCOK/октан-корректор и сервисные сбросы.',
+    protocolType: 'mikas_kwp',
+    ecuFamily: 'mikas_12_3_v8',
+    protocolCode: '5',
+    cylinderCount: 8,
     builtin: true
   },
   {
@@ -608,6 +646,7 @@ export class VehicleProfileManager {
   static BUILTIN_PROFILES = BUILTIN_PROFILES;
 
   customProfiles: VehicleProfile[];
+  userPidsByProfile: Record<string, CustomPidDef[]>;
   activeProfileId: string;
   private _storageProvider: () => KeyValueStorage | null;
   private _m73Options: M73ProtocolOptions | null;
@@ -623,6 +662,7 @@ export class VehicleProfileManager {
     }
     this._m73Options = options?.m73Options ?? null;
     this.customProfiles = this._loadCustomProfiles();
+    this.userPidsByProfile = this._loadUserPidsByProfile();
     this.activeProfileId = this._loadActiveProfileId();
   }
 
@@ -680,18 +720,113 @@ export class VehicleProfileManager {
     return 'vaz_m73';
   }
 
+  _loadUserPidsByProfile(): Record<string, CustomPidDef[]> {
+    const out: Record<string, CustomPidDef[]> = Object.create(null);
+    try {
+      const storage = this._getStorage();
+      if (!storage) return out;
+      const raw = storage.getItem(STORAGE_PROFILE_USER_PIDS);
+      if (!raw) return out;
+      const parsed: unknown = JSON.parse(raw);
+      if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return out;
+      for (const [profileId, list] of Object.entries(parsed as Record<string, unknown>)) {
+        if (
+          !profileId ||
+          profileId === '__proto__' ||
+          profileId === 'constructor' ||
+          profileId === 'prototype' ||
+          !Array.isArray(list)
+        ) {
+          continue;
+        }
+        const valid = list.filter(
+          (item): item is CustomPidDef =>
+            Boolean(item) &&
+            typeof item === 'object' &&
+            typeof (item as CustomPidDef).id === 'string' &&
+            typeof (item as CustomPidDef).title === 'string'
+        );
+        if (valid.length > 0) {
+          out[profileId] = valid;
+        }
+      }
+      return out;
+    } catch {
+      return out;
+    }
+  }
+
+  _saveUserPidsByProfile(): void {
+    const storage = this._getStorage();
+    if (!storage) return;
+    try {
+      storage.setItem(STORAGE_PROFILE_USER_PIDS, JSON.stringify(this.userPidsByProfile));
+    } catch (e) {
+      const errObj = e as { name?: unknown; message?: unknown } | null;
+      const msg =
+        errObj?.name === 'QuotaExceededError'
+          ? 'Недостаточно памяти localStorage для сохранения датчика профиля.'
+          : `Не удалось сохранить датчик профиля: ${typeof errObj?.message === 'string' ? errObj.message : String(e)}`;
+      throw new Error(msg);
+    }
+  }
+
+  private _withMergedUserPids(profile: VehicleProfile): VehicleProfile {
+    if (!profile.builtin) return profile;
+    const extra = Object.hasOwn(this.userPidsByProfile, profile.id)
+      ? this.userPidsByProfile[profile.id]
+      : null;
+    if (!extra || extra.length === 0) return profile;
+    const merged: CustomPidDef[] = Array.isArray(profile.customPids)
+      ? profile.customPids.map((p) => ({ ...p }))
+      : [];
+    for (const pid of extra) {
+      const idx = merged.findIndex((p) => p.id === pid.id);
+      if (idx >= 0) merged[idx] = { ...pid };
+      else merged.push({ ...pid });
+    }
+    return {
+      ...profile,
+      customPids: merged
+    };
+  }
+
   reloadFromStorage(): VehicleProfile {
     this.customProfiles = this._loadCustomProfiles();
+    this.userPidsByProfile = this._loadUserPidsByProfile();
     this.activeProfileId = this._loadActiveProfileId();
     return this.getActiveProfile();
   }
 
+  getCatalogIndex(): readonly ProfileCatalogIndexEntry[] {
+    return getCatalogIndex();
+  }
+
   getAllProfiles(): VehicleProfile[] {
-    return BUILTIN_PROFILES.concat(this.customProfiles);
+    return BUILTIN_PROFILES.map((p) => this._withMergedUserPids(p)).concat(this.customProfiles);
   }
 
   getProfileById(id: string): VehicleProfile | null {
-    return this.getAllProfiles().find((p) => p.id === id) || null;
+    const direct = this.getAllProfiles().find((p) => p.id === id);
+    if (direct) return direct;
+    const cachedCatalog = getCachedCatalogProfile(id);
+    if (cachedCatalog) return this._withMergedUserPids(cachedCatalog);
+    const catalogEntry = getCatalogEntryById(id);
+    if (catalogEntry) return this._withMergedUserPids(buildCatalogStubProfile(catalogEntry));
+    return null;
+  }
+
+  async loadProfileById(id: string): Promise<VehicleProfile | null> {
+    if (isCatalogProfileId(id)) {
+      const loaded = await loadCatalogProfile(id);
+      if (loaded) return this._withMergedUserPids(loaded);
+    }
+    return this.getProfileById(id);
+  }
+
+  async ensureActiveProfileLoaded(): Promise<VehicleProfile> {
+    const loaded = await this.loadProfileById(this.activeProfileId);
+    return loaded || this.getActiveProfile();
   }
 
   getActiveProfile(): VehicleProfile {
@@ -756,6 +891,112 @@ export class VehicleProfileManager {
       return true;
     }
     return false;
+  }
+
+  /**
+   * Добавляет или обновляет пользовательский PID в указанном профиле (встроенном или пользовательском).
+   */
+  addCustomPidToProfile(
+    profileId: string,
+    pid: CustomPidDef
+  ): { profile: VehicleProfile; pid: CustomPidDef; alreadyExists: boolean } {
+    const id = String(pid?.id || '').trim();
+    const title = String(pid?.title || pid?.name || '').trim();
+    if (!id || !title) {
+      throw new Error('Некорректный пользовательский датчик: требуются id и title');
+    }
+    const cleanCmd = pid.cmd
+      ? String(pid.cmd)
+          .replace(/[^0-9A-Fa-f]/g, '')
+          .toUpperCase()
+      : '';
+    if (cleanCmd) {
+      if (cleanCmd.length < 4 || cleanCmd.length % 2 !== 0) {
+        throw new Error(`Некорректная hex-команда датчика: ${cleanCmd}`);
+      }
+      const sid = cleanCmd.slice(0, 2);
+      if (!READ_ONLY_DIAG_SIDS.has(sid)) {
+        throw new Error(`Команда с SID 0x${sid} не входит в безопасный read-only список`);
+      }
+    }
+    const formula =
+      typeof pid.formula === 'string' && pid.formula.trim() ? pid.formula.trim() : null;
+    if (formula) {
+      new FormulaEngine().compile(formula);
+    }
+    if (!cleanCmd && !formula) {
+      throw new Error('Датчик должен содержать команду OBD/UDS или вычисляемую формулу');
+    }
+
+    const cleanPid: CustomPidDef = {
+      ...pid,
+      id,
+      title,
+      shortTitle: String(pid.shortTitle || title),
+      ...(cleanCmd ? { cmd: cleanCmd } : {}),
+      ...(formula !== null ? { formula } : {})
+    };
+
+    const customIdx = this.customProfiles.findIndex((p) => p.id === profileId);
+    if (customIdx >= 0) {
+      const target = this.customProfiles[customIdx];
+      const existingList = Array.isArray(target.customPids) ? target.customPids.slice() : [];
+      const pidIdx = existingList.findIndex((p) => p.id === cleanPid.id);
+      const alreadyExists = pidIdx >= 0;
+      if (alreadyExists) existingList[pidIdx] = cleanPid;
+      else existingList.push(cleanPid);
+      const updated: VehicleProfile = { ...target, customPids: existingList };
+      const prevSnapshot = this.customProfiles.slice();
+      this.customProfiles[customIdx] = updated;
+      try {
+        this._saveCustomProfiles();
+      } catch (err) {
+        this.customProfiles = prevSnapshot;
+        throw err;
+      }
+      return { profile: updated, pid: cleanPid, alreadyExists };
+    }
+
+    const builtin =
+      BUILTIN_PROFILES.find((p) => p.id === profileId) ||
+      getCachedCatalogProfile(profileId) ||
+      (getCatalogEntryById(profileId)
+        ? buildCatalogStubProfile(getCatalogEntryById(profileId) as ProfileCatalogIndexEntry)
+        : null);
+    if (!builtin) {
+      throw new Error(`Профиль "${profileId}" не найден`);
+    }
+    const prevList = Object.hasOwn(this.userPidsByProfile, builtin.id)
+      ? this.userPidsByProfile[builtin.id].slice()
+      : [];
+    const nextList = prevList.slice();
+    const pidIdx = nextList.findIndex((p) => p.id === cleanPid.id);
+    const alreadyExists =
+      pidIdx >= 0 || Boolean(builtin.customPids?.some((p) => p.id === cleanPid.id));
+    if (pidIdx >= 0) nextList[pidIdx] = cleanPid;
+    else nextList.push(cleanPid);
+
+    this.userPidsByProfile[builtin.id] = nextList;
+    try {
+      this._saveUserPidsByProfile();
+    } catch (err) {
+      if (prevList.length > 0) this.userPidsByProfile[builtin.id] = prevList;
+      else delete this.userPidsByProfile[builtin.id];
+      throw err;
+    }
+    return {
+      profile: this._withMergedUserPids(builtin),
+      pid: cleanPid,
+      alreadyExists
+    };
+  }
+
+  addCustomPidToActiveProfile(pid: CustomPidDef): {
+    profile: VehicleProfile;
+    pid: CustomPidDef;
+    alreadyExists: boolean;
+  } {
+    return this.addCustomPidToProfile(this.getActiveProfile().id, pid);
   }
 
   /**

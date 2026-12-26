@@ -6,6 +6,7 @@
 import { SensorRegistry } from '../sensors';
 import type {
   DtcCode,
+  EcuFlagKey,
   EcuInfo,
   ElmTransportLike,
   ProtocolCapabilities,
@@ -94,6 +95,7 @@ export class BaseProtocol {
       tripDistanceKm: 0,
       tripFuelLiters: 0,
       mafEstimated: false,
+      fuelCalcMethod: 'none',
       lambdaCorr: 1.0,
       targetLambda: 1.0,
       purgeRate: 0,
@@ -223,6 +225,14 @@ export class BaseProtocol {
 
   getSensors(): SensorDefinition[] {
     return this.sensorRegistry.getAll();
+  }
+
+  getExtraSupportedSensorIds(): readonly string[] {
+    return [];
+  }
+
+  getExtraSupportedFlagKeys(): readonly EcuFlagKey[] {
+    return [];
   }
 
   delay(ms: number): Promise<void> {

@@ -4,6 +4,7 @@ import {
   getDeviceSortRank,
   runAdapterAutoDetect
 } from '../src/core/adapter-detector.ts';
+import { ElmBusTracker } from '../src/core/elm-bus-tracker.ts';
 import {
   DEFAULT_ELM_OPTIONS,
   isDefaultElmOptions,
@@ -11,11 +12,10 @@ import {
   resetActiveElmOptions,
   setActiveElmOptions
 } from '../src/core/elm-options.ts';
-import { ElmState } from '../src/core/elm-state.ts';
 import {
   Obd2Protocol,
   type ObdPollRequest,
-  ObdQueueOptimizer
+  PollBatchScheduler
 } from '../src/core/protocols/obd2.ts';
 import type { ElmTransportLike, KeyValueStorage, VehicleProfile } from '../src/core/types.ts';
 import {
@@ -53,7 +53,7 @@ function createMemoryStorage(initial: Record<string, string> = {}): KeyValueStor
 
 function createFakeElm(
   responder: (cmd: string) => string,
-  state = new ElmState()
+  state = new ElmBusTracker()
 ): ElmTransportLike & { sent: string[]; logs: Array<{ type: string; msg: string }> } {
   const sent: string[] = [];
   const logs: Array<{ type: string; msg: string }> = [];
@@ -79,9 +79,9 @@ afterEach(() => {
   resetActiveElmOptions();
 });
 
-describe('ElmState extended commands, vLinker VTFCTRA & quality counters', () => {
+describe('ElmBusTracker extended commands, vLinker VTFCTRA & quality counters', () => {
   test('tracks ATCEA, ATCP, ATCM/ATCF, ATAR, ATCFC, ATIB and VTFCTRA', async () => {
-    const state = new ElmState();
+    const state = new ElmBusTracker();
     state.supportsVT = true;
     state.supportsST = false;
 
@@ -120,12 +120,11 @@ describe('ElmState extended commands, vLinker VTFCTRA & quality counters', () =>
     await state.configureFlowControl(elm, '7E0', '7E8');
     expect(elm.sent.length).toBe(countBefore);
 
-    state.recordMultiframeLoss(2);
-    state.recordResponseQuality('7E803410C00\r\r\r');
+    state.recordTruncatedMultiFrame(2);
+    state.inspectRawFrame('7E803410C00\r\n');
     const summary = state.getSummary();
-    expect(summary.lostCanMultiframeCount).toBe(2);
-    expect(summary.wrongNewLineErrors).toBe(1);
-    expect(summary.noFinishCharErrors).toBe(1);
+    expect(summary.truncatedMultiFrames).toBe(2);
+    expect(summary.promptFramingErrors).toBe(1);
 
     const sections = buildEcuInfoSections({
       protocol: 'OBD-II',
@@ -134,7 +133,8 @@ describe('ElmState extended commands, vLinker VTFCTRA & quality counters', () =>
     const adapterSec = sections.find((s) => s.title.includes('Адаптер'));
     expect(adapterSec).toBeDefined();
     const qualityRow = adapterSec?.rows.find((r) => r[0] === 'Качество связи адаптера');
-    expect(String(qualityRow?.[1])).toContain('потерь CAN MF: 2');
+    expect(String(qualityRow?.[1])).toContain('неполных CAN-кадров: 2');
+    expect(String(qualityRow?.[1])).toContain('сбоев кадрирования: 1');
   });
 });
 
@@ -151,9 +151,9 @@ describe('ElmConnectionOptions new flags', () => {
   });
 });
 
-describe('ObdQueueOptimizer: Mode 22 self-learning, STN batching & SkipCycles packing', () => {
+describe('PollBatchScheduler: Mode 22 DID length cache, STN batching & low-priority slot packing', () => {
   test('batches learned Mode 22 DIDs and expands batch limits on STN segmentation', () => {
-    const opt = new ObdQueueOptimizer();
+    const opt = new PollBatchScheduler();
     opt.clearMode22Lengths(false);
 
     const makeMode22Req = (did: string): ObdPollRequest => ({
@@ -211,7 +211,7 @@ describe('ObdQueueOptimizer: Mode 22 self-learning, STN batching & SkipCycles pa
   });
 
   test('packs low-priority PIDs into underfilled batches without adding extra CAN frames', () => {
-    const opt = new ObdQueueOptimizer();
+    const opt = new PollBatchScheduler();
     const fast: ObdPollRequest[] = ['0C', '0D'].map((pid) => ({
       isStandardMode01: true,
       pidHex: pid,
@@ -294,17 +294,20 @@ describe('ObdQueueOptimizer: Mode 22 self-learning, STN batching & SkipCycles pa
     expect(d1?.customSensors?.coolant_uds).toBe(82); // 0x7A - 40 = 82
   });
 
-  test('Obd2Protocol performs manual ISO-TP Flow Control when manualCanFlowControl is enabled', async () => {
+  test('Obd2Protocol performs software ISO 15765-2 Flow Control (CTS 300000) when enabled', async () => {
     setActiveElmOptions({ manualCanFlowControl: true });
+    let fcRound = 0;
     const elm = createFakeElm((cmd) => {
       if (cmd.startsWith('AT')) return 'OK';
       if (cmd === '0103') {
-        // First Frame: total 10 bytes (0x0A), payload starts with 43 04 01 02 03 04
-        return '7E8100A430401020304';
+        // First Frame: total 16 bytes (0x10), 6 payload bytes in FF
+        return '7E81010430401020304';
       }
-      if (cmd === '300800') {
-        // Consecutive Frame 1: remaining 4 bytes 05 06 07 08
-        return '7E82105060708000000';
+      if (cmd === '300000') {
+        fcRound += 1;
+        // Split across 2 rounds to verify SN tracking (0x21 then 0x22)
+        if (fcRound === 1) return '7E82105060708090A0B';
+        return '7E8220C0D0E00000000';
       }
       return 'NO DATA';
     });
@@ -317,36 +320,34 @@ describe('ObdQueueOptimizer: Mode 22 self-learning, STN batching & SkipCycles pa
     });
     proto.busFormat = 'CAN_11BIT';
 
-    const raw = await proto._sendCanManualFlowControl('03', 1500);
+    const raw = await proto._sendCanSoftwareFlowControl('03', 1500);
     expect(elm.sent).toContain('AT CAF 0');
     expect(elm.sent).toContain('AT CFC 0');
     expect(elm.sent).toContain('0103');
-    expect(elm.sent).toContain('300800');
+    expect(elm.sent).toContain('300000');
     expect(elm.sent).toContain('AT CAF 1');
     expect(elm.sent).toContain('AT CFC 1');
-    expect(raw).toContain('7E8100A430401020304');
-    expect(raw).toContain('7E82105060708000000');
+    expect(raw).toContain('7E81010430401020304');
+    expect(raw).toContain('7E82105060708090A0B');
+    expect(raw).toContain('7E8220C0D0E00000000');
   });
 });
 
 describe('CarLab Bluetooth adapter classifier & auto-detect', () => {
-  test('classifies valid OBD adapters, car headunits, and known bad clones', () => {
+  test('classifies valid OBD adapters, audio gadgets, and car headunits', () => {
     expect(classifyBluetoothDevice('Vgate iCar Pro BLE').kind).toBe('valid_obd');
     expect(classifyBluetoothDevice('vLinker MC-IOS').kind).toBe('valid_obd');
     expect(classifyBluetoothDevice('KONNWEI KW902').kind).toBe('valid_obd');
     expect(classifyBluetoothDevice('OBDII').kind).toBe('valid_obd');
 
-    expect(classifyBluetoothDevice('VESTA').kind).toBe('wrong_car_headunit');
-    expect(classifyBluetoothDevice('SOLARIS').kind).toBe('wrong_car_headunit');
+    expect(classifyBluetoothDevice('LADA VESTA').kind).toBe('wrong_car_headunit');
+    expect(classifyBluetoothDevice('Hyundai Solaris').kind).toBe('wrong_car_headunit');
     expect(classifyBluetoothDevice('Ford SYNC').kind).toBe('wrong_car_headunit');
-    expect(classifyBluetoothDevice('MY-CAR').kind).toBe('wrong_car_headunit');
+    expect(classifyBluetoothDevice('JBL Charge 5').kind).toBe('wrong_car_headunit');
     expect(classifyBluetoothDevice('KIA MEDIA').kind).toBe('wrong_car_headunit');
 
-    expect(classifyBluetoothDevice('Scan Tool Pro').kind).toBe('known_bad_elm');
-    expect(classifyBluetoothDevice('Micro Mechanic').kind).toBe('known_bad_elm');
-
     expect(getDeviceSortRank('OBDII')).toBeLessThan(getDeviceSortRank('Unknown BT'));
-    expect(getDeviceSortRank('Unknown BT')).toBeLessThan(getDeviceSortRank('VESTA'));
+    expect(getDeviceSortRank('Unknown BT')).toBeLessThan(getDeviceSortRank('LADA VESTA'));
   });
 
   test('auto-detects valid OBD adapter and ignores headunits', async () => {
@@ -427,7 +428,7 @@ describe('Settings JSON backup & restore', () => {
       unrelated_key: 'should_not_export'
     });
 
-    const backup = exportSettingsBackup(srcStorage, '61.7.0');
+    const backup = exportSettingsBackup(srcStorage, '61.8.0');
     expect(backup.format).toBe(SETTINGS_BACKUP_FORMAT);
     expect(backup.entries.carlab_active_profile_id_v1).toBe('vaz_m86');
     expect(backup.entries.m73_euro2_mode).toBe('true');
@@ -463,6 +464,6 @@ describe('Settings JSON backup & restore', () => {
       })
     );
     expect(Object.keys(sneaky.entries)).toEqual(['carlab_active_profile_id_v1']);
-    expect(CARLAB_BACKUP_KEYS).toContain('carlab_obd_mode22_lengths_v1');
+    expect(CARLAB_BACKUP_KEYS).toContain('carlab_uds_did_lengths_v1');
   });
 });

@@ -4,6 +4,8 @@
 
 export { EcuPassportModal, type EcuPassportModalProps } from './EcuPassportModal';
 export {
+  addedMode06SensorIds,
+  addMode06TestAsSensorAction,
   clearVazBodyModuleAction,
   closeEcuPassportModalAction,
   openEcuPassportModalAction,
@@ -11,6 +13,7 @@ export {
   type PassportHost,
   type PassportProtocolLike,
   type PassportRow,
+  type PassportRowAction,
   type PassportSection,
   type PassportViewMode,
   passportMessage,

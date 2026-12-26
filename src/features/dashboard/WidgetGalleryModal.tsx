@@ -11,6 +11,7 @@ import {
   dashboardLayout,
   gallerySearchQuery,
   getSupportedWidgetsCatalog,
+  protocolContextSeq,
   removeWidget
 } from './store';
 
@@ -18,8 +19,9 @@ export function WidgetGalleryModal() {
   const isOpen = isModalOpen('widgetGallery');
   const query = gallerySearchQuery.value;
   const activeIds = new Set(dashboardLayout.value.map((w) => w.id));
-  // Реактивные подписки на смену профиля и custom PID
+  // Реактивные подписки на смену профиля, протокола и custom PID
   void activeProfileGroup.value;
+  void protocolContextSeq.value;
   void customWidgetsCatalog.value;
 
   const allItems = getSupportedWidgetsCatalog();
@@ -28,7 +30,9 @@ export function WidgetGalleryModal() {
     ? allItems.filter(
         (item) =>
           item.title.toLowerCase().includes(normalizedQ) ||
-          item.desc.toLowerCase().includes(normalizedQ)
+          item.desc.toLowerCase().includes(normalizedQ) ||
+          Boolean(item.customId?.toLowerCase().includes(normalizedQ)) ||
+          Boolean(item.obdPid?.toLowerCase().includes(normalizedQ))
       )
     : allItems;
 

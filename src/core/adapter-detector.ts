@@ -1,20 +1,20 @@
 /**
- * Детектор и классификатор Bluetooth/Wi-Fi адаптеров ELM327:
- *  - Отделяет реальные OBD-II адаптеры (OBDII, ELM327, vLinker, Vgate, Konnwei, OBDLink, Viecar...)
- *  - Предупреждает при случайном выборе штатной магнитолы/гарнитуры (VESTA, SOLARIS, SYNC, CAR-KIT...)
- *  - Предупреждает о заведомо урезанных клонах (Scan Tool Pro, Micro Mechanic, THINMI.COM)
- *  - Оркестрирует автопоиск адаптера по Wi-Fi / BT Classic SPP / BLE.
+ * Классификатор Bluetooth/Wi-Fi устройств и оркестратор автопоиска ELM327-адаптеров CarLab.
+ *  - Определяет диагностические адаптеры по стандартным индустриальным маркерам и UART GATT-сервисам.
+ *  - Предупреждает при случайном выборе аудиоустройств, гарнитур, часов или мультимедиа автомобиля.
+ *  - Параллельно проверяет Wi-Fi TCP, BT Classic SPP (Android) и BLE, ранжируя найденных кандидатов.
  *
+ * Реальная совместимость клонов ELM327 проверяется по ответам AT-команд на шине (`evaluateElmCloneCompatibility`),
+ * а не по жёстким чёрным спискам имён.
  * Чистый модуль без зависимостей от DOM, UI и Capacitor.
  */
 
-export type BluetoothDeviceKind = 'valid_obd' | 'known_bad_elm' | 'wrong_car_headunit' | 'unknown';
+export type BluetoothDeviceKind = 'valid_obd' | 'wrong_car_headunit' | 'unknown';
 
 export interface BluetoothDeviceClassification {
   kind: BluetoothDeviceKind;
   isValidObd: boolean;
   isWrongDevice: boolean;
-  isKnownBadElm: boolean;
   badgeText?: string;
   warningText?: string;
 }
@@ -29,81 +29,24 @@ export const DEFAULT_WIFI_ENDPOINTS: readonly WifiEndpoint[] = Object.freeze([
   { host: '192.168.1.10', port: 35000 }
 ]);
 
-const KNOWN_BAD_ELM_PATTERNS: readonly string[] = Object.freeze([
-  'SCAN TOOL PRO',
-  'MICRO MECHANIC',
-  'THINMI.COM'
-]);
+const OBD_ADAPTER_REGEX =
+  /\bOBD(?:II|2|-?II)?\b|ELM\s*327|V-?LINK(?:ER)?|VGATE|VIECAR|KONNWEI|VEEPEAK|OBDLINK|CARISTA|CARLY|ANCEL|ICAR(?:SOFT)?|FIXD|BT05|MLT-BT05|JDY-|AT-09|STN\d{3,4}|K-?LINE|\bM73\b|\bDIAG\b/i;
 
-const VALID_OBD_NAME_PATTERNS: readonly string[] = Object.freeze([
-  'OBD',
-  'ELM327',
-  'ELM 327',
-  'V-LINK',
-  'VLINK',
-  'VGATE',
-  'VIECAR',
-  'KONNWEI',
-  'VEEPEAK',
-  'ANCEL',
-  'CARLY',
-  'CARISTA',
-  'ROADGID',
-  'OBDLINK',
-  'UNICARSCAN',
-  'ROKODIL',
-  'ICARSOFT',
-  'FIXD',
-  'NEXZSCAN',
-  'OBDCLICK',
-  'CARSCAN',
-  'TOPONE',
-  'CHX',
-  'CBT',
-  'BDII',
-  'TECAR',
-  'SCANWILL',
-  'M73'
-]);
+const CONSUMER_AUDIO_OR_HEADUNIT_REGEX =
+  /AIRPODS|EARBUDS|GALAXY\s*BUDS|HEADSET|HEADPHONE|HANDSFREE|SPEAKER|\bJBL\b|MARSHALL|APPLE\s*WATCH|GALAXY\s*WATCH|MI\s*BAND|AMAZFIT|GARMIN|FITBIT|PIONEER|KENWOOD|ALPINE|TEYES|MEKEKE|MULTIMEDIA|MEDIA-?NAV|UCONNECT|CARPLAY|ANDROID\s*AUTO|\bSYNC\b|BLUE&ME|\bR-LINK\b|\bMBUX\b/i;
 
-const WRONG_HEADUNIT_EXACT_OR_SUBSTR: readonly string[] = Object.freeze([
+const VEHICLE_MODEL_OR_BRAND_TOKENS: ReadonlySet<string> = new Set([
+  'LADA',
   'VESTA',
   'GRANTA',
   'PRIORA',
   'KALINA',
   'LARGUS',
   'XRAY',
+  'NIVA',
   'SOLARIS',
   'CRETA',
-  'MY-CAR',
-  'MYCAR',
-  'SYNC',
-  'CAR BT',
-  'CAR-KIT',
-  'CARKIT',
-  'CAR_MULTIMEDIA',
-  'MULTIMEDIA',
-  'HANDSFREE',
-  'UCONNECT',
-  'MEDIA-NAV',
-  'MEDIANAV',
-  'AIRPODS',
-  'GALAXY BUDS',
-  'EARBUDS',
-  'JBL',
-  'MI BAND',
-  'AMAZFIT',
-  'APPLE WATCH',
-  'GALAXY WATCH',
-  'PIONEER',
-  'KENWOOD',
-  'ALPINE',
-  'TEYES',
-  'MEKEKE'
-]);
-
-const WRONG_CAR_BRAND_WORDS: readonly string[] = Object.freeze([
-  'LADA',
+  'RIO',
   'KIA',
   'HYUNDAI',
   'TOYOTA',
@@ -138,7 +81,7 @@ const WRONG_CAR_BRAND_WORDS: readonly string[] = Object.freeze([
 ]);
 
 /**
- * Классифицирует Bluetooth-устройство по имени (OBD-адаптер, проблемный клон или мультимедиа авто).
+ * Классифицирует Bluetooth-устройство по имени (OBD-адаптер либо аудио/мультимедиа автомобиля).
  */
 export function classifyBluetoothDevice(
   rawName: string | null | undefined
@@ -148,85 +91,63 @@ export function classifyBluetoothDevice(
     return {
       kind: 'unknown',
       isValidObd: false,
-      isWrongDevice: false,
-      isKnownBadElm: false
+      isWrongDevice: false
     };
   }
-  const upper = name.toUpperCase();
 
-  for (const bad of KNOWN_BAD_ELM_PATTERNS) {
-    if (upper.includes(bad)) {
-      return {
-        kind: 'known_bad_elm',
-        isValidObd: true,
-        isWrongDevice: false,
-        isKnownBadElm: true,
-        badgeText: 'Проблемный клон',
-        warningText:
-          'Адаптер известен урезанной прошивкой ELM327 — возможны сбои при работе с K-Line и длинными CAN-кадрами.'
-      };
-    }
+  // 1. Сначала проверяем явные признаки диагностического адаптера (приоритет над марками/словами)
+  if (OBD_ADAPTER_REGEX.test(name)) {
+    return {
+      kind: 'valid_obd',
+      isValidObd: true,
+      isWrongDevice: false
+    };
   }
 
-  for (const pat of VALID_OBD_NAME_PATTERNS) {
-    if (upper.includes(pat)) {
-      return {
-        kind: 'valid_obd',
-        isValidObd: true,
-        isWrongDevice: false,
-        isKnownBadElm: false
-      };
-    }
+  // 2. Затем отсекаем бытовую аудиотехнику, носимые гаджеты и головные устройства
+  if (CONSUMER_AUDIO_OR_HEADUNIT_REGEX.test(name)) {
+    return {
+      kind: 'wrong_car_headunit',
+      isValidObd: false,
+      isWrongDevice: true,
+      badgeText: 'Не OBD / медиа',
+      warningText: `«${name}» похоже на мультимедиа, гарнитуру или аудиоустройство, а не на адаптер ELM327.`
+    };
   }
 
-  for (const wrong of WRONG_HEADUNIT_EXACT_OR_SUBSTR) {
-    if (upper.includes(wrong)) {
+  // 3. Проверка отдельных слов-токенов на названия моделей и марок автомобилей (штатный Bluetooth ГУ)
+  const tokens = name
+    .toUpperCase()
+    .split(/[^A-Z0-9]+/)
+    .filter(Boolean);
+  for (const tok of tokens) {
+    if (VEHICLE_MODEL_OR_BRAND_TOKENS.has(tok)) {
       return {
         kind: 'wrong_car_headunit',
         isValidObd: false,
         isWrongDevice: true,
-        isKnownBadElm: false,
-        badgeText: 'Магнитола / не OBD',
-        warningText: `«${name}» похоже на штатную магнитолу или аудиоустройство, а не на сканер ELM327.`
+        badgeText: 'Мультимедиа авто',
+        warningText: `«${name}» похоже на штатную мультимедиа автомобиля (${tok}), а не на адаптер ELM327.`
       };
-    }
-  }
-
-  // Проверка совпадения по словам-маркам авто (исключая «KONNWEI» и «BMW» как ложные срабатывания)
-  if (!upper.includes('KONNWEI')) {
-    const tokens = upper.split(/[^A-Z0-9]+/).filter(Boolean);
-    for (const brand of WRONG_CAR_BRAND_WORDS) {
-      if (tokens.includes(brand)) {
-        return {
-          kind: 'wrong_car_headunit',
-          isValidObd: false,
-          isWrongDevice: true,
-          isKnownBadElm: false,
-          badgeText: 'Магнитола / не OBD',
-          warningText: `«${name}» похоже на мультимедиа автомобиля (${brand}), а не на адаптер ELM327.`
-        };
-      }
     }
   }
 
   return {
     kind: 'unknown',
     isValidObd: false,
-    isWrongDevice: false,
-    isKnownBadElm: false
+    isWrongDevice: false
   };
 }
 
 /**
- * Числовой вес для сортировки списка адаптеров:
- *  0 — проверенный OBD адаптер, 1 — проблемный клон, 2 — неизвестное устройство, 3 — магнитола/не OBD.
+ * Числовой приоритет для сортировки списка Bluetooth-устройств:
+ *  0 — распознанный OBD-адаптер, 1 — прочее устройство, 2 — аудио / штатная мультимедиа.
  */
 export function getDeviceSortRank(name: string | null | undefined): number {
   const cls = classifyBluetoothDevice(name);
   if (cls.kind === 'valid_obd') return 0;
-  if (cls.kind === 'known_bad_elm') return 1;
-  if (cls.kind === 'unknown') return 2;
-  return 3;
+  if (cls.kind === 'unknown') return 1;
+  return 2;
 }
 
 export interface AutoDetectCandidate {
@@ -342,7 +263,6 @@ export async function runAdapterAutoDetect(probes: AutoDetectProbes): Promise<Au
     };
   }
 
-  // Дедупликация и приоритизация: последний сохранённый -> Wi-Fi (активный сокет) -> валидный OBD -> RSSI
   const uniq = new Map<string, AutoDetectCandidate>();
   for (const c of candidates) {
     const key = `${c.transport}:${c.id}`;
@@ -358,7 +278,6 @@ export async function runAdapterAutoDetect(probes: AutoDetectProbes): Promise<Au
     return (b.rssi ?? -99) - (a.rssi ?? -99);
   });
 
-  // Автовыбор, если найден ровно 1 кандидат, либо активный Wi-Fi адаптер, либо совпал последний сохранённый
   const autoSelect =
     sorted.length === 1 ||
     sorted[0].transport === 'wifi' ||

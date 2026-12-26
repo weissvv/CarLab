@@ -8,9 +8,12 @@
  * Реализует:
  *  - Двухветвевую инициализацию (K-Line 0x7A и CAN 11-bit 7E0/7E8) с автоклассификацией
  *    `ems3132` / `ems3120` / `ems3125` по `21 80` и стандартным UDS DID (`F180/F187/F190/F191/F194/F195`).
- *  - Живую телеметрию в стандартном `TelemetryData` формате CarLab (RPM, скорость, ДТОЖ, ДТВ,
- *    ДАД, ДПДЗ, АКБ, УОЗ, впрыск, ДК1/ДК2, коррекции, пропуски, флаги) с прозрачным fallback
- *    на `Obd2Protocol` (Mode 01/03/04), если прошивка отклоняет расширенные кадры `21`/`22`.
+ *  - Живую телеметрию EMS3132 по нативным KWP-блокам `21 A2..21 AE` (~60 параметров + 17 флагов
+ *    комплектации) с разнесением приоритетов через `PollSkipScheduler`.
+ *  - Живую телеметрию EMS3120 / EMS3125 по реестру UDS DID (`22 2001..22 2C04`) с пакетным
+ *    Multi-DID Mode 22 (авто-fallback на одиночные `22 XX XX` при NRC `13`/`31`) и пресетами опроса.
+ *  - Прозрачный fallback на `Obd2Protocol` (Mode 01/03/04) с явной пометкой режима в паспорте ЭБУ,
+ *    если прошивка не отвечает на нативные KWP/UDS кадры.
  *  - Чтение и сброс DTC (`17 FF 00` / `19 02 FF` -> единый формат CarLab с расшифровкой и FTB-симптомами
  *    через `src/core/dtc-catalog`, сброс `14 FF 00` / `14 FF FF FF`, поддержка `7F xx 78` ResponsePending).
  *  - Тесты ИМ по спецификации Renault IOControl SID 0x30 (EMS3132: ID `80/86/88/A7/9F/A0/94/82/83/9E`;
@@ -25,6 +28,7 @@ import {
   lookupFtbSymptom,
   normalizeFtbHex
 } from '../dtc-catalog/index';
+import { logElmCloneWarningIfNeeded } from '../elm-bus-tracker';
 import {
   type ElmConnectionOptions,
   getActiveElmOptions,
@@ -32,12 +36,12 @@ import {
   normalizeElmOptions,
   resolveElmPollingTiming
 } from '../elm-options';
-import { logElmCloneWarningIfNeeded } from '../elm-state';
 import type {
   ActuatorDef,
   CustomPidDef,
   DiscoveredEcu,
   DtcCode,
+  EcuFlagKey,
   EcuInfo,
   ElmTransportLike,
   FreezeFrameResult,
@@ -61,8 +65,92 @@ import {
   sendWithBusyRetry,
   stripDataErrorTail
 } from './kwp-frame';
-import { type EngineParamsInput, IsoTpParser, Obd2Protocol } from './obd2';
+import {
+  type EngineParamsInput,
+  getPollRequestKey,
+  IsoTpParser,
+  Obd2Protocol,
+  type ObdPollRequest,
+  PollSkipScheduler
+} from './obd2';
+import {
+  EMS312X_DID_BY_CUSTOM_ID,
+  EMS312X_DID_REGISTRY,
+  EMS312X_POLL_PRESETS,
+  EMS3132_CUSTOM_SENSOR_DEFS,
+  EMS3132_KWP_BLOCKS,
+  type Ems312xDidDef,
+  type Ems312xMultiDidParseResult,
+  type Ems312xPollGroupId,
+  type Ems312xPollPreset,
+  type Ems3132BlockHex,
+  type Ems3132ConfigFlagEntry,
+  type Ems3132ConfigFlags,
+  type Ems3132KwpBlockDef,
+  formatEms3132ConfigFlags,
+  getEms312xCustomSensorDefs,
+  getEms312xPollPreset,
+  parseEms312xDidResponse,
+  parseEms312xSingleDid,
+  parseEms3132ConfigAE,
+  parseEms3132KwpBlock
+} from './vaz-ems31xx-params';
 import { type FirmwareIdentification, identifyEcuFirmware } from './vaz-firmware-registry';
+
+export {
+  EMS312X_DID_BY_CUSTOM_ID,
+  EMS312X_DID_REGISTRY,
+  EMS312X_POLL_PRESETS,
+  EMS3132_CUSTOM_SENSOR_DEFS,
+  EMS3132_KWP_BLOCKS,
+  type Ems312xDidDef,
+  type Ems312xMultiDidParseResult,
+  type Ems312xPollGroupId,
+  type Ems312xPollPreset,
+  type Ems3132BlockHex,
+  type Ems3132ConfigFlagEntry,
+  type Ems3132ConfigFlags,
+  type Ems3132KwpBlockDef,
+  formatEms3132ConfigFlags,
+  getEms312xCustomSensorDefs,
+  getEms312xPollPreset,
+  parseEms312xDidResponse,
+  parseEms312xSingleDid,
+  parseEms3132ConfigAE,
+  parseEms3132KwpBlock
+};
+
+export const EMS3132_EXTRA_SENSOR_IDS: readonly string[] = Object.freeze([
+  'mapKpa',
+  'boostKpa',
+  'baroKpa',
+  'stft',
+  'ltft',
+  'o2Volt2',
+  'purgeRate',
+  'multAdapt',
+  'idleAdapt'
+]);
+
+export const EMS312X_EXTRA_SENSOR_IDS: readonly string[] = Object.freeze([
+  ...EMS3132_EXTRA_SENSOR_IDS,
+  'addAdapt',
+  'misfires'
+]);
+
+export const EMS3132_EXTRA_FLAG_KEYS: readonly EcuFlagKey[] = Object.freeze([
+  'ac',
+  'o2Ready',
+  'purgeActive',
+  'o2_2_loop',
+  'o2_2_ready'
+]);
+
+export const EMS312X_EXTRA_FLAG_KEYS: readonly EcuFlagKey[] = Object.freeze([
+  'ac',
+  'o2Ready',
+  'purgeActive'
+]);
 
 export type Ems31xxVariant = 'auto' | 'ems3132' | 'ems3120' | 'ems3125';
 export type Ems31xxConcreteVariant = 'ems3132' | 'ems3120' | 'ems3125';
@@ -83,6 +171,7 @@ export interface Ems31xxIdentInfo {
   vdiag?: string;
   vin?: string;
   rawIdent?: string;
+  configFlags?: Ems3132ConfigFlags | null;
 }
 
 export interface Ems31xxIdent2180Parsed {
@@ -116,6 +205,7 @@ export interface VazEms31xxOptions {
   hardwareId?: string;
   detectedMatch?: FirmwareIdentification | null;
   busHint?: Ems31xxTransportMode;
+  pollPreset?: Ems312xPollGroupId;
   customPids?: CustomPidDef[];
   udsEcus?: UdsEcuTarget[];
   elmOptions?: Partial<ElmConnectionOptions> | null;
@@ -192,22 +282,6 @@ const EMS3125_MARKERS = [
   /\b23710(?:66|75|78|86|93)\d*R\b/i
 ];
 const EMS3120_MARKERS = [/EMS\s*3120/i, /\bHW4319R?\b/i, /\b23710(?:47|54|59|60|61)\d*R\b/i];
-
-function _round1(v: number): number {
-  return Math.round(v * 10) / 10;
-}
-function _round2(v: number): number {
-  return Math.round(v * 100) / 100;
-}
-function _round3(v: number): number {
-  return Math.round(v * 1000) / 1000;
-}
-function _s8(v: number): number {
-  return v > 127 ? v - 256 : v;
-}
-function _u16be(hi: number, lo: number): number {
-  return ((hi & 0xff) << 8) | (lo & 0xff);
-}
 
 function _bytesToHex(bytes: Uint8Array, start = 0, end = bytes.length): string {
   let out = '';
@@ -508,120 +582,7 @@ export function classifyEms31xxVariant(input: Ems31xxClassifyInput): Ems31xxConc
 }
 
 /**
- * Общий декодер 24+ байтного блока телеметрии EMS31xx (`p = payload` после заголовка `61 01` или `62 20 01`).
- *
- * Карта байтов `p[0..]`:
- *  - `p[0..1]`  (`u16be`): RPM × 0.25 (об/мин)
- *  - `p[2]`     (`u8`): скорость автомобиля (км/ч)
- *  - `p[3]`     (`u8`): ДТОЖ (`raw - 40`, °C)
- *  - `p[4]`     (`u8`): ДТВ (`raw - 40`, °C)
- *  - `p[5..6]`  (`u16be`): ДАД / MAP (`raw × 0.1`, кПа)
- *  - `p[7]`     (`u8`): ДПДЗ (`raw × 100 / 255`, %)
- *  - `p[8]`     (`u8`): напряжение АКБ (`raw × 0.1`, В)
- *  - `p[9]`     (`s8`): УОЗ (`s8 × 0.5`, °ПКВ)
- *  - `p[10..11]`(`u16be`): время впрыска (`raw × 0.004`, мс)
- *  - `p[12]`    (`u8`): ДК1 (`raw × 0.005`, В)
- *  - `p[13]`    (`u8`): ДК2 (`raw × 0.005`, В)
- *  - `p[14]`    (`u8`): STFT (`(raw - 128) × 100 / 128`, %)
- *  - `p[15]`    (`u8`): LTFT (`(raw - 128) × 100 / 128`, %)
- *  - `p[16]`    (`u8`): КПА / продувка адсорбера (`raw × 100 / 255`, %)
- *  - `p[17]`    (`u8`): желаемые обороты ХХ (`raw × 10`, об/мин)
- *  - `p[18]`    (`u8`): шаги РХХ (EMS3132) / позиция дросселя педали (EMS3120/3125, %)
- *  - `p[19]`    (`u8`): атмосферное давление (кПа; если в 50..120)
- *  - `p[20]`    (`u8`): флаги 1 (bit0=idle, bit1=fullLoad, bit2=acReq, bit3=acAllowed,
- *                       bit4=fuelPump, bit5=fan1, bit6=fan2, bit7=mil)
- *  - `p[21]`    (`u8`): флаги 2 (bit0=lambda, bit1=fuelCut, bit2=o2Ready, bit3=knock,
- *                       bit4=purgeActive, bit5=o2_2_loop, bit6=o2_2_ready)
- *  - `p[22]`    (`u8`): счётчик ошибок DTC
- *  - `p[23]`    (`u8`): расчётная нагрузка ДВС (`raw × 100 / 255`, %)
- *  - `p[24..27]`(опц., 4 × `u8`): пропуски зажигания по цилиндрам 1–4
- */
-function _decodeTelemetryPayload(
-  p: Uint8Array,
-  target: TelemetryData | null | undefined,
-  variant: Ems31xxConcreteVariant
-): TelemetryData | null {
-  if (p.length < 24) return null;
-
-  const rpm = Math.round(_u16be(p[0], p[1]) * 0.25);
-  const temp = _round1(p[3] - 40);
-  const intakeTemp = _round1(p[4] - 40);
-  const voltage = _round2(p[8] * 0.1);
-
-  // Защита от чужой/несовместимой структуры ответа 61 01 / 62 20 01 (прозрачный переход на OBD-II fallback)
-  if (voltage < 6.0 || voltage > 18.5) return null;
-  if (temp < -40 || temp > 160) return null;
-  if (rpm < 0 || rpm > 9000) return null;
-
-  const d = target || BaseProtocol.createEmptyData();
-  if (!d.customSensors) d.customSensors = {};
-
-  d.rpm = rpm;
-  d.speed = p[2];
-  d.temp = temp;
-  d.intakeTemp = intakeTemp;
-  d.mapKpa = _round1(_u16be(p[5], p[6]) * 0.1);
-  d.throttle = _round1((p[7] * 100) / 255);
-  d.voltage = voltage;
-  d.spark = _round1(_s8(p[9]) * 0.5);
-  d.injTime = _round2(_u16be(p[10], p[11]) * 0.004);
-  d.o2Volt = _round3(p[12] * 0.005);
-  d.o2Volt2 = _round3(p[13] * 0.005);
-  d.stft = _round1(((p[14] - 128) * 100) / 128);
-  d.lambdaCorr = _round3(1 + d.stft / 100);
-  d.ltft = _round1(((p[15] - 128) * 100) / 128);
-  d.multAdapt = _round3(1 + d.ltft / 100);
-  d.purgeRate = _round1((p[16] * 100) / 255);
-  d.idleTarget = p[17] * 10;
-
-  if (variant === 'ems3132') {
-    d.iacSteps = p[18];
-  } else {
-    d.customSensors.pedalPos = _round1((p[18] * 100) / 255);
-  }
-
-  if (p[19] >= 50 && p[19] <= 120) {
-    d.baroKpa = p[19];
-  }
-  d.boostKpa = _round1(d.mapKpa - d.baroKpa);
-
-  const fl1 = p[20];
-  const fl2 = p[21];
-  d.flags.idle = (fl1 & 0x01) !== 0;
-  d.flags.fullLoad = (fl1 & 0x02) !== 0;
-  d.flags.acRequest = (fl1 & 0x04) !== 0;
-  d.flags.acAllowed = (fl1 & 0x08) !== 0;
-  d.flags.fuelPump = (fl1 & 0x10) !== 0;
-  d.flags.fan1 = (fl1 & 0x20) !== 0;
-  d.flags.fan2 = (fl1 & 0x40) !== 0;
-  d.flags.mil = (fl1 & 0x80) !== 0;
-
-  d.flags.lambda = (fl2 & 0x01) !== 0;
-  d.flags.fuelCut = (fl2 & 0x02) !== 0;
-  d.flags.o2Ready = (fl2 & 0x04) !== 0;
-  d.flags.knock = (fl2 & 0x08) !== 0;
-  d.flags.purgeActive = (fl2 & 0x10) !== 0;
-  d.flags.o2_2_loop = (fl2 & 0x20) !== 0;
-  d.flags.o2_2_ready = (fl2 & 0x40) !== 0;
-
-  d.dtcCount = p[22];
-  d.calcLoad = _round1((p[23] * 100) / 255);
-
-  if (p.length >= 28) {
-    d.misfires.cyl1 = p[24];
-    d.misfires.cyl2 = p[25];
-    d.misfires.cyl3 = p[26];
-    d.misfires.cyl4 = p[27];
-    d.misfires.cylSum = p[24] + p[25] + p[26] + p[27];
-    d.misfires.total = d.misfires.cylSum;
-  }
-
-  d.timestamp = Date.now();
-  return d;
-}
-
-/**
- * Чистые парсеры кадров Renault EMS3132 / EMS3120 / EMS3125.
+ * Чистые парсеры кадров Renault / Continental EMS3132 / EMS3120 / EMS3125.
  */
 export const Ems31xxFrameParsers = {
   /**
@@ -699,80 +660,24 @@ export const Ems31xxFrameParsers = {
   },
 
   /**
-   * Разбирает основной кадр EMS3132 K-Line `21 01` -> `61 01 ...`.
+   * Разбирает нативный KWP-блок EMS3132 (`61 A2..61 AD`).
    */
-  parseEms3132Frame2101(
-    rawOrBytes: string | Uint8Array,
-    target?: TelemetryData | null,
-    requireHeadered = false
-  ): TelemetryData | null {
-    const bytes = _extractKlinePayload(rawOrBytes, 0x61, requireHeadered, 0x01);
-    if (!bytes || bytes.length < 26) return null;
-    return _decodeTelemetryPayload(bytes.subarray(2), target, 'ems3132');
-  },
+  parseEms3132KwpBlock,
 
   /**
-   * Разбирает основной кадр EMS3120 / EMS3125 CAN UDS `22 20 01` -> `62 20 01 ...`.
+   * Разбирает блок комплектации EMS3132 (`61 AE`, 17 флагов).
    */
-  parseEms312xFrame222001(
-    rawOrBytes: string | Uint8Array,
-    target?: TelemetryData | null,
-    variant: Ems31xxConcreteVariant = 'ems3120'
-  ): TelemetryData | null {
-    const bytes = _extractCanPayload(rawOrBytes, '22', 0x62, 0x20, 0x01);
-    if (!bytes || bytes.length < 27) return null;
-    return _decodeTelemetryPayload(bytes.subarray(3), target, variant);
-  },
+  parseEms3132ConfigAE,
 
   /**
-   * Разбирает основной кадр EMS3120 / EMS3125 CAN KWP-over-CAN `21 01` -> `61 01 ...`.
+   * Разбирает одиночный или пакетный UDS-ответ EMS3120 / EMS3125 (`62 20xx..2Cxx`).
    */
-  parseEms312xFrame2101(
-    rawOrBytes: string | Uint8Array,
-    target?: TelemetryData | null,
-    variant: Ems31xxConcreteVariant = 'ems3120'
-  ): TelemetryData | null {
-    const bytes = _extractCanPayload(rawOrBytes, '21', 0x61, 0x01);
-    if (!bytes || bytes.length < 26) return null;
-    return _decodeTelemetryPayload(bytes.subarray(2), target, variant);
-  },
+  parseEms312xDidResponse,
 
   /**
-   * Разбирает кадр пропусков воспламенения (`61 02` K-Line или `62 20 02` CAN).
+   * Разбирает одиночный UDS DID EMS3120 / EMS3125 (`62 <DID> <DATA>`).
    */
-  parseMisfireFrame(
-    rawOrBytes: string | Uint8Array,
-    bus: Ems31xxTransportMode,
-    target?: TelemetryData | null,
-    requireHeadered = false
-  ): TelemetryData | null {
-    const bytes =
-      bus === 'CAN'
-        ? _extractCanPayload(rawOrBytes, '22', 0x62, 0x20, 0x02) ||
-          _extractCanPayload(rawOrBytes, '21', 0x61, 0x02)
-        : _extractKlinePayload(rawOrBytes, 0x61, requireHeadered, 0x02);
-    if (!bytes) return null;
-    const headerLen = bytes[0] === 0x62 ? 3 : 2;
-    const p = bytes.subarray(headerLen);
-    if (p.length < 4) return null;
-
-    const d = target || BaseProtocol.createEmptyData();
-    if (p.length >= 8) {
-      d.misfires.cyl1 = _u16be(p[0], p[1]);
-      d.misfires.cyl2 = _u16be(p[2], p[3]);
-      d.misfires.cyl3 = _u16be(p[4], p[5]);
-      d.misfires.cyl4 = _u16be(p[6], p[7]);
-    } else {
-      d.misfires.cyl1 = p[0];
-      d.misfires.cyl2 = p[1];
-      d.misfires.cyl3 = p[2];
-      d.misfires.cyl4 = p[3];
-    }
-    d.misfires.cylSum = d.misfires.cyl1 + d.misfires.cyl2 + d.misfires.cyl3 + d.misfires.cyl4;
-    d.misfires.total = d.misfires.cylSum;
-    d.timestamp = Date.now();
-    return d;
-  },
+  parseEms312xSingleDid,
 
   /**
    * Разбирает Renault KWP2000 DTC (`17 FF 00` -> `57 <count> [B1 B2 ST]...` или `18 00 FF 00` -> `58 ...`).
@@ -904,17 +809,20 @@ export class VazEms31xxProtocol extends BaseProtocol {
   detectedHardwareId = '';
   detectedMatch: FirmwareIdentification | null = null;
   identInfo: Ems31xxIdentInfo | null = null;
+  ems3132ConfigFlags: Ems3132ConfigFlags | null = null;
 
   _lastFrame2101At = 0;
   _abortActuatorTest = false;
   _headersFallbackActive = false;
   _desyncResponseCount = 0;
   _klineProtocolCode: '4' | '5' = '4';
-  _canNativeQuery: '222001' | '2101' = '222001';
   _canSessionCmd: '1081' | '10C0' | '1003' = '1081';
 
-  private _pollTick = 0;
-  private _supportsMisfireFrame: boolean | null = null;
+  private _skipScheduler = new PollSkipScheduler();
+  private _unsupportedKlineBlocks = new Set<Ems3132BlockHex>();
+  private _unsupportedDids = new Set<string>();
+  private _multiDidEnabled = true;
+  private _activePollPresetId: Ems312xPollGroupId = 'core';
   private _busConfigDirty = false;
   private _obdFallback: Obd2Protocol | null = null;
   private _obdAuxHelper: Obd2Protocol | null = null;
@@ -929,6 +837,9 @@ export class VazEms31xxProtocol extends BaseProtocol {
     this._options = options || {};
     this._elmOptionsOverride = options?.elmOptions ?? null;
     this.requestedVariant = options?.variant || 'auto';
+    if (options?.pollPreset && EMS312X_POLL_PRESETS.some((p) => p.id === options.pollPreset)) {
+      this._activePollPresetId = options.pollPreset;
+    }
     if (this.requestedVariant === 'ems3132' || options?.busHint === 'KLINE') {
       this.variant = 'ems3132';
       this.detectedBus = 'KLINE';
@@ -973,12 +884,80 @@ export class VazEms31xxProtocol extends BaseProtocol {
     return this._obdFallback?.supportedMode01Pids;
   }
 
+  override getExtraSupportedSensorIds(): readonly string[] {
+    if (this.telemetryMode === 'native_kwp') {
+      return EMS3132_EXTRA_SENSOR_IDS;
+    }
+    if (this.telemetryMode === 'native_uds') {
+      return EMS312X_EXTRA_SENSOR_IDS;
+    }
+    return this._obdFallback ? this._obdFallback.getExtraSupportedSensorIds() : [];
+  }
+
+  override getExtraSupportedFlagKeys(): readonly EcuFlagKey[] {
+    if (this.telemetryMode === 'native_kwp') {
+      return EMS3132_EXTRA_FLAG_KEYS;
+    }
+    if (this.telemetryMode === 'native_uds') {
+      return EMS312X_EXTRA_FLAG_KEYS;
+    }
+    return this._obdFallback ? this._obdFallback.getExtraSupportedFlagKeys() : [];
+  }
+
   get customPids(): CustomPidDef[] {
-    return this._obdFallback?.customPids || this._options.customPids || [];
+    if (this.telemetryMode === 'obd2_fallback' && this._obdFallback) {
+      return this._obdFallback.customPids;
+    }
+    if (this.telemetryMode === 'native_kwp') {
+      return [...EMS3132_CUSTOM_SENSOR_DEFS, ...(this._options.customPids || [])];
+    }
+    if (this.telemetryMode === 'native_uds') {
+      return [
+        ...getEms312xCustomSensorDefs(this._activePollPresetId),
+        ...(this._options.customPids || [])
+      ];
+    }
+    return this._options.customPids || [];
+  }
+
+  addCustomPid(pid: CustomPidDef): void {
+    if (!Array.isArray(this._options.customPids)) {
+      this._options.customPids = [];
+    }
+    const idx = this._options.customPids.findIndex((p) => p.id === pid.id);
+    if (idx >= 0) this._options.customPids[idx] = { ...pid };
+    else this._options.customPids.push({ ...pid });
+    this._obdFallback?.addCustomPid(pid);
   }
 
   get nativeTelemetryActive(): boolean {
     return this.telemetryMode === 'native_kwp' || this.telemetryMode === 'native_uds';
+  }
+
+  get multiDidActive(): boolean {
+    return this.telemetryMode === 'native_uds' && this._multiDidEnabled;
+  }
+
+  getPollPresets(): readonly Ems312xPollPreset[] {
+    return this.telemetryMode === 'native_uds' ? EMS312X_POLL_PRESETS : [];
+  }
+
+  getActivePollPreset(): Ems312xPollGroupId {
+    return this._activePollPresetId;
+  }
+
+  setActivePollPreset(presetId: Ems312xPollGroupId): boolean {
+    if (!EMS312X_POLL_PRESETS.some((p) => p.id === presetId)) return false;
+    if (this._activePollPresetId !== presetId) {
+      this._activePollPresetId = presetId;
+      this._skipScheduler.reset();
+    }
+    return true;
+  }
+
+  resetPollScheduler(): void {
+    this._skipScheduler.reset();
+    this._obdFallback?.resetPollScheduler();
   }
 
   getAdcProfile(): AdcProfileKind {
@@ -1505,8 +1484,11 @@ export class VazEms31xxProtocol extends BaseProtocol {
     this.isInitialized = false;
     this._obdFallback = null;
     this._obdAuxHelper = null;
-    this._pollTick = 0;
-    this._supportsMisfireFrame = null;
+    this._skipScheduler.reset();
+    this._unsupportedKlineBlocks.clear();
+    this._unsupportedDids.clear();
+    this._multiDidEnabled = true;
+    this.ems3132ConfigFlags = null;
     this._lastFrame2101At = 0;
     this._abortActuatorTest = false;
     this._desyncResponseCount = 0;
@@ -1650,17 +1632,21 @@ export class VazEms31xxProtocol extends BaseProtocol {
       matchedBy: regMatch?.matchedBy || (this.detectedFirmware ? 'softwareId' : 'busFallback')
     };
 
-    // Зондирование нативной телеметрии (`21 01` для K-Line EMS3132; `22 20 01` / `21 01` для CAN EMS3120/3125)
+    // Зондирование нативной телеметрии:
+    //  - K-Line EMS3132: родные KWP-блоки `21 A5` / `21 A9` / `21 A2` (+ однократное чтение комплектации `21 AE`);
+    //  - CAN EMS3120 / EMS3125: UDS DID `22 2002` / `22 2001` / `22 2005` (Multi-DID с авто-fallback на одиночные).
     if (connectedBus === 'KLINE') {
-      const probe2101 = await this._sendWithPending78Retry('2101', '21', 1500, 1).catch(() => '');
-      const parsed2101 = Ems31xxFrameParsers.parseEms3132Frame2101(
-        probe2101,
-        this.latestData,
-        this._headersFallbackActive
-      );
-      if (parsed2101) {
+      const probeOk = await this._probeKlineNativeBlocks();
+      if (probeOk) {
         this.telemetryMode = 'native_kwp';
         this._lastFrame2101At = Date.now();
+        // Однократно читаем блок комплектации 21 AE (17 флагов) при инициализации
+        const rawAe = await this._sendWithPending78Retry('21AE', '21', 1500, 1).catch(() => '');
+        const cfg = parseEms3132ConfigAE(rawAe, this._headersFallbackActive);
+        if (cfg) {
+          this.ems3132ConfigFlags = cfg;
+          if (this.identInfo) this.identInfo.configFlags = cfg;
+        }
         const timing = resolveElmPollingTiming(this._getElmOptions(), {
           atCmd: 'AT AT 1',
           stCmd: 'AT ST 32',
@@ -1669,26 +1655,11 @@ export class VazEms31xxProtocol extends BaseProtocol {
         await this.elm.send(timing.atCmd, 500).catch(() => '');
         await this.elm.send(timing.stCmd, 500).catch(() => '');
       } else {
-        const neg = _extractNegativeResponse(probe2101, '21', 'KLINE');
-        await this._activateObd2Fallback(neg ? neg.rawHex : '21 01 не поддержан');
+        await this._activateObd2Fallback('KWP-блоки 21 A2..A9 не поддержаны');
       }
     } else {
-      let nativeCanOk = false;
-      const probe222001 = await this._sendWithPending78Retry('222001', '22', 1500, 1).catch(
-        () => ''
-      );
-      if (Ems31xxFrameParsers.parseEms312xFrame222001(probe222001, this.latestData, this.variant)) {
-        this._canNativeQuery = '222001';
-        nativeCanOk = true;
-      } else {
-        const probe2101 = await this._sendWithPending78Retry('2101', '21', 1500, 1).catch(() => '');
-        if (Ems31xxFrameParsers.parseEms312xFrame2101(probe2101, this.latestData, this.variant)) {
-          this._canNativeQuery = '2101';
-          nativeCanOk = true;
-        }
-      }
-
-      if (nativeCanOk) {
+      const probeRes = await this._probeCanNativeDids();
+      if (probeRes.ok) {
         this.telemetryMode = 'native_uds';
         this._lastFrame2101At = Date.now();
         const timing = resolveElmPollingTiming(this._getElmOptions(), {
@@ -1699,8 +1670,9 @@ export class VazEms31xxProtocol extends BaseProtocol {
         await this.elm.send(timing.atCmd, 500).catch(() => '');
         await this.elm.send(timing.stCmd, 500).catch(() => '');
       } else {
-        const neg = _extractNegativeResponse(probe222001, '22', 'CAN');
-        await this._activateObd2Fallback(neg ? neg.rawHex : '22 20 01 / 21 01 не поддержаны');
+        await this._activateObd2Fallback(
+          probeRes.reason || 'UDS DID 22 2002/2001/2005 не поддержаны'
+        );
       }
     }
 
@@ -1768,6 +1740,168 @@ export class VazEms31xxProtocol extends BaseProtocol {
     }
   }
 
+  /**
+   * Зондирование нативных KWP-блоков EMS3132 (`21 A5`, `21 A9`, `21 A2`).
+   */
+  private async _probeKlineNativeBlocks(): Promise<boolean> {
+    let okCount = 0;
+    for (const blk of ['A5', 'A9', 'A2'] as const) {
+      const raw = await this._sendWithPending78Retry(`21${blk}`, '21', 1500, 1).catch(() => '');
+      if (parseEms3132KwpBlock(blk, raw, this.latestData, this._headersFallbackActive)) {
+        okCount += 1;
+      } else {
+        const neg = _extractNegativeResponse(raw, '21', 'KLINE');
+        if (neg && (neg.nrc === 0x11 || neg.nrc === 0x12 || neg.nrc === 0x31)) {
+          this._unsupportedKlineBlocks.add(blk);
+        }
+        // Если ни A5, ни A9 не ответили — блок не поддерживает нативные KWP-блоки EMS3132
+        if (blk === 'A9' && okCount === 0) {
+          return false;
+        }
+      }
+    }
+    return okCount > 0;
+  }
+
+  /**
+   * Зондирование нативных UDS DID EMS3120 / EMS3125 (`22 2002`, `22 2001`, `22 2005`).
+   * Сначала пробует пакетный Multi-DID `22 2002 2001 2005`, при NRC `13`/`31` или отказе —
+   * автоматически откатывается на одиночные `22 XX XX`.
+   */
+  private async _probeCanNativeDids(): Promise<{ ok: boolean; reason?: string }> {
+    const probeDids = ['2002', '2001', '2005'] as const;
+    const multiRaw = await this._sendWithPending78Retry(
+      `22${probeDids.join('')}`,
+      '22',
+      1500,
+      1
+    ).catch(() => '');
+    const multiNeg = _extractNegativeResponse(multiRaw, '22', 'CAN');
+
+    if (!multiNeg) {
+      const parsed = parseEms312xDidResponse(multiRaw, this.latestData, probeDids);
+      if (parsed && parsed.decodedDids.length >= 2) {
+        this._multiDidEnabled = true;
+        return { ok: true };
+      }
+      if (parsed && parsed.decodedDids.length === 1) {
+        // ЭБУ декодировал только первый DID из пачки — отключаем Multi-DID и дочитываем остальные
+        this._multiDidEnabled = false;
+        for (const did of probeDids) {
+          if (parsed.decodedDids.includes(did)) continue;
+          const r = await this._sendWithPending78Retry(`22${did}`, '22', 1300, 1).catch(() => '');
+          parseEms312xDidResponse(r, this.latestData, [did]);
+        }
+        return { ok: true };
+      }
+    }
+
+    // Одиночное зондирование при NRC 13/12/31 или отсутствии ответа на Multi-DID
+    let singleOkCount = 0;
+    let lastNegHex = multiNeg?.rawHex || '';
+    for (const did of probeDids) {
+      const r = await this._sendWithPending78Retry(`22${did}`, '22', 1300, 1).catch(() => '');
+      const parsed = parseEms312xDidResponse(r, this.latestData, [did]);
+      if (parsed?.decodedDids.includes(did)) {
+        singleOkCount += 1;
+      } else {
+        const neg = _extractNegativeResponse(r, '22', 'CAN');
+        if (neg) {
+          lastNegHex = neg.rawHex;
+          if (neg.nrc === 0x31 || neg.nrc === 0x11 || neg.nrc === 0x12) {
+            this._unsupportedDids.add(did);
+          }
+        }
+      }
+    }
+
+    if (singleOkCount > 0) {
+      if (multiNeg && (multiNeg.nrc === 0x13 || multiNeg.nrc === 0x12 || multiNeg.nrc === 0x31)) {
+        this._multiDidEnabled = false;
+      } else if (!multiNeg) {
+        this._multiDidEnabled = false;
+      }
+      return { ok: true };
+    }
+
+    return { ok: false, reason: lastNegHex || 'UDS DID 22 2002/2001/2005 не поддержаны' };
+  }
+
+  private async _pollSingleUdsDid(did: string): Promise<{ ok: boolean; nrc?: number }> {
+    const raw = await sendWithBusyRetry(this.elm, `22${did}`, 1200, {
+      reqSidHex: '22',
+      delayFn: (ms) => this.delay(ms)
+    });
+    const neg = _extractNegativeResponse(raw, '22', 'CAN');
+    if (neg) {
+      if (neg.nrc === 0x31 || neg.nrc === 0x11 || neg.nrc === 0x12) {
+        this._unsupportedDids.add(did);
+      }
+      return { ok: false, nrc: neg.nrc };
+    }
+    const parsed = parseEms312xDidResponse(raw, this.latestData, [did]);
+    return { ok: Boolean(parsed?.decodedDids.includes(did)) };
+  }
+
+  private _buildEms3132PollRequests(): ObdPollRequest[] {
+    const reqs: ObdPollRequest[] = [];
+    for (const blk of EMS3132_KWP_BLOCKS) {
+      if (blk.initOnly || this._unsupportedKlineBlocks.has(blk.blockHex)) continue;
+      reqs.push({
+        isStandardMode01: false,
+        pidHex: blk.blockHex,
+        cmd: blk.cmd,
+        header: '',
+        rxFilter: '',
+        priority: blk.skipCyclesTarget + 1,
+        skipCyclesTarget: blk.skipCyclesTarget
+      });
+    }
+    return reqs;
+  }
+
+  private _buildEms312xPollRequests(activeSensorIds: string[] | null): ObdPollRequest[] {
+    const preset = getEms312xPollPreset(this._activePollPresetId);
+    const didOrder: string[] = [];
+    const seen = new Set<string>();
+
+    const pushDid = (did: string) => {
+      const up = did.toUpperCase();
+      if (seen.has(up) || this._unsupportedDids.has(up)) return;
+      if (!EMS312X_DID_REGISTRY.has(up)) return;
+      seen.add(up);
+      didOrder.push(up);
+    };
+
+    for (const did of preset.dids) {
+      pushDid(did);
+    }
+
+    if (Array.isArray(activeSensorIds)) {
+      for (const sid of activeSensorIds) {
+        const cleanId = sid.startsWith('custom:') ? sid.slice(7) : sid;
+        const def = EMS312X_DID_BY_CUSTOM_ID.get(cleanId);
+        if (def) pushDid(def.did);
+      }
+    }
+
+    const reqs: ObdPollRequest[] = [];
+    for (const did of didOrder) {
+      const def = EMS312X_DID_REGISTRY.get(did);
+      if (!def) continue;
+      reqs.push({
+        isStandardMode01: false,
+        pidHex: did,
+        cmd: `22${did}`,
+        header: '7E0',
+        rxFilter: '7E8',
+        priority: def.skipCyclesTarget + 1,
+        skipCyclesTarget: def.skipCyclesTarget
+      });
+    }
+    return reqs;
+  }
+
   async pollCycle(activeSensorIds: string[] | null = null): Promise<TelemetryData | null> {
     if (this.telemetryMode === 'obd2_fallback' && this._obdFallback) {
       const d = await this._obdFallback.pollCycle(activeSensorIds);
@@ -1781,63 +1915,170 @@ export class VazEms31xxProtocol extends BaseProtocol {
       await this.restoreBusConfig();
     }
 
+    // 1. EMS3132 K-Line 0x7A: нативные KWP-блоки 21 A2..AD с прореживанием через PollSkipScheduler
     if (this.detectedBus === 'KLINE') {
-      const raw = await sendWithBusyRetry(this.elm, '2101', 1400, {
-        reqSidHex: '21',
-        delayFn: (ms) => this.delay(ms)
-      });
-      await this._trackKlineDesync(raw, '21');
-      const parsed = Ems31xxFrameParsers.parseEms3132Frame2101(
-        raw,
-        this.latestData,
-        this._headersFallbackActive
-      );
-      if (!parsed) return null;
-      this._lastFrame2101At = Date.now();
-      this._pollTick += 1;
+      const allReqs = this._buildEms3132PollRequests();
+      if (allReqs.length === 0) return null;
+      const { due } = this._skipScheduler.select(allReqs);
+      const succeededKeys = new Set<string>();
 
-      if (this._supportsMisfireFrame !== false && this._pollTick % 4 === 0) {
-        const misRaw = await this.elm.send('2102', 1100).catch(() => '');
-        if (
-          Ems31xxFrameParsers.parseMisfireFrame(
-            misRaw,
-            'KLINE',
-            this.latestData,
-            this._headersFallbackActive
-          )
-        ) {
-          this._supportsMisfireFrame = true;
-        } else if (_extractNegativeResponse(misRaw, '21', 'KLINE')) {
-          this._supportsMisfireFrame = false;
+      for (const req of due) {
+        if (!this.elm?.isConnected) break;
+        const blockHex = req.cmd.slice(2, 4).toUpperCase() as Exclude<Ems3132BlockHex, 'AE'>;
+        const raw = await sendWithBusyRetry(this.elm, req.cmd, 1300, {
+          reqSidHex: '21',
+          delayFn: (ms) => this.delay(ms)
+        });
+        await this._trackKlineDesync(raw, '21');
+        const parsed = parseEms3132KwpBlock(
+          blockHex,
+          raw,
+          this.latestData,
+          this._headersFallbackActive
+        );
+        if (parsed) {
+          succeededKeys.add(getPollRequestKey(req));
+        } else {
+          const neg = _extractNegativeResponse(raw, '21', 'KLINE');
+          if (neg && (neg.nrc === 0x11 || neg.nrc === 0x12 || neg.nrc === 0x31)) {
+            this._unsupportedKlineBlocks.add(blockHex);
+          }
         }
       }
+
+      this._skipScheduler.commit(allReqs, due, succeededKeys);
+      if (succeededKeys.size === 0) return null;
+      this._lastFrame2101At = Date.now();
       return this.latestData;
     }
 
-    const reqSid = this._canNativeQuery.slice(0, 2);
-    const raw = await sendWithBusyRetry(this.elm, this._canNativeQuery, 1400, {
-      reqSidHex: reqSid,
-      delayFn: (ms) => this.delay(ms)
-    });
-    const parsed =
-      this._canNativeQuery === '222001'
-        ? Ems31xxFrameParsers.parseEms312xFrame222001(raw, this.latestData, this.variant)
-        : Ems31xxFrameParsers.parseEms312xFrame2101(raw, this.latestData, this.variant);
-    if (!parsed) return null;
+    // 2. EMS3120 / EMS3125 CAN UDS: пакетный Multi-DID Mode 22 с авто-fallback при NRC 13/31 и прореживанием
+    const allReqs = this._buildEms312xPollRequests(activeSensorIds);
+    if (allReqs.length === 0) return null;
 
-    this._lastFrame2101At = Date.now();
-    this._pollTick += 1;
+    const { due, skipped } = this._skipScheduler.select(allReqs);
+    const maxBatchSize = this._multiDidEnabled ? (this.elm?.state?.stnTxSeg ? 6 : 3) : 1;
 
-    if (this._supportsMisfireFrame !== false && this._pollTick % 4 === 0) {
-      const misCmd = this._canNativeQuery === '222001' ? '222002' : '2102';
-      const misRaw = await this.elm.send(misCmd, 1100).catch(() => '');
-      if (Ems31xxFrameParsers.parseMisfireFrame(misRaw, 'CAN', this.latestData)) {
-        this._supportsMisfireFrame = true;
-      } else if (_extractNegativeResponse(misRaw, misCmd.slice(0, 2), 'CAN')) {
-        this._supportsMisfireFrame = false;
+    // Упаковываем редкие DID из skipped в свободные слоты последней пачки без лишних CAN-транзакций
+    const scheduledReqs: ObdPollRequest[] = [...due];
+    if (maxBatchSize > 1 && scheduledReqs.length > 0 && scheduledReqs.length % maxBatchSize !== 0) {
+      const freeSlots = maxBatchSize - (scheduledReqs.length % maxBatchSize);
+      const existingCmds = new Set(scheduledReqs.map((r) => r.cmd));
+      let added = 0;
+      for (const cand of skipped) {
+        if (added >= freeSlots) break;
+        if (!existingCmds.has(cand.cmd)) {
+          scheduledReqs.push(cand);
+          existingCmds.add(cand.cmd);
+          added += 1;
+        }
       }
     }
 
+    const succeededKeys = new Set<string>();
+    const reqByDid = new Map<string, ObdPollRequest>();
+    for (const r of scheduledReqs) {
+      reqByDid.set(r.cmd.slice(2, 6).toUpperCase(), r);
+    }
+
+    let cursor = 0;
+    while (cursor < scheduledReqs.length && this.elm?.isConnected) {
+      const chunkSize = this._multiDidEnabled ? maxBatchSize : 1;
+      const batch = scheduledReqs.slice(cursor, cursor + chunkSize);
+      cursor += batch.length;
+
+      if (batch.length === 1) {
+        const req = batch[0];
+        const did = req.cmd.slice(2, 6).toUpperCase();
+        const res = await this._pollSingleUdsDid(did);
+        if (res.ok) succeededKeys.add(getPollRequestKey(req));
+        continue;
+      }
+
+      const batchDids = batch.map((r) => r.cmd.slice(2, 6).toUpperCase());
+      const multiCmd = `22${batchDids.join('')}`;
+      const raw = await sendWithBusyRetry(this.elm, multiCmd, 1400, {
+        reqSidHex: '22',
+        delayFn: (ms) => this.delay(ms)
+      });
+      const neg = _extractNegativeResponse(raw, '22', 'CAN');
+
+      if (neg && (neg.nrc === 0x13 || neg.nrc === 0x12 || neg.nrc === 0x31)) {
+        if (neg.nrc === 0x13 || neg.nrc === 0x12) {
+          this._multiDidEnabled = false;
+          this.elm.log(
+            'warn',
+            `EMS31xx: ЭБУ отклонил пакетный Multi-DID (${neg.rawHex}), включён fallback на одиночные 22 XX XX.`
+          );
+        }
+
+        let singleOk = 0;
+        let singleNrc31 = 0;
+        for (const req of batch) {
+          if (!this.elm?.isConnected) break;
+          const did = req.cmd.slice(2, 6).toUpperCase();
+          const sRes = await this._pollSingleUdsDid(did);
+          if (sRes.ok) {
+            succeededKeys.add(getPollRequestKey(req));
+            singleOk += 1;
+          } else if (sRes.nrc === 0x31) {
+            singleNrc31 += 1;
+          }
+        }
+
+        // Если при NRC 31 на Multi-DID ни один одиночный DID не вернул NRC 31 — блок не поддерживает Multi-DID
+        if (neg.nrc === 0x31 && singleNrc31 === 0 && singleOk > 0) {
+          this._multiDidEnabled = false;
+          this.elm.log(
+            'warn',
+            `EMS31xx: ЭБУ отклонил пакетный Multi-DID (${neg.rawHex}) при валидных одиночных DID — переключено на одиночные 22 XX XX.`
+          );
+        }
+        continue;
+      }
+
+      const parsed = parseEms312xDidResponse(raw, this.latestData, batchDids);
+      if (parsed && parsed.decodedDids.length > 0) {
+        const decodedSet = new Set(parsed.decodedDids);
+        for (const did of parsed.decodedDids) {
+          const r = reqByDid.get(did);
+          if (r) succeededKeys.add(getPollRequestKey(r));
+        }
+
+        if (parsed.decodedDids.length < batchDids.length) {
+          // Если ЭБУ вернул только 1 DID на пакетный запрос без обрыва кадра — отключаем Multi-DID
+          if (parsed.decodedDids.length === 1 && !parsed.truncated) {
+            this._multiDidEnabled = false;
+          }
+          for (const req of batch) {
+            if (!this.elm?.isConnected) break;
+            const did = req.cmd.slice(2, 6).toUpperCase();
+            if (decodedSet.has(did)) continue;
+            const sRes = await this._pollSingleUdsDid(did);
+            if (sRes.ok) succeededKeys.add(getPollRequestKey(req));
+          }
+        }
+      } else {
+        // Нечитаемый/пустой ответ на Multi-DID -> пробуем пачку поодиночке
+        let fallbackOk = 0;
+        for (const req of batch) {
+          if (!this.elm?.isConnected) break;
+          const did = req.cmd.slice(2, 6).toUpperCase();
+          const sRes = await this._pollSingleUdsDid(did);
+          if (sRes.ok) {
+            succeededKeys.add(getPollRequestKey(req));
+            fallbackOk += 1;
+          }
+        }
+        if (fallbackOk > 0) {
+          this._multiDidEnabled = false;
+        }
+      }
+    }
+
+    this._skipScheduler.commit(allReqs, scheduledReqs, succeededKeys);
+    if (succeededKeys.size === 0) return null;
+    this._lastFrame2101At = Date.now();
     return this.latestData;
   }
 
@@ -1986,15 +2227,37 @@ export class VazEms31xxProtocol extends BaseProtocol {
         ? `${VARIANT_DISPLAY_NAMES[this.variant]} (OBD-II fallback)`
         : VARIANT_DISPLAY_NAMES[this.variant];
 
+    const telemetryModeLabel =
+      this.telemetryMode === 'native_kwp'
+        ? 'Нативный KWP2000 (блоки 21 A2..AE)'
+        : this.telemetryMode === 'native_uds'
+          ? this._multiDidEnabled
+            ? `Нативный UDS (DID 22 20xx..2Cxx, Multi-DID • ${getEms312xPollPreset(this._activePollPresetId).label})`
+            : `Нативный UDS (DID 22 20xx..2Cxx, одиночные • ${getEms312xPollPreset(this._activePollPresetId).label})`
+          : 'OBD-II fallback (Mode 01/03/04)';
+
+    const emsConfigFlags = this.ems3132ConfigFlags
+      ? formatEms3132ConfigFlags(this.ems3132ConfigFlags).map((item) => ({
+          label: item.label,
+          value: item.value
+        }))
+      : undefined;
+
     return {
       protocol: protocolLabel,
       bus: busLabel,
+      telemetryModeLabel,
       vin: vin || '—',
       calibrationId: calibrationId || '—',
       hardwareId: hardwareId || undefined,
       ecuName: this.getDisplayName(),
       ecuMeta: this.detectedMatch || undefined,
+      emsConfigFlags,
       supportedPidCount: this._obdFallback?.supportedMode01Pids?.size,
+      multiPidActive:
+        this.telemetryMode === 'native_uds'
+          ? this._multiDidEnabled
+          : this._obdFallback?.optimizer?.isMultiPidAllowed('DEFAULT', this._obdFallback.busFormat),
       adapter: st
     };
   }

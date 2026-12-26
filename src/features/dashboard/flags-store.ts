@@ -3,6 +3,7 @@
  */
 
 import { signal } from '@preact/signals';
+import { getProtocolExtraFlagKeys, type ProtocolHintSource } from '../../core/sensors';
 import type { ProfileGroup } from '../../core/types';
 import { closeModal, openModal } from '../../state/modals';
 import {
@@ -23,7 +24,13 @@ function vibrateSafe(pattern: number): void {
 }
 
 export function defaultFlagsLayout(): FlagLayoutEntry[] {
-  return FLAGS_CATALOG.map((f) => ({ id: f.id, enabled: true }));
+  const enabled: FlagLayoutEntry[] = [];
+  const disabled: FlagLayoutEntry[] = [];
+  for (const f of FLAGS_CATALOG) {
+    if (f.defaultHidden) disabled.push({ id: f.id, enabled: false });
+    else enabled.push({ id: f.id, enabled: true });
+  }
+  return [...enabled, ...disabled];
 }
 
 export function normalizeFlagsLayout(rawList: unknown): FlagLayoutEntry[] {
@@ -51,7 +58,8 @@ export function normalizeFlagsLayout(rawList: unknown): FlagLayoutEntry[] {
 
   for (const f of FLAGS_CATALOG) {
     if (!seen.has(f.id)) {
-      enabled.push({ id: f.id, enabled: true });
+      if (f.defaultHidden) disabled.push({ id: f.id, enabled: false });
+      else enabled.push({ id: f.id, enabled: true });
     }
   }
   return [...enabled, ...disabled];
@@ -81,8 +89,14 @@ function saveFlagsLayout(layout: FlagLayoutEntry[]): void {
 
 export const flagsLayout = signal<FlagLayoutEntry[]>(loadFlagsLayout());
 
-export function getSupportedFlagsCatalog(group: ProfileGroup): EcuFlagMeta[] {
-  return FLAGS_CATALOG.filter((f) => !Array.isArray(f.groups) || f.groups.includes(group));
+export function getSupportedFlagsCatalog(
+  group: ProfileGroup,
+  protocol?: ProtocolHintSource | null
+): EcuFlagMeta[] {
+  const extraFlagKeys = getProtocolExtraFlagKeys(protocol);
+  return FLAGS_CATALOG.filter(
+    (f) => !Array.isArray(f.groups) || f.groups.includes(group) || extraFlagKeys.has(f.flagKey)
+  );
 }
 
 export function openFlagsModal(): void {
@@ -93,14 +107,21 @@ export function closeFlagsModal(): void {
   closeModal('flagsEditor');
 }
 
-export function moveFlag(flagId: string, delta: -1 | 1, group?: ProfileGroup): void {
+export function moveFlag(
+  flagId: string,
+  delta: -1 | 1,
+  group?: ProfileGroup,
+  protocol?: ProtocolHintSource | null
+): void {
   const current = flagsLayout.value;
   const enabled = current.filter((x) => x.enabled);
   const disabled = current.filter((x) => !x.enabled);
   const idx = enabled.findIndex((x) => x.id === flagId);
   if (idx === -1) return;
 
-  const allowedIds = group ? new Set(getSupportedFlagsCatalog(group).map((f) => f.id)) : null;
+  const allowedIds = group
+    ? new Set(getSupportedFlagsCatalog(group, protocol).map((f) => f.id))
+    : null;
   let targetIdx = idx + delta;
   while (
     allowedIds &&

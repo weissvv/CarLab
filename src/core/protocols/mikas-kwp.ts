@@ -15,6 +15,7 @@
 
 import type { AdcProfileKind } from '../adc-evaluator';
 import { type DtcBrand, lookupDtc as lookupCatalogDtc } from '../dtc-catalog';
+import { logElmCloneWarningIfNeeded } from '../elm-bus-tracker';
 import {
   type ElmConnectionOptions,
   getActiveElmOptions,
@@ -22,9 +23,10 @@ import {
   normalizeElmOptions,
   resolveElmPollingTiming
 } from '../elm-options';
-import { logElmCloneWarningIfNeeded } from '../elm-state';
 import type {
+  CustomPidDef,
   DtcCode,
+  EcuFlagKey,
   EcuInfo,
   ElmTransportLike,
   Recorder2105Data,
@@ -49,11 +51,32 @@ import {
 } from './kwp-frame';
 import type { M73ResetResult, M73SetpointOptions } from './m73';
 import {
+  buildMikas12GasFuelSwitchCmd,
+  buildMikas12GasReducerValveCmd,
+  decodeMikasCalibrationResponse,
+  encodeMikasCalibrationCmd,
+  evaluateMikasServicePreconditions,
+  evaluateMikasThrottlePreconditions,
+  formatMikasRoutineNrc,
+  getMikasCalibrationSpec,
+  getMikasCalibrationsForFamily,
+  getMikasServiceProceduresForFamily,
+  getMikasThrottleCalibrationCommands,
+  type Mikas12GasFuelSwitchTarget,
+  type MikasCalibrationKey,
+  type MikasServiceProcedureId,
+  type MikasServiceRunResult,
+  type MikasThrottleWizardSnapshot,
+  validateMikasCalibrationValue
+} from './mikas-service';
+import {
   type FirmwareIdentification,
   identifyEcuFirmware,
   VAZ_ECU_FAMILIES
 } from './vaz-firmware-registry';
 import { parseRecorder2105Frame } from './vaz-recorder';
+
+export * from './mikas-service';
 
 export type MikasFamilyId =
   | 'auto'
@@ -64,15 +87,54 @@ export type MikasFamilyId =
   | 'mikas_11_mt'
   | 'mikas_11_et'
   | 'mikas_12'
+  | 'mikas_12_cng'
   | 'mikas_12_3'
+  | 'mikas_12_3_v8'
   | 'mikas_12_48';
 
 export type Mikas103Variant = 'mikas76' | 'mikas103';
 export type Mikas12Variant = 'mikas12' | 'mikas12_48';
+export type Mikas12GasFuelScale = 'cng' | 'lpg';
+export type Mikas12FuelMode = 'petrol' | 'gas' | 'mixed';
+
+export interface Mikas12GasTelemetry {
+  adcGasTempV: number;
+  adcGasLowPressureV: number;
+  adcFuelSwitchRequestV: number;
+  adcGasLevelLpgV: number;
+  adcGasHighPressureCngV: number;
+  adcPetrolLevelV: number;
+  adcRefuelSwitchV: number;
+  gasTempC: number;
+  gasLowPressureKpa: number;
+  gasLowPressureMbar: number;
+  gasHighPressureBar: number | null;
+  gasHighPressureMpa: number | null;
+  fuelModeCode: 0 | 1 | 2;
+  fuelMode: Mikas12FuelMode;
+  fuelRequestGas: boolean;
+  gasLevelPct: number | null;
+  petrolLevelPct: number | null;
+  gasInjTimeUs: number | null;
+  gasInjTimeMs: number | null;
+  gasCycleFeedMg: number | null;
+  valve1: boolean | null;
+  valve2: boolean | null;
+  valve3: boolean | null;
+  reducerValvePct: number | null;
+  gasMixRatioPct: number | null;
+  refuelSwitch: boolean | null;
+  gasAddAdapt: number | null;
+  gasImbalanceCyl1: number | null;
+  gasImbalanceCyl2: number | null;
+  gasImbalanceCyl3: number | null;
+  gasImbalanceCyl4: number | null;
+}
 
 export interface MikasParseOptions {
   variant?: Mikas103Variant;
   m12Variant?: Mikas12Variant;
+  gasFuelScale?: Mikas12GasFuelScale;
   target?: TelemetryData | null;
   requireHeadered?: boolean;
 }
@@ -121,6 +183,8 @@ interface MikasFamilyDescriptor {
   adcCmd: '21E2' | '2103' | '21F0';
   isElectronicThrottle?: boolean;
   supportsRecorder2105?: boolean;
+  isBifuel?: boolean;
+  cylinderCount?: 4 | 8;
 }
 
 export const MIKAS_FAMILIES: Readonly<
@@ -188,6 +252,18 @@ export const MIKAS_FAMILIES: Readonly<
     isElectronicThrottle: true,
     supportsRecorder2105: true
   },
+  mikas_12_cng: {
+    id: 'mikas_12_cng',
+    name: 'Микас 12 CNG / LPG (ГАЗ, битопливо)',
+    brand: 'gaz',
+    arch: 'mikas12',
+    m12Variant: 'mikas12',
+    primaryPollCmd: '2107',
+    adcCmd: '2103',
+    isElectronicThrottle: true,
+    supportsRecorder2105: true,
+    isBifuel: true
+  },
   mikas_12_3: {
     id: 'mikas_12_3',
     name: 'Микас 12.3 (ГАЗ)',
@@ -196,6 +272,16 @@ export const MIKAS_FAMILIES: Readonly<
     primaryPollCmd: '21E1',
     adcCmd: '21F0',
     isElectronicThrottle: true
+  },
+  mikas_12_3_v8: {
+    id: 'mikas_12_3_v8',
+    name: 'Микас 12.3 V8 (ГАЗ / ПАЗ, 8 цил.)',
+    brand: 'gaz',
+    arch: 'mikas12_3',
+    primaryPollCmd: '21E1',
+    adcCmd: '21F0',
+    isElectronicThrottle: true,
+    cylinderCount: 8
   },
   mikas_12_48: {
     id: 'mikas_12_48',
@@ -215,6 +301,197 @@ const ALLOWED_ON_RUNNING_MIKAS_ACTUATORS: ReadonlySet<string> = new Set([
   'fan1_on',
   'fan2_on',
   'mil_test'
+]);
+
+const MIKAS12_FUEL_MODE_VALUE_MAP = Object.freeze({
+  '0': 'Бензин',
+  '1': 'Газ',
+  '2': 'Смесь'
+});
+
+const MIKAS12_FUEL_REQUEST_VALUE_MAP = Object.freeze({
+  '0': 'Бензин',
+  '1': 'Газ'
+});
+
+const MIKAS12_VALVE_STATE_VALUE_MAP = Object.freeze({
+  '0': 'Закр.',
+  '1': 'Откр.'
+});
+
+const MIKAS12_REFUEL_SWITCH_VALUE_MAP = Object.freeze({
+  '0': 'Выкл',
+  '1': 'Вкл'
+});
+
+/** Декларативный каталог битопливных параметров ГБО Микас 12 / 12.48 (кадр `21 09` -> `61 09`). */
+export const MIKAS12_BIFUEL_CUSTOM_PIDS: readonly CustomPidDef[] = Object.freeze([
+  {
+    id: 'mikas12_fuel_mode',
+    title: 'Режим топлива (ГБО)',
+    shortTitle: 'Режим ГБО',
+    cmd: '2109',
+    unit: '',
+    decimals: 0,
+    valueMap: MIKAS12_FUEL_MODE_VALUE_MAP
+  },
+  {
+    id: 'mikas12_fuel_request',
+    title: 'Запрос топлива (ГБО)',
+    shortTitle: 'Запр. топл.',
+    cmd: '2109',
+    unit: '',
+    decimals: 0,
+    valueMap: MIKAS12_FUEL_REQUEST_VALUE_MAP
+  },
+  {
+    id: 'mikas12_gas_temp',
+    title: 'Температура газа (ГБО)',
+    shortTitle: 'Т газа ГБО',
+    cmd: '2109',
+    unit: '°C',
+    decimals: 1
+  },
+  {
+    id: 'mikas12_gas_low_pressure_kpa',
+    title: 'Давление газа в рампе (ГБО)',
+    shortTitle: 'Рампа ГБО',
+    cmd: '2109',
+    unit: 'кПа',
+    decimals: 1
+  },
+  {
+    id: 'mikas12_gas_high_pressure_bar',
+    title: 'Давление газа в баллоне (ГБО)',
+    shortTitle: 'Баллон ГБО',
+    cmd: '2109',
+    unit: 'бар',
+    decimals: 2
+  },
+  {
+    id: 'mikas12_gas_level',
+    title: 'Уровень газа (ГБО)',
+    shortTitle: 'Уров. газа',
+    cmd: '2109',
+    unit: '%',
+    decimals: 1
+  },
+  {
+    id: 'mikas12_petrol_level',
+    title: 'Уровень бензина (ГБО)',
+    shortTitle: 'Уров. бенз.',
+    cmd: '2109',
+    unit: '%',
+    decimals: 1
+  },
+  {
+    id: 'mikas12_gas_inj_time_ms',
+    title: 'Время газового впрыска (ГБО)',
+    shortTitle: 'Впрыск ГБО',
+    cmd: '2109',
+    unit: 'мс',
+    decimals: 3
+  },
+  {
+    id: 'mikas12_gas_cycle_feed_mg',
+    title: 'Цикловая подача газа (ГБО)',
+    shortTitle: 'Подача ГБО',
+    cmd: '2109',
+    unit: 'мг/такт',
+    decimals: 2
+  },
+  {
+    id: 'mikas12_gas_valve_1',
+    title: 'Клапан газа 1 (ГБО)',
+    shortTitle: 'Клапан 1',
+    cmd: '2109',
+    unit: '',
+    decimals: 0,
+    valueMap: MIKAS12_VALVE_STATE_VALUE_MAP
+  },
+  {
+    id: 'mikas12_gas_valve_2',
+    title: 'Клапан газа 2 (ГБО)',
+    shortTitle: 'Клапан 2',
+    cmd: '2109',
+    unit: '',
+    decimals: 0,
+    valueMap: MIKAS12_VALVE_STATE_VALUE_MAP
+  },
+  {
+    id: 'mikas12_gas_valve_3',
+    title: 'Клапан газа 3 (ГБО)',
+    shortTitle: 'Клапан 3',
+    cmd: '2109',
+    unit: '',
+    decimals: 0,
+    valueMap: MIKAS12_VALVE_STATE_VALUE_MAP
+  },
+  {
+    id: 'mikas12_gas_reducer_valve_pct',
+    title: 'Клапан редуктора (ГБО)',
+    shortTitle: 'Кл. редукт.',
+    cmd: '2109',
+    unit: '%',
+    decimals: 1
+  },
+  {
+    id: 'mikas12_gas_mix_ratio_pct',
+    title: 'Доля газа в смеси (ГБО)',
+    shortTitle: 'Доля газа',
+    cmd: '2109',
+    unit: '%',
+    decimals: 1
+  },
+  {
+    id: 'mikas12_gas_refuel_switch',
+    title: 'Концевик заправки (ГБО)',
+    shortTitle: 'Заправка ГБО',
+    cmd: '2109',
+    unit: '',
+    decimals: 0,
+    valueMap: MIKAS12_REFUEL_SWITCH_VALUE_MAP
+  },
+  {
+    id: 'mikas12_gas_add_adapt',
+    title: 'Аддитивная коррекция газа (ГБО)',
+    shortTitle: 'Адд. ГБО',
+    cmd: '2109',
+    unit: '',
+    decimals: 3
+  },
+  {
+    id: 'mikas12_gas_imbalance_cyl1',
+    title: 'Дисбаланс газа Ц1 (ГБО)',
+    shortTitle: 'Дисб. ГБО 1',
+    cmd: '2109',
+    unit: '',
+    decimals: 3
+  },
+  {
+    id: 'mikas12_gas_imbalance_cyl2',
+    title: 'Дисбаланс газа Ц2 (ГБО)',
+    shortTitle: 'Дисб. ГБО 2',
+    cmd: '2109',
+    unit: '',
+    decimals: 3
+  },
+  {
+    id: 'mikas12_gas_imbalance_cyl3',
+    title: 'Дисбаланс газа Ц3 (ГБО)',
+    shortTitle: 'Дисб. ГБО 3',
+    cmd: '2109',
+    unit: '',
+    decimals: 3
+  },
+  {
+    id: 'mikas12_gas_imbalance_cyl4',
+    title: 'Дисбаланс газа Ц4 (ГБО)',
+    shortTitle: 'Дисб. ГБО 4',
+    cmd: '2109',
+    unit: '',
+    decimals: 3
+  }
 ]);
 
 /** Динамический список АЦП Микас 12.3 (KWP 2C F0 80 -> 21 F0, первые 7 каналов из открытой спецификации) */
@@ -243,6 +520,9 @@ function _u16le(lo: number, hi: number): number {
 function _s16le(lo: number, hi: number): number {
   const v = _u16le(lo, hi);
   return v > 32767 ? v - 65536 : v;
+}
+function _u32le(b0: number, b1: number, b2: number, b3: number): number {
+  return (((b3 & 0xff) << 24) | ((b2 & 0xff) << 16) | ((b1 & 0xff) << 8) | (b0 & 0xff)) >>> 0;
 }
 
 function _isAtOk(resp: string | null | undefined): boolean {
@@ -722,43 +1002,181 @@ export function parseMikas12Frame2107(
 }
 
 /**
+ * Полный разбор битопливного кадра `21 09` -> `61 09` Микас 12 / 12.48 (CNG/LPG, Little-Endian)
+ * в структурированный объект `Mikas12GasTelemetry` (АЦП ГБО, давление газа высокое/низкое,
+ * температура газа/редуктора, время газовпрыска, режим топливоподачи, клапаны, коррекции на газе).
+ */
+export function parseMikas12GasData(
+  rawResp: string,
+  options: MikasParseOptions | null = null
+): Mikas12GasTelemetry | null {
+  const b = _extractPayload(rawResp, 0x61, Boolean(options?.requireHeadered));
+  if (!b || b.length < 22 || b[1] !== 0x09) return null;
+
+  const isLpgScale = options?.gasFuelScale === 'lpg';
+  const lowPressureDiv = isLpgScale ? 8.0 : 4.0;
+  const gasTempC = _round1(_s16le(b[16], b[17]) / 128.0);
+  const gasLowPressureKpa = _round1(_u16le(b[18], b[19]) / lowPressureDiv);
+  const gasLowPressureMbar = _round1(gasLowPressureKpa * 10.0);
+
+  const rawMode = b[20] & 0x03;
+  const fuelModeCode: 0 | 1 | 2 = rawMode === 1 ? 1 : rawMode === 2 ? 2 : 0;
+  const fuelMode: Mikas12FuelMode =
+    fuelModeCode === 1 ? 'gas' : fuelModeCode === 2 ? 'mixed' : 'petrol';
+  const fuelRequestGas = (b[21] & 0x04) !== 0;
+
+  const gasLevelPct = b.length >= 23 ? _round1(b[22] / 2.0) : null;
+  const petrolLevelPct = b.length >= 24 ? _round1(b[23] / 2.0) : null;
+  const gasHighPressureBar = b.length >= 26 ? _round2(_u16le(b[24], b[25]) / 256.0) : null;
+  const gasHighPressureMpa =
+    gasHighPressureBar !== null ? _round3(gasHighPressureBar / 10.0) : null;
+
+  // b[26..29]: время газовпрыска (u32le * 32/33000 мкс = * 0.00096969696 мкс)
+  const gasInjTimeUs =
+    b.length >= 30 ? _round1(_u32le(b[26], b[27], b[28], b[29]) * 0.00096969696) : null;
+  const gasInjTimeMs = gasInjTimeUs !== null ? _round3(gasInjTimeUs / 1000.0) : null;
+  // b[30..31]: расчётная подача газа по цикловому наполнению (мг/цикл = u16le / 128)
+  const gasCycleFeedMg = b.length >= 32 ? _round2(_u16le(b[30], b[31]) / 128.0) : null;
+
+  const valve1 = b.length >= 33 ? (b[32] & 0x01) !== 0 : null;
+  const valve2 = b.length >= 34 ? (b[33] & 0x01) !== 0 : null;
+  const valve3 = b.length >= 35 ? (b[34] & 0x01) !== 0 : null;
+  const reducerValvePct = b.length >= 36 ? _round1(b[35] / 2.0) : null;
+  const gasMixRatioPct = b.length >= 37 ? _round1(b[36] / 2.0) : null;
+  const refuelSwitch = b.length >= 38 ? (b[37] & 0x01) !== 0 : null;
+
+  const gasAddAdapt = b.length >= 40 ? _round3(_s16le(b[38], b[39]) / 8192.0) : null;
+  const gasImbalanceCyl1 = b.length >= 42 ? _round3(_s16le(b[40], b[41]) / 8192.0) : null;
+  const gasImbalanceCyl3 = b.length >= 44 ? _round3(_s16le(b[42], b[43]) / 8192.0) : null;
+  const gasImbalanceCyl4 = b.length >= 46 ? _round3(_s16le(b[44], b[45]) / 8192.0) : null;
+  const gasImbalanceCyl2 = b.length >= 48 ? _round3(_s16le(b[46], b[47]) / 8192.0) : null;
+
+  return {
+    adcGasTempV: _round3((_u16le(b[2], b[3]) * 5.0) / 1024.0),
+    adcGasLowPressureV: _round3((_u16le(b[4], b[5]) * 5.0) / 1024.0),
+    adcFuelSwitchRequestV: _round3((_u16le(b[6], b[7]) * 5.0) / 1024.0),
+    adcGasLevelLpgV: _round3((_u16le(b[8], b[9]) * 5.0) / 1024.0),
+    adcGasHighPressureCngV: _round3((_u16le(b[10], b[11]) * 5.0) / 1024.0),
+    adcPetrolLevelV: _round3((_u16le(b[12], b[13]) * 5.0) / 1024.0),
+    adcRefuelSwitchV: _round3((_u16le(b[14], b[15]) * 5.0) / 1024.0),
+    gasTempC,
+    gasLowPressureKpa,
+    gasLowPressureMbar,
+    gasHighPressureBar,
+    gasHighPressureMpa,
+    fuelModeCode,
+    fuelMode,
+    fuelRequestGas,
+    gasLevelPct,
+    petrolLevelPct,
+    gasInjTimeUs,
+    gasInjTimeMs,
+    gasCycleFeedMg,
+    valve1,
+    valve2,
+    valve3,
+    reducerValvePct,
+    gasMixRatioPct,
+    refuelSwitch,
+    gasAddAdapt,
+    gasImbalanceCyl1,
+    gasImbalanceCyl2,
+    gasImbalanceCyl3,
+    gasImbalanceCyl4
+  };
+}
+
+/**
  * Парсер битопливного кадра `21 09` -> `61 09` Микас 12 / 12.48 (CNG/LPG, Little-Endian).
- * Заполняет давление/температуру газа, тип топлива (`0=бензин, 1=газ, 2=смесь`), впрыск и клапаны ГБО.
+ * Заполняет давление газа (высокое CNG и низкое в рампе), температуру газа/редуктора,
+ * режим топливоподачи (`0=бензин, 1=газ, 2=смесь`), время газовпрыска, клапаны и коррекции на газе.
  */
 export function parseMikas12Frame2109(
   rawResp: string,
   options: MikasParseOptions | null = null
 ): TelemetryData | null {
-  const b = _extractPayload(rawResp, 0x61, Boolean(options?.requireHeadered));
-  if (!b || b.length < 22 || b[1] !== 0x09) return null;
+  const gas = parseMikas12GasData(rawResp, options);
+  if (!gas) return null;
 
   const d = options?.target || BaseProtocol.createEmptyData();
-  const gasTempC = _round1(_s16le(b[16], b[17]) / 128.0);
-  // Давление газа (МПа -> кПа: u16le / 4000 * 1000 = u16le / 4)
-  const gasPressureKpa = _round1(_u16le(b[18], b[19]) / 4.0);
-  const fuelMode = b[20] & 0x03; // 0 = бензин, 1 = газ, 2 = смесь
-  const fuelRequest = (b[21] & 0x04) !== 0 ? 1 : 0;
+  d.customSensors.mikas12_adc_gas_temp = gas.adcGasTempV;
+  d.customSensors.mikas12_adc_gas_low_p = gas.adcGasLowPressureV;
+  d.customSensors.mikas12_adc_fuel_req = gas.adcFuelSwitchRequestV;
+  d.customSensors.mikas12_adc_gas_level = gas.adcGasLevelLpgV;
+  d.customSensors.mikas12_adc_gas_high_p = gas.adcGasHighPressureCngV;
+  d.customSensors.mikas12_adc_petrol_level = gas.adcPetrolLevelV;
+  d.customSensors.mikas12_adc_refuel_sw = gas.adcRefuelSwitchV;
 
-  d.customSensors.mikas12_gas_temp = gasTempC;
-  d.customSensors.mikas12_gas_pressure_kpa = gasPressureKpa;
-  d.customSensors.mikas12_fuel_mode = fuelMode;
-  d.customSensors.mikas12_fuel_request = fuelRequest;
-  if (gasPressureKpa > 0) {
-    d.fuelPressureKpa = gasPressureKpa;
+  // Синхронная запись в канонические ключи CNG_ADC_CHANNELS для вкладки АЦП
+  d.customSensors.cngAdcGasTemp = gas.adcGasTempV;
+  d.customSensors.cngAdcLowPress = gas.adcGasLowPressureV;
+  d.customSensors.cngAdcFuelType = gas.adcFuelSwitchRequestV;
+  d.customSensors.cngAdcGasLevel = gas.adcGasLevelLpgV;
+  d.customSensors.cngAdcHighPress = gas.adcGasHighPressureCngV;
+  d.customSensors.cngAdcPetrolLevel = gas.adcPetrolLevelV;
+  d.customSensors.cngAdcRefuelSwitch = gas.adcRefuelSwitchV;
+
+  d.customSensors.mikas12_gas_temp = gas.gasTempC;
+  d.customSensors.mikas12_gas_pressure_kpa = gas.gasLowPressureKpa;
+  d.customSensors.mikas12_gas_low_pressure_kpa = gas.gasLowPressureKpa;
+  d.customSensors.mikas12_gas_low_pressure_mbar = gas.gasLowPressureMbar;
+  d.customSensors.mikas12_fuel_mode = gas.fuelModeCode;
+  d.customSensors.mikas12_fuel_request = gas.fuelRequestGas ? 1 : 0;
+  if (gas.gasLowPressureKpa > 0) {
+    d.fuelPressureKpa = gas.gasLowPressureKpa;
   }
-  if (b.length >= 23) {
-    d.customSensors.mikas12_gas_level = _round1(b[22] / 2.0);
+  if (gas.gasLevelPct !== null) {
+    d.customSensors.mikas12_gas_level = gas.gasLevelPct;
   }
-  if (b.length >= 26) {
-    d.customSensors.mikas12_gas_rate = _round2(_u16le(b[24], b[25]) / 256.0);
+  if (gas.petrolLevelPct !== null) {
+    d.customSensors.mikas12_petrol_level = gas.petrolLevelPct;
   }
-  if (b.length >= 32) {
-    d.customSensors.mikas12_gas_inj_ms = _round2(_u16le(b[30], b[31]) / 128.0);
+  if (gas.gasHighPressureBar !== null) {
+    d.customSensors.mikas12_gas_high_pressure_bar = gas.gasHighPressureBar;
+    d.customSensors.mikas12_gas_rate = gas.gasHighPressureBar;
   }
-  if (b.length >= 35) {
-    d.customSensors.mikas12_gas_valve_1 = (b[32] & 0x01) !== 0 ? 1 : 0;
-    d.customSensors.mikas12_gas_valve_2 = (b[33] & 0x01) !== 0 ? 1 : 0;
-    d.customSensors.mikas12_gas_valve_3 = (b[34] & 0x01) !== 0 ? 1 : 0;
+  if (gas.gasInjTimeUs !== null) {
+    d.customSensors.mikas12_gas_inj_us = gas.gasInjTimeUs;
+  }
+  if (gas.gasInjTimeMs !== null) {
+    d.customSensors.mikas12_gas_inj_time_ms = gas.gasInjTimeMs;
+  }
+  if (gas.gasCycleFeedMg !== null) {
+    d.customSensors.mikas12_gas_cycle_feed_mg = gas.gasCycleFeedMg;
+    d.customSensors.mikas12_gas_inj_ms = gas.gasCycleFeedMg;
+  }
+  if (gas.valve1 !== null) {
+    d.customSensors.mikas12_gas_valve_1 = gas.valve1 ? 1 : 0;
+  }
+  if (gas.valve2 !== null) {
+    d.customSensors.mikas12_gas_valve_2 = gas.valve2 ? 1 : 0;
+  }
+  if (gas.valve3 !== null) {
+    d.customSensors.mikas12_gas_valve_3 = gas.valve3 ? 1 : 0;
+  }
+  if (gas.reducerValvePct !== null) {
+    d.customSensors.mikas12_gas_reducer_valve_pct = gas.reducerValvePct;
+  }
+  if (gas.gasMixRatioPct !== null) {
+    d.customSensors.mikas12_gas_mix_ratio_pct = gas.gasMixRatioPct;
+  }
+  if (gas.refuelSwitch !== null) {
+    d.customSensors.mikas12_gas_refuel_switch = gas.refuelSwitch ? 1 : 0;
+  }
+  if (gas.gasAddAdapt !== null) {
+    d.customSensors.mikas12_gas_add_adapt = gas.gasAddAdapt;
+  }
+  if (gas.gasImbalanceCyl1 !== null) {
+    d.customSensors.mikas12_gas_imbalance_cyl1 = gas.gasImbalanceCyl1;
+  }
+  if (gas.gasImbalanceCyl2 !== null) {
+    d.customSensors.mikas12_gas_imbalance_cyl2 = gas.gasImbalanceCyl2;
+  }
+  if (gas.gasImbalanceCyl3 !== null) {
+    d.customSensors.mikas12_gas_imbalance_cyl3 = gas.gasImbalanceCyl3;
+  }
+  if (gas.gasImbalanceCyl4 !== null) {
+    d.customSensors.mikas12_gas_imbalance_cyl4 = gas.gasImbalanceCyl4;
   }
 
   d.timestamp = Date.now();
@@ -799,11 +1217,11 @@ export function parseMikas12Frame2103(
       d.knockVolt = _round3((_u16le(b[20], b[21]) * 5.0) / 1024.0);
     }
     if (b.length >= 24) {
-      d.customSensors.adc_tps2 = _round3((_u16le(b[22], b[23]) * 5.0) / 1024.0);
+      d.customSensors.adcTps2 = _round3((_u16le(b[22], b[23]) * 5.0) / 1024.0);
     }
     if (b.length >= 28) {
-      d.customSensors.adc_pedal1 = _round3((_u16le(b[24], b[25]) * 5.0) / 1024.0);
-      d.customSensors.adc_pedal2 = _round3((_u16le(b[26], b[27]) * 5.0) / 1024.0);
+      d.customSensors.adcPedal1 = _round3((_u16le(b[24], b[25]) * 5.0) / 1024.0);
+      d.customSensors.adcPedal2 = _round3((_u16le(b[26], b[27]) * 5.0) / 1024.0);
     }
   }
 
@@ -963,6 +1381,7 @@ export const MikasFrameParsers = {
   parseMikas11Frame2103,
   parseMikas12Frame2107,
   parseMikas12Frame2109,
+  parseMikas12GasData,
   parseMikas12Frame2103,
   parseMikas12Frame2104,
   parseMikas123Frame21E1,
@@ -1331,6 +1750,30 @@ const MIKAS12_ACTUATOR_MAP: Readonly<Record<string, MikasActuatorDef>> = Object.
     startCmd: '308106FF',
     stopCmd: '30810600',
     releaseCmd: '308100'
+  },
+  gas_reducer_valve_on: {
+    id: '82',
+    name: 'Клапан газового редуктора',
+    durationMs: 3000,
+    startCmd: '30820764',
+    stopCmd: '30820700',
+    releaseCmd: '308200'
+  },
+  gas_switch_gas: {
+    id: '83',
+    name: 'Запрос переключения на газ (CNG/LPG)',
+    durationMs: 3000,
+    startCmd: '30830701',
+    stopCmd: '30830700',
+    releaseCmd: '308300'
+  },
+  gas_switch_petrol: {
+    id: '83',
+    name: 'Запрос переключения на бензин',
+    durationMs: 3000,
+    startCmd: '30830700',
+    stopCmd: '30830700',
+    releaseCmd: '308300'
   }
 });
 
@@ -1408,6 +1851,38 @@ const MIKAS123_ACTUATOR_MAP: Readonly<Record<string, MikasActuatorDef>> = Object
     stopCmd: '30040600',
     releaseCmd: '300400'
   },
+  inj5_test: {
+    id: '05',
+    name: 'Форсунка 5 (V8)',
+    durationMs: 2500,
+    startCmd: '30050601',
+    stopCmd: '30050600',
+    releaseCmd: '300500'
+  },
+  inj6_test: {
+    id: '06',
+    name: 'Форсунка 6 (V8)',
+    durationMs: 2500,
+    startCmd: '30060601',
+    stopCmd: '30060600',
+    releaseCmd: '300600'
+  },
+  inj7_test: {
+    id: '07',
+    name: 'Форсунка 7 (V8)',
+    durationMs: 2500,
+    startCmd: '30070601',
+    stopCmd: '30070600',
+    releaseCmd: '300700'
+  },
+  inj8_test: {
+    id: '08',
+    name: 'Форсунка 8 (V8)',
+    durationMs: 2500,
+    startCmd: '30080601',
+    stopCmd: '30080600',
+    releaseCmd: '300800'
+  },
   coil1_test: {
     id: '11',
     name: 'Канал зажигания 1',
@@ -1439,6 +1914,38 @@ const MIKAS123_ACTUATOR_MAP: Readonly<Record<string, MikasActuatorDef>> = Object
     startCmd: '30140601',
     stopCmd: '30140600',
     releaseCmd: '301400'
+  },
+  coil5_test: {
+    id: '15',
+    name: 'Канал зажигания 5 (V8)',
+    durationMs: 2500,
+    startCmd: '30150601',
+    stopCmd: '30150600',
+    releaseCmd: '301500'
+  },
+  coil6_test: {
+    id: '16',
+    name: 'Канал зажигания 6 (V8)',
+    durationMs: 2500,
+    startCmd: '30160601',
+    stopCmd: '30160600',
+    releaseCmd: '301600'
+  },
+  coil7_test: {
+    id: '17',
+    name: 'Канал зажигания 7 (V8)',
+    durationMs: 2500,
+    startCmd: '30170601',
+    stopCmd: '30170600',
+    releaseCmd: '301700'
+  },
+  coil8_test: {
+    id: '18',
+    name: 'Канал зажигания 8 (V8)',
+    durationMs: 2500,
+    startCmd: '30180601',
+    stopCmd: '30180600',
+    releaseCmd: '301800'
   }
 });
 
@@ -1455,6 +1962,7 @@ function _resolveMikasFamilyFromMatch(
       combined
     )
   ) {
+    if (/\b(?:CNG|LPG)\b|ГБО/i.test(combined)) return 'mikas_12_cng';
     return 'mikas_12';
   }
   if (/0799_|M11ET|371\.3763|905\.3761/i.test(combined)) return 'mikas_11_et';
@@ -1487,6 +1995,10 @@ export class MikasKwpProtocol extends BaseProtocol {
   detectedFirmware = '';
   detectedHardware = '';
   latestRecorder: Recorder2105Data | null = null;
+  latestGasData: Mikas12GasTelemetry | null = null;
+  isBifuelProfile = false;
+  cylinderCount: 4 | 8 = 4;
+  gasFuelScale: Mikas12GasFuelScale = 'cng';
   securityAccessDenied = false;
   lastSecurityAccessMessage = '';
   _abortActuatorTest = false;
@@ -1500,6 +2012,9 @@ export class MikasKwpProtocol extends BaseProtocol {
   _mikas123DynamicAdcReady = false;
   _mikas123DynamicAdcFailed = false;
   _regulatorBusActive = false;
+  _pollTick = 0;
+  _supports2104: boolean | null = null;
+  _supports2109: boolean | null = null;
   private _adcTick = 0;
   private _elmOptionsOverride: Partial<ElmConnectionOptions> | null;
 
@@ -1523,6 +2038,9 @@ export class MikasKwpProtocol extends BaseProtocol {
     this.requestedFamily = req;
     this.activeFamily =
       req !== 'auto' && MIKAS_FAMILIES[req] ? MIKAS_FAMILIES[req] : MIKAS_FAMILIES.mikas_10_3;
+    this.isBifuelProfile = Boolean(this.activeFamily.isBifuel || this.profile.bifuel);
+    this.cylinderCount =
+      this.profile.cylinderCount === 8 || this.activeFamily.cylinderCount === 8 ? 8 : 4;
 
     this.capabilities = BaseProtocol.createDefaultCapabilities({
       adc: true,
@@ -1583,6 +2101,7 @@ export class MikasKwpProtocol extends BaseProtocol {
         const subId = clean.slice(2, 4);
         return `AT SH 81 10 ${subId === '42' || subId === '43' ? '85' : '84'}`;
       }
+      if (clean.startsWith('11')) return 'AT SH 81 10 82';
     }
     return null;
   }
@@ -1662,6 +2181,7 @@ export class MikasKwpProtocol extends BaseProtocol {
     this.detectedFirmware = '';
     this.detectedHardware = '';
     this.latestRecorder = null;
+    this.latestGasData = null;
     this.securityAccessDenied = false;
     this.lastSecurityAccessMessage = '';
     this._headersFallbackActive = false;
@@ -1673,6 +2193,9 @@ export class MikasKwpProtocol extends BaseProtocol {
     this._mikas123DynamicAdcReady = false;
     this._mikas123DynamicAdcFailed = false;
     this._regulatorBusActive = false;
+    this._pollTick = 0;
+    this._supports2104 = null;
+    this._supports2109 = null;
     this._adcTick = 0;
     this.latestData = BaseProtocol.createEmptyData();
 
@@ -1797,6 +2320,14 @@ export class MikasKwpProtocol extends BaseProtocol {
     }
 
     this.capabilities.recorder2105 = Boolean(this.activeFamily.supportsRecorder2105);
+    this.isBifuelProfile = Boolean(
+      this.activeFamily.isBifuel ||
+        this.profile.bifuel ||
+        /\b(?:CNG|LPG)\b|ГБО/i.test(`${this.detectedFirmware} ${this.detectedHardware}`)
+    );
+    if (this.activeFamily.cylinderCount === 8 || this.profile.cylinderCount === 8) {
+      this.cylinderCount = 8;
+    }
 
     const timing = this._getKlineTimingCmds();
     await this.elm.send(timing.atCmd, 500).catch(() => {});
@@ -1848,6 +2379,74 @@ export class MikasKwpProtocol extends BaseProtocol {
 
   override getKlineReinitConfig(): { iiaCmd: string; initHeader: string } {
     return { iiaCmd: 'AT IIA 10', initHeader: 'AT SH 81 10 F1' };
+  }
+
+  override getExtraSupportedSensorIds(): readonly string[] {
+    const arch = this.activeFamily.arch;
+    if (arch === 'mikas103') {
+      return this.activeFamily.m103Variant === 'mikas76' ? ['mapKpa'] : ['mapKpa', 'o2Volt2'];
+    }
+    if (arch === 'mikas12_3') {
+      return ['mapKpa', 'o2Volt2'];
+    }
+    if (arch === 'mikas11') {
+      return ['purgeRate', 'multAdapt', 'addAdapt', 'knockVolt'];
+    }
+    if (arch === 'mikas12') {
+      const isM1248 = this.activeFamily.m12Variant === 'mikas12_48';
+      const ids: string[] = isM1248
+        ? ['o2Volt2', 'purgeRate', 'multAdapt', 'addAdapt', 'knockVolt']
+        : ['mapKpa', 'baroKpa', 'o2Volt2', 'purgeRate', 'multAdapt', 'addAdapt', 'knockVolt'];
+      if (this._supports2104 !== false) {
+        ids.push('misfires');
+      }
+      if (this.isBifuelProfile && this._supports2109 !== false) {
+        ids.push('fuelPressureKpa');
+      }
+      return ids;
+    }
+    return [];
+  }
+
+  override getExtraSupportedFlagKeys(): readonly EcuFlagKey[] {
+    const arch = this.activeFamily.arch;
+    if (arch === 'mikas103' || arch === 'mikas12_3') {
+      return ['ac', 'purgeActive', 'o2Ready'];
+    }
+    if (arch === 'mikas11') {
+      return ['ac', 'purgeActive'];
+    }
+    if (arch === 'mikas12') {
+      if (this.activeFamily.m12Variant === 'mikas12_48') {
+        return [];
+      }
+      return ['ac', 'purgeActive', 'o2Ready', 'o2_2_ready'];
+    }
+    return [];
+  }
+
+  get customPids(): CustomPidDef[] {
+    const userPids = Array.isArray(this.profile.customPids) ? this.profile.customPids : [];
+    if (this.activeFamily.arch !== 'mikas12' || this._supports2109 === false) {
+      return userPids;
+    }
+    const builtIn: CustomPidDef[] = [...MIKAS12_BIFUEL_CUSTOM_PIDS];
+    if (userPids.length === 0) return builtIn;
+    const byId = new Map<string, number>();
+    for (let i = 0; i < builtIn.length; i++) {
+      byId.set(builtIn[i].id, i);
+    }
+    for (const p of userPids) {
+      if (!p?.id) continue;
+      const existingIdx = byId.get(p.id);
+      if (existingIdx !== undefined) {
+        builtIn[existingIdx] = p;
+      } else {
+        byId.set(p.id, builtIn.length);
+        builtIn.push(p);
+      }
+    }
+    return builtIn;
   }
 
   private async _sendKwp(cmd: string, timeoutMs = 1200): Promise<string> {
@@ -1942,6 +2541,23 @@ export class MikasKwpProtocol extends BaseProtocol {
     }
     if (!parsed) return null;
     this._lastFrame2101At = Date.now();
+
+    if (arch === 'mikas12') {
+      this._pollTick += 1;
+      if (this._supports2104 !== false && this._pollTick % 4 === 0) {
+        await this.pollMisfiresCycle().catch((err) => {
+          if (err instanceof MikasSecurityAccessError) throw err;
+          return null;
+        });
+      }
+      if (this._supports2109 !== false && this._pollTick % 3 === 0) {
+        await this.pollBifuelCycle().catch((err) => {
+          if (err instanceof MikasSecurityAccessError) throw err;
+          return null;
+        });
+      }
+    }
+
     return this.latestData;
   }
 
@@ -1955,11 +2571,20 @@ export class MikasKwpProtocol extends BaseProtocol {
     }
     const raw = await this._sendKwp('2104', 1200);
     this._throwIfSecurityDenied(raw);
+    const nrc = _extractNegativeNrc(raw, '21');
+    if (nrc) {
+      this._supports2104 = false;
+      return null;
+    }
     await this._trackDesyncAndMaybeEnableHeaders(raw, '21');
     const frameInput = this._extractResponseForParser(raw);
     if (!frameInput) return null;
     const parsed = parseMikas12Frame2104(frameInput, { target: this.latestData });
-    return parsed ? this.latestData : null;
+    if (parsed) {
+      this._supports2104 = true;
+      return this.latestData;
+    }
+    return null;
   }
 
   /**
@@ -1972,10 +2597,26 @@ export class MikasKwpProtocol extends BaseProtocol {
     }
     const raw = await this._sendKwp('2109', 1200);
     this._throwIfSecurityDenied(raw);
+    const nrc = _extractNegativeNrc(raw, '21');
+    if (nrc) {
+      this._supports2109 = false;
+      return null;
+    }
     await this._trackDesyncAndMaybeEnableHeaders(raw, '21');
     const frameInput = this._extractResponseForParser(raw);
     if (!frameInput) return null;
-    const parsed = parseMikas12Frame2109(frameInput, { target: this.latestData });
+    const gas = parseMikas12GasData(frameInput, {
+      gasFuelScale: this.gasFuelScale
+    });
+    const parsed = parseMikas12Frame2109(frameInput, {
+      gasFuelScale: this.gasFuelScale,
+      target: this.latestData
+    });
+    if (gas) {
+      this.latestGasData = gas;
+      this.isBifuelProfile = true;
+      this._supports2109 = true;
+    }
     return parsed ? this.latestData : null;
   }
 
@@ -2005,6 +2646,12 @@ export class MikasKwpProtocol extends BaseProtocol {
       });
       if (!parsed) return null;
       this._adcTick += 1;
+      if (this.isBifuelProfile && this._supports2109 !== false) {
+        await this.pollBifuelCycle().catch((err) => {
+          if (err instanceof MikasSecurityAccessError) throw err;
+          return null;
+        });
+      }
       return this.latestData;
     }
 
@@ -2227,7 +2874,40 @@ export class MikasKwpProtocol extends BaseProtocol {
   }
 
   getActuatorFamilyId(): string {
+    if (this.activeFamily.id === 'mikas_12' && this.isBifuelProfile) {
+      return 'mikas_12_cng';
+    }
+    if (this.activeFamily.id === 'mikas_12_3' && this.cylinderCount === 8) {
+      return 'mikas_12_3_v8';
+    }
     return this.activeFamily.id;
+  }
+
+  isBifuelActive(): boolean {
+    return this.activeFamily.arch === 'mikas12' && this.isBifuelProfile;
+  }
+
+  setBifuelMode(enabled: boolean): void {
+    this.isBifuelProfile = Boolean(enabled) && this.activeFamily.arch === 'mikas12';
+    if (this.isBifuelProfile && this._supports2109 === false) {
+      this._supports2109 = null;
+    }
+  }
+
+  getCylinderCount(): 4 | 8 {
+    return this.cylinderCount;
+  }
+
+  setCylinderCount(count: 4 | 8): void {
+    this.cylinderCount = count === 8 ? 8 : 4;
+  }
+
+  getSupportedCalibrations() {
+    return getMikasCalibrationsForFamily(this.getActuatorFamilyId());
+  }
+
+  getSupportedServiceProcedures() {
+    return getMikasServiceProceduresForFamily(this.getActuatorFamilyId());
   }
 
   private _getActuatorMap(): Readonly<Record<string, MikasActuatorDef>> {
@@ -2262,6 +2942,12 @@ export class MikasKwpProtocol extends BaseProtocol {
       throw new Error(`Механизм «${testType}» не поддерживается ЭБУ ${this.activeFamily.name}`);
     }
 
+    if (/^(?:inj|coil)[5-8]_test$/.test(testType) && this.cylinderCount < 8) {
+      throw new Error(
+        `Механизм «${item.name}» доступен только в V8-конфигурации (8 цилиндров). Включите профиль или опцию V8.`
+      );
+    }
+
     // Встроенные проверки безопасности CarLab (строго speed === 0, и rpm === 0 для опасных ИМ на Микас 12/12.3/12.48)
     const speed = Number(this.latestData.speed || 0);
     const rpm = Number(this.latestData.rpm || 0);
@@ -2270,7 +2956,7 @@ export class MikasKwpProtocol extends BaseProtocol {
         `Тесты ИМ заблокированы: автомобиль в движении (${speed} км/ч). Разрешено строго на стоянке (0 км/ч).`
       );
     }
-    const isInjector = /^(?:gas_)?inj[1-4]_test$/.test(testType);
+    const isInjector = /^(?:gas_)?inj[1-8]_test$/.test(testType);
     const allowIdleBalance = Boolean(options?.allowIdleCylinderBalance && isInjector);
     const allowRunning = ALLOWED_ON_RUNNING_MIKAS_ACTUATORS.has(testType);
     if (this._isMikas12Family()) {
@@ -2429,9 +3115,9 @@ export class MikasKwpProtocol extends BaseProtocol {
         `Регулировка ИМ заблокирована: автомобиль в движении (${speed} км/ч). Разрешено строго на стоянке (0 км/ч).`
       );
     }
-    if ((cleanId === '55' || cleanId === 'C1') && rpm > 0) {
+    if ((cleanId === '55' || cleanId === 'C1' || cleanId === '82') && rpm > 0) {
       throw new Error(
-        `Управление дроссельной заслонкой (E-Gas) заблокировано: двигатель работает (${rpm} об/мин). Разрешено только при 0 об/мин.`
+        `Управление механизмом (${cleanId}) заблокировано: двигатель работает (${rpm} об/мин). Разрешено только при 0 об/мин.`
       );
     }
 
@@ -2502,6 +3188,435 @@ export class MikasKwpProtocol extends BaseProtocol {
 
   async restoreRegulatorBusConfig(): Promise<boolean> {
     return this.restoreBusConfig();
+  }
+
+  /**
+   * Прямое управление клапаном газового редуктора Микас 12 CNG/LPG (`30 82 07 <u8>`).
+   */
+  async setGasReducerValve(percent: number): Promise<boolean> {
+    if (this.activeFamily.arch !== 'mikas12' || !this.isBifuelProfile) {
+      throw new Error(
+        'Клапан газового редуктора доступен только при активном профиле Микас 12 CNG/ГБО.'
+      );
+    }
+    const speed = Number(this.latestData.speed || 0);
+    const rpm = Number(this.latestData.rpm || 0);
+    if (speed > 0 || rpm > 0) {
+      throw new Error(
+        `Управление клапаном редуктора заблокировано: требуется стоянка 0 км/ч и заглушенный ДВС 0 об/мин (текущие: ${speed} км/ч, ${rpm} об/мин).`
+      );
+    }
+    const built = buildMikas12GasReducerValveCmd(percent);
+    return this._sendIoControlSingle(built.cmd, 'Клапан газового редуктора');
+  }
+
+  /**
+   * Запрос переключения режима топливоподачи Газ / Бензин Микас 12 CNG/LPG (`30 83 07 <00|01>`).
+   */
+  async setGasFuelSwitch(target: Mikas12GasFuelSwitchTarget): Promise<boolean> {
+    if (this.activeFamily.arch !== 'mikas12' || !this.isBifuelProfile) {
+      throw new Error(
+        'Переключение Газ/Бензин доступно только при активном профиле Микас 12 CNG/ГБО.'
+      );
+    }
+    const speed = Number(this.latestData.speed || 0);
+    if (speed > 0) {
+      throw new Error(
+        `Запрос переключения Газ/Бензин заблокирован в движении (${speed} км/ч). Разрешено строго на стоянке (0 км/ч).`
+      );
+    }
+    const built = buildMikas12GasFuelSwitchCmd(target);
+    return this._sendIoControlSingle(
+      built.cmd,
+      target === 'gas' ? 'Переключение на газ' : 'Переключение на бензин'
+    );
+  }
+
+  async releaseGasControl(idHex: '82' | '83'): Promise<boolean> {
+    return this.releaseActuatorControl(idHex);
+  }
+
+  private async _sendIoControlSingle(cmd: string, label: string): Promise<boolean> {
+    this._regulatorBusActive = false;
+    await this.elm.send('AT AT 0', 500).catch(() => {});
+    await this.elm.send('AT ST 40', 500).catch(() => {});
+    try {
+      const hdr = this._headerForCmd(cmd);
+      const shResp = await this.elm.send(hdr, 500);
+      if (!_isAtOk(shResp)) {
+        throw new Error(`Адаптер не подтвердил заголовок ${hdr} (${shResp || 'пусто'})`);
+      }
+      const resp = await this.elm.send(cmd, 1500);
+      this._throwIfSecurityDenied(resp);
+      const nrc = _extractNegativeNrc(resp, '30');
+      if (nrc) {
+        throw new Error(`ЭБУ отклонил «${label}» (${cmd}, 7F 30 ${nrc})`);
+      }
+      if (!_hasPositiveSid(resp, '30', '70', this._headersFallbackActive)) {
+        throw new Error(`Нет подтверждения (70) на «${label}» (${cmd})`);
+      }
+      return true;
+    } finally {
+      await this.restoreBusConfig().catch(() => {});
+    }
+  }
+
+  /**
+   * Чтение текущей калибровки ЭБУ Микас (`30 <ID> 01` -> `70 <ID> 01 <DATA>`).
+   */
+  async readMikasCalibration(key: MikasCalibrationKey): Promise<number | null> {
+    const famId = this.getActuatorFamilyId();
+    const spec = getMikasCalibrationSpec(famId, key);
+    if (!spec) {
+      throw new Error(`Калибровка «${key}» не поддерживается ЭБУ ${this.activeFamily.name}`);
+    }
+    const cmd = `30${spec.idHex}01`;
+    await this.elm.send('AT AT 0', 500).catch(() => {});
+    await this.elm.send('AT ST 40', 500).catch(() => {});
+    try {
+      const hdr = this._headerForCmd(cmd);
+      const shResp = await this.elm.send(hdr, 500);
+      if (!_isAtOk(shResp)) return null;
+      const resp = await this.elm.send(cmd, 1500);
+      this._throwIfSecurityDenied(resp);
+      const bytes = _extractPayload(resp, 0x70, this._headersFallbackActive);
+      if (!bytes) return null;
+      return decodeMikasCalibrationResponse(famId, key, bytes);
+    } finally {
+      await this.restoreBusConfig().catch(() => {});
+    }
+  }
+
+  /**
+   * Регулировка и сохранение калибровки (УОЗ, октан-корректор, RCOD, RCOK) в ЭБУ Микас
+   * с жёсткой проверкой диапазонов и скорости 0 км/ч.
+   */
+  async writeMikasCalibration(
+    key: MikasCalibrationKey,
+    value: number,
+    options?: { skipSafetyCheck?: boolean } | null
+  ): Promise<number> {
+    const famId = this.getActuatorFamilyId();
+    const check = validateMikasCalibrationValue(famId, key, value);
+    if (!check.valid || !check.spec) {
+      throw new Error(check.error || `Недопустимое значение калибровки «${key}»`);
+    }
+    if (!options?.skipSafetyCheck) {
+      const speed = Number(this.latestData.speed || 0);
+      if (speed > 0) {
+        throw new Error(
+          `Запись калибровки «${check.spec.title}» заблокирована в движении (${speed} км/ч). Разрешено строго на стоянке (0 км/ч).`
+        );
+      }
+    }
+    const encoded = encodeMikasCalibrationCmd(famId, key, value);
+    await this._sendIoControlSingle(encoded.cmd, check.spec.title);
+    const rounded =
+      check.spec.step < 1 || check.spec.scale > 1 ? Math.round(value * 10) / 10 : Math.round(value);
+    return rounded;
+  }
+
+  async releaseMikasCalibration(key: MikasCalibrationKey): Promise<boolean> {
+    const spec = getMikasCalibrationSpec(this.getActuatorFamilyId(), key);
+    if (!spec) return false;
+    return this.releaseActuatorControl(spec.idHex);
+  }
+
+  private async _sendRoutineCmd(
+    cmdHex: string,
+    expectedPosSidHex: '71' | '51',
+    timeoutMs = 2500
+  ): Promise<{ ok: boolean; nrcHex: string | null; raw: string }> {
+    const reqSidHex = cmdHex.slice(0, 2).toUpperCase();
+    this._regulatorBusActive = false;
+    await this.elm.send('AT AT 0', 500).catch(() => {});
+    await this.elm.send('AT ST 60', 500).catch(() => {});
+    try {
+      const hdr = this._headerForCmd(cmdHex);
+      const shResp = await this.elm.send(hdr, 500);
+      if (!_isAtOk(shResp)) {
+        throw new Error(`Адаптер не подтвердил заголовок ${hdr} (${shResp || 'пусто'})`);
+      }
+      const raw = await this.elm.send(cmdHex, timeoutMs);
+      this._throwIfSecurityDenied(raw);
+      const nrcHex = _extractNegativeNrc(raw, reqSidHex);
+      if (nrcHex) {
+        return { ok: false, nrcHex, raw };
+      }
+      const ok = _hasPositiveSid(raw, reqSidHex, expectedPosSidHex, this._headersFallbackActive);
+      return { ok, nrcHex: null, raw };
+    } finally {
+      await this.restoreBusConfig().catch(() => {});
+    }
+  }
+
+  /**
+   * Шаг 0 мастера калибровки электронного дросселя Микас:
+   * проверка поддержки семейства, зажигания (связи), скорости 0 км/ч, оборотов 0 об/мин и АКБ.
+   */
+  async checkThrottleCalibrationPreconditions(options?: {
+    readFresh?: boolean;
+  }): Promise<MikasThrottleWizardSnapshot> {
+    const famId = this.getActuatorFamilyId();
+    const cmds = getMikasThrottleCalibrationCommands(famId);
+    if (!cmds) {
+      return {
+        phase: 'error',
+        stepIndex: 0,
+        message: `Калибровка электронного дросселя не поддерживается для ${this.activeFamily.name} (механический привод заслонки).`
+      };
+    }
+
+    let sample: TelemetryData | null = this.latestData;
+    if (options?.readFresh !== false && this.elm?.isConnected) {
+      const fresh = await this.pollCycle().catch(() => null);
+      if (fresh) {
+        sample = fresh;
+      } else if (this._lastFrame2101At === 0) {
+        sample = null;
+      }
+    }
+
+    const preconditions = evaluateMikasThrottlePreconditions(sample);
+    if (!preconditions.canProceed) {
+      return {
+        phase: 'preconditions_failed',
+        stepIndex: 0,
+        message: preconditions.blockingReason || 'Условия калибровки дросселя не выполнены.',
+        preconditions,
+        throttleBeforePct: sample ? sample.throttle : null
+      };
+    }
+
+    return {
+      phase: 'ready_step1',
+      stepIndex: 1,
+      message: 'Условия выполнены: зажигание ВКЛ, 0 км/ч, 0 об/мин. Можно запускать шаг 1.',
+      instruction:
+        'Не нажимайте педаль газа. Нажмите «Запустить шаг 1» для фиксации нулевого упора дросселя.',
+      preconditions,
+      throttleBeforePct: sample ? sample.throttle : null
+    };
+  }
+
+  /**
+   * Шаг 1 мастера калибровки электронного дросселя:
+   * повторная проверка 0 км/ч и 0 об/мин, отправка `31 10 50` (Микас 11ET/12) или `31 10` (Микас 10.3+/12.3).
+   */
+  async startThrottleCalibrationStep1(): Promise<MikasThrottleWizardSnapshot> {
+    const famId = this.getActuatorFamilyId();
+    const cmds = getMikasThrottleCalibrationCommands(famId);
+    if (!cmds) {
+      return {
+        phase: 'error',
+        stepIndex: 0,
+        message: `Калибровка электронного дросселя не поддерживается для ${this.activeFamily.name}.`
+      };
+    }
+
+    const preconditions = evaluateMikasThrottlePreconditions(this.latestData);
+    if (!preconditions.canProceed) {
+      return {
+        phase: 'preconditions_failed',
+        stepIndex: 0,
+        message: preconditions.blockingReason || 'Нарушены условия безопасности перед шагом 1.',
+        preconditions,
+        throttleBeforePct: this.latestData.throttle
+      };
+    }
+
+    const throttleBeforePct = this.latestData.throttle;
+    try {
+      const res = await this._sendRoutineCmd(cmds.step1Cmd, '71', 3000);
+      if (!res.ok) {
+        return {
+          phase: 'error',
+          stepIndex: 1,
+          message: res.nrcHex
+            ? formatMikasRoutineNrc(res.nrcHex)
+            : `ЭБУ не подтвердил запуск шага 1 калибровки (${cmds.step1Cmd}).`,
+          preconditions,
+          step1Ok: false,
+          throttleBeforePct,
+          nrcHex: res.nrcHex
+        };
+      }
+      return {
+        phase: 'awaiting_pedal_cycle',
+        stepIndex: 2,
+        message: `Шаг 1 подтверждён ЭБУ (71, команда ${cmds.step1Cmd}). Выполните ход педали газа.`,
+        instruction:
+          'Плавно нажмите педаль газа до упора в пол, удерживайте 1–2 секунды, затем полностью отпустите педаль и нажмите «Завершить калибровку».',
+        preconditions,
+        step1Ok: true,
+        throttleBeforePct
+      };
+    } catch (err) {
+      if (err instanceof MikasSecurityAccessError) {
+        return {
+          phase: 'error',
+          stepIndex: 1,
+          message: err.message,
+          preconditions,
+          step1Ok: false,
+          throttleBeforePct,
+          nrcHex: '33',
+          securityDenied: true
+        };
+      }
+      return {
+        phase: 'error',
+        stepIndex: 1,
+        message: err instanceof Error ? err.message : String(err),
+        preconditions,
+        step1Ok: false,
+        throttleBeforePct
+      };
+    }
+  }
+
+  /**
+   * Шаг 2 мастера калибровки электронного дросселя:
+   * отправка `31 11 00` (Микас 11ET/12) или `31 11` (Микас 10.3+/12.3) и контрольное чтение статуса/положения заслонки.
+   */
+  async finishThrottleCalibrationStep2(): Promise<MikasThrottleWizardSnapshot> {
+    const famId = this.getActuatorFamilyId();
+    const cmds = getMikasThrottleCalibrationCommands(famId);
+    if (!cmds) {
+      return {
+        phase: 'error',
+        stepIndex: 0,
+        message: `Калибровка электронного дросселя не поддерживается для ${this.activeFamily.name}.`
+      };
+    }
+
+    const speed = Number(this.latestData.speed || 0);
+    const rpm = Number(this.latestData.rpm || 0);
+    if (speed > 0 || rpm > 0) {
+      return {
+        phase: 'preconditions_failed',
+        stepIndex: 2,
+        message: `Шаг 2 заблокирован: требуется 0 км/ч и 0 об/мин (текущие: ${speed} км/ч, ${rpm} об/мин).`
+      };
+    }
+
+    const throttleBeforePct = this.latestData.throttle;
+    try {
+      const res = await this._sendRoutineCmd(cmds.step2Cmd, '71', 3500);
+      if (!res.ok) {
+        return {
+          phase: 'error',
+          stepIndex: 2,
+          message: res.nrcHex
+            ? formatMikasRoutineNrc(res.nrcHex)
+            : `ЭБУ не подтвердил завершение калибровки дросселя (${cmds.step2Cmd}).`,
+          step1Ok: true,
+          step2Ok: false,
+          throttleBeforePct,
+          nrcHex: res.nrcHex
+        };
+      }
+
+      const freshAfter = await this.pollCycle().catch(() => null);
+      const throttleAfterPct = freshAfter ? freshAfter.throttle : this.latestData.throttle;
+      return {
+        phase: 'completed',
+        stepIndex: 3,
+        message: `Калибровка электронного дросселя успешно завершена (${cmds.step2Cmd} → 71). Выключите зажигание на 10 секунд для сохранения адаптаций.`,
+        step1Ok: true,
+        step2Ok: true,
+        throttleBeforePct,
+        throttleAfterPct
+      };
+    } catch (err) {
+      if (err instanceof MikasSecurityAccessError) {
+        return {
+          phase: 'error',
+          stepIndex: 2,
+          message: err.message,
+          step1Ok: true,
+          step2Ok: false,
+          throttleBeforePct,
+          nrcHex: '33',
+          securityDenied: true
+        };
+      }
+      return {
+        phase: 'error',
+        stepIndex: 2,
+        message: err instanceof Error ? err.message : String(err),
+        step1Ok: true,
+        step2Ok: false,
+        throttleBeforePct
+      };
+    }
+  }
+
+  /**
+   * Выполнение диагностических тестов (нейтрализатор `31 48 00`, старение ДК `31 47 00`)
+   * и раздельных сбросов адаптаций/моточасов/максимумов строго на поддерживаемых подсемействах Микас.
+   */
+  async runMikasServiceProcedure(
+    procedureId: Exclude<MikasServiceProcedureId, 'throttle_calibration'>
+  ): Promise<MikasServiceRunResult> {
+    const famId = this.getActuatorFamilyId();
+    const procs = getMikasServiceProceduresForFamily(famId);
+    const proc = procs.find((p) => p.id === procedureId);
+    if (!proc) {
+      throw new Error(
+        `Сервисная процедура «${procedureId}» не поддерживается для ЭБУ ${this.activeFamily.name}`
+      );
+    }
+
+    const pre = evaluateMikasServicePreconditions(proc, this.latestData);
+    if (!pre.canProceed) {
+      throw new Error(pre.blockingReason || `Условия запуска «${proc.title}» не выполнены.`);
+    }
+
+    try {
+      const res = await this._sendRoutineCmd(proc.commandHex, proc.expectedPositiveSidHex, 3500);
+      if (!res.ok) {
+        return {
+          ok: false,
+          procedureId,
+          commandHex: proc.commandHex,
+          nrcHex: res.nrcHex,
+          message: res.nrcHex
+            ? formatMikasRoutineNrc(res.nrcHex)
+            : `ЭБУ не подтвердил выполнение «${proc.title}» (${proc.commandHex}).`
+        };
+      }
+
+      const requiresIgnitionCycle = proc.expectedPositiveSidHex === '51';
+      if (requiresIgnitionCycle) {
+        this.isInitialized = false;
+      }
+      return {
+        ok: true,
+        procedureId,
+        commandHex: proc.commandHex,
+        requiresIgnitionCycle,
+        message: requiresIgnitionCycle
+          ? `«${proc.title}» подтверждён ЭБУ (${proc.commandHex} → 51). Выключите зажигание на 10 секунд и переподключитесь.`
+          : `«${proc.title}» успешно выполнен ЭБУ (${proc.commandHex} → 71).`
+      };
+    } catch (err) {
+      if (err instanceof MikasSecurityAccessError) {
+        return {
+          ok: false,
+          procedureId,
+          commandHex: proc.commandHex,
+          nrcHex: '33',
+          securityDenied: true,
+          message: err.message
+        };
+      }
+      throw err;
+    }
+  }
+
+  async resetController(): Promise<M73ResetResult> {
+    return this.resetWithInit();
   }
 
   async resetWithInit(): Promise<M73ResetResult> {

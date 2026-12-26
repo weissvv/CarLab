@@ -1,9 +1,9 @@
 import { beforeEach, describe, expect, test } from 'vitest';
 import {
-  ElmState,
+  ElmBusTracker,
   evaluateElmCloneCompatibility,
   parseElmVersionNumber
-} from '../src/core/elm-state.ts';
+} from '../src/core/elm-bus-tracker.ts';
 import {
   KLINE_IGNITION_HINT,
   KLINE_TRAFFIC_HINT,
@@ -46,7 +46,7 @@ describe('ELM327 clone handling & K-Line diagnostics', () => {
     expect(parseElmVersionNumber('ELM327 v2.1')).toBe(2.1);
 
     const elm = createMockElm({ profile: 'm73', adapterId: 'ELM327 v1.3a' });
-    elm.state = new ElmState();
+    elm.state = new ElmBusTracker();
     await elm.requestAndConnect();
 
     const m73 = new ItelmaM73Protocol(elm);
@@ -62,7 +62,7 @@ describe('ELM327 clone handling & K-Line diagnostics', () => {
 
   test('Fake ELM v2.1 clone: collects non-OK critical AT commands and emits clear user warning', async () => {
     const elm = createMockElm({ profile: 'm73', adapterId: 'ELM327 v2.1' });
-    elm.state = new ElmState();
+    elm.state = new ElmBusTracker();
     await elm.requestAndConnect();
 
     elm.enqueueResponse('AT AL', '?');
@@ -88,7 +88,7 @@ describe('ELM327 clone handling & K-Line diagnostics', () => {
 
   test('AT MA bus activity probe: detects onboard computer traffic and interrupts monitor with CR', async () => {
     const elm = createMockElm({ profile: 'm73', adapterId: 'ELM327 v1.5' });
-    elm.state = new ElmState();
+    elm.state = new ElmBusTracker();
     await elm.requestAndConnect();
 
     // 3 неудачных BUS INIT: ERROR на AT FI + провал bad-KWP2000 (84) + трафик на AT MA
@@ -110,7 +110,7 @@ describe('ELM327 clone handling & K-Line diagnostics', () => {
 
   test('AT MA bus activity probe: reports ignition check hint when K-Line is silent (timeout)', async () => {
     const elm = createMockElm({ profile: 'm73', adapterId: 'ELM327 v1.5' });
-    elm.state = new ElmState();
+    elm.state = new ElmBusTracker();
     await elm.requestAndConnect();
 
     elm.queueTimeout('AT MA', '', 1);
@@ -126,7 +126,7 @@ describe('ELM327 clone handling & K-Line diagnostics', () => {
 
   test('Nonstandard KWP2000 fallback: AT H1 -> AT SH 81 10 83 -> 84 detects FF8383107F84 and reads ident', async () => {
     const elm = createMockElm({ profile: 'm73', adapterId: 'ELM327 v1.5' });
-    elm.state = new ElmState();
+    elm.state = new ElmBusTracker();
     await elm.requestAndConnect();
 
     elm.enqueueResponse('84', 'BUS INIT: OK\rFF 83 83 10 7F 84 <DATA ERROR');
@@ -143,7 +143,7 @@ describe('ELM327 clone handling & K-Line diagnostics', () => {
 
   test('Bosch ABS 9.0 K-Line: falls back to AT BI + 81 on first BUS INIT: ERROR', async () => {
     const elm = createMockElm({ profile: 'm73', adapterId: 'ELM327 v1.5' });
-    elm.state = new ElmState();
+    elm.state = new ElmBusTracker();
     await elm.requestAndConnect();
 
     elm.enqueueResponse('AT FI', 'BUS INIT: ERROR');
@@ -162,7 +162,7 @@ describe('ELM327 clone handling & K-Line diagnostics', () => {
 
   test('stopSession sends final AT Z safely after 82 / AT PC', async () => {
     const elm = createMockElm({ profile: 'm73', adapterId: 'ELM327 v1.5' });
-    elm.state = new ElmState();
+    elm.state = new ElmBusTracker();
     await elm.requestAndConnect();
 
     const m73 = new ItelmaM73Protocol(elm);

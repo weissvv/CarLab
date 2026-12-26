@@ -24,7 +24,8 @@ export function SimpleTile({
   value,
   unit,
   color,
-  featured
+  featured,
+  isTextValue
 }: {
   label: string;
   id?: string;
@@ -32,15 +33,20 @@ export function SimpleTile({
   unit?: string;
   color?: string;
   featured?: boolean;
+  isTextValue?: boolean;
 }) {
   return (
     <div class={featured ? 'glass-card metric-tile tile-featured' : 'glass-card metric-tile'}>
       <span class="tile-label">{label}</span>
       <div class="tile-val-wrap">
-        <span class="tile-num" id={id} style={color ? { color } : undefined}>
+        <span
+          class={isTextValue ? 'tile-num tile-num-text' : 'tile-num'}
+          id={id}
+          style={color ? { color } : undefined}
+        >
           {value}
         </span>
-        {unit !== undefined && <span class="tile-unit">{unit}</span>}
+        {unit !== undefined && unit !== '' && <span class="tile-unit">{unit}</span>}
       </div>
     </div>
   );

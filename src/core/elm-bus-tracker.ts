@@ -1,14 +1,16 @@
 /**
- * ElmState — отслеживание состояния шины и возможностей адаптера ELM327 / STN1110-2120 / vLinker.
- * Исключает повторную отправку неизменившихся AT-команд (AT SH / AT CRA / AT ST / AT AT / AT H / AT CAF),
- * детектирует чип (AT I / ST I / VT I) и непредвиденные перезагрузки адаптера (LV RESET / ELM327 v...).
+ * ElmBusTracker — кэш конфигурации шины и диагностика возможностей адаптера ELM327 / STN / vLinker.
+ * Устраняет повторную отправку неизменившихся AT/ST/VT команд, определяет поддерживаемые расширения
+ * чипа (AT I / ST I / VT I) и фиксирует внезапные перезагрузки адаптера и аномалии кадрирования.
  */
 
+import { getActiveElmOptions } from './elm-options';
 import type {
+  AdapterDiagnosticsSummary,
+  BusCommandOutcome,
+  CanSegmentationResult,
+  ElmBusTrackerLike,
   ElmChipType,
-  ElmCommandUpdateResult,
-  ElmStateProtocolLike,
-  ElmStateSummary,
   ElmTransportLike
 } from './types';
 
@@ -51,7 +53,7 @@ function matchCriticalAtCmd(norm: string): CriticalElmAtCmd | null {
 }
 
 export function evaluateElmCloneCompatibility(
-  state: Partial<ElmStateProtocolLike> | null | undefined
+  state: Partial<ElmBusTrackerLike> | null | undefined
 ): ElmCloneCompatibility {
   if (!state) {
     return {
@@ -75,15 +77,14 @@ export function evaluateElmCloneCompatibility(
   if (state.failedCriticalAtCmds) {
     for (const cmd of state.failedCriticalAtCmds) failedSet.add(cmd);
   }
-  if (state.unsupportedAtCmds) {
-    for (const cmd of state.unsupportedAtCmds) {
-      const critical = matchCriticalAtCmd(ElmState.normalizeCmd(cmd));
+  if (state.rejectedAtCmds) {
+    for (const cmd of state.rejectedAtCmds) {
+      const critical = matchCriticalAtCmd(ElmBusTracker.normalizeCmd(cmd));
       if (critical) failedSet.add(critical);
     }
   }
   const failedCommands = Array.from(failedSet);
   const isAdvancedChip = Boolean(state.supportsST || state.supportsVT);
-  // При версии >= 1.5 (или неизвестной версии) и наличии отказов критичных AT-команд — урезанный клон
   const isSuspectedFakeClone =
     !isAdvancedChip &&
     failedCommands.length > 0 &&
@@ -119,13 +120,12 @@ export function logElmCloneWarningIfNeeded(
   return compat;
 }
 
-export class ElmState implements ElmStateProtocolLike {
-  unexpectedResetCount = 0;
-  badElmErrors = 0;
-  lostCanMultiframeCount = 0;
-  noFinishCharErrors = 0;
-  wrongNewLineErrors = 0;
-  unsupportedAtCmds = new Set<string>();
+export class ElmBusTracker implements ElmBusTrackerLike {
+  adapterResets = 0;
+  atCommandFailures = 0;
+  truncatedMultiFrames = 0;
+  promptFramingErrors = 0;
+  rejectedAtCmds = new Set<string>();
   failedCriticalAtCmds = new Set<string>();
 
   chipType: ElmChipType = 'unknown';
@@ -162,6 +162,11 @@ export class ElmState implements ElmStateProtocolLike {
   vtFlowControlPairs = new Set<string>();
   stnRxSeg = false;
   stnTxSeg = false;
+  stnRxSegUnsupported = false;
+  stnTxSegUnsupported = false;
+  stFcPairsUnsupported = false;
+  vtFcPairsUnsupported = false;
+  canMaskOptUnsupported = false;
 
   constructor() {
     this.reset(true);
@@ -169,12 +174,11 @@ export class ElmState implements ElmStateProtocolLike {
 
   reset(clearIdentity = false): void {
     this.resetBusState();
-    this.unexpectedResetCount = 0;
-    this.badElmErrors = 0;
-    this.lostCanMultiframeCount = 0;
-    this.noFinishCharErrors = 0;
-    this.wrongNewLineErrors = 0;
-    this.unsupportedAtCmds = new Set();
+    this.adapterResets = 0;
+    this.atCommandFailures = 0;
+    this.truncatedMultiFrames = 0;
+    this.promptFramingErrors = 0;
+    this.rejectedAtCmds = new Set();
     this.failedCriticalAtCmds = new Set();
     if (clearIdentity) {
       this.chipType = 'unknown';
@@ -185,24 +189,26 @@ export class ElmState implements ElmStateProtocolLike {
       this.supportsST = false;
       this.supportsVT = false;
       this.capabilitiesDetected = false;
+      this.stnRxSegUnsupported = false;
+      this.stnTxSegUnsupported = false;
+      this.stFcPairsUnsupported = false;
+      this.vtFcPairsUnsupported = false;
+      this.canMaskOptUnsupported = false;
     }
   }
 
-  recordMultiframeLoss(count = 1): void {
+  recordTruncatedMultiFrame(count = 1): void {
     const n = Number(count);
     if (Number.isFinite(n) && n > 0) {
-      this.lostCanMultiframeCount += Math.round(n);
+      this.truncatedMultiFrames += Math.round(n);
     }
   }
 
-  recordResponseQuality(rawResp: string): void {
+  inspectRawFrame(rawResp: string): void {
     if (typeof rawResp !== 'string' || rawResp.length === 0) return;
-    if (rawResp.includes('\r\r\r')) {
-      this.wrongNewLineErrors += 1;
-    }
-    // Проверяем отсутствие '>' только если ответ явно похож на сырой фрейм с переводами строк
-    if (rawResp.includes('\r') && !rawResp.trimEnd().endsWith('>')) {
-      this.noFinishCharErrors += 1;
+    // Фиксируем обрыв сырого многострочного ответа адаптера без завершающего промпта '>'
+    if ((rawResp.includes('\r') || rawResp.includes('\n')) && !rawResp.trimEnd().endsWith('>')) {
+      this.promptFramingErrors += 1;
     }
   }
 
@@ -251,7 +257,7 @@ export class ElmState implements ElmStateProtocolLike {
   }
 
   isUnexpectedResetResponse(cmd: string, resp: string): boolean {
-    const normCmd = ElmState.normalizeCmd(cmd);
+    const normCmd = ElmBusTracker.normalizeCmd(cmd);
     if (
       normCmd === 'ATZ' ||
       normCmd === 'ATWS' ||
@@ -266,13 +272,13 @@ export class ElmState implements ElmStateProtocolLike {
     return /ELM327\s*V\d|LV\s*RESET|STN\d{4}/.test(upper);
   }
 
-  updateFromCommand(cmd: string, resp: string): ElmCommandUpdateResult {
-    const norm = ElmState.normalizeCmd(cmd);
+  updateFromCommand(cmd: string, resp: string): BusCommandOutcome {
+    const norm = ElmBusTracker.normalizeCmd(cmd);
     const rawResp = String(resp || '');
     const cleanResp = rawResp.replace(/[\s\r\n>]/g, '').toUpperCase();
 
     if (this.isUnexpectedResetResponse(norm, rawResp)) {
-      this.unexpectedResetCount += 1;
+      this.adapterResets += 1;
       this.resetBusState();
       return { unexpectedReset: true };
     }
@@ -311,10 +317,6 @@ export class ElmState implements ElmStateProtocolLike {
       return { unexpectedReset: false };
     }
 
-    if (rawResp.includes('\r\r\r')) {
-      this.wrongNewLineErrors += 1;
-    }
-
     const isAtOrSt = norm.startsWith('AT') || norm.startsWith('ST') || norm.startsWith('VT');
     if (!isAtOrSt) {
       return { unexpectedReset: false };
@@ -323,22 +325,47 @@ export class ElmState implements ElmStateProtocolLike {
     const criticalCmd = matchCriticalAtCmd(norm);
 
     if (cleanResp === '?' || cleanResp.includes('?')) {
-      const prefix = criticalCmd ?? norm.slice(0, Math.min(norm.length, 6));
-      this.unsupportedAtCmds.add(prefix);
+      const prefix =
+        criticalCmd ??
+        (norm.startsWith('STCSEGT')
+          ? 'STCSEGT'
+          : norm.startsWith('STCSEGR')
+            ? 'STCSEGR'
+            : norm.startsWith('STCFCPA')
+              ? 'STCFCPA'
+              : norm.startsWith('VTFCTRA')
+                ? 'VTFCTRA'
+                : norm.startsWith('ATCM')
+                  ? 'ATCM'
+                  : norm.slice(0, Math.min(norm.length, 6)));
+      this.rejectedAtCmds.add(prefix);
+      if (norm === 'STCSEGT1' || norm === 'STCSEGT0') {
+        this.stnTxSeg = false;
+        this.stnTxSegUnsupported = true;
+      } else if (norm === 'STCSEGR1' || norm === 'STCSEGR0') {
+        this.stnRxSeg = false;
+        this.stnRxSegUnsupported = true;
+      } else if (norm.startsWith('STCFCPA')) {
+        this.stFcPairsUnsupported = true;
+      } else if (norm.startsWith('VTFCTRA')) {
+        this.vtFcPairsUnsupported = true;
+      } else if (norm.startsWith('ATCM')) {
+        this.canMaskOptUnsupported = true;
+      }
       if (criticalCmd) {
         this.failedCriticalAtCmds.add(criticalCmd);
       }
       if (norm.startsWith('AT')) {
-        this.badElmErrors += 1;
+        this.atCommandFailures += 1;
       }
       return { unexpectedReset: false, unsupported: true };
     }
 
-    if (!ElmState.isOkResponse(rawResp)) {
+    if (!ElmBusTracker.isOkResponse(rawResp)) {
       if (criticalCmd) {
         this.failedCriticalAtCmds.add(criticalCmd);
-        this.unsupportedAtCmds.add(criticalCmd);
-        this.badElmErrors += 1;
+        this.rejectedAtCmds.add(criticalCmd);
+        this.atCommandFailures += 1;
         return { unexpectedReset: false, unsupported: true };
       }
       return { unexpectedReset: false };
@@ -365,7 +392,6 @@ export class ElmState implements ElmStateProtocolLike {
     else if (/^ATST[0-9A-F]{2}$/.test(norm)) this.timeoutHex = norm.slice(4, 6);
     else if (/^ATSP[A0-9A-C]{1,2}$/.test(norm) || /^ATTP[A0-9A-C]{1,2}$/.test(norm)) {
       this.protocol = norm.slice(4);
-      // Смена протокола на строгих ELM327 сбрасывает заголовок, RX-фильтр, маску и Flow Control
       this.header = null;
       this.rxFilter = undefined;
       this.canMask = null;
@@ -432,7 +458,7 @@ export class ElmState implements ElmStateProtocolLike {
   }
 
   isAlreadySet(cmd: string): boolean {
-    const norm = ElmState.normalizeCmd(cmd);
+    const norm = ElmBusTracker.normalizeCmd(cmd);
     if (norm === 'ATE0') return this.echoOn === false;
     if (norm === 'ATE1') return this.echoOn === true;
     if (norm === 'ATL0') return this.linefeedsOn === false;
@@ -471,7 +497,21 @@ export class ElmState implements ElmStateProtocolLike {
     if (norm === 'STCSEGR0') return this.stnRxSeg === false;
     if (norm === 'STCSEGT1') return this.stnTxSeg === true;
     if (norm === 'STCSEGT0') return this.stnTxSeg === false;
+    if (norm.startsWith('STCFCPA')) return this.stFlowControlPairs.has(norm.slice(7));
+    if (norm.startsWith('VTFCTRA')) return this.vtFlowControlPairs.has(norm.slice(7));
     return false;
+  }
+
+  isOpenCanMask(): boolean {
+    return this.canMask === '000' || this.canMask === '00000000';
+  }
+
+  hasFlowControlPair(txHeader: string, rxHeader: string): boolean {
+    const tx = ElmBusTracker.normalizeCmd(txHeader);
+    const rx = ElmBusTracker.normalizeCmd(rxHeader);
+    if (!tx || !rx) return false;
+    const pairKey = `${tx},${rx}`;
+    return this.stFlowControlPairs.has(pairKey) || this.vtFlowControlPairs.has(pairKey);
   }
 
   async sendIfChanged(elm: ElmTransportLike, cmd: string, timeoutMs = 600): Promise<string> {
@@ -479,17 +519,17 @@ export class ElmState implements ElmStateProtocolLike {
       return 'OK';
     }
     const resp = await elm.send(cmd, timeoutMs);
-    // elm.send() уже обновляет elm.state; не дублируем updateFromCommand() и счётчики ошибок
     if (!elm || elm.state !== this) {
       this.updateFromCommand(cmd, resp);
     }
     return resp;
   }
 
-  async detectAdapterCapabilities(elm: ElmTransportLike | null): Promise<ElmStateSummary> {
+  async detectAdapterCapabilities(
+    elm: ElmTransportLike | null
+  ): Promise<AdapterDiagnosticsSummary> {
     if (!elm?.isConnected) return this.getSummary();
 
-    // Сбрасываем старые флаги чипа перед детекцией (при смене vLinker/STN на обычный ELM327)
     this.chipType = 'unknown';
     this.elmVersion = '';
     this.elmVersionNumber = null;
@@ -497,6 +537,11 @@ export class ElmState implements ElmStateProtocolLike {
     this.vlinkerVersion = '';
     this.supportsST = false;
     this.supportsVT = false;
+    this.stnRxSegUnsupported = false;
+    this.stnTxSegUnsupported = false;
+    this.stFcPairsUnsupported = false;
+    this.vtFcPairsUnsupported = false;
+    this.canMaskOptUnsupported = false;
 
     try {
       const ati = await elm.send('AT I', 600);
@@ -559,44 +604,136 @@ export class ElmState implements ElmStateProtocolLike {
     return this.getSummary();
   }
 
+  /**
+   * Активирует аппаратную сегментацию длинных CAN-кадров (`STCSEGR1` / `STCSEGT1`)
+   * при подтверждённой поддержке ST/VT команд. При ответе `?` или отказе чипа
+   * запоминает неподдерживаемость и безопасно откатывается на стандартный ISO-TP.
+   */
+  async configureCanSegmentation(
+    elm: ElmTransportLike,
+    options?: { enabled?: boolean; enableTx?: boolean; enableRx?: boolean; timeoutMs?: number }
+  ): Promise<CanSegmentationResult> {
+    const enabled = options?.enabled ?? getActiveElmOptions().stnSegmentation;
+    const wantRx = options?.enableRx !== false;
+    const wantTx = options?.enableTx !== false;
+    const timeoutMs = options?.timeoutMs ?? 500;
+
+    if (!enabled || !(this.supportsST || this.supportsVT)) {
+      return {
+        rxEnabled: this.stnRxSeg,
+        txEnabled: this.stnTxSeg,
+        active: this.stnRxSeg || this.stnTxSeg,
+        fallbackToIsoTp: false
+      };
+    }
+
+    let fellBack = false;
+
+    if (wantRx && !this.stnRxSeg && !this.stnRxSegUnsupported) {
+      const rxResp = await this.sendIfChanged(elm, 'STCSEGR1', timeoutMs).catch(() => '');
+      if (!ElmBusTracker.isOkResponse(rxResp)) {
+        this.stnRxSeg = false;
+        this.stnRxSegUnsupported = true;
+        fellBack = true;
+      }
+    } else if (wantRx && this.stnRxSegUnsupported) {
+      fellBack = true;
+    }
+
+    if (wantTx && !this.stnTxSeg && !this.stnTxSegUnsupported) {
+      const txResp = await this.sendIfChanged(elm, 'STCSEGT1', timeoutMs).catch(() => '');
+      if (!ElmBusTracker.isOkResponse(txResp)) {
+        this.stnTxSeg = false;
+        this.stnTxSegUnsupported = true;
+        fellBack = true;
+      }
+    } else if (wantTx && this.stnTxSegUnsupported) {
+      fellBack = true;
+    }
+
+    if (fellBack && typeof elm.log === 'function') {
+      elm.log(
+        'info',
+        `Аппаратная сегментация CAN (STCSEGR1=${this.stnRxSeg ? 'ON' : 'OFF'}, STCSEGT1=${this.stnTxSeg ? 'ON' : 'OFF'}) не полностью поддержана адаптером — используется стандартный ISO-TP`
+      );
+    }
+
+    return {
+      rxEnabled: this.stnRxSeg,
+      txEnabled: this.stnTxSeg,
+      active: this.stnRxSeg || this.stnTxSeg,
+      fallbackToIsoTp: fellBack || (wantTx && !this.stnTxSeg) || (wantRx && !this.stnRxSeg)
+    };
+  }
+
+  /**
+   * Настраивает CAN-фильтр приёма (`AT CRA <ID>` / `AT CRA`), либо при включённой
+   * оптимизации `optimizeAtcraWithAtcm` один раз открывает маску `AT CM 000` (`00000000` для 29-bit)
+   * и кэширует её состояние, устраняя лишние переключения фильтра между ЭБУ.
+   */
+  async applyRxFilter(
+    elm: ElmTransportLike,
+    rxFilter: string | null | undefined,
+    options?: { optimizeAtcraWithAtcm?: boolean; is29Bit?: boolean; timeoutMs?: number }
+  ): Promise<string> {
+    const rx = ElmBusTracker.normalizeCmd(rxFilter);
+    const timeoutMs = options?.timeoutMs ?? 500;
+    const useAtcmOpt =
+      (options?.optimizeAtcraWithAtcm ?? getActiveElmOptions().optimizeAtcraWithAtcm) &&
+      !this.canMaskOptUnsupported;
+
+    if (useAtcmOpt) {
+      if (this.isOpenCanMask()) {
+        return 'OK';
+      }
+      const maskCmd = options?.is29Bit ? 'AT CM 00000000' : 'AT CM 000';
+      const resp = await this.sendIfChanged(elm, maskCmd, timeoutMs).catch(() => '');
+      if (ElmBusTracker.isOkResponse(resp)) {
+        return resp;
+      }
+      this.canMaskOptUnsupported = true;
+    }
+
+    const craCmd = rx ? `AT CRA ${rx}` : 'AT CRA';
+    return this.sendIfChanged(elm, craCmd, timeoutMs);
+  }
+
   async configureFlowControl(
     elm: ElmTransportLike,
     txHeader: string,
     rxHeader: string,
     fcData = '300000'
   ): Promise<boolean> {
-    const tx = ElmState.normalizeCmd(txHeader);
-    const rx = ElmState.normalizeCmd(rxHeader);
+    const tx = ElmBusTracker.normalizeCmd(txHeader);
+    const rx = ElmBusTracker.normalizeCmd(rxHeader);
     if (!tx) return false;
+    const pairKey = `${tx},${rx}`;
 
-    if (this.supportsST && rx) {
-      const pairKey = `${tx},${rx}`;
-      if (!this.stFlowControlPairs.has(pairKey)) {
-        await this.sendIfChanged(elm, 'STCSEGR1', 500).catch(() => {});
-        await this.sendIfChanged(elm, 'STCSEGT1', 500).catch(() => {});
-        const pairResp = await elm.send(`STCFCPA ${tx},${rx}`, 500).catch(() => '');
-        if (!elm || elm.state !== this) {
-          this.updateFromCommand(`STCFCPA ${tx},${rx}`, pairResp);
-        }
-        if (ElmState.isOkResponse(pairResp)) {
-          return true;
-        }
-      } else {
+    if (this.supportsST && rx && !this.stFcPairsUnsupported) {
+      if (this.stFlowControlPairs.has(pairKey)) {
+        return true;
+      }
+      await this.configureCanSegmentation(elm);
+      const pairCmd = `STCFCPA ${tx},${rx}`;
+      const pairResp = await elm.send(pairCmd, 500).catch(() => '');
+      if (!elm || elm.state !== this) {
+        this.updateFromCommand(pairCmd, pairResp);
+      }
+      if (ElmBusTracker.isOkResponse(pairResp)) {
         return true;
       }
     }
 
-    if (this.supportsVT && rx) {
-      const pairKey = `${tx},${rx}`;
-      if (!this.vtFlowControlPairs.has(pairKey)) {
-        const vtResp = await elm.send(`VTFCTRA ${tx},${rx}`, 500).catch(() => '');
-        if (!elm || elm.state !== this) {
-          this.updateFromCommand(`VTFCTRA ${tx},${rx}`, vtResp);
-        }
-        if (ElmState.isOkResponse(vtResp)) {
-          return true;
-        }
-      } else {
+    if (this.supportsVT && rx && !this.vtFcPairsUnsupported) {
+      if (this.vtFlowControlPairs.has(pairKey)) {
+        return true;
+      }
+      const vtCmd = `VTFCTRA ${tx},${rx}`;
+      const vtResp = await elm.send(vtCmd, 500).catch(() => '');
+      if (!elm || elm.state !== this) {
+        this.updateFromCommand(vtCmd, vtResp);
+      }
+      if (ElmBusTracker.isOkResponse(vtResp)) {
         return true;
       }
     }
@@ -604,10 +741,10 @@ export class ElmState implements ElmStateProtocolLike {
     await this.sendIfChanged(elm, `AT FCSH ${tx}`, 500).catch(() => {});
     await this.sendIfChanged(elm, `AT FCSD ${fcData}`, 500).catch(() => {});
     const fcsm = await this.sendIfChanged(elm, 'AT FCSM 1', 500).catch(() => '');
-    return ElmState.isOkResponse(fcsm);
+    return ElmBusTracker.isOkResponse(fcsm);
   }
 
-  getSummary(): ElmStateSummary {
+  getSummary(): AdapterDiagnosticsSummary {
     return {
       chipType: this.chipType,
       elmVersion: this.elmVersion,
@@ -624,12 +761,13 @@ export class ElmState implements ElmStateProtocolLike {
       canMask: this.canMask || null,
       canFilter: this.canFilter || null,
       canFlowControl: this.canFlowControl,
+      stnRxSeg: this.stnRxSeg,
+      stnTxSeg: this.stnTxSeg,
       kwpBaudRate: this.kwpBaudRate,
-      unexpectedResetCount: this.unexpectedResetCount,
-      badElmErrors: this.badElmErrors,
-      lostCanMultiframeCount: this.lostCanMultiframeCount,
-      noFinishCharErrors: this.noFinishCharErrors,
-      wrongNewLineErrors: this.wrongNewLineErrors,
+      adapterResets: this.adapterResets,
+      atCommandFailures: this.atCommandFailures,
+      truncatedMultiFrames: this.truncatedMultiFrames,
+      promptFramingErrors: this.promptFramingErrors,
       failedCriticalAtCmds: Array.from(this.failedCriticalAtCmds)
     };
   }

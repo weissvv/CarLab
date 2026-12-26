@@ -7,6 +7,8 @@ import type {
   KeyValueStorage,
   MafUnitPref,
   ObdbBitFormat,
+  PidValueMap,
+  PidValueMapInput,
   PressureUnitPref,
   TempUnitPref,
   UnitPreferences
@@ -14,15 +16,63 @@ import type {
 
 export type FormulaToken =
   | { type: 'num'; value: number }
-  | { type: 'ident'; value: string }
+  | { type: 'str'; value: string }
+  | { type: 'ident'; value: string; raw?: string }
   | { type: 'op'; value: string }
   | { type: '(' | ')' | ','; value: string };
 
 export type RpnToken =
   | { type: 'num'; value: number }
   | { type: 'var'; value: string; byteIdx: number }
+  | { type: 'pid'; value: string }
   | { type: 'op'; value: string }
   | { type: 'call'; value: string; argc: number };
+
+export interface SensorReading {
+  value: number;
+  timestamp?: number;
+}
+
+export interface FormulaEvalOptions {
+  /** Текущие числовые значения других датчиков: id -> число или { value, timestamp }. */
+  sensors?: Record<string, number | SensorReading | null | undefined> | null;
+  /** Отдельная карта меток времени обновления датчиков (мс). */
+  timestamps?: Record<string, number> | null;
+  /** Дополнительные числовые переменные для подстановки в формулу. */
+  extraVars?: Record<string, number> | null;
+  /** Текущее время (мс) для проверки свежести исходных значений. */
+  now?: number;
+  /** Максимально допустимый возраст исходных значений (мс). */
+  maxAgeMs?: number;
+  /** Поведение при отсутствии или устаревании датчика: 'null' (по умолчанию) или 'zero'. */
+  missingSensorPolicy?: 'null' | 'zero';
+}
+
+export interface FormulaNodeDef {
+  id: string;
+  formula?: string | null;
+}
+
+export interface ResolvedFormulaNode<T extends FormulaNodeDef = FormulaNodeDef> {
+  id: string;
+  item: T;
+  dependencies: string[];
+  rpn: RpnToken[] | null;
+}
+
+export interface FormulaGraphEvalOptions extends FormulaEvalOptions {
+  bytesById?: Record<string, ArrayLike<number> | null | undefined> | null;
+}
+
+export class FormulaCycleError extends Error {
+  readonly cycle: string[];
+
+  constructor(cycle: string[]) {
+    super(`Обнаружена циклическая зависимость формул: ${cycle.join(' → ')}`);
+    this.name = 'FormulaCycleError';
+    this.cycle = cycle;
+  }
+}
 
 type OpStackToken =
   { type: '('; value: string } | { type: 'op'; value: string } | { type: 'func'; value: string };
@@ -72,7 +122,6 @@ function _varNameToByteIndex(name: string): number {
 
 const BUILTIN_FUNCS: Record<string, BuiltinFn> = Object.assign(Object.create(null), {
   SIGNED: (args: number[]) => _toSigned(args[0], args.length > 1 ? args[1] : 8),
-  SHORTSIGNED: (args: number[]) => _toSigned(args[0], 16),
   S8: (args: number[]) => _toSigned(args[0], 8),
   S16: (args: number[]) => _toSigned(((args[0] & 0xff) << 8) | (args[1] & 0xff), 16),
   S16LE: (args: number[]) => _toSigned(((args[1] & 0xff) << 8) | (args[0] & 0xff), 16),
@@ -106,11 +155,6 @@ const BUILTIN_FUNCS: Record<string, BuiltinFn> = Object.assign(Object.create(nul
     if (s < 0 || s >= 32) return 0;
     return ((args[0] >>> 0) >>> s) & 1;
   },
-  GETBIT: (args: number[]) => {
-    const s = args[1] | 0;
-    if (s < 0 || s >= 32) return 0;
-    return ((args[0] >>> 0) >>> s) & 1;
-  },
   BITS: (args: number[]) => {
     const val = args[0] >>> 0;
     const start = args[1] | 0;
@@ -120,9 +164,6 @@ const BUILTIN_FUNCS: Record<string, BuiltinFn> = Object.assign(Object.create(nul
     const mask = clampedLen === 32 ? 0xffffffff : (1 << clampedLen) - 1;
     return ((val >>> start) & mask) >>> 0;
   },
-  BITAND: (args: number[]) => ((args[0] >>> 0) & (args[1] >>> 0)) >>> 0,
-  BITSHL: (args: number[]) => _safeShiftLeft(args[0], args[1]),
-  BITSHR: (args: number[]) => _safeShiftRight(args[0], args[1]),
   ABS: (args: number[]) => Math.abs(args[0]),
   MIN: (args: number[]) => {
     let m = args[0];
@@ -151,7 +192,6 @@ const BUILTIN_FUNCS: Record<string, BuiltinFn> = Object.assign(Object.create(nul
 
 const FUNC_ARITY: Record<string, [number, number]> = Object.assign(Object.create(null), {
   SIGNED: [1, 2],
-  SHORTSIGNED: [1, 1],
   S8: [1, 1],
   S16: [2, 2],
   S16LE: [2, 2],
@@ -165,11 +205,7 @@ const FUNC_ARITY: Record<string, [number, number]> = Object.assign(Object.create
   F32: [4, 4],
   FLOAT32: [4, 4],
   BIT: [2, 2],
-  GETBIT: [2, 2],
   BITS: [3, 3],
-  BITAND: [2, 2],
-  BITSHL: [2, 2],
-  BITSHR: [2, 2],
   ABS: [1, 1],
   MIN: [1, 64],
   MAX: [1, 64],
@@ -260,11 +296,40 @@ export class FormulaEngine {
         i = j;
         continue;
       }
+      // Строковый литерал (для идентификаторов датчиков в PID("id") / SENSOR("id"))
+      if (ch === '"' || ch === "'") {
+        const quote = ch;
+        let j = i + 1;
+        let strVal = '';
+        let closed = false;
+        while (j < n) {
+          const c = src[j];
+          if (c === '\\' && j + 1 < n) {
+            strVal += src[j + 1];
+            j += 2;
+            continue;
+          }
+          if (c === quote) {
+            closed = true;
+            j++;
+            break;
+          }
+          strVal += c;
+          j++;
+        }
+        if (!closed) {
+          throw new Error(`Незакрытый строковый литерал в формуле: ${src}`);
+        }
+        tokens.push({ type: 'str', value: strVal });
+        i = j;
+        continue;
+      }
       // Идентификатор / переменная / функция
       if ((ch >= 'A' && ch <= 'Z') || (ch >= 'a' && ch <= 'z') || ch === '_') {
         let j = i + 1;
         while (j < n && /[A-Za-z0-9_]/.test(src[j])) j++;
-        tokens.push({ type: 'ident', value: src.slice(i, j).toUpperCase() });
+        const raw = src.slice(i, j);
+        tokens.push({ type: 'ident', value: raw.toUpperCase(), raw });
         i = j;
         continue;
       }
@@ -320,11 +385,36 @@ export class FormulaEngine {
         }
         output.push(tok);
         prevType = 'value';
+      } else if (tok.type === 'str') {
+        throw new Error('Строковый литерал допускается только внутри PID(...) или SENSOR(...)');
       } else if (tok.type === 'ident') {
         if (prevType === 'value') {
           throw new Error('Ожидался оператор перед идентификатором в формуле');
         }
         if (nextTok && nextTok.type === '(') {
+          if (tok.value === 'PID' || tok.value === 'SENSOR') {
+            const argTok = i + 2 < tokens.length ? tokens[i + 2] : null;
+            const closeTok = i + 3 < tokens.length ? tokens[i + 3] : null;
+            if (
+              !argTok ||
+              (argTok.type !== 'str' && argTok.type !== 'ident') ||
+              closeTok?.type !== ')'
+            ) {
+              throw new Error(
+                `Функция '${tok.value}' ожидает один идентификатор датчика, например ${tok.value}("rpm")`
+              );
+            }
+            const sensorId = (
+              argTok.type === 'str' ? argTok.value : (argTok.raw ?? argTok.value)
+            ).trim();
+            if (!sensorId) {
+              throw new Error(`Пустой идентификатор датчика в вызове ${tok.value}(...)`);
+            }
+            output.push({ type: 'pid', value: sensorId });
+            prevType = 'value';
+            i += 3;
+            continue;
+          }
           if (!Object.hasOwn(BUILTIN_FUNCS, tok.value)) {
             throw new Error(`Неизвестная функция '${tok.value}' в формуле`);
           }
@@ -460,7 +550,7 @@ export class FormulaEngine {
     let depth = 0;
     for (let i = 0; i < output.length; i++) {
       const t = output[i];
-      if (t.type === 'num' || t.type === 'var') {
+      if (t.type === 'num' || t.type === 'var' || t.type === 'pid') {
         depth += 1;
       } else if (t.type === 'op') {
         if (t.value === 'u-' || t.value === 'u!') {
@@ -484,19 +574,51 @@ export class FormulaEngine {
     return output;
   }
 
+  /** Извлекает уникальный упорядоченный список идентификаторов датчиков из PID(...)/SENSOR(...). */
+  extractDependencies(expr: string | RpnToken[]): string[] {
+    const rpn = Array.isArray(expr) ? expr : this.compile(expr);
+    const deps: string[] = [];
+    const seen = new Set<string>();
+    for (let i = 0; i < rpn.length; i++) {
+      const tok = rpn[i];
+      if (tok.type === 'pid' && !seen.has(tok.value)) {
+        seen.add(tok.value);
+        deps.push(tok.value);
+      }
+    }
+    return deps;
+  }
+
+  hasCrossPidDependencies(expr: string | RpnToken[]): boolean {
+    return this.extractDependencies(expr).length > 0;
+  }
+
   evaluate(
     expr: string | RpnToken[],
     bytes: ArrayLike<number> | null | undefined,
-    extraVars: Record<string, number> | null = null
+    extraVarsOrOptions: Record<string, number> | FormulaEvalOptions | null = null
   ): number | null {
     const rpn = Array.isArray(expr) ? expr : this.compile(expr);
     const stack: number[] = [];
     const byteArr = bytes || [];
+    const evalOpts = _normalizeEvalOptions(extraVarsOrOptions);
+    const extraVars = evalOpts.extraVars;
 
     for (let i = 0; i < rpn.length; i++) {
       const tok = rpn[i];
       if (tok.type === 'num') {
         stack.push(tok.value);
+      } else if (tok.type === 'pid') {
+        const resolved = _resolveSensorReading(tok.value, evalOpts);
+        if (resolved === null) {
+          if (evalOpts.missingSensorPolicy === 'zero') {
+            stack.push(0);
+          } else {
+            return null;
+          }
+        } else {
+          stack.push(resolved);
+        }
       } else if (tok.type === 'var') {
         if (extraVars && Object.hasOwn(extraVars, tok.value)) {
           stack.push(Number(extraVars[tok.value]) || 0);
@@ -640,6 +762,348 @@ export class FormulaEngine {
     const val = (raw * mul) / div + add;
     return Number.isFinite(val) ? val : null;
   }
+}
+
+function _isFormulaEvalOptions(
+  arg: Record<string, number> | FormulaEvalOptions | null
+): arg is FormulaEvalOptions {
+  if (!arg || typeof arg !== 'object') return false;
+  return (
+    Object.hasOwn(arg, 'sensors') ||
+    Object.hasOwn(arg, 'timestamps') ||
+    Object.hasOwn(arg, 'extraVars') ||
+    Object.hasOwn(arg, 'now') ||
+    Object.hasOwn(arg, 'maxAgeMs') ||
+    Object.hasOwn(arg, 'missingSensorPolicy')
+  );
+}
+
+interface NormalizedEvalOptions {
+  sensors: Record<string, number | SensorReading | null | undefined> | null | undefined;
+  timestamps: Record<string, number> | null | undefined;
+  extraVars: Record<string, number> | null;
+  now: number | undefined;
+  maxAgeMs: number | undefined;
+  missingSensorPolicy: 'null' | 'zero';
+}
+
+function _normalizeEvalOptions(
+  arg: Record<string, number> | FormulaEvalOptions | null
+): NormalizedEvalOptions {
+  if (!arg) {
+    return {
+      sensors: undefined,
+      timestamps: undefined,
+      extraVars: null,
+      now: undefined,
+      maxAgeMs: undefined,
+      missingSensorPolicy: 'null'
+    };
+  }
+  if (_isFormulaEvalOptions(arg)) {
+    return {
+      sensors: arg.sensors,
+      timestamps: arg.timestamps,
+      extraVars: arg.extraVars ?? null,
+      now: arg.now,
+      maxAgeMs: arg.maxAgeMs,
+      missingSensorPolicy: arg.missingSensorPolicy === 'zero' ? 'zero' : 'null'
+    };
+  }
+  return {
+    sensors: undefined,
+    timestamps: undefined,
+    extraVars: arg,
+    now: undefined,
+    maxAgeMs: undefined,
+    missingSensorPolicy: 'null'
+  };
+}
+
+function _resolveSensorReading(sensorId: string, opts: NormalizedEvalOptions): number | null {
+  let rawEntry: number | SensorReading | null | undefined;
+  if (opts.sensors !== undefined) {
+    if (!opts.sensors || !Object.hasOwn(opts.sensors, sensorId)) return null;
+    rawEntry = opts.sensors[sensorId];
+  } else if (opts.extraVars && Object.hasOwn(opts.extraVars, sensorId)) {
+    rawEntry = opts.extraVars[sensorId];
+  } else {
+    return null;
+  }
+
+  if (rawEntry === null || rawEntry === undefined) return null;
+
+  let val: number;
+  let ts: number | undefined;
+  if (typeof rawEntry === 'number') {
+    val = rawEntry;
+    if (opts.timestamps && Object.hasOwn(opts.timestamps, sensorId)) {
+      ts = opts.timestamps[sensorId];
+    }
+  } else if (typeof rawEntry === 'object') {
+    val = Number(rawEntry.value);
+    if (rawEntry.timestamp !== undefined) {
+      ts = rawEntry.timestamp;
+    } else if (opts.timestamps && Object.hasOwn(opts.timestamps, sensorId)) {
+      ts = opts.timestamps[sensorId];
+    }
+  } else {
+    return null;
+  }
+
+  if (!Number.isFinite(val)) return null;
+
+  if (opts.maxAgeMs !== undefined && Number.isFinite(opts.maxAgeMs) && opts.maxAgeMs >= 0) {
+    const mustHaveTimestamp =
+      typeof rawEntry === 'object' || (opts.timestamps !== undefined && opts.timestamps !== null);
+    if (mustHaveTimestamp || ts !== undefined) {
+      if (ts === undefined || !Number.isFinite(ts) || ts <= 0) {
+        return null;
+      }
+      const now = opts.now !== undefined && Number.isFinite(opts.now) ? opts.now : Date.now();
+      if (Math.abs(now - ts) > opts.maxAgeMs) {
+        return null;
+      }
+    }
+  }
+
+  return val;
+}
+
+/**
+ * Топологическая сортировка кросс-PID формул с детектором циклических зависимостей.
+ * Зависимости всегда размещаются раньше зависимых формул.
+ * При обнаружении цикла (включая самозависимость) выбрасывает `FormulaCycleError`.
+ */
+export function resolveFormulaOrder<T extends FormulaNodeDef>(
+  items: readonly T[],
+  engine: FormulaEngine = new FormulaEngine()
+): ResolvedFormulaNode<T>[] {
+  const nodesById = new Map<string, ResolvedFormulaNode<T>>();
+  const ids: string[] = [];
+
+  for (const item of items) {
+    const id = String(item?.id || '').trim();
+    if (!id) {
+      throw new Error('Некорректный элемент графа формул: отсутствует id');
+    }
+    if (nodesById.has(id)) {
+      throw new Error(`Дублирующийся идентификатор формулы: "${id}"`);
+    }
+    const formulaStr = typeof item.formula === 'string' ? item.formula.trim() : '';
+    let rpn: RpnToken[] | null = null;
+    let dependencies: string[] = [];
+    if (formulaStr) {
+      rpn = engine.compile(formulaStr);
+      dependencies = engine.extractDependencies(rpn);
+      if (dependencies.includes(id)) {
+        throw new FormulaCycleError([id, id]);
+      }
+    }
+    nodesById.set(id, { id, item, dependencies, rpn });
+    ids.push(id);
+  }
+
+  const visitState = new Map<string, 0 | 1 | 2>();
+  const path: string[] = [];
+  const ordered: ResolvedFormulaNode<T>[] = [];
+
+  const visit = (id: string): void => {
+    visitState.set(id, 1);
+    path.push(id);
+    const node = nodesById.get(id);
+    if (node) {
+      for (const depId of node.dependencies) {
+        if (!nodesById.has(depId)) continue;
+        const st = visitState.get(depId) ?? 0;
+        if (st === 1) {
+          const cycleStart = path.indexOf(depId);
+          const cycle = [...path.slice(cycleStart), depId];
+          throw new FormulaCycleError(cycle);
+        }
+        if (st === 0) {
+          visit(depId);
+        }
+      }
+      ordered.push(node);
+    }
+    path.pop();
+    visitState.set(id, 2);
+  };
+
+  for (const id of ids) {
+    if ((visitState.get(id) ?? 0) === 0) {
+      visit(id);
+    }
+  }
+
+  return ordered;
+}
+
+function _isResolvedNodeList<T extends FormulaNodeDef>(
+  list: readonly T[] | readonly ResolvedFormulaNode<T>[]
+): list is readonly ResolvedFormulaNode<T>[] {
+  if (list.length === 0) return false;
+  const first = list[0] as unknown as Record<string, unknown>;
+  return Boolean(
+    first &&
+      typeof first === 'object' &&
+      'item' in first &&
+      'dependencies' in first &&
+      'rpn' in first
+  );
+}
+
+/**
+ * Вычисляет граф зависимых формул в топологическом порядке с проверкой свежести исходных значений.
+ * Каждый успешно вычисленный датчик становится доступен нижестоящим формулам с меткой `now`.
+ */
+export function evaluateFormulaGraph<T extends FormulaNodeDef>(
+  nodesOrItems: readonly T[] | readonly ResolvedFormulaNode<T>[],
+  options: FormulaGraphEvalOptions = {},
+  engine: FormulaEngine = new FormulaEngine()
+): Record<string, number | null> {
+  const ordered = _isResolvedNodeList(nodesOrItems)
+    ? nodesOrItems
+    : resolveFormulaOrder(nodesOrItems, engine);
+
+  const now = options.now !== undefined && Number.isFinite(options.now) ? options.now : Date.now();
+  const workingSensors: Record<string, number | SensorReading | null | undefined> =
+    Object.create(null);
+  if (options.sensors) {
+    for (const [k, v] of Object.entries(options.sensors)) {
+      workingSensors[k] = v;
+    }
+  }
+  const hasTimestampsMap = options.timestamps !== undefined && options.timestamps !== null;
+  const workingTimestamps: Record<string, number> | null = hasTimestampsMap
+    ? Object.assign(Object.create(null), options.timestamps)
+    : null;
+
+  const results: Record<string, number | null> = Object.create(null);
+
+  for (const node of ordered) {
+    if (!node.rpn) continue;
+    const bytes =
+      options.bytesById && Object.hasOwn(options.bytesById, node.id)
+        ? options.bytesById[node.id]
+        : null;
+    const val = engine.evaluate(node.rpn, bytes, {
+      sensors: workingSensors,
+      timestamps: workingTimestamps,
+      extraVars: options.extraVars ?? null,
+      now,
+      maxAgeMs: options.maxAgeMs,
+      missingSensorPolicy: options.missingSensorPolicy
+    });
+    results[node.id] = val;
+    if (val !== null) {
+      workingSensors[node.id] = { value: val, timestamp: now };
+      if (workingTimestamps) {
+        workingTimestamps[node.id] = now;
+      }
+    } else {
+      delete workingSensors[node.id];
+      if (workingTimestamps) {
+        delete workingTimestamps[node.id];
+      }
+    }
+  }
+
+  return results;
+}
+
+const FORBIDDEN_MAP_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
+
+function _normalizeValueMapKey(rawKey: string): string | null {
+  const trimmed = String(rawKey ?? '').trim();
+  if (!trimmed || FORBIDDEN_MAP_KEYS.has(trimmed)) return null;
+  if (trimmed === '*') return '*';
+  const num = Number(trimmed);
+  if (Number.isFinite(num)) {
+    return String(num);
+  }
+  return trimmed;
+}
+
+/**
+ * Разбирает карту текстовых статусов PID из объекта (`{ "0": "Выкл", "1": "Вкл" }`)
+ * или компактной строки (`"0=Выкл;1=Вкл"`). Возвращает prototype-safe карту или `null`.
+ */
+export function parseValueMap(input: PidValueMapInput | null | undefined): PidValueMap | null {
+  if (!input) return null;
+  const result: PidValueMap = Object.create(null);
+  let count = 0;
+
+  if (typeof input === 'string') {
+    const pairs = input.split(/[;\r\n]+/);
+    for (const pair of pairs) {
+      const trimmed = pair.trim();
+      if (!trimmed) continue;
+      const eqIdx = trimmed.indexOf('=');
+      if (eqIdx <= 0) continue;
+      const rawKey = trimmed.slice(0, eqIdx).trim();
+      const label = trimmed.slice(eqIdx + 1).trim();
+      if (!label) continue;
+      const key = _normalizeValueMapKey(rawKey);
+      if (!key) continue;
+      result[key] = label;
+      count += 1;
+    }
+  } else if (typeof input === 'object') {
+    for (const [rawKey, rawLabel] of Object.entries(input)) {
+      if (rawLabel === null || rawLabel === undefined) continue;
+      const label = String(rawLabel).trim();
+      if (!label) continue;
+      const key = _normalizeValueMapKey(rawKey);
+      if (!key) continue;
+      result[key] = label;
+      count += 1;
+    }
+  }
+
+  return count > 0 ? result : null;
+}
+
+/**
+ * Возвращает текстовую метку для числового значения PID из `valueMap` или `null`,
+ * если подходящее сопоставление отсутствует.
+ */
+export function resolveValueMapLabel(
+  value: number | null | undefined,
+  valueMap: PidValueMapInput | null | undefined
+): string | null {
+  if (value === null || value === undefined || !Number.isFinite(Number(value)) || !valueMap) {
+    return null;
+  }
+  const map = typeof valueMap === 'string' ? parseValueMap(valueMap) : valueMap;
+  if (!map) return null;
+
+  const num = Number(value);
+  const exactKey = String(num);
+  if (Object.hasOwn(map, exactKey) && map[exactKey]) {
+    return map[exactKey];
+  }
+  const rounded = Math.round(num);
+  if (Math.abs(num - rounded) < 1e-6) {
+    const intKey = String(rounded);
+    if (Object.hasOwn(map, intKey) && map[intKey]) {
+      return map[intKey];
+    }
+  }
+  if (Object.hasOwn(map, '*') && map['*']) {
+    return map['*'];
+  }
+  return null;
+}
+
+/** Сериализует карту текстовых статусов в строку формата `"0=Выкл;1=Вкл"`. */
+export function formatValueMap(valueMap: PidValueMapInput | null | undefined): string {
+  const parsed = parseValueMap(valueMap);
+  if (!parsed) return '';
+  return Object.entries(parsed)
+    .map(([k, v]) => `${k}=${v}`)
+    .join(';');
 }
 
 /**

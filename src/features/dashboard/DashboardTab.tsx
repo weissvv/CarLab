@@ -10,7 +10,9 @@ import { activeTab } from '../../state/session';
 import type { DashboardLoggerHost } from './logger-store';
 import { attachPointerDnd, type PointerDndController } from './pointer-dnd';
 import {
+  activeEmsPollPreset,
   dashboardLayout,
+  emsPollPresets,
   enterEditMode,
   exitEditMode,
   getWidgetMeta,
@@ -18,6 +20,7 @@ import {
   openWidgetGallery,
   removeWidget,
   resetDashboardLayout,
+  selectEmsPollPreset,
   swapWidgets,
   toggleWidgetSize
 } from './store';
@@ -31,6 +34,8 @@ export function DashboardTab({ loggerHost }: DashboardTabProps) {
   const isActive = activeTab.value === 'tab-dashboard';
   const editMode = isEditMode.value;
   const layout = dashboardLayout.value;
+  const pollPresets = emsPollPresets.value;
+  const currentPreset = activeEmsPollPreset.value;
   const gridRef = useRef<HTMLDivElement | null>(null);
   const dndRef = useRef<PointerDndController | null>(null);
 
@@ -89,6 +94,32 @@ export function DashboardTab({ loggerHost }: DashboardTabProps) {
           <span>Готово</span>
         </button>
       </div>
+
+      {pollPresets.length > 0 && (
+        <div
+          id="emsPollPresetsBar"
+          class="ems-poll-presets-bar"
+          role="tablist"
+          aria-label="Группы опроса EMS31xx"
+        >
+          {pollPresets.map((preset) => {
+            const selected = preset.id === currentPreset;
+            return (
+              <button
+                key={preset.id}
+                type="button"
+                role="tab"
+                aria-selected={selected}
+                title={preset.description || preset.label}
+                class={selected ? 'ems-poll-preset-pill active' : 'ems-poll-preset-pill'}
+                onClick={() => selectEmsPollPreset(preset.id)}
+              >
+                {preset.shortLabel}
+              </button>
+            );
+          })}
+        </div>
+      )}
 
       <div
         ref={gridRef}

@@ -2,7 +2,7 @@
  * Диспетчер виджетов приборной панели (стандартные, дополнительные и custom:* PID).
  */
 
-import { UnitConverter } from '../../core/formula-engine';
+import { resolveValueMapLabel, UnitConverter } from '../../core/formula-engine';
 import {
   altitudeFactor,
   calcLoad,
@@ -44,7 +44,8 @@ import {
 
 function ExtraOrCustomWidget({ meta }: { meta: DashboardWidgetMeta }) {
   const prefs = unitPrefs.value;
-  const rawVal = meta.isCustom
+  const readsCustomSensor = Boolean(meta.isCustom || meta.isExtendedObd);
+  const rawVal = readsCustomSensor
     ? meta.customId
       ? customSensors.value[meta.customId]
       : undefined
@@ -54,25 +55,42 @@ function ExtraOrCustomWidget({ meta }: { meta: DashboardWidgetMeta }) {
 
   const baseUnit = meta.unit || '';
   const baseDec = Number.isFinite(meta.decimals) ? Number(meta.decimals) : 2;
-  const dispUnit = baseUnit ? UnitConverter.getDisplayUnit(baseUnit, prefs) : '';
-  let text = meta.isCustom ? '—' : (0).toFixed(baseDec);
+  let dispUnit = baseUnit ? UnitConverter.getDisplayUnit(baseUnit, prefs) : '';
+  let text = readsCustomSensor ? '—' : (0).toFixed(baseDec);
+  let isTextValue = false;
 
   if (rawVal !== undefined && rawVal !== null) {
-    let num = Number(rawVal);
-    let dec = baseDec;
-    if (Number.isFinite(num) && baseUnit) {
-      num = Number(UnitConverter.convertForDisplay(num, baseUnit, prefs));
-      dec = UnitConverter.getDisplayDecimals(baseUnit, baseDec, prefs);
+    const rawNum = Number(rawVal);
+    const mappedLabel =
+      meta.valueMap && Number.isFinite(rawNum) ? resolveValueMapLabel(rawNum, meta.valueMap) : null;
+    if (mappedLabel !== null) {
+      text = mappedLabel;
+      dispUnit = '';
+      isTextValue = true;
+    } else {
+      let num = rawNum;
+      let dec = baseDec;
+      if (Number.isFinite(num) && baseUnit) {
+        num = Number(UnitConverter.convertForDisplay(num, baseUnit, prefs));
+        dec = UnitConverter.getDisplayDecimals(baseUnit, baseDec, prefs);
+      }
+      text = Number.isFinite(num) ? num.toFixed(dec) : '—';
     }
-    text = Number.isFinite(num) ? num.toFixed(dec) : '—';
   }
 
   return (
     <SimpleTile
       label={meta.title}
-      id={meta.isCustom ? `val_custom_${meta.customId}` : `val_${meta.id}`}
+      id={
+        meta.isCustom
+          ? `val_custom_${meta.customId}`
+          : meta.isExtendedObd
+            ? `val_obd_${meta.customId}`
+            : `val_${meta.id}`
+      }
       value={text}
       unit={dispUnit}
+      isTextValue={isTextValue}
     />
   );
 }

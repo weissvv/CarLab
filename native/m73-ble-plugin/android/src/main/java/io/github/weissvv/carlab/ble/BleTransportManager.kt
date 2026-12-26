@@ -72,6 +72,7 @@ class BleTransportManager(private val context: Context) : ElmTransport {
         private const val GATT_WRITE_SUCCESS = 0
         private const val GATT_WRITE_BUSY = 201
         private const val GATT_ERROR_133 = 133
+        private const val SAFE_WRITE_CHUNK_BYTES = 17
         private const val MAX_RX_BUFFER_BYTES = 65_536
         private const val SCAN_EMIT_THROTTLE_MS = 600L
         private const val RESPONSE_PENDING_TIMEOUT_MS = 5000
@@ -179,7 +180,7 @@ class BleTransportManager(private val context: Context) : ElmTransport {
         private val diagnosticNamePrefixes = listOf(
             "OBD", "OBDII", "IOS", "VIECAR", "V-LINK", "VLINKER", "VEEPEAK",
             "VGATE", "ELM", "ICAR", "KONNWEI", "CARISTA", "ANDROID", "K-LINE",
-            "BT05", "MLT-BT05", "JDY-", "AT-09", "CARSCANNER", "BLE", "V1.5", "M73"
+            "BT05", "MLT-BT05", "JDY-", "AT-09", "BLE", "V1.5", "M73"
         )
 
         private val ignoredServicePrefixes = listOf("00001800", "00001801", "0000180A", "0000180F", "1800", "1801", "180A", "180F")
@@ -1166,7 +1167,8 @@ class BleTransportManager(private val context: Context) : ElmTransport {
             BluetoothGattCharacteristic.WRITE_TYPE_NO_RESPONSE
         }
 
-        val chunkSize = minOf(payload.size, maxOf(20, maxWritePayload))
+        val safeMaxChunk = minOf(SAFE_WRITE_CHUNK_BYTES, maxWritePayload.coerceAtLeast(1))
+        val chunkSize = minOf(payload.size, safeMaxChunk)
         clearActiveChunkWriteLocked()
         val state = ChunkWriteState(
             payload = payload,
