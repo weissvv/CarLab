@@ -154,7 +154,7 @@ test('VehicleProfileManager imports OBDb JSON and Torque CSV and M73Application 
     if (up === '221001') return '7E9 05 62 10 01 04 B0'; // 1200 / 10 - 40 = 80.0 °C
     return 'OK';
   });
-  const proto = pm.createProtocolInstance(elm, profObdb);
+  const proto = await pm.createProtocolInstance(elm, profObdb);
   await proto.initEcu();
   const d = await proto.pollCycle();
   assert.strictEqual(d.customSensors[profObdb.customPids[0].id], 80);

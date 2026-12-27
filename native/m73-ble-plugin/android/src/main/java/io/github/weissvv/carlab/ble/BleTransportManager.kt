@@ -1280,6 +1280,7 @@ class BleTransportManager(private val context: Context) : ElmTransport {
                     if (activeChunkWrite === state && state.awaitingCallback && state.chunkSeq == expectedSeq && state.offset < state.payload.size) {
                         state.fallbackRunnable = null
                         state.awaitingCallback = false
+                        staleNoResponseCallbacksExpected = (staleNoResponseCallbacksExpected + 1).coerceAtMost(8)
                         writeNextChunkLocked(gatt, txChar, state, retryBusyCount = 0)
                     }
                 }

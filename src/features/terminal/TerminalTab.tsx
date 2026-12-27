@@ -54,7 +54,7 @@ export function TerminalTab({ host }: TerminalTabProps) {
       <div class="glass-card terminal-card-glass">
         <div class="panel-header terminal-panel-header">
           <div class="terminal-header-text">
-            <h2 class="panel-heading">Прямой терминал ELM327</h2>
+            <h2 class="panel-heading">Терминал команд ELM327</h2>
             <p class="panel-sub" id="terminalStatsText">
               {stats}
             </p>
@@ -64,18 +64,18 @@ export function TerminalTab({ host }: TerminalTabProps) {
               id="btnExportRawLog"
               class="glass-btn btn-primary-glass btn-sm"
               type="button"
-              title="Скачать или отправить сырой диагностический лог (.txt)"
+              title="Сохранить или отправить журнал обмена (.txt)"
               onClick={() => {
                 void exportCurrentRawLog(host);
               }}
             >
-              Экспорт лога
+              Сохранить журнал
             </button>
             <button
               id="btnRawLogHistory"
               class="glass-btn btn-glass-secondary btn-sm"
               type="button"
-              title="Автосохранённые сырые логи последних 5 сессий"
+              title="Автосохранённые журналы последних 5 подключений"
               onClick={() => {
                 void openRawLogHistoryModal(host);
               }}

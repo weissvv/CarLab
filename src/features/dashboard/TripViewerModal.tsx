@@ -6,7 +6,7 @@
  *  - Статистика Мин / Средн / Макс по видимому окну
  */
 
-import { useEffect, useRef } from 'preact/hooks';
+import { useEffect, useRef, useState } from 'preact/hooks';
 import { isModalOpen } from '../../state/modals';
 import type { DashboardLoggerHost } from './logger-store';
 import {
@@ -83,7 +83,29 @@ function TripViewerModalContent({ host }: TripViewerModalProps) {
     stats: computeChannelRangeStats(ch.values, startIdx, endIdx)
   }));
 
-  // Перерисовка графика при смене данных, каналов, масштаба, окна или курсора
+  const [viewportTick, setViewportTick] = useState(0);
+
+  // Перерисовка графика при повороте смартфона или изменении размеров контейнера
+  useEffect(() => {
+    const canvas = canvasRef.current;
+    const container = canvas?.parentElement;
+    if (!container) return;
+    const bump = (): void => {
+      setViewportTick((n) => n + 1);
+    };
+    if (typeof ResizeObserver !== 'undefined') {
+      const ro = new ResizeObserver(bump);
+      ro.observe(container);
+      return () => ro.disconnect();
+    }
+    if (typeof window !== 'undefined') {
+      window.addEventListener('resize', bump);
+      return () => window.removeEventListener('resize', bump);
+    }
+    return undefined;
+  }, [parsed]);
+
+  // Перерисовка графика при смене данных, каналов, масштаба, окна, размера экрана или курсора
   useEffect(() => {
     if (!parsed || parsed.pointCount === 0) return;
     const canvas = canvasRef.current;
@@ -258,7 +280,7 @@ function TripViewerModalContent({ host }: TripViewerModalProps) {
     }
 
     ctx.restore();
-  }, [parsed, selectedCols, zoom, offsetRatio, cursorIdx, startIdx, endIdx]);
+  }, [parsed, selectedCols, zoom, offsetRatio, cursorIdx, startIdx, endIdx, viewportTick]);
 
   const updateCursorFromClientX = (clientX: number): void => {
     const canvas = canvasRef.current;
@@ -358,7 +380,7 @@ function TripViewerModalContent({ host }: TripViewerModalProps) {
               {cursorIdx !== null ? (
                 <>
                   <div class="trip-viewer-readout-time">
-                    t = {formatTripTime(parsed.timestamps[cursorIdx] || 0)}
+                    Время: {formatTripTime(parsed.timestamps[cursorIdx] || 0)}
                     {activeFlagsAtCursor.length > 0 ? (
                       <span class="trip-viewer-flag-pills">
                         {' • '}
@@ -475,7 +497,7 @@ function TripViewerModalContent({ host }: TripViewerModalProps) {
               void exportViewingTripCsvAction(host);
             }}
           >
-            Экспорт CSV
+            Сохранить таблицу
           </button>
         ) : null}
       </div>
@@ -486,12 +508,20 @@ function TripViewerModalContent({ host }: TripViewerModalProps) {
 export function TripViewerModal({ host }: TripViewerModalProps) {
   const isOpen = isModalOpen('tripViewer');
 
-  // При закрытии модалки через Escape/closeTopModal гарантированно освобождаем буфер поездки (~24 МБ)
+  // При закрытии модалки через Escape/closeTopModal гарантированно освобождаем буфер поездки (~24 МБ),
+  // включая случай закрытия до завершения асинхронного чтения IndexedDB
   useEffect(() => {
-    if (!isOpen && tripViewerData.peek()) {
+    if (!isOpen && (tripViewerData.peek() || tripViewerLoading.peek())) {
       closeTripViewerAction();
     }
   }, [isOpen]);
+  useEffect(() => {
+    return () => {
+      if (tripViewerData.peek() || tripViewerLoading.peek()) {
+        closeTripViewerAction();
+      }
+    };
+  }, []);
 
   return (
     // biome-ignore lint/a11y/useKeyWithClickEvents: Escape обрабатывается централизованно в GlobalDialogs

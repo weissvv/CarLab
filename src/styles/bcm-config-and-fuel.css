@@ -507,6 +507,13 @@
   min-width: 0;
 }
 
+.all-sensors-status-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
 .all-sensors-subtitle {
   font-size: 0.72rem;
   color: var(--text-secondary);

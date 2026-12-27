@@ -12,6 +12,7 @@ import { UnitConverter } from '../../core/formula-engine';
 import { estimateGear } from '../../core/session-polling';
 import {
   ecuFlags,
+  isEngineRunning,
   misfires,
   peakRpm,
   rpm,
@@ -74,7 +75,7 @@ export function HeroGaugesWidget() {
         <div class="card-top-row">
           <span class="micro-header">Скорость</span>
           <span class="gear-badge" id="valGearAux">
-            {gear === 'нейтраль' ? 'КПП: N' : `КПП: ${gear}`}
+            {gear === 'нейтраль' ? 'Нейтраль' : `Передача: ${gear}`}
           </span>
         </div>
         <div class="hero-digital-row">
@@ -131,11 +132,11 @@ export function MisfiresWidget() {
         </div>
       </div>
       <div class="misfire-cycle-summary">
-        <span>Влияет на нейтрализатор:</span>
+        <span>Влияет на катализатор:</span>
         <span
           class="mono-badge"
           id="misCycle"
-          title="Суммарный счётчик пропусков зажигания, влияющих на нейтрализатор"
+          title="Суммарный счётчик пропусков зажигания, влияющих на катализатор"
         >
           {cycleTotal}
         </span>
@@ -157,14 +158,14 @@ export function SparkWidget() {
       <span class="tile-label">Зажигание / Детонация</span>
       <div class="spark-split-grid">
         <div class="spark-split-col">
-          <span class="spark-sub-label">УОЗ</span>
+          <span class="spark-sub-label">Угол</span>
           <span class="tile-num-split" id="valSpark">
             {spk.toFixed(1)}°
           </span>
         </div>
         <div class="spark-split-divider" />
         <div class="spark-split-col">
-          <span class="spark-sub-label">Отскок</span>
+          <span class="spark-sub-label">Сдвиг</span>
           <span class={isKnock ? 'tile-num-split active-knock' : 'tile-num-split'} id="valRetard">
             {isKnock ? `-${Math.abs(ret).toFixed(1)}°` : '0.0°'}
           </span>
@@ -176,7 +177,7 @@ export function SparkWidget() {
 
 export function TempWidget() {
   const t = temp.value;
-  const r = rpm.value;
+  const running = isEngineRunning.value;
   const prefs = unitPrefs.value;
   const dispVal = Number(UnitConverter.convertForDisplay(t, '°C', prefs));
   const dispDec = UnitConverter.getDisplayDecimals('°C', 0, prefs);
@@ -186,7 +187,7 @@ export function TempWidget() {
       ? 'var(--apple-rose)'
       : t >= 97
         ? 'var(--apple-amber)'
-        : t < 60 && r > 300
+        : t < 60 && running
           ? '#64D2FF'
           : 'var(--text-primary)';
   const tempRatio = Math.max(0, Math.min(1, t / 115));
@@ -275,8 +276,8 @@ export function OscTileWidget() {
             id="btnOpenOscModalFromTile"
             class="osc-tile-expand-btn"
             type="button"
-            title="Развернуть осциллограф на весь экран"
-            aria-label="Открыть осциллограф на весь экран"
+            title="Развернуть график на весь экран"
+            aria-label="Открыть график на весь экран"
             onClick={(e) => {
               e.stopPropagation();
               if (!isEditMode.value) oscEngine.openModal();
@@ -349,7 +350,7 @@ export function EcuFlagsWidget() {
       <div class="glass-chips-grid">
         {enabled.length === 0 ? (
           <div class="flags-empty-hint">
-            Все флаги скрыты. Нажмите «Настроить», чтобы вернуть нужные.
+            Все индикаторы скрыты. Нажмите «Настроить», чтобы вернуть нужные.
           </div>
         ) : (
           enabled.map((item) => {

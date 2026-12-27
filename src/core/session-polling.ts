@@ -309,8 +309,8 @@ export async function runPollLoop(ctx: SessionInternalContext): Promise<void> {
                     }
                     const reason =
                       fresh && Number.isFinite(fresh.speed) && fresh.speed > 0
-                        ? `Началось движение (${fresh.speed} км/ч) — управление регулятором возвращено ЭБУ`
-                        : 'Не удалось подтвердить скорость 0 км/ч (21 01) — управление регулятором возвращено ЭБУ';
+                        ? `Автомобиль начал движение (${fresh.speed} км/ч) — ручное управление отключено`
+                        : 'Не удалось подтвердить, что автомобиль стоит — ручное управление отключено';
                     ctx.elm.log('warn', reason);
                     ctx.callbacks.showToast?.(reason, 4000);
                     void ctx.saveRawLogSnapshot('reg_moving_guard', { minIntervalMs: 20000 });
@@ -360,8 +360,8 @@ export async function runPollLoop(ctx: SessionInternalContext): Promise<void> {
                       // ignore release error
                     }
                     const warnMsg = isSafetyReject
-                      ? `${msg} Управление регулятором возвращено ЭБУ.`
-                      : `ЭБУ прекратил удержание регулятора: ${msg}`;
+                      ? `${msg} Ручное управление отключено.`
+                      : `Автомобиль прекратил удержание настройки: ${msg}`;
                     ctx.elm.log('warn', warnMsg);
                     if (isSafetyReject) {
                       ctx.callbacks.showToast?.(warnMsg, 4000);

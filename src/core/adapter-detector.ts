@@ -110,7 +110,7 @@ export function classifyBluetoothDevice(
       kind: 'wrong_car_headunit',
       isValidObd: false,
       isWrongDevice: true,
-      badgeText: 'Не OBD / медиа',
+      badgeText: 'Не адаптер',
       warningText: `«${name}» похоже на мультимедиа, гарнитуру или аудиоустройство, а не на адаптер ELM327.`
     };
   }
@@ -259,7 +259,7 @@ export async function runAdapterAutoDetect(probes: AutoDetectProbes): Promise<Au
       found: false,
       selected: null,
       candidates: [],
-      reason: 'OBD-адаптеры не найдены по Wi-Fi, Bluetooth Classic и BLE'
+      reason: 'Адаптеры не найдены по Wi-Fi и Bluetooth'
     };
   }
 
@@ -291,6 +291,6 @@ export async function runAdapterAutoDetect(probes: AutoDetectProbes): Promise<Au
     candidates: sorted,
     reason: autoSelect
       ? `Найден адаптер: ${autoSelect.name}`
-      : `Найдено ${sorted.length} OBD-адаптеров — выберите нужный в списке`
+      : `Найдено ${sorted.length} адаптеров — выберите нужный в списке`
   };
 }

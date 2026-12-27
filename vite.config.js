@@ -45,7 +45,14 @@ function capacitorPwaStubPlugin() {
 function copyPublicStaticAssetsPlugin(isCapacitorBuild) {
   const filesToEmit = isCapacitorBuild
     ? ['icon-192.png', 'icon-512.png', 'apple-touch-icon.png']
-    : ['icon-192.png', 'icon-512.png', 'apple-touch-icon.png', 'privacy.html', 'source.json'];
+    : [
+        'icon-192.png',
+        'icon-512.png',
+        'icon-maskable-512.png',
+        'apple-touch-icon.png',
+        'privacy.html',
+        'source.json'
+      ];
 
   return {
     name: 'carlab-copy-public-static-assets',
@@ -111,27 +118,8 @@ export default defineConfig(({ command, mode }) => {
             groups: [
               {
                 name: 'vendor-preact',
-                test: /[\\/]node_modules[\\/](?:preact|@preact)[\\/]/
-              },
-              {
-                name: 'dtc-vaz',
-                test: /[\\/]src[\\/]core[\\/]dtc-catalog[\\/](?:vaz-|obd2-base|ftb-)/
-              },
-              {
-                name: 'protocols-vaz-body',
-                test: /[\\/]src[\\/]core[\\/]protocols[\\/](?:vaz-body|vaz-bcm|vaz-transmission)/
-              },
-              {
-                name: 'protocols-vaz-engine',
-                test: /[\\/]src[\\/]core[\\/]protocols[\\/](?:vaz-can|vaz-ems31xx|vaz-legacy|mikas|vaz-firmware|vaz-recorder|m73|vaz\.ts)/
-              },
-              {
-                name: 'protocols-obd2',
-                test: /[\\/]src[\\/]core[\\/]protocols[\\/](?:obd2|vag-tp20)/
-              },
-              {
-                name: 'ui-secondary',
-                test: /[\\/]src[\\/]features[\\/](?:dtc|actuators|terminal|profiles|passport|speed-test)[\\/]/
+                test: /[\\/]node_modules[\\/](?:preact|@preact)[\\/]/,
+                priority: 20
               }
             ]
           }

@@ -29,11 +29,15 @@ import {
   setAllSensorsFilteredIds,
   setAllSensorsUpdateOnlyVisible,
   setAllSensorsVisibleIds,
-  VisibleSensorTracker
+  setWidgetGalleryTab,
+  VisibleSensorTracker,
+  widgetGalleryTab
 } from '../src/features/dashboard/all-sensors-store';
 import {
   applyProfileContext,
+  closeWidgetGallery,
   getActiveObdSensorIds,
+  openWidgetGallery,
   resetDashboardFeatureState
 } from '../src/features/dashboard/store';
 import { closeAllModals } from '../src/state/modals';
@@ -631,14 +635,43 @@ describe('All Sensors modal & UpdateOnlyVisible polling queue filtering', () => 
     });
     const allIds = rows.map((r) => r.pollId);
 
-    // Открываем модалку «Все датчики» — UpdateOnlyVisible=true по умолчанию
-    openAllSensorsModal();
+    const dashboardIds = getActiveObdSensorIds(false);
+
+    // Открываем объединённую галерею на вкладке «Виджеты» — очередь опроса остаётся на виджетах панели
+    openWidgetGallery();
+    assert.strictEqual(widgetGalleryTab.value, 'widgets');
     setAllSensorsUpdateOnlyVisible(true);
     setAllSensorsFilteredIds(allIds);
+    setAllSensorsVisibleIds(['rpm', 'oilTemp']);
+    assert.deepStrictEqual(
+      getActiveObdSensorIds(false),
+      dashboardIds,
+      'Widgets tab must keep standard dashboard polling queue'
+    );
+
+    // Переключаемся на вкладку «Все датчики» — UpdateOnlyVisible=true перехватывает опрос
+    setWidgetGalleryTab('sensors');
     setAllSensorsVisibleIds(['rpm', 'oilTemp']);
 
     const activeIdsVisible = getActiveObdSensorIds(false);
     assert.deepStrictEqual(activeIdsVisible, ['rpm', 'oilTemp']);
+
+    // Возврат на вкладку «Виджеты» снова отдаёт приоритет виджетам панели
+    setWidgetGalleryTab('widgets');
+    assert.deepStrictEqual(
+      getActiveObdSensorIds(false),
+      dashboardIds,
+      'Returning to widgets tab must restore dashboard polling queue'
+    );
+    closeWidgetGallery();
+
+    // Открываем сразу вкладку «Все датчики» через openAllSensorsModal() — UpdateOnlyVisible=true
+    openAllSensorsModal();
+    assert.strictEqual(widgetGalleryTab.value, 'sensors');
+    setAllSensorsUpdateOnlyVisible(true);
+    setAllSensorsFilteredIds(allIds);
+    setAllSensorsVisibleIds(['rpm', 'oilTemp']);
+    assert.deepStrictEqual(getActiveObdSensorIds(false), ['rpm', 'oilTemp']);
 
     const planVisible = obd.buildPollPlan(activeIdsVisible);
     const plannedVisiblePids = planVisible.flatMap((b) => b.items.map((i) => i.pidHex));
@@ -723,6 +756,6 @@ describe('All Sensors modal & UpdateOnlyVisible polling queue filtering', () => 
     assert.ok(snapshotText.includes('1850'));
     assert.ok(snapshotText.includes('92'));
     assert.ok(snapshotText.includes('4.50'));
-    assert.ok(snapshotText.includes('MAP Speed-Density'));
+    assert.ok(snapshotText.includes('По давлению во впуске'));
   });
 });

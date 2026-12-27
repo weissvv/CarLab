@@ -813,42 +813,112 @@ describe('Step 7.2: Per-ECU-family sensor & customSensors UI coverage invariants
     });
   });
 
-  test('4) ME17.9.7 CAN: 22 00 06 extra parameters + 22 00 0B catalyst passport fully covered in UI', async () => {
-    const sample620001 = new Uint8Array(67);
-    sample620001.set([0x62, 0x00, 0x01], 0);
-    const elm = makeFakeElm((cmd) =>
-      cmd.replace(/\s+/g, '').toUpperCase() === '220001' ? encodeCan11IsoTp(sample620001) : 'OK'
+  test('4) УАЗ ME17.9.71 CAN & ВАЗ ME17.9.7(1) CAN: all parsed frames fully covered in UI', async () => {
+    const sampleUaz620001 = new Uint8Array(67);
+    sampleUaz620001.set([0x62, 0x00, 0x01], 0);
+    sampleUaz620001[4] = 142; // 14.2 V
+    sampleUaz620001[5] = 184; // 90 C
+    const elmUaz = makeFakeElm((cmd) =>
+      cmd.replace(/\s+/g, '').toUpperCase() === '220001' ? encodeCan11IsoTp(sampleUaz620001) : 'OK'
     );
-    const profile: VehicleProfile = {
+    const uazProfile: VehicleProfile = {
+      id: 'uaz_me1797',
+      name: 'УАЗ ME17.9.71 CAN',
+      protocolType: 'vaz_ext',
+      ecuFamily: 'uaz_me1797'
+    };
+    const uazCanProto = new VazCanUdsProtocol(elmUaz, {
+      id: 'uaz_me1797',
+      ecuFamily: 'uaz_me1797'
+    });
+    uazCanProto.delay = async () => {};
+    await uazCanProto.initEcu();
+    const vazUaz = new VazExtendedProtocol(elmUaz, uazProfile);
+    vazUaz._canDelegate = uazCanProto;
+    vazUaz.detectedBus = 'CAN';
+    vazUaz.isInitialized = true;
+
+    const uazData = BaseProtocol.createEmptyData();
+    const u01 = new Uint8Array(67);
+    u01.set([0x62, 0x00, 0x01], 0);
+    for (let i = 3; i < u01.length; i++) u01[i] = 0x25;
+    assert.ok(VazCanFrameParsers.parseFrame220001(u01, uazData, { familyId: 'uaz_me1797' }));
+
+    const u02 = new Uint8Array(47);
+    u02.set([0x62, 0x00, 0x02], 0);
+    for (let i = 3; i < u02.length; i++) u02[i] = 0x15;
+    assert.ok(VazCanFrameParsers.parseFrame220002(u02, uazData, { familyId: 'uaz_me1797' }));
+
+    const u03 = new Uint8Array(28);
+    u03.set([0x62, 0x00, 0x03], 0);
+    for (let i = 3; i < u03.length; i++) u03[i] = 0x45;
+    assert.ok(VazCanFrameParsers.parseFrame220003(u03, uazData, { familyId: 'uaz_me1797' }));
+
+    const u06 = new Uint8Array(12);
+    u06.set([0x62, 0x00, 0x06], 0);
+    for (let i = 3; i < u06.length; i++) u06[i] = 0x22;
+    assert.ok(VazCanFrameParsers.parseFrame220006Me17(u06, uazData));
+
+    const u07 = new Uint8Array(32);
+    u07.set([0x62, 0x00, 0x07], 0);
+    for (let i = 3; i < u07.length; i++) u07[i] = 0x20;
+    assert.ok(VazCanFrameParsers.parseFrame220007(u07, uazData, { familyId: 'uaz_me1797' }));
+
+    const u0b = new Uint8Array([0x62, 0x00, 0x0b, 0x03, 0x00, 0x05, 0x40, 0x00]);
+    const cat = VazCanFrameParsers.parseFrame22000B(u0b, uazData, { familyId: 'uaz_me1797' });
+    assert.ok(cat && cat.me17CatDelta !== null);
+
+    assertFamilyCoverage({
+      familyName: 'УАЗ ME17.9.71 CAN',
+      profile: uazProfile,
+      protocol: vazUaz,
+      parsed: uazData,
+      documentedInternalCustomKeys: new Set(['egasCh1', 'egasCh2', 'egasCh3', 'egasCh4']),
+      passportCustomKeys: new Set(['me17StatusFlags', 'me17CatCounter', 'me17CatDelta'])
+    });
+
+    // ВАЗ Bosch ME17.9.7(1) CAN (`se.java`): 22 00 01/02/03/07 (без 22 00 06 и 22 00 0B)
+    const vazProfile: VehicleProfile = {
       id: 'vaz_me1797',
       name: 'ВАЗ ME17.9.7 CAN',
       protocolType: 'vaz_ext',
       ecuFamily: 'vaz_me1797'
     };
-    const canProto = new VazCanUdsProtocol(elm, { id: 'vaz_me1797', ecuFamily: 'vaz_me1797' });
-    canProto.delay = async () => {};
-    await canProto.initEcu();
-    const vaz = new VazExtendedProtocol(elm, profile);
-    vaz._canDelegate = canProto;
-    vaz.detectedBus = 'CAN';
-    vaz.isInitialized = true;
+    const vazCanProto = new VazCanUdsProtocol(elmUaz, {
+      id: 'vaz_me1797',
+      ecuFamily: 'vaz_me1797'
+    });
+    vazCanProto.delay = async () => {};
+    await vazCanProto.initEcu();
+    const vazCanWrap = new VazExtendedProtocol(elmUaz, vazProfile);
+    vazCanWrap._canDelegate = vazCanProto;
+    vazCanWrap.detectedBus = 'CAN';
+    vazCanWrap.isInitialized = true;
 
-    const data = BaseProtocol.createEmptyData();
-    const b06 = new Uint8Array(12);
-    b06.set([0x62, 0x00, 0x06], 0);
-    for (let i = 3; i < b06.length; i++) b06[i] = 0x22;
-    assert.ok(VazCanFrameParsers.parseFrame220006Me17(b06, data));
-
-    const b0b = new Uint8Array([0x62, 0x00, 0x0b, 0x03, 0x00, 0x05, 0x40, 0x00]);
-    const cat = VazCanFrameParsers.parseFrame22000B(b0b, data, { familyId: 'vaz_me1797' });
-    assert.ok(cat && cat.me17CatDelta !== null);
+    const vazData = BaseProtocol.createEmptyData();
+    const v01 = new Uint8Array(64);
+    v01.set([0x62, 0x00, 0x01], 0);
+    for (let i = 3; i < v01.length; i++) v01[i] = 0x25;
+    assert.ok(VazCanFrameParsers.parseFrame220001(v01, vazData, { familyId: 'vaz_me1797' }));
+    const v02 = new Uint8Array(55);
+    v02.set([0x62, 0x00, 0x02], 0);
+    for (let i = 3; i < v02.length; i++) v02[i] = 0x15;
+    assert.ok(VazCanFrameParsers.parseFrame220002(v02, vazData, { familyId: 'vaz_me1797' }));
+    const v03 = new Uint8Array(28);
+    v03.set([0x62, 0x00, 0x03], 0);
+    for (let i = 3; i < v03.length; i++) v03[i] = 0x45;
+    assert.ok(VazCanFrameParsers.parseFrame220003(v03, vazData, { familyId: 'vaz_me1797' }));
+    const v07 = new Uint8Array(34);
+    v07.set([0x62, 0x00, 0x07], 0);
+    for (let i = 3; i < v07.length; i++) v07[i] = 0x20;
+    assert.ok(VazCanFrameParsers.parseFrame220007(v07, vazData, { familyId: 'vaz_me1797' }));
 
     assertFamilyCoverage({
-      familyName: 'ME17.9.7 CAN',
-      profile,
-      protocol: vaz,
-      parsed: data,
-      passportCustomKeys: new Set(['me17StatusFlags', 'me17CatCounter', 'me17CatDelta'])
+      familyName: 'ВАЗ ME17.9.7 CAN',
+      profile: vazProfile,
+      protocol: vazCanWrap,
+      parsed: vazData,
+      documentedInternalCustomKeys: new Set(['egasCh1', 'egasCh2', 'egasCh3', 'egasCh4'])
     });
   });
 
@@ -896,32 +966,78 @@ describe('Step 7.2: Per-ECU-family sensor & customSensors UI coverage invariants
     });
   });
 
-  test('6) ME17.9.7 K-Line: 21 01 parsed sensors, misfires and flags fully covered in UI', () => {
-    const profile: VehicleProfile = {
-      id: 'vaz_me1797',
-      name: 'Bosch ME17.9.7 K-Line',
+  test('6) УАЗ ME17.9.7 K-Line & ВАЗ ME17.9.7 K-Line: parsed sensors, misfires, ADC and flags fully covered in UI', () => {
+    // 6a) УАЗ Bosch ME17.9.7 / ME17.9.71 K-Line (встроенный АЦП + pedalPos + пропуски в 21 01)
+    const uazProfile: VehicleProfile = {
+      id: 'uaz_me1797',
+      name: 'УАЗ Bosch ME17.9.7 K-Line',
       protocolType: 'vaz_ext',
-      ecuFamily: 'vaz_me1797'
+      ecuFamily: 'uaz_me1797'
     };
-    const proto = new VazExtendedProtocol(dummyElm, profile);
-    proto.detectedFamily = VAZ_ECU_FAMILIES.vaz_me1797;
-    proto.detectedBus = 'KLINE';
-    proto.isInitialized = true;
+    const uazProto = new VazExtendedProtocol(dummyElm, uazProfile);
+    uazProto.detectedFamily = VAZ_ECU_FAMILIES.uaz_me1797;
+    uazProto.detectedBus = 'KLINE';
+    uazProto.isInitialized = true;
 
-    const data = BaseProtocol.createEmptyData();
+    const uazData = BaseProtocol.createEmptyData();
     const b01 = new Uint8Array(120);
     b01.set([0x61, 0x01], 0);
     for (let i = 2; i < b01.length; i++) b01[i] = 0x25;
     b01[48] = 0x03;
     b01[107] = 0x38;
     b01[116] = 0x0f;
-    assert.ok(VazFrameParsers.parseMe1797KlineFrame2101(toHex(b01), data));
+    assert.ok(VazFrameParsers.parseMe1797KlineFrame2101(toHex(b01), uazData));
 
     assertFamilyCoverage({
-      familyName: 'ME17.9.7 K-Line',
-      profile,
-      protocol: proto,
-      parsed: data
+      familyName: 'УАЗ ME17.9.7 K-Line',
+      profile: uazProfile,
+      protocol: uazProto,
+      parsed: uazData
+    });
+
+    // 6b) ВАЗ Bosch ME17.9.7(1) K-Line (карта М74: 21 01 / 02 / 03 / 07)
+    const vazProfile: VehicleProfile = {
+      id: 'vaz_me1797',
+      name: 'ВАЗ Bosch ME17.9.7 K-Line',
+      protocolType: 'vaz_ext',
+      ecuFamily: 'vaz_me1797'
+    };
+    const vazProto = new VazExtendedProtocol(dummyElm, vazProfile);
+    vazProto.detectedFamily = VAZ_ECU_FAMILIES.vaz_me1797;
+    vazProto.detectedBus = 'KLINE';
+    vazProto.isInitialized = true;
+
+    const vazData = BaseProtocol.createEmptyData();
+    const v01 = new Uint8Array(64);
+    v01.set([0x61, 0x01], 0);
+    for (let i = 2; i < v01.length; i++) v01[i] = 0x25;
+    v01[59] = 0xff;
+    v01[60] = 0x0f;
+    assert.ok(VazFrameParsers.parseM74KlineFrame2101(toHex(v01), vazData));
+
+    const v02 = new Uint8Array(45);
+    v02.set([0x61, 0x02], 0);
+    for (let i = 2; i < v02.length; i++) v02[i] = 0x15;
+    assert.ok(VazFrameParsers.parseM74KlineFrame2102(toHex(v02), vazData));
+
+    const v03 = new Uint8Array(32);
+    v03.set([0x61, 0x03], 0);
+    for (let i = 2; i < v03.length; i++) v03[i] = 0x45;
+    assert.ok(
+      VazFrameParsers.parseM74KlineFrame2103(toHex(v03), vazData, { familyId: 'vaz_me1797' })
+    );
+
+    const v07 = new Uint8Array(34);
+    v07.set([0x61, 0x07], 0);
+    for (let i = 2; i < v07.length; i++) v07[i] = 0x20;
+    assert.ok(VazFrameParsers.parseM74KlineFrame2107(toHex(v07), vazData));
+
+    assertFamilyCoverage({
+      familyName: 'ВАЗ ME17.9.7 K-Line',
+      profile: vazProfile,
+      protocol: vazProto,
+      parsed: vazData,
+      documentedInternalCustomKeys: new Set(['egasCh1', 'egasCh2', 'egasCh3', 'egasCh4'])
     });
   });
 

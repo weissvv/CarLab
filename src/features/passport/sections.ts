@@ -3,7 +3,7 @@
  */
 
 import { FUEL_METHOD_LABELS } from '../../core/fuel-calculator';
-import type { VazBodyScanResult } from '../../core/protocols/vaz';
+import type { VazBodyScanResult } from '../../core/protocols/vaz-body-modules';
 import {
   type DetectedVazBus,
   identifyEcuFirmware
@@ -25,16 +25,16 @@ const BRAND_LABELS: Record<EcuDetectedMeta['brand'], string> = {
 };
 
 const BUS_TYPE_LABELS: Record<EcuDetectedMeta['bus'], string> = {
-  KLINE: 'K-Line (KWP2000)',
-  CAN: 'CAN (ISO 15765, 500 кбод)',
+  KLINE: 'K-Line',
+  CAN: 'CAN (высокоскоростная)',
   CAN_OR_KLINE: 'CAN / K-Line',
-  KLINE_9600_RAW: 'K-Line 9600 бод (RAW / Микас)'
+  KLINE_9600_RAW: 'K-Line (Микас)'
 };
 
 const CONFIDENCE_LABELS: Record<EcuDetectedMeta['confidence'], string> = {
-  high: 'Высокая (по идентификатору ПО)',
-  medium: 'Средняя (по каталожному номеру)',
-  low: 'Низкая (по типу шины)'
+  high: 'Высокая (по версии прошивки)',
+  medium: 'Средняя (по номеру блока)',
+  low: 'Низкая (по типу связи)'
 };
 
 function _inferBusHint(busStr?: string): DetectedVazBus | null {
@@ -46,7 +46,7 @@ function _inferBusHint(busStr?: string): DetectedVazBus | null {
 
 function _formatEuroLabel(euroClass: string): string {
   const map: Record<string, string> = {
-    R83: 'Россия-83 (без ДК)',
+    R83: 'Россия-83 (без датчика кислорода)',
     E2: 'Евро-2',
     E3: 'Евро-3',
     E4: 'Евро-4',
@@ -81,13 +81,50 @@ export interface PassportSection {
   clearAction?: PassportClearAction;
 }
 
+function formatRecorderSeconds(sec: number | null | undefined): string {
+  if (sec === null || sec === undefined || !Number.isFinite(sec)) return '—';
+  const total = Math.max(0, Math.round(sec));
+  if (total < 60) return `${total} с`;
+  const h = Math.floor(total / 3600);
+  const rem = total % 3600;
+  const m = Math.floor(rem / 60);
+  const s = rem % 60;
+  if (h > 0) return `${h} ч ${m} мин ${s} с`;
+  return `${m} мин ${s} с`;
+}
+
+function formatRecorderMinutes(min: number | null | undefined, includeYears = false): string {
+  if (min === null || min === undefined || !Number.isFinite(min)) return '—';
+  const total = Math.max(0, Math.round(min));
+  if (total < 60) return `${total} мин`;
+  if (includeYears && total >= 525960) {
+    const y = Math.floor(total / 525960);
+    const remY = total % 525960;
+    const d = Math.floor(remY / 1440);
+    const remD = remY % 1440;
+    const h = Math.floor(remD / 60);
+    const m = remD % 60;
+    return `${y} г ${d} д ${h} ч ${m} мин`;
+  }
+  if (total >= 1440) {
+    const d = Math.floor(total / 1440);
+    const remD = total % 1440;
+    const h = Math.floor(remD / 60);
+    const m = remD % 60;
+    return `${d} д ${h} ч ${m} мин`;
+  }
+  const h = Math.floor(total / 60);
+  const m = total % 60;
+  return `${h} ч ${m} мин`;
+}
+
 export function buildEcuInfoSections(info: EcuInfo): PassportSection[] {
   const generalRows: PassportRow[] = [
     ['Профиль', info.protocol || '—'],
-    ['Шина', info.bus || '—']
+    ['Тип связи', info.bus || '—']
   ];
   if (info.telemetryModeLabel) {
-    generalRows.push(['Режим телеметрии', info.telemetryModeLabel]);
+    generalRows.push(['Режим чтения данных', info.telemetryModeLabel]);
   }
   if (info.fuelCalcMethod && info.fuelCalcMethod !== 'none') {
     generalRows.push([
@@ -97,13 +134,13 @@ export function buildEcuInfoSections(info: EcuInfo): PassportSection[] {
   }
   generalRows.push(['VIN', info.vin || '—'], ['Калибровка / Прошивка', info.calibrationId || '—']);
   if (info.hardwareId && info.hardwareId !== '—') {
-    generalRows.push(['Каталожный номер ЭБУ', info.hardwareId]);
+    generalRows.push(['Каталожный номер блока', info.hardwareId]);
   }
   generalRows.push(['Блок управления', info.ecuName || '—']);
 
   const sections: PassportSection[] = [
     {
-      title: 'Общие сведения ЭБУ',
+      title: 'Общие сведения',
       rows: generalRows
     }
   ];
@@ -118,18 +155,18 @@ export function buildEcuInfoSections(info: EcuInfo): PassportSection[] {
 
   if (resolvedMeta) {
     sections.push({
-      title: 'Классификация ЭБУ (реестр)',
+      title: 'Определение блока управления',
       rows: [
         ['Марка', BRAND_LABELS[resolvedMeta.brand] || resolvedMeta.brand.toUpperCase()],
-        ['Семейство ЭБУ', resolvedMeta.name],
+        ['Модель блока', resolvedMeta.name],
         ['Экокласс', _formatEuroLabel(resolvedMeta.euroClass)],
         [
           'Привод дросселя',
           resolvedMeta.throttleType === 'electronic'
-            ? 'Электронный (E-Gas)'
+            ? 'Электронная педаль газа'
             : 'Механический (тросик)'
         ],
-        ['Шина семейства', BUS_TYPE_LABELS[resolvedMeta.bus] || resolvedMeta.bus],
+        ['Тип связи', BUS_TYPE_LABELS[resolvedMeta.bus] || resolvedMeta.bus],
         [
           'Точность определения',
           CONFIDENCE_LABELS[resolvedMeta.confidence] || resolvedMeta.confidence
@@ -138,47 +175,92 @@ export function buildEcuInfoSections(info: EcuInfo): PassportSection[] {
     });
   }
 
+  if (info.passport1A80) {
+    const p80 = info.passport1A80;
+    const rows80: PassportRow[] = [];
+    if (p80.hardwareId) rows80.push(['Каталожный номер ЭБУ', p80.hardwareId]);
+    if (p80.engineType) rows80.push(['Система / тип двигателя', p80.engineType]);
+    if (p80.supplierCode) rows80.push(['Код ЭБУ поставщика', p80.supplierCode]);
+    if (p80.softwareCode) rows80.push(['Код программы поставщика', p80.softwareCode]);
+    if (p80.softwareVersion) rows80.push(['Версия программы поставщика', p80.softwareVersion]);
+    if (p80.diagDataId) rows80.push(['Идентификатор диагн. данных', p80.diagDataId]);
+    if (p80.approvalNumber) rows80.push(['Номер утверждения', p80.approvalNumber]);
+    if (rows80.length > 0) {
+      sections.push({
+        title: 'Идентификация ЭБУ (1A 80)',
+        rows: rows80
+      });
+    }
+  }
+
   if (info.recorder) {
     const r = info.recorder;
-    const isCanRecorder =
-      /CAN|UDS|22\s*00/i.test(String(info.protocol || '')) || /CAN/i.test(String(info.bus || ''));
-    const isM73Recorder =
-      /М73|M73/i.test(String(info.protocol || '')) || /М73|M73/i.test(String(info.ecuName || ''));
-    const recorderTitle = isCanRecorder
-      ? 'Регистратор ЭБУ (Кадр 22 00 05)'
-      : isM73Recorder
-        ? 'Регистратор М73 (Кадр 21 05)'
-        : 'Регистратор ЭБУ (Кадр 21 05)';
-    sections.push({
-      title: recorderTitle,
-      rows: [
-        ['Код двигателя', r.engineCode || '—'],
-        ['Дата программирования', r.programDate || '—'],
-        ['Общий пробег', r.totalMileageKm !== null ? `${r.totalMileageKm} км` : '—'],
-        ['Общий расход топлива', r.totalFuelLiters !== null ? `${r.totalFuelLiters} л` : '—'],
-        ['Наработка ДВС', r.totalEngineTimeMin !== null ? `${r.totalEngineTimeMin} мин` : '—'],
-        ['Число пусков', r.engineStartsCount !== null ? r.engineStartsCount : '—'],
-        ['Время с перегревом', r.overheatTimeMin !== null ? `${r.overheatTimeMin} мин` : '—'],
-        ['Время с детонацией', r.knockTimeMin !== null ? `${r.knockTimeMin} мин` : '—'],
-        ['Превышения оборотов', r.overRevCount !== null ? r.overRevCount : '—'],
-        ['Время с лампой MIL', r.milTimeMin !== null ? `${r.milTimeMin} мин` : '—'],
-        ['Время с пропусками', r.misfireTimeMin !== null ? `${r.misfireTimeMin} мин` : '—'],
-        ['Время с неисправным ДК', r.o2FaultTimeMin != null ? `${r.o2FaultTimeMin} мин` : '—'],
-        ['Время с прочими ошибками', r.auxFaultTimeMin != null ? `${r.auxFaultTimeMin} мин` : '—'],
-        ['Отключения АКБ', r.batteryDisconnects !== null ? r.batteryDisconnects : '—'],
-        ['Время на высоких оборотах', r.highRpmTimeMin != null ? `${r.highRpmTimeMin} мин` : '—'],
-        ['Время на полной нагрузке', r.fullLoadTimeMin != null ? `${r.fullLoadTimeMin} мин` : '—'],
-        [
-          'Критический перегрев',
-          r.criticalOverheatMin != null ? `${r.criticalOverheatMin} мин` : '—'
-        ],
-        [
-          'Критические пропуски',
-          r.criticalMisfireMin != null ? `${r.criticalMisfireMin} мин` : '—'
-        ],
-        ['Регистратор активен', r.recorderActive === null ? '—' : r.recorderActive ? 'Да' : 'Нет']
-      ]
-    });
+    if (r.schema === 'j72') {
+      sections.push({
+        title: 'Бортовой регистратор Январь 7.2',
+        rows: [
+          ['Дата изготовления автомобиля', r.manufactureDate || r.programDate || '—'],
+          ['Код для запасных частей', r.sparePartCode || r.firmwareId || '—'],
+          ['Серийный номер двигателя', r.engineSerial || r.engineCode || '—'],
+          ['Общий пробег', r.totalMileageKm !== null ? `${r.totalMileageKm} км` : '—'],
+          ['Общий расход топлива', r.totalFuelLiters !== null ? `${r.totalFuelLiters} л` : '—'],
+          ['Время работы двигателя', formatRecorderMinutes(r.totalEngineTimeMin, true)],
+          ['Время с перегревом ОЖ', formatRecorderSeconds(r.overheatTimeSec)],
+          ['Время на заниженных УОЗ (детонация)', formatRecorderMinutes(r.knockTimeMin)],
+          [
+            'Попыток пуска двигателя',
+            r.startAttemptsCount !== null && r.startAttemptsCount !== undefined
+              ? r.startAttemptsCount
+              : '—'
+          ],
+          ['Удачных пусков двигателя', r.engineStartsCount !== null ? r.engineStartsCount : '—'],
+          ['Время превышения макс. оборотов', formatRecorderMinutes(r.overRevTimeMin)],
+          ['Превышение скорости (обкатка 1)', formatRecorderMinutes(r.breakInOverspeed1Min)],
+          ['Превышение скорости (обкатка 2)', formatRecorderMinutes(r.breakInOverspeed2Min)],
+          ['Время работы без датчика скорости', formatRecorderMinutes(r.noSpeedSensorMin)],
+          [
+            'Отключения клеммы 30 (АКБ)',
+            r.batteryDisconnects !== null ? r.batteryDisconnects : '—'
+          ],
+          ['Время с пропусками зажигания', formatRecorderMinutes(r.misfireTimeMin)],
+          ['Время без датчика детонации', formatRecorderMinutes(r.noKnockSensorMin)],
+          ['Время без датчика кислорода', formatRecorderMinutes(r.o2FaultTimeMin)],
+          ['Время с лампой Check Engine (MIL)', formatRecorderMinutes(r.milTimeMin)],
+          [
+            'Изменение сервисных записей',
+            r.recorderActive === null ? '—' : r.recorderActive ? 'Да' : 'Нет'
+          ]
+        ]
+      });
+    } else {
+      const isM73Recorder =
+        /М73|M73/i.test(String(info.protocol || '')) || /М73|M73/i.test(String(info.ecuName || ''));
+      const recorderTitle = isM73Recorder ? 'Бортовой регистратор М73' : 'Бортовой регистратор';
+      sections.push({
+        title: recorderTitle,
+        rows: [
+          ['Код двигателя', r.engineCode || '—'],
+          ['Дата программирования', r.programDate || '—'],
+          ['Общий пробег', r.totalMileageKm !== null ? `${r.totalMileageKm} км` : '—'],
+          ['Общий расход топлива', r.totalFuelLiters !== null ? `${r.totalFuelLiters} л` : '—'],
+          ['Время работы двигателя', formatRecorderMinutes(r.totalEngineTimeMin, true)],
+          ['Число пусков', r.engineStartsCount !== null ? r.engineStartsCount : '—'],
+          ['Время с перегревом', formatRecorderSeconds(r.overheatTimeSec)],
+          ['Время с детонацией', formatRecorderMinutes(r.knockTimeMin)],
+          ['Превышения оборотов', r.overRevCount !== null ? r.overRevCount : '—'],
+          ['Время с Check Engine', formatRecorderMinutes(r.milTimeMin)],
+          ['Время с пропусками', formatRecorderMinutes(r.misfireTimeMin)],
+          ['Время с неисправным датчиком кислорода', formatRecorderMinutes(r.o2FaultTimeMin)],
+          ['Время с прочими ошибками', formatRecorderMinutes(r.auxFaultTimeMin)],
+          ['Отключения аккумулятора', r.batteryDisconnects !== null ? r.batteryDisconnects : '—'],
+          ['Время на высоких оборотах', formatRecorderMinutes(r.highRpmTimeMin)],
+          ['Время на полной нагрузке', formatRecorderMinutes(r.fullLoadTimeMin)],
+          ['Критический перегрев', formatRecorderMinutes(r.criticalOverheatMin)],
+          ['Критические пропуски', formatRecorderMinutes(r.criticalMisfireMin)],
+          ['Регистратор активен', r.recorderActive === null ? '—' : r.recorderActive ? 'Да' : 'Нет']
+        ]
+      });
+    }
   }
 
   if (info.catalystWear) {
@@ -189,18 +271,18 @@ export function buildEcuInfoSections(info: EcuInfo): PassportSection[] {
     }
     if (cw.oscRatios && cw.oscRatios.length > 0) {
       cw.oscRatios.forEach((v, idx) => {
-        rows.push([`Коэффициент осцилляции ДК #${idx + 1}`, v.toFixed(3)]);
+        rows.push([`Коэффициент датчика кислорода #${idx + 1}`, v.toFixed(3)]);
       });
     }
     if (cw.me17CatDelta !== undefined && cw.me17CatDelta !== null) {
-      rows.push(['Параметр катализатора (ME17 22 00 0B)', cw.me17CatDelta.toFixed(3)]);
+      rows.push(['Эффективность катализатора', cw.me17CatDelta.toFixed(3)]);
     }
     if (cw.me17Counter !== undefined && cw.me17Counter !== null) {
-      rows.push(['Счётчик проверок (22 00 0B)', cw.me17Counter]);
+      rows.push(['Количество проверок катализатора', cw.me17Counter]);
     }
     if (rows.length > 0) {
       sections.push({
-        title: 'Износ катализатора (Кадр 22 00 0B)',
+        title: 'Состояние катализатора',
         rows
       });
     }
@@ -208,7 +290,7 @@ export function buildEcuInfoSections(info: EcuInfo): PassportSection[] {
 
   if (info.emsConfigFlags && info.emsConfigFlags.length > 0) {
     sections.push({
-      title: 'Комплектация EMS3132 (блок 21 AE)',
+      title: 'Комплектация EMS3132',
       rows: info.emsConfigFlags.map((item) => [item.label, item.value])
     });
   }
@@ -219,17 +301,17 @@ export function buildEcuInfoSections(info: EcuInfo): PassportSection[] {
       typeof v === 'boolean' ? (v ? 'Да' : 'Нет') : v
     ]);
     sections.push({
-      title: 'Доп. параметры M86 (UDS DID)',
+      title: 'Дополнительные параметры M86',
       rows
     });
   }
 
   if (typeof info.supportedPidCount === 'number') {
     sections.push({
-      title: 'Параметры OBD-II',
+      title: 'Возможности диагностики',
       rows: [
-        ['Поддерживаемых PID Mode 01', info.supportedPidCount],
-        ['Пакетный Multi-PID (CAN)', info.multiPidActive ? 'Активен' : 'Одиночные запросы'],
+        ['Доступных датчиков', info.supportedPidCount],
+        ['Ускоренное чтение пакетами', info.multiPidActive ? 'Активно' : 'Стандартный режим'],
         [
           'Найденные блоки',
           info.discoveredEcus?.length
@@ -246,27 +328,29 @@ export function buildEcuInfoSections(info: EcuInfo): PassportSection[] {
       errParts.push(`сбросов: ${info.adapter.adapterResets}`);
     }
     if (info.adapter.atCommandFailures > 0) {
-      errParts.push(`отказов AT: ${info.adapter.atCommandFailures}`);
+      errParts.push(`отклонённых команд: ${info.adapter.atCommandFailures}`);
     }
     if ((info.adapter.truncatedMultiFrames || 0) > 0) {
-      errParts.push(`неполных CAN-кадров: ${info.adapter.truncatedMultiFrames}`);
+      errParts.push(`неполных ответов: ${info.adapter.truncatedMultiFrames}`);
     }
     if ((info.adapter.promptFramingErrors || 0) > 0) {
-      errParts.push(`сбоев кадрирования: ${info.adapter.promptFramingErrors}`);
+      errParts.push(`ошибок приёма: ${info.adapter.promptFramingErrors}`);
     }
     sections.push({
-      title: 'Адаптер ELM327 / STN',
+      title: 'Диагностический адаптер',
       rows: [
         [
-          'Чип / Версия',
+          'Модель / Версия',
           info.adapter.vlinkerVersion ||
             info.adapter.stnVersion ||
             info.adapter.elmVersion ||
             'ELM327'
         ],
         [
-          'Команды STN / vLinker',
-          `ST: ${info.adapter.supportsST ? 'да' : 'нет'} • VT: ${info.adapter.supportsVT ? 'да' : 'нет'}`
+          'Ускоренный чип (vLinker / STN)',
+          info.adapter.supportsST || info.adapter.supportsVT
+            ? 'Поддерживается'
+            : 'Стандартный ELM327'
         ],
         [
           'Качество связи адаптера',
@@ -283,8 +367,8 @@ export function buildVazBodySections(results: VazBodyScanResult[]): PassportSect
   if (results.length === 0) {
     return [
       {
-        title: 'Кузовные и CAN-блоки ВАЗ',
-        rows: [['Результат', 'Кузовные и CAN-блоки на опрошенных адресах не ответили']]
+        title: 'Кузовные блоки ВАЗ',
+        rows: [['Результат', 'Дополнительные блоки автомобиля не ответили']]
       }
     ];
   }
@@ -294,12 +378,12 @@ export function buildVazBodySections(results: VazBodyScanResult[]): PassportSect
         ? `CAN ${(item.module.txId || item.module.radr).toUpperCase()}/${(item.module.rxId || item.module.tadr).toUpperCase()}`
         : `K-Line 0x${item.module.radr}`;
     const rows: PassportRow[] = [
-      ['Шина / Адрес', addrText],
-      ['Идентификатор', item.ident || 'Ответил OK']
+      ['Подключение', item.module.bus === 'CAN' ? 'CAN' : 'K-Line'],
+      ['Идентификатор', item.ident || 'Ответил']
     ];
     let clearAction: PassportClearAction | undefined;
     if (!item.dtcs || item.dtcs.length === 0) {
-      rows.push(['Ошибки DTC', 'Ошибок нет (0)']);
+      rows.push(['Ошибки', 'Ошибок нет (0)']);
     } else {
       for (const dtc of item.dtcs) {
         rows.push([`${dtc.code} (${dtc.statusText})`, dtc.desc]);
@@ -307,7 +391,7 @@ export function buildVazBodySections(results: VazBodyScanResult[]): PassportSect
       clearAction = {
         moduleId: item.module.id,
         moduleName: item.module.name,
-        buttonLabel: `Сбросить DTC (${item.module.group})`
+        buttonLabel: `Сбросить ошибки (${item.module.group})`
       };
     }
     return {
@@ -321,10 +405,10 @@ export function buildVazBodySections(results: VazBodyScanResult[]): PassportSect
 export function buildReadinessSections(r: ReadinessResult): PassportSection[] {
   return [
     {
-      title: 'Сводка OBD-II (01 01)',
+      title: 'Сводка состояния систем',
       rows: [
-        ['Лампа Check Engine (MIL)', r.milOn ? 'Горит (ВКЛ)' : 'Выключена'],
-        ['Счётчик сохранённых DTC', r.dtcCount],
+        ['Лампа Check Engine', r.milOn ? 'Горит (ВКЛ)' : 'Выключена'],
+        ['Количество сохранённых ошибок', r.dtcCount],
         ['Тип двигателя', r.ignitionType]
       ]
     },
@@ -339,8 +423,8 @@ export function buildMode06Sections(list: Mode06TestResult[]): PassportSection[]
   if (!list || list.length === 0) {
     return [
       {
-        title: 'Бортовые тесты (Mode 06)',
-        rows: [['Результат', 'ЭБУ не вернул результатов Mode 06']]
+        title: 'Бортовые тесты',
+        rows: [['Результат', 'Автомобиль не вернул результатов бортовых тестов']]
       }
     ];
   }
@@ -381,13 +465,13 @@ export function buildFreezeFrameSections(ff: FreezeFrameResult): PassportSection
   for (const [k, v] of Object.entries(ff.params || {})) {
     rows.push([k, v]);
   }
-  return [{ title: 'Стоп-кадр OBD-II (Mode 02)', rows }];
+  return [{ title: 'Стоп-кадр ошибки', rows }];
 }
 
 export function buildCanScanSections(ecus: DiscoveredEcu[]): PassportSection[] {
   const rows: PassportRow[] =
     ecus.length > 0
-      ? ecus.map((e) => [`${e.tx || ''}/${e.rx} — ${e.name}`, e.partNumber || 'Ответил OK'])
-      : [['Результат', 'CAN-блоки не обнаружены (или шина не CAN 11-bit)']];
-  return [{ title: 'Найденные блоки управления CAN / UDS', rows }];
+      ? ecus.map((e) => [e.name || `${e.tx || ''}/${e.rx}`, e.partNumber || 'Ответил'])
+      : [['Результат', 'Дополнительные блоки управления не обнаружены']];
+  return [{ title: 'Найденные блоки управления', rows }];
 }

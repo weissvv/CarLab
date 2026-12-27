@@ -70,6 +70,7 @@ export async function handleUnexpectedDisconnectImpl(ctx: ReconnectHost): Promis
   if (ctx.protocol && ctx.protocol !== (ctx.m73 as unknown as SessionInternalContext['protocol'])) {
     ctx.protocol.isInitialized = false;
     if (ctx.protocol._canDelegate) ctx.protocol._canDelegate.isInitialized = false;
+    if (ctx.protocol._ems31xxDelegate) ctx.protocol._ems31xxDelegate.isInitialized = false;
     if (ctx.protocol._legacyDelegate) ctx.protocol._legacyDelegate.isInitialized = false;
     if (ctx.protocol._m73Delegate && ctx.protocol._m73Delegate !== ctx.m73) {
       ctx.protocol._m73Delegate.isInitialized = false;
@@ -288,6 +289,7 @@ export async function performSilentReconnectImpl(
   if (ctx.protocol && ctx.protocol !== (ctx.m73 as unknown as SessionInternalContext['protocol'])) {
     ctx.protocol.isInitialized = false;
     if (ctx.protocol._canDelegate) ctx.protocol._canDelegate.isInitialized = false;
+    if (ctx.protocol._ems31xxDelegate) ctx.protocol._ems31xxDelegate.isInitialized = false;
     if (ctx.protocol._legacyDelegate) ctx.protocol._legacyDelegate.isInitialized = false;
     if (ctx.protocol._m73Delegate && ctx.protocol._m73Delegate !== ctx.m73) {
       ctx.protocol._m73Delegate.isInitialized = false;
@@ -343,7 +345,7 @@ export async function performSilentReconnectImpl(
         break;
       }
 
-      ctx.setConnectionStatus('Инициализация ЭБУ...', 'warn');
+      ctx.setConnectionStatus('Подключение к автомобилю...', 'warn');
       const activeProto = ctx.getActiveProtocol();
       if (activeProto && activeProto.elm !== ctx.elm) activeProto.elm = ctx.elm;
       if (activeProto && '_sharedM73' in activeProto && !activeProto._sharedM73) {
@@ -434,7 +436,7 @@ export async function performSilentReconnectImpl(
         ? ctx.getConnectedStatusText()
         : ctx.isObd2Mode()
           ? `Подключено (${ctx.activeProfile.shortBadge || 'OBD-II'})`
-          : 'Подключено к ЭБУ',
+          : 'Подключено',
       'normal'
     );
     ctx.applyProtocolCapabilities();

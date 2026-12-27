@@ -329,39 +329,51 @@ describe('2. STN / vLinker segmentation, Flow Control pairs & ATCRA -> ATCM000 o
     expect(fallbackElm.sent).toContain('AT FCSM 1');
   });
 
-  test('ATCRA -> ATCM 000 / ATCM 00000000 optimization caches open mask and falls back on "?"', async () => {
+  test('ATCRA -> diagnostic ATCM/ATCF optimization caches mask, avoids AT CM 000, and falls back on "?"', async () => {
     setActiveElmOptions({ optimizeAtcraWithAtcm: true });
 
     const state = new ElmBusTracker();
     const elm = createFakeElm(() => 'OK', state);
 
-    // 11-bit CAN: first ECU switch sends AT CM 000 once
+    // 11-bit CAN OBD-II (7E8..7EF): sends diagnostic pair AT CM 7F8 + AT CF 7E8 once
     await state.applyRxFilter(elm, '7E8', { is29Bit: false });
-    expect(elm.sent).toEqual(['AT CM 000']);
-    expect(state.isOpenCanMask()).toBe(true);
+    expect(elm.sent).toEqual(['AT CM 7F8', 'AT CF 7E8']);
+    expect(state.hasDiagnosticCanMask('7E8', false)).toBe(true);
+    expect(state.isOpenCanMask()).toBe(false);
 
-    // Subsequent ECU switches and filter clears are served from cache (0 bus commands)
+    // Subsequent OBD-II ECU switches and filter clears are served from cache (0 bus commands)
     await state.applyRxFilter(elm, '7E9', { is29Bit: false });
     await state.applyRxFilter(elm, '', { is29Bit: false });
-    expect(elm.sent).toEqual(['AT CM 000']);
+    expect(elm.sent).toEqual(['AT CM 7F8', 'AT CF 7E8']);
 
-    // 29-bit CAN uses AT CM 00000000
+    // Non-OBD 7xx UDS module widens to 700/700 without opening broadcast 000..6FF
+    await state.applyRxFilter(elm, '728', { is29Bit: false });
+    expect(elm.sent).toEqual(['AT CM 7F8', 'AT CF 7E8', 'AT CM 700', 'AT CF 700']);
+    // Non-diagnostic 11-bit ID (e.g. BMW 6F1) uses AT CRA instead of AT CM 000
+    await state.applyRxFilter(elm, '6F1', { is29Bit: false });
+    expect(elm.sent[elm.sent.length - 1]).toBe('AT CRA 6F1');
+    expect(elm.sent).not.toContain('AT CM 000');
+
+    // 29-bit CAN uses diagnostic AT CM 1FFFFF00 + AT CF 18DAF100
     state.resetBusState();
     elm.sent.length = 0;
     await state.applyRxFilter(elm, '18DAF110', { is29Bit: true });
-    expect(elm.sent).toEqual(['AT CM 00000000']);
-    expect(state.isOpenCanMask()).toBe(true);
+    expect(elm.sent).toEqual(['AT CM 1FFFFF00', 'AT CF 18DAF100']);
+    expect(state.hasDiagnosticCanMask('18DAF118', true)).toBe(true);
+    await state.applyRxFilter(elm, '18DAF118', { is29Bit: true });
+    expect(elm.sent).toEqual(['AT CM 1FFFFF00', 'AT CF 18DAF100']);
+    expect(elm.sent).not.toContain('AT CM 00000000');
 
     // Adapter rejecting AT CM with "?" falls back to AT CRA cleanly
     const cloneState = new ElmBusTracker();
     const cloneElm = createFakeElm((cmd) => (cmd.startsWith('AT CM') ? '?' : 'OK'), cloneState);
     await cloneState.applyRxFilter(cloneElm, '7E8', { is29Bit: false });
-    expect(cloneElm.sent).toEqual(['AT CM 000', 'AT CRA 7E8']);
+    expect(cloneElm.sent).toEqual(['AT CM 7F8', 'AT CRA 7E8']);
     expect(cloneState.canMaskOptUnsupported).toBe(true);
     expect(cloneState.rxFilter).toBe('7E8');
   });
 
-  test('Obd2Protocol._ensureBusTarget uses AT CM 000 once when optimizeAtcraWithAtcm is enabled', async () => {
+  test('Obd2Protocol._ensureBusTarget uses diagnostic AT CM 7F8 + AT CF 7E8 once when optimizeAtcraWithAtcm is enabled', async () => {
     setActiveElmOptions({ optimizeAtcraWithAtcm: true });
     const state = new ElmBusTracker();
     state.supportsST = true;
@@ -378,7 +390,8 @@ describe('2. STN / vLinker segmentation, Flow Control pairs & ATCRA -> ATCM000 o
     await obd._ensureBusTarget('7E1', '7E9');
     await obd._ensureBusTarget('7DF', '');
 
-    expect(elm.sent.filter((c) => c.startsWith('AT CM'))).toEqual(['AT CM 000']);
+    expect(elm.sent.filter((c) => c.startsWith('AT CM'))).toEqual(['AT CM 7F8']);
+    expect(elm.sent.filter((c) => c.startsWith('AT CF'))).toEqual(['AT CF 7E8']);
     expect(elm.sent.filter((c) => c.startsWith('AT CRA'))).toEqual([]);
     expect(elm.sent).toContain('STCFCPA 7E0,7E8');
     expect(elm.sent).toContain('STCFCPA 7E1,7E9');

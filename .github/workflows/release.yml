@@ -9,7 +9,7 @@ on:
   workflow_dispatch:
     inputs:
       version:
-        description: 'Версия сборки (например 61.9; пусто = из package.json)'
+        description: 'Версия сборки (например 70.0; пусто = из package.json)'
         required: false
         default: ''
       publish_release:
@@ -44,12 +44,12 @@ jobs:
 
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           fetch-depth: 0
 
       - name: Setup Node.js
-        uses: actions/setup-node@v7
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
         with:
           node-version: '22'
           cache: 'npm'
@@ -193,22 +193,22 @@ jobs:
 
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
 
       - name: Setup Node.js
-        uses: actions/setup-node@v7
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
         with:
           node-version: '22'
           cache: 'npm'
 
       - name: Setup JDK 21
-        uses: actions/setup-java@v6
+        uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6
         with:
           distribution: 'temurin'
           java-version: '21'
 
       - name: Setup Gradle cache
-        uses: gradle/actions/setup-gradle@v6
+        uses: gradle/actions/setup-gradle@e8fca55a592a1b6a1217db26eec54c8faaf5aceb # v6
 
       - name: Install Node dependencies and verify local Android plugin
         run: |
@@ -254,7 +254,7 @@ jobs:
             exit 1
           fi
 
-          if [[ -n "${ANDROID_KEYSTORE_BASE64:-}" ]]; then
+          if [[ -n "${ANDROID_KEYSTORE_BASE64:-}" && -n "${ANDROID_KEYSTORE_PASSWORD:-}" && -n "${ANDROID_KEY_ALIAS:-}" ]]; then
             (cd android && ./gradlew assembleRelease --no-daemon)
             UNSIGNED_APK="android/app/build/outputs/apk/release/app-release-unsigned.apk"
             test -f "$UNSIGNED_APK"
@@ -297,7 +297,7 @@ jobs:
           unzip -p "${APK_NAME}" assets/capacitor.plugins.json | grep -q "M73BlePlugin"
 
       - name: Upload Android .apk workflow artifact
-        uses: actions/upload-artifact@v7
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: ${{ needs.prepare.outputs.apk }}
           path: ${{ needs.prepare.outputs.apk }}
@@ -312,10 +312,10 @@ jobs:
 
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
 
       - name: Setup Node.js
-        uses: actions/setup-node@v7
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
         with:
           node-version: '22'
           cache: 'npm'
@@ -347,6 +347,14 @@ jobs:
           node scripts/prepare-ios.mjs --post-sync
           grep -q "M73BlePlugin" ios/App/CapApp-SPM/Package.swift
 
+      - name: Cache SwiftPM packages
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: build/SourcePackages
+          key: ios-spm-${{ hashFiles('package-lock.json', 'native/m73-ble-plugin/Package.swift') }}
+          restore-keys: |
+            ios-spm-
+
       - name: Archive unsigned iOS app via xcodebuild
         run: |
           set -euo pipefail
@@ -356,6 +364,7 @@ jobs:
             -scheme App \
             -configuration Release \
             -destination "generic/platform=iOS" \
+            -clonedSourcePackagesDirPath build/SourcePackages \
             -archivePath build/App.xcarchive \
             archive \
             CODE_SIGNING_ALLOWED=NO \
@@ -403,11 +412,11 @@ jobs:
           grep -q "<key>NSBluetoothAlwaysUsageDescription</key>" build/packaged-Info.plist
           grep -q "<key>NSLocalNetworkUsageDescription</key>" build/packaged-Info.plist
           grep -q "<string>io.github.weissvv.carlab</string>" build/packaged-Info.plist
-          grep -q "<string>${APP_VERSION}</string>" build/packaged-Info.plist
-          grep -q "<string>${BUILD_NUMBER}</string>" build/packaged-Info.plist
+          test "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' build/packaged-Info.plist)" = "${APP_VERSION}"
+          test "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleVersion' build/packaged-Info.plist)" = "${BUILD_NUMBER}"
 
       - name: Upload unsigned .ipa workflow artifact
-        uses: actions/upload-artifact@v7
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: ${{ needs.prepare.outputs.ipa }}
           path: ${{ needs.prepare.outputs.ipa }}
@@ -422,25 +431,24 @@ jobs:
 
     steps:
       - name: Checkout main branch
-        uses: actions/checkout@v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           ref: main
           fetch-depth: 0
 
       - name: Setup Node.js
-        uses: actions/setup-node@v7
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
         with:
           node-version: '22'
-          cache: 'npm'
 
       - name: Download Android .apk artifact
-        uses: actions/download-artifact@v8
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
         with:
           name: ${{ needs.prepare.outputs.apk }}
           path: .
 
       - name: Download unsigned .ipa artifact
-        uses: actions/download-artifact@v8
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
         with:
           name: ${{ needs.prepare.outputs.ipa }}
           path: .

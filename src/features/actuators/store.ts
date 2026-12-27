@@ -5,6 +5,7 @@
  */
 
 import { batch, computed, signal } from '@preact/signals';
+import { registerLazyFeatureHooks } from '../../state/feature-hooks';
 import { capabilities } from '../../state/session';
 import {
   type ActuatorTestId,
@@ -13,6 +14,7 @@ import {
   evaluateCylinderBalanceLiveAbort,
   evaluateCylinderBalanceSafety,
   formatDeltaRpm,
+  formatRegulatorValue,
   type InjectorActuatorTestId,
   isInjectorTestId,
   REGULATOR_DEF_MAP,
@@ -148,10 +150,10 @@ export async function toggleCylinderBalanceModeAction(
     return false;
   }
   const confirmed = await host.showConfirm(
-    'ВНИМАНИЕ! Эксперт-режим «Баланс цилиндров на ХХ» разрешает кратковременное отключение одной форсунки (автоотмена через 3 сек) на работающем прогретом двигателе.\n\nУсловия допуска: стоянка 0 км/ч, активен признак ХХ, обороты 500–1500 об/мин. При нажатии газа или начале движения тест мгновенно прерывается. Включить режим?',
+    'ВНИМАНИЕ! Режим «Баланс цилиндров» позволяет кратковременно отключать форсунку на 3 секунды на работающем прогретом двигателе.\n\nУсловия: стоянка (0 км/ч), холостой ход, 500–1500 об/мин. При нажатии газа или начале движения тест сразу прервётся. Включить режим?',
     {
-      title: 'Режим проверки баланса цилиндров (на ХХ)',
-      confirmText: 'Включить эксперт-режим',
+      title: 'Проверка баланса цилиндров',
+      confirmText: 'Включить режим',
       danger: true
     }
   );
@@ -193,20 +195,78 @@ export function adjustRegulatorAction(
   return nextVal;
 }
 
+/**
+ * Чтение текущего фактического значения регулятора из ЭБУ (`30 <ID> 01` → `70 <ID> 01 <RAW>`),
+ * аналогично OpenDiag — позволяет стартовать регулировку РХХ / ХХ / КПА от реального положения без скачка.
+ */
+export async function readRegulatorSetpointAction(
+  host: ActuatorsHost,
+  key: RegulatorKey
+): Promise<number | null> {
+  const cfg = REGULATOR_DEF_MAP[key];
+  if (!cfg) return null;
+
+  const elm = host.getElm();
+  if (!elm?.isConnected) {
+    host.showToast('Адаптер не подключен к автомобилю');
+    return null;
+  }
+  if (!host.isEcuChannelReady()) {
+    host.showToast('Идёт подключение к автомобилю, подождите');
+    return null;
+  }
+  if (host.isActuatorBusy()) return null;
+
+  const proto = resolveActuatorProto(host, 'readActuatorSetpoint');
+  if (!proto?.readActuatorSetpoint) {
+    host.showToast('Чтение текущей уставки не поддерживается этим блоком');
+    return null;
+  }
+
+  host.beginBusyOperation(false);
+  const prevPolling = host.isPollingOrShouldBeConnected();
+  await host.stopPolling();
+  try {
+    const rawByte = await proto.readActuatorSetpoint(cfg.idHex);
+    if (rawByte === null || !Number.isFinite(rawByte)) {
+      host.showToast('Блок не вернул текущее значение регулятора');
+      return null;
+    }
+    const physical = cfg.fromRaw ? cfg.fromRaw(rawByte) : rawByte;
+    const clamped = Math.max(cfg.min, Math.min(cfg.max, physical));
+    regulatorValues.value = {
+      ...regulatorValues.value,
+      [key]: clamped
+    };
+    const activeReg = host.getActiveRegulator();
+    if (activeReg && activeReg.key === key) {
+      activeReg.rawByte = resolveRegulatorRawByte(host, key, clamped);
+    }
+    host.showToast(`${cfg.title}: ${formatRegulatorValue(cfg, physical)}`);
+    return clamped;
+  } catch (err) {
+    const message = err instanceof Error ? err.message : String(err);
+    host.showToast(`Ошибка чтения уставки: ${message}`);
+    return null;
+  } finally {
+    await host.finishBusy(prevPolling);
+  }
+}
+
 export async function applyRegulatorAction(host: ActuatorsHost, key: RegulatorKey): Promise<void> {
   const activeProto = host.getActiveProtocol();
   const protoCaps = activeProto?.capabilities || capabilities.value;
   if (!protoCaps.regulators) {
-    host.showToast('Управление уставками не поддерживается активным профилем ЭБУ');
+    host.showToast('Ручная регулировка не поддерживается выбранным профилем автомобиля');
     return;
   }
   const elm = host.getElm();
   if (!elm?.isConnected) {
-    host.showToast('Адаптер не подключен к ЭБУ');
+    host.showToast('Адаптер не подключен к автомобилю');
     return;
   }
   if (!host.isEcuChannelReady()) {
-    host.showToast('Идёт инициализация или переподключение ЭБУ, подождите');
+    host.showToast('Идёт подключение к автомобилю, подождите');
     return;
   }
   if (host.isActuatorBusy()) return;
@@ -215,9 +275,9 @@ export async function applyRegulatorAction(host: ActuatorsHost, key: RegulatorKe
   if (!cfg) return;
 
   const confirmed = await host.showConfirm(
-    'Внимание! Ручное управление уставками разрешено выполнять только на стоянке автомобиля. Применить выбранное значение?',
+    'Внимание! Ручную регулировку разрешено выполнять только на стоянке автомобиля. Применить выбранное значение?',
     {
-      title: 'Управление уставкой',
+      title: 'Ручная регулировка',
       confirmText: 'Установить',
       danger: false
     }
@@ -250,12 +310,12 @@ export async function applyRegulatorAction(host: ActuatorsHost, key: RegulatorKe
         return;
       }
       pendingAlert =
-        'Не удалось проверить текущую скорость автомобиля (ЭБУ не ответил на запрос телеметрии). Проверьте зажигание.';
+        'Не удалось проверить текущую скорость автомобиля (блок двигателя не ответил). Проверьте зажигание.';
       return;
     }
     if (freshData.speed !== 0) {
       pendingAlert =
-        'Внимание! Ручное управление уставками разрешено только на стоянке (скорость 0 км/ч). При движении автомобиля управление блокируется в целях безопасности.';
+        'Внимание! Ручная регулировка разрешена только на стоянке (скорость 0 км/ч). При движении автомобиля управление блокируется в целях безопасности.';
       return;
     }
     if (
@@ -309,7 +369,7 @@ export async function applyRegulatorAction(host: ActuatorsHost, key: RegulatorKe
     await host.finishBusy(prevPolling);
     if (pendingAlert) {
       host.saveRawLogSnapshot('regulator_error', { minIntervalMs: 15000 });
-      host.showAlert(pendingAlert, { title: 'Управление уставкой' });
+      host.showAlert(pendingAlert, { title: 'Ручная регулировка' });
     }
   }
 }
@@ -392,16 +452,16 @@ export async function testActuatorAction(
   const activeProto = host.getActiveProtocol();
   const protoCaps = activeProto?.capabilities || capabilities.value;
   if (!protoCaps.actuators) {
-    host.showToast('Тесты исполнительных механизмов не поддерживаются активным профилем ЭБУ');
+    host.showToast('Тесты механизмов не поддерживаются выбранным профилем автомобиля');
     return;
   }
   const elm = host.getElm();
   if (!elm?.isConnected) {
-    host.showToast('Адаптер не подключен к ЭБУ');
+    host.showToast('Адаптер не подключен к автомобилю');
     return;
   }
   if (!host.isEcuChannelReady()) {
-    host.showToast('Идёт инициализация или переподключение ЭБУ, подождите');
+    host.showToast('Идёт подключение к автомобилю, подождите');
     return;
   }
   if (host.isActuatorBusy()) {
@@ -414,27 +474,27 @@ export async function testActuatorAction(
   let confirmMsg: string;
   if (testType === 'starter_on') {
     confirmMsg =
-      'ВНИМАНИЕ! Тест реле блокировки стартера (ID 0E).\n\nПеред запуском убедитесь, что КПП находится на НЕЙТРАЛИ, стояночный тормоз затянут, двигатель заглушен (0 об/мин), а зажигание включено. Продолжить?';
+      'ВНИМАНИЕ! Тест реле блокировки стартера.\n\nПеред запуском убедитесь, что коробка передач в НЕЙТРАЛИ, ручник затянут, двигатель заглушен (0 об/мин), а зажигание включено. Продолжить?';
   } else if (testType === 'adapt_throttle') {
     confirmMsg =
-      'ВНИМАНИЕ! Адаптация дроссельной заслонки (Bosch ME17.9.7 / ME17.9.71, ID 50).\n\nВыполнять строго на стоянке (0 км/ч) при ЗАГЛУШЕННОМ двигателе (0 об/мин) и включенном зажигании. Не нажимайте педаль газа во время процедуры. Запустить адаптацию?';
+      'ВНИМАНИЕ! Адаптация дроссельной заслонки.\n\nВыполнять строго на стоянке (0 км/ч) при ЗАГЛУШЕННОМ двигателе (0 об/мин) и включённом зажигании. Не нажимайте педаль газа во время процедуры. Запустить адаптацию?';
   } else if (testType === 'diff_lock_on') {
     confirmMsg =
-      'ВНИМАНИЕ! Тест привода блокировки дифференциала заднего моста УАЗ (ID 60).\n\nВыполнять строго на стоянке (0 км/ч) при ЗАГЛУШЕННОМ двигателе (0 об/мин) и включенном зажигании. Убедитесь, что автомобиль на ровной площадке и стояночный тормоз затянут. Запустить тест?';
+      'ВНИМАНИЕ! Тест привода блокировки дифференциала заднего моста УАЗ.\n\nВыполнять строго на стоянке (0 км/ч) при ЗАГЛУШЕННОМ двигателе (0 об/мин) и включённом зажигании. Убедитесь, что автомобиль на ровной площадке и ручник затянут. Запустить тест?';
   } else if (testType === 'gas_switch_gas' || testType === 'gas_switch_petrol') {
-    confirmMsg = `ВНИМАНИЕ! Запрос переключения вида топлива ГБО (${testType === 'gas_switch_gas' ? 'ГАЗ' : 'БЕНЗИН'}, ID 83).\n\nВыполнять строго на стоянке (0 км/ч) при заглушенном двигателе (0 об/мин) и включенном зажигании. Продолжить?`;
+    confirmMsg = `ВНИМАНИЕ! Запрос переключения вида топлива ГБО (${testType === 'gas_switch_gas' ? 'ГАЗ' : 'БЕНЗИН'}).\n\nВыполнять строго на стоянке (0 км/ч) при заглушенном двигателе (0 об/мин) и включённом зажигании. Продолжить?`;
   } else if (testType.startsWith('gas_')) {
     confirmMsg =
-      'ВНИМАНИЕ! Тест газового исполнительного механизма ГБО (Микас 12 CNG/LPG).\n\nУбедитесь в отсутствии утечек газа и хорошей вентиляции. Выполнять строго на стоянке (0 км/ч) при заглушенном двигателе (0 об/мин). Запустить тест?';
+      'ВНИМАНИЕ! Проверка газового механизма ГБО.\n\nУбедитесь в отсутствии утечек газа и хорошей вентиляции. Выполнять строго на стоянке (0 км/ч) при заглушенном двигателе (0 об/мин). Запустить тест?';
   } else if (isIdleBalance) {
     confirmMsg =
-      'Эксперт-режим «Баланс цилиндров на ХХ»: кратковременно отключить выбранную форсунку на 3 сек для замера падения оборотов ΔRPM?\n\nАвтомобиль должен стоять (0 км/ч), педаль газа отпущена (ХХ), обороты 500–1500 об/мин.';
+      'Проверка баланса цилиндров: кратковременно отключить выбранную форсунку на 3 секунды для замера падения оборотов?\n\nАвтомобиль должен стоять (0 км/ч), педаль газа отпущена (холостой ход), обороты 500–1500 об/мин.';
   } else if (allowRunning) {
     confirmMsg =
       'Внимание! Тест механизма разрешено выполнять на стоянке автомобиля (скорость 0 км/ч). Запустить проверку?';
   } else {
     confirmMsg =
-      'Внимание! Тест этого механизма разрешено выполнять только на стоянке при заглушенном двигателе (0 об/мин) и включенном зажигании. Запустить тест?';
+      'Внимание! Тест этого механизма разрешено выполнять только на стоянке при заглушенном двигателе (0 об/мин) и включённом зажигании. Запустить тест?';
   }
 
   const confirmed = await host.showConfirm(confirmMsg, {
@@ -442,11 +502,11 @@ export async function testActuatorAction(
       testType === 'starter_on'
         ? 'Тест реле стартера'
         : testType === 'adapt_throttle'
-          ? 'Адаптация дросселя (ID 50)'
+          ? 'Адаптация дросселя'
           : testType === 'diff_lock_on'
-            ? 'Блокировка дифференциала (ID 60)'
+            ? 'Блокировка дифференциала'
             : isIdleBalance
-              ? 'Баланс цилиндров на ХХ (3 с)'
+              ? 'Баланс цилиндров (3 с)'
               : 'Тест механизма',
     confirmText: testType === 'adapt_throttle' ? 'Запустить адаптацию' : 'Запустить',
     danger:
@@ -477,20 +537,20 @@ export async function testActuatorAction(
 
     if (!freshData) {
       pendingAlert =
-        'Не удалось считать текущее состояние двигателя (ЭБУ не ответил на запрос телеметрии). Проверьте, включено ли зажигание.';
+        'Не удалось считать текущее состояние двигателя (блок не ответил). Проверьте, включено ли зажигание.';
       return;
     }
     if (isIdleBalance) {
       const safetyCheck = evaluateCylinderBalanceSafety(freshData);
       if (!safetyCheck.allowed) {
         pendingAlert =
-          safetyCheck.reason || 'Условия безопасности для баланса цилиндров на ХХ не соблюдены.';
+          safetyCheck.reason || 'Условия безопасности для баланса цилиндров не соблюдены.';
         return;
       }
     } else {
       if (!Number.isFinite(freshData.speed) || freshData.speed !== 0) {
         pendingAlert =
-          'Внимание! Любые тесты исполнительных механизмов разрешены только на СТОЯНКЕ автомобиля (скорость 0 км/ч)!';
+          'Внимание! Любые тесты механизмов разрешены только на СТОЯНКЕ автомобиля (скорость 0 км/ч)!';
         return;
       }
       if (!allowRunning && (!Number.isFinite(freshData.rpm) || freshData.rpm > 0)) {
@@ -513,12 +573,12 @@ export async function testActuatorAction(
       host.setConnectionStatus(
         isIdleBalance
           ? 'Баланс цилиндров: отключение форсунки (3 сек)...'
-          : 'Выполняется тест исполнительного механизма...',
+          : 'Выполняется проверка механизма...',
         'info'
       );
       const proto = resolveActuatorProto(host, 'runActuatorTest');
       if (!proto?.runActuatorTest) {
-        throw new Error('Протокол не поддерживает тесты ИМ');
+        throw new Error('Выбранный профиль не поддерживает тесты механизмов');
       }
 
       if (isIdleBalance) {
@@ -561,8 +621,10 @@ export async function testActuatorAction(
         if (liveAbortReason) {
           pendingAlert = liveAbortReason;
         } else if (sawLiveSample) {
+          const cylMatch = testType.match(/(\d+)/);
+          const cylLabel = cylMatch ? `цилиндр ${cylMatch[1]}` : testType;
           host.showToast(
-            `Баланс (${testType.replace('_test', '').toUpperCase()}): ΔRPM ${formatDeltaRpm(deltaRpm)} (ХХ ${baselineRpm} → ${minRpm})`
+            `Баланс (${cylLabel}): ${formatDeltaRpm(deltaRpm)} (было ${baselineRpm} → мин. ${minRpm})`
           );
         }
       } else {
@@ -596,49 +658,9 @@ export function resetActuatorsFeatureState(): void {
   });
 }
 
-export const actuatorsStore = {
-  regulatorValues,
-  activeRegulatorKey,
-  rcoValue,
-  rcoActive,
-  rcoSaving,
-  runningActuatorTest,
-  cylinderBalanceMode,
-  cylinderBalanceResults,
-  mikasV8Enabled,
-  mikasCalibrationValues,
-  mikasCalibrationBusy,
-  mikasThrottleWizard,
-  mikasServiceBusy,
-  mikasServiceLastResult,
-  supportsRegulators,
-  supportsActuators,
-  supportsResetWithInit,
-  supportsAnyActuatorFeature,
-  syncActiveRegulatorKey,
-  toggleCylinderBalanceModeAction,
-  clearCylinderBalanceResultsAction,
-  adjustRegulatorAction,
-  applyRegulatorAction,
-  releaseRegulatorAction,
-  adjustRcoAction,
-  setRcoValueAction,
-  applyRcoTemporaryAction,
-  releaseRcoAction,
-  saveRcoToEcuAction,
-  toggleMikasV8ModeAction,
-  adjustMikasCalibrationAction,
-  readMikasCalibrationAction,
-  writeMikasCalibrationAction,
-  releaseMikasCalibrationAction,
-  resetMikasThrottleWizardAction,
-  checkMikasThrottlePreconditionsAction,
-  runMikasThrottleStep1Action,
-  runMikasThrottleStep2Action,
-  runMikasServiceProcedureAction,
-  testActuatorAction,
-  resetControllerAction,
-  resetWithInitAction,
-  resetConfigurationAction,
-  resetActuatorsFeatureState
-};
+registerLazyFeatureHooks({
+  resetActuatorsFeatureState,
+  syncActiveRegulatorKey: (key) => syncActiveRegulatorKey(key as RegulatorKey | null),
+  releaseRegulator: (host, key) =>
+    releaseRegulatorAction(host as ActuatorsHost, key as RegulatorKey)
+});

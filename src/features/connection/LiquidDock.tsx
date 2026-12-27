@@ -75,8 +75,15 @@ export function LiquidDock({ host }: LiquidDockProps) {
 
     resetTimerRef.current = resetTimer;
 
+    let disposed = false;
+    let focusOutTimer: ReturnType<typeof setTimeout> | null = null;
+
     const onFocusIn = (e: FocusEvent): void => {
       if (isEditableTarget(e.target)) {
+        if (focusOutTimer) {
+          clearTimeout(focusOutTimer);
+          focusOutTimer = null;
+        }
         isInputFocused = true;
         if (hideTimer) clearTimeout(hideTimer);
         dockHidden.value = true;
@@ -85,7 +92,10 @@ export function LiquidDock({ host }: LiquidDockProps) {
     };
 
     const onFocusOut = (): void => {
-      setTimeout(() => {
+      if (focusOutTimer) clearTimeout(focusOutTimer);
+      focusOutTimer = setTimeout(() => {
+        focusOutTimer = null;
+        if (disposed) return;
         if (!isEditableTarget(document.activeElement)) {
           isInputFocused = false;
           document.body?.classList.remove('keyboard-open');
@@ -114,11 +124,14 @@ export function LiquidDock({ host }: LiquidDockProps) {
     resetTimer();
 
     return () => {
+      disposed = true;
       resetTimerRef.current = null;
       if (hideTimer) clearTimeout(hideTimer);
+      if (focusOutTimer) clearTimeout(focusOutTimer);
       if (dockShowRaf && typeof cancelAnimationFrame === 'function') {
         cancelAnimationFrame(dockShowRaf);
       }
+      document.body?.classList.remove('keyboard-open');
       document.removeEventListener('focusin', onFocusIn);
       document.removeEventListener('focusout', onFocusOut);
       window.removeEventListener('pointerdown', resetTimer, true);
@@ -242,7 +255,7 @@ export function LiquidDock({ host }: LiquidDockProps) {
               <circle cx="13.6" cy="9.3" r="1.4" fill="currentColor" stroke="none" />
             </svg>
           </span>
-          <span class="dock-label">АЦП</span>
+          <span class="dock-label">Датчики</span>
         </button>
 
         <button

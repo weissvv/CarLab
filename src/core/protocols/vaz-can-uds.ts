@@ -50,9 +50,11 @@ import {
   M7489_ACTUATOR_MAP,
   ME1797_ACTUATOR_MAP,
   UAZ_ME1797_ACTUATOR_MAP,
+  UAZ_ME1797_KLINE_ACTUATOR_MAP,
   VAZ_CAN_22000C_CNG_CUSTOM_PIDS,
   VAZ_CAN_220001_CUSTOM_PIDS,
   VAZ_CAN_220002_CUSTOM_PIDS,
+  VAZ_CAN_220002_UAZ_ME17_CUSTOM_PIDS,
   VAZ_CAN_220006_ME17_CUSTOM_PIDS,
   VAZ_CAN_220007_CUSTOM_PIDS,
   VAZ_CAN_NATIVE_EXTRA_SENSOR_IDS,
@@ -86,6 +88,7 @@ export {
   VAZ_CAN_22000C_CNG_CUSTOM_PIDS,
   VAZ_CAN_220001_CUSTOM_PIDS,
   VAZ_CAN_220002_CUSTOM_PIDS,
+  VAZ_CAN_220002_UAZ_ME17_CUSTOM_PIDS,
   VAZ_CAN_220006_ME17_CUSTOM_PIDS,
   VAZ_CAN_220007_CUSTOM_PIDS,
   VAZ_CAN_NATIVE_EXTRA_SENSOR_IDS,
@@ -98,6 +101,7 @@ export class VazCanUdsProtocol extends BaseProtocol {
   static M7489_ACTUATOR_MAP = M7489_ACTUATOR_MAP;
   static ME1797_ACTUATOR_MAP = ME1797_ACTUATOR_MAP;
   static UAZ_ME1797_ACTUATOR_MAP = UAZ_ME1797_ACTUATOR_MAP;
+  static UAZ_ME1797_KLINE_ACTUATOR_MAP = UAZ_ME1797_KLINE_ACTUATOR_MAP;
   static M86_EXTRA_DIDS = M86_EXTRA_DIDS;
 
   ecuFamily: string;
@@ -130,6 +134,7 @@ export class VazCanUdsProtocol extends BaseProtocol {
   private _supports22200D: boolean | null = null;
   private _obdFallback: Obd2Protocol | null = null;
   private _obdAuxHelper: Obd2Protocol | null = null;
+  private _cachedIdentDids: Record<string, string> = {};
   private _options: VazCanUdsOptions;
 
   constructor(elm: ElmTransportLike, options: VazCanUdsOptions | null = null) {
@@ -188,6 +193,9 @@ export class VazCanUdsProtocol extends BaseProtocol {
     const builtIn: CustomPidDef[] = [...VAZ_CAN_220001_CUSTOM_PIDS];
     if (this._supports220002 !== false) {
       builtIn.push(...VAZ_CAN_220002_CUSTOM_PIDS);
+      if (this.isUazMe1797) {
+        builtIn.push(...VAZ_CAN_220002_UAZ_ME17_CUSTOM_PIDS);
+      }
     }
     if (this._supports220007 !== false) {
       builtIn.push(...VAZ_CAN_220007_CUSTOM_PIDS);
@@ -195,7 +203,7 @@ export class VazCanUdsProtocol extends BaseProtocol {
     if (this.isCngCandidate && this._supports22000C !== false) {
       builtIn.push(...VAZ_CAN_22000C_CNG_CUSTOM_PIDS);
     }
-    if (this.isMe1797 && this._supports220006 !== false) {
+    if (this.isUazMe1797 && this._supports220006 !== false) {
       builtIn.push(...VAZ_CAN_220006_ME17_CUSTOM_PIDS);
     }
     if (userPids.length === 0) return builtIn;
@@ -226,6 +234,10 @@ export class VazCanUdsProtocol extends BaseProtocol {
     this._obdFallback?.addCustomPid(pid);
   }
 
+  resetPollScheduler(): void {
+    this._obdFallback?.resetPollScheduler();
+  }
+
   get isM7489(): boolean {
     return this.ecuFamily === 'vaz_m74_8' || this.ecuFamily === 'vaz_m74_9';
   }
@@ -250,8 +262,16 @@ export class VazCanUdsProtocol extends BaseProtocol {
     return this.isM86Cng || this.ecuFamily === 'uaz_m86';
   }
 
+  get isVazMe1797(): boolean {
+    return this.ecuFamily === 'vaz_me1797';
+  }
+
+  get isUazMe1797(): boolean {
+    return this.ecuFamily === 'uaz_me1797';
+  }
+
   get isMe1797(): boolean {
-    return this.ecuFamily === 'vaz_me1797' || this.ecuFamily === 'uaz_me1797';
+    return this.isVazMe1797 || this.isUazMe1797;
   }
 
   getAdcProfile(): AdcProfileKind {
@@ -266,8 +286,7 @@ export class VazCanUdsProtocol extends BaseProtocol {
   }
 
   private _getActuatorMap(): Readonly<Record<string, ActuatorDef>> {
-    if (this.ecuFamily === 'uaz_me1797') return UAZ_ME1797_ACTUATOR_MAP;
-    if (this.isMe1797) return ME1797_ACTUATOR_MAP;
+    if (this.isUazMe1797) return UAZ_ME1797_ACTUATOR_MAP;
     if (this.isM7489) return M7489_ACTUATOR_MAP;
     return M74_ACTUATOR_MAP;
   }
@@ -335,6 +354,21 @@ export class VazCanUdsProtocol extends BaseProtocol {
     this._busConfigDirty = false;
   }
 
+  /**
+   * Обновляет только тайминги ELM327 (`AT AT`/`AT ST`), когда CAN-шина 11-bit (`AT SP 6`, `7E0/7E8`, Flow Control)
+   * уже настроена на этапе автоопределения `VazExtendedProtocol._tryCanIdent()`.
+   */
+  async configureCanTimingOnly(timeoutCmd = 'AT ST 32'): Promise<void> {
+    const timing = resolveElmPollingTiming(getActiveElmOptions(), {
+      atCmd: 'AT AT 1',
+      stCmd: timeoutCmd,
+      fixedAutoStCmd: timeoutCmd
+    });
+    await this.elm.send(timing.atCmd, 500).catch(() => '');
+    await this.elm.send(timing.stCmd, 500).catch(() => '');
+    this._busConfigDirty = false;
+  }
+
   async restoreBusConfig(): Promise<boolean> {
     if (this._obdFallback) {
       return this._obdFallback.restoreBusConfig();
@@ -368,11 +402,17 @@ export class VazCanUdsProtocol extends BaseProtocol {
    *  - `62 00 01 ...` -> быстрый нативный UDS-режим;
    *  - `7F 22` / `NO DATA` -> прозрачный fallback на `Obd2Protocol`.
    */
-  async initEcu(): Promise<boolean> {
+  async initEcu(
+    initOpts?: {
+      skipBusConfig?: boolean;
+      cachedIdentDids?: Record<string, string>;
+    } | null
+  ): Promise<boolean> {
     this.isInitialized = false;
     this.nativeUdsActive = false;
     this._obdFallback = null;
     this._obdAuxHelper = null;
+    this._cachedIdentDids = { ...(initOpts?.cachedIdentDids || {}) };
     this._pollTick = 0;
     this._adcTick = 0;
     this._extraDidCursor = 0;
@@ -390,7 +430,11 @@ export class VazCanUdsProtocol extends BaseProtocol {
     this.latestRecorder = null;
     this.latestData = BaseProtocol.createEmptyData();
 
-    await this.configureCanBus('AT ST 40');
+    if (initOpts?.skipBusConfig) {
+      await this.configureCanTimingOnly('AT ST 40');
+    } else {
+      await this.configureCanBus('AT ST 40');
+    }
 
     const probeRaw = await this._sendUds('220001', 1600).catch(() => '');
     const probeParsed = VazCanFrameParsers.parseFrame220001(probeRaw, this.latestData, {
@@ -402,7 +446,10 @@ export class VazCanUdsProtocol extends BaseProtocol {
     if (probeParsed) {
       this.nativeUdsActive = true;
       this._lastFrame2101At = Date.now();
-      if (!this.isMapVariant && VazCanFrameParsers.detectMapFrom220001(probeRaw)) {
+      if (
+        !this.isMapVariant &&
+        VazCanFrameParsers.detectMapFrom220001(probeRaw, { familyId: this.ecuFamily })
+      ) {
         this.isMapVariant = true;
         if (this.ecuFamily === 'vaz_m74_can') {
           this.ecuFamily = 'vaz_m74_can_map';
@@ -570,7 +617,9 @@ export class VazCanUdsProtocol extends BaseProtocol {
     // Раз в 4 цикла читаем `22 00 02` (пропуски по цилиндрам), если блок не отклонил его 7F 22
     if (this._supports220002 !== false && this._pollTick % 4 === 0) {
       const raw02 = await this.elm.send('220002', 1100).catch(() => '');
-      if (VazCanFrameParsers.parseFrame220002(raw02, this.latestData)) {
+      if (
+        VazCanFrameParsers.parseFrame220002(raw02, this.latestData, { familyId: this.ecuFamily })
+      ) {
         this._supports220002 = true;
       } else if (_extractNegativeResponse(raw02, '22')) {
         this._supports220002 = false;
@@ -580,7 +629,9 @@ export class VazCanUdsProtocol extends BaseProtocol {
     // Раз в 6 циклов читаем `22 00 07` (каналы е-газ и отскоки УОЗ по цилиндрам)
     if (this._supports220007 !== false && this._pollTick % 6 === 0) {
       const raw07 = await this.elm.send('220007', 1100).catch(() => '');
-      if (VazCanFrameParsers.parseFrame220007(raw07, this.latestData)) {
+      if (
+        VazCanFrameParsers.parseFrame220007(raw07, this.latestData, { familyId: this.ecuFamily })
+      ) {
         this._supports220007 = true;
       } else if (_extractNegativeResponse(raw07, '22')) {
         this._supports220007 = false;
@@ -621,8 +672,8 @@ export class VazCanUdsProtocol extends BaseProtocol {
       }
     }
 
-    // Для Bosch ME17.9.7 / ME17.9.71 CAN: раз в 8 циклов читаем `22 00 06`
-    if (this.isMe1797 && this._supports220006 !== false && this._pollTick % 8 === 0) {
+    // Для УАЗ Bosch ME17.9.71 CAN (`wf.java`): раз в 8 циклов читаем `22 00 06` (у ВАЗ ME17.9.7 CAN `se.java` его нет)
+    if (this.isUazMe1797 && this._supports220006 !== false && this._pollTick % 8 === 0) {
       const raw06 = await this.elm.send('220006', 1100).catch(() => '');
       if (VazCanFrameParsers.parseFrame220006Me17(raw06, this.latestData)) {
         this._supports220006 = true;
@@ -683,7 +734,9 @@ export class VazCanUdsProtocol extends BaseProtocol {
       // Раз в 2 цикла АЦП подмешиваем фоновый шум ДД `22 00 07` (если поддерживается блоком)
       if (this._supports220007 !== false && this._adcTick % 2 === 0) {
         const raw07 = await this.elm.send('220007', 1000).catch(() => '');
-        if (VazCanFrameParsers.parseFrame220007(raw07, this.latestData)) {
+        if (
+          VazCanFrameParsers.parseFrame220007(raw07, this.latestData, { familyId: this.ecuFamily })
+        ) {
           this._supports220007 = true;
         } else if (_extractNegativeResponse(raw07, '22')) {
           this._supports220007 = false;
@@ -736,6 +789,24 @@ export class VazCanUdsProtocol extends BaseProtocol {
       }
     }
     return result;
+  }
+
+  /**
+   * Чтение сервисного / регистраторного кадра УАЗ ME17.9.71 CAN `22 00 04` (`wf.java` L1; у УАЗ нет `22 00 05`).
+   */
+  async readService220004Me17(): Promise<TelemetryData | null> {
+    if (!this.nativeUdsActive || !this.isUazMe1797) return null;
+    const raw = await this._sendUds('220004', 1400).catch(() => '');
+    const parsed = VazCanFrameParsers.parseFrame220004Me17(raw, this.latestData);
+    this._flushIsoTpWarnings();
+    if (parsed) {
+      this._supports220004 = true;
+      return this.latestData;
+    }
+    if (_extractNegativeResponse(raw, '22')) {
+      this._supports220004 = false;
+    }
+    return null;
   }
 
   /**
@@ -837,10 +908,15 @@ export class VazCanUdsProtocol extends BaseProtocol {
     }
     const st = this.elm?.state ? this.elm.state.getSummary() : null;
     let recorder: Recorder2105Data | undefined;
-    try {
-      recorder = await this.readRecorder220005();
-    } catch {
-      recorder = undefined;
+    if (this.isUazMe1797) {
+      // У УАЗ ME17.9.71 CAN (`wf.java`) нет кадра `22 00 05` — вместо него читается сервисный кадр `22 00 04`
+      await this.readService220004Me17().catch(() => null);
+    } else {
+      try {
+        recorder = await this.readRecorder220005();
+      } catch {
+        recorder = undefined;
+      }
     }
 
     let vin = recorder?.vin || '';
@@ -848,7 +924,9 @@ export class VazCanUdsProtocol extends BaseProtocol {
     let hardwareId = this.detectedHardwareId || '';
 
     const readAsciiDid = async (didHex: string): Promise<string> => {
-      const raw = await this.elm.send(`22${didHex}`, 1200).catch(() => '');
+      const cmdKey = `22${didHex.toUpperCase()}`;
+      const raw =
+        this._cachedIdentDids[cmdKey] ?? (await this.elm.send(cmdKey, 1200).catch(() => ''));
       const hi = Number.parseInt(didHex.slice(0, 2), 16);
       const lo = Number.parseInt(didHex.slice(2, 4), 16);
       const bytes = _extractUdsPayload(raw, '22', 0x62, hi, lo);
@@ -901,7 +979,7 @@ export class VazCanUdsProtocol extends BaseProtocol {
         : undefined);
 
     let catalystWear: CatalystWearInfo | undefined;
-    if (this.isM86 || this.isMe1797) {
+    if (this.isM86 || this.isUazMe1797) {
       try {
         const cw = await this.readCatalyst22000B();
         if (cw) catalystWear = cw;

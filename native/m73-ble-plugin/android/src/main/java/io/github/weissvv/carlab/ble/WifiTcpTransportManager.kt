@@ -11,6 +11,7 @@ import java.io.ByteArrayOutputStream
 import java.io.IOException
 import java.io.InputStream
 import java.io.OutputStream
+import java.net.InetAddress
 import java.net.InetSocketAddress
 import java.net.Socket
 import java.net.SocketTimeoutException
@@ -267,11 +268,15 @@ class WifiTcpTransportManager(private val appContext: Context) : ElmTransport {
                     continue
                 }
                 val elapsed = SystemClock.elapsedRealtime() - connectStartMono
+                val remaining = (safeTimeout - elapsed).toInt()
+                if (idx > 0 && remaining < 500) {
+                    break
+                }
                 val hasMoreAttempts = idx < attemptPlan.lastIndex
                 val attemptTimeout = if (idx == 0 && hasMoreAttempts) {
                     (safeTimeout / 2).coerceIn(1500, safeTimeout)
                 } else {
-                    (safeTimeout - elapsed).toInt().coerceIn(1500, safeTimeout)
+                    remaining.coerceIn(500, safeTimeout)
                 }
 
                 var localSock: Socket? = null
@@ -289,7 +294,10 @@ class WifiTcpTransportManager(private val appContext: Context) : ElmTransport {
                         connectingSocket = sock
                     }
 
-                    val endpoint = if (
+                    val numericIpv4 = parseNumericIpv4(cleanHost)
+                    val endpoint = if (numericIpv4 != null) {
+                        InetSocketAddress(numericIpv4, cleanPort)
+                    } else if (
                         targetNetwork != null &&
                         wasBound &&
                         android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.M
@@ -732,6 +740,24 @@ class WifiTcpTransportManager(private val appContext: Context) : ElmTransport {
         try { oldSock?.close() } catch (_: Exception) {}
         if (notify && wasConnected && !destroyedFlag.get()) {
             safeExecuteCallback { onDisconnect?.invoke(explicit) }
+        }
+    }
+
+    private fun parseNumericIpv4(host: String): InetAddress? {
+        val parts = host.split('.')
+        if (parts.size != 4) return null
+        val bytes = ByteArray(4)
+        for (i in 0 until 4) {
+            val part = parts[i]
+            if (part.isEmpty() || part.length > 3 || !part.all { it in '0'..'9' }) return null
+            val num = part.toIntOrNull() ?: return null
+            if (num !in 0..255) return null
+            bytes[i] = num.toByte()
+        }
+        return try {
+            InetAddress.getByAddress(host, bytes)
+        } catch (_: Exception) {
+            null
         }
     }
 

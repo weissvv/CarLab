@@ -311,23 +311,9 @@ class BackgroundLogStore(private val context: Context) {
         if (ioExecutor.isShutdown) return null
         return try {
             ioExecutor.submit<BackgroundSessionPayload?> {
-                val full = readSessionLocked(fileName) ?: return@submit null
-                val safeOffset = offset.coerceIn(0, full.frames.size)
-                val safeLimit = if (limit > 0) limit else full.frames.size
-                val end = (safeOffset + safeLimit).coerceAtMost(full.frames.size)
-                val pageFrames = if (safeOffset < end) full.frames.subList(safeOffset, end).toList() else emptyList()
-                val pageEvents = if (safeOffset == 0) full.events else emptyList()
-                BackgroundSessionPayload(
-                    sessionFile = full.sessionFile,
-                    tripId = full.tripId,
-                    tripStartedAt = full.tripStartedAt,
-                    pollCmd = full.pollCmd,
-                    frames = pageFrames,
-                    events = pageEvents,
-                    totalFrames = full.frames.size,
-                    hasMore = end < full.frames.size,
-                    nextOffset = end
-                )
+                val safeOffset = offset.coerceAtLeast(0)
+                val effectiveLimit = if (limit > 0) limit else null
+                readSessionLocked(fileName, offset = safeOffset, limit = effectiveLimit)
             }.get()
         } catch (_: InterruptedException) {
             Thread.currentThread().interrupt()
@@ -338,12 +324,13 @@ class BackgroundLogStore(private val context: Context) {
     }
 
     private fun pruneOldSessionsLocked(dir: File, keepFileName: String) {
+        val keepSize = resolveSessionFile(dir, keepFileName)?.takeIf { it.isFile }?.length()?.coerceAtLeast(0L) ?: 0L
         val files = dir.listFiles { f ->
             f.isFile && f.name != keepFileName && f.name != activeFileName && isSafeSessionFileName(f.name)
         } ?: return
         val sorted = files.sortedByDescending { it.lastModified() }
         var keptCount = 1
-        var totalBytes = 0L
+        var totalBytes = keepSize
         for (file in sorted) {
             val size = file.length().coerceAtLeast(0L)
             if (keptCount >= MAX_STORED_SESSION_FILES || totalBytes + size > MAX_TOTAL_SESSION_BYTES) {
@@ -355,21 +342,54 @@ class BackgroundLogStore(private val context: Context) {
         }
     }
 
-    private fun readSessionLocked(fileName: String): BackgroundSessionPayload? {
+    private fun readSessionLocked(
+        fileName: String,
+        offset: Int = 0,
+        limit: Int? = null
+    ): BackgroundSessionPayload? {
         val dir = sessionsDirectory() ?: return null
         val file = resolveSessionFile(dir, fileName) ?: return null
         if (!file.exists() || !file.isFile) return null
 
+        val safeOffset = offset.coerceAtLeast(0)
+        val pageEnd = limit?.let { safeOffset + it.coerceAtLeast(0) }
         var tripId = 0L
         var tripStartedAt = 0L
         var pollCmd = "21011"
         val frames = ArrayList<BackgroundFrameRecord>()
         val events = ArrayList<BackgroundEventRecord>()
+        var totalFramesSeen = 0
 
         file.bufferedReader(StandardCharsets.UTF_8).useLines { lines ->
             lines.forEach { rawLine ->
                 val line = rawLine.trim()
                 if (line.isEmpty()) return@forEach
+                // Быстрый пропуск JSONObject для кадров вне запрошенного окна [safeOffset, pageEnd)
+                if (line.contains("\"type\":\"frame\"")) {
+                    if (totalFramesSeen < MAX_FRAMES_PER_SESSION) {
+                        val inWindow = totalFramesSeen >= safeOffset && (pageEnd == null || totalFramesSeen < pageEnd)
+                        if (inWindow) {
+                            val json = try {
+                                JSONObject(line)
+                            } catch (_: Exception) {
+                                return@forEach
+                            }
+                            val t = json.optLong("t", 0L)
+                            val rtt = json.optInt("rtt", 0)
+                            val hex = json.optString("hex", "")
+                            if (t > 0L && hex.isNotEmpty()) {
+                                frames.add(BackgroundFrameRecord(t, rtt, hex))
+                                totalFramesSeen += 1
+                            }
+                        } else {
+                            totalFramesSeen += 1
+                        }
+                    }
+                    return@forEach
+                }
+                if (safeOffset > 0 && line.contains("\"type\":\"event\"")) {
+                    return@forEach
+                }
                 val json = try {
                     JSONObject(line)
                 } catch (_: Exception) {
@@ -386,29 +406,39 @@ class BackgroundLogStore(private val context: Context) {
                         val t = json.optLong("t", 0L)
                         val rtt = json.optInt("rtt", 0)
                         val hex = json.optString("hex", "")
-                        if (t > 0L && hex.isNotEmpty() && frames.size < MAX_FRAMES_PER_SESSION) {
-                            frames.add(BackgroundFrameRecord(t, rtt, hex))
+                        if (t > 0L && hex.isNotEmpty() && totalFramesSeen < MAX_FRAMES_PER_SESSION) {
+                            if (totalFramesSeen >= safeOffset && (pageEnd == null || totalFramesSeen < pageEnd)) {
+                                frames.add(BackgroundFrameRecord(t, rtt, hex))
+                            }
+                            totalFramesSeen += 1
                         }
                     }
                     "event" -> {
-                        val t = json.optLong("t", 0L)
-                        val lvl = json.optString("lvl", "info")
-                        val msg = json.optString("msg", "")
-                        if (msg.isNotEmpty() && events.size < MAX_EVENTS_PER_SESSION) {
-                            events.add(BackgroundEventRecord(t, lvl, msg))
+                        if (safeOffset == 0) {
+                            val t = json.optLong("t", 0L)
+                            val lvl = json.optString("lvl", "info")
+                            val msg = json.optString("msg", "")
+                            if (msg.isNotEmpty() && events.size < MAX_EVENTS_PER_SESSION) {
+                                events.add(BackgroundEventRecord(t, lvl, msg))
+                            }
                         }
                     }
                 }
             }
         }
 
+        val clampedStart = safeOffset.coerceAtMost(totalFramesSeen)
+        val nextOffset = (clampedStart + frames.size).coerceAtMost(totalFramesSeen)
         return BackgroundSessionPayload(
             sessionFile = file.name,
             tripId = tripId,
             tripStartedAt = tripStartedAt,
             pollCmd = pollCmd,
             frames = frames,
-            events = events
+            events = events,
+            totalFrames = totalFramesSeen,
+            hasMore = nextOffset < totalFramesSeen,
+            nextOffset = nextOffset
         )
     }
 

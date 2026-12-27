@@ -3,12 +3,21 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { describe, expect, test, vi } from 'vitest';
 import { ensureDtcCatalogLoaded, lookupDtc } from '../src/core/dtc-catalog/index.ts';
+import { ElmBusTracker } from '../src/core/elm-bus-tracker.ts';
 import { FormulaEngine } from '../src/core/formula-engine.ts';
+import { extractCanNegativeResponse, extractCanPayload } from '../src/core/protocols/can-codec.ts';
 import { ItelmaM73Protocol } from '../src/core/protocols/m73.ts';
+import {
+  _extractNegativeNrc,
+  detectKwpSecurityAccessDenied
+} from '../src/core/protocols/mikas/codec.ts';
 import { MikasKwpProtocol } from '../src/core/protocols/mikas-kwp.ts';
+import { extractStandardObdDtcs } from '../src/core/protocols/obd2/decoders.ts';
+import { IsoTpParser } from '../src/core/protocols/obd2/framing.ts';
 import { Obd2Protocol } from '../src/core/protocols/obd2.ts';
 import { VagTp20Protocol } from '../src/core/protocols/vag-tp20.ts';
 import { VazExtendedProtocol } from '../src/core/protocols/vaz.ts';
+import { _extractCanNegativeResponse } from '../src/core/protocols/vaz-body/codec.ts';
 import {
   parseCcsHalla,
   parseCcsKalina,
@@ -18,8 +27,10 @@ import { VAZ_BODY_MODULES, VazBodyScanner } from '../src/core/protocols/vaz-body
 import { _extractNegativeResponse } from '../src/core/protocols/vaz-can/codec.ts';
 import { parseFrame220002 } from '../src/core/protocols/vaz-can/parsers-core.ts';
 import { VazCanUdsProtocol } from '../src/core/protocols/vaz-can-uds.ts';
+import { _checkNegativeResponse } from '../src/core/protocols/vaz-legacy/codec.ts';
 import { VazLegacyKlineProtocol } from '../src/core/protocols/vaz-legacy-kline.ts';
 import { parseRecorder2105Frame } from '../src/core/protocols/vaz-recorder.ts';
+import { resumeFromNativeBackground } from '../src/core/session-native-bg.ts';
 import { canUseNativeStream } from '../src/core/session-native-stream.ts';
 import type { SessionInternalContext } from '../src/core/session-types.ts';
 import { SpeedTestEngine } from '../src/core/speed-test.ts';
@@ -38,14 +49,28 @@ import {
 } from '../src/features/dashboard/logger-store.ts';
 import { attachPointerDnd } from '../src/features/dashboard/pointer-dnd.ts';
 import {
+  openTripViewerAction,
+  tripViewerData,
+  tripViewerLoading
+} from '../src/features/dashboard/trip-viewer-store.ts';
+import {
   amtCheckResult,
   type DtcHost,
   runAmtKissPointAdaptationAction,
   runJatcoOilAgingResetAction
 } from '../src/features/dtc/store.ts';
+import {
+  type PassportHost,
+  passportSections,
+  refreshEcuPassportAction,
+  resetPassportFeatureState
+} from '../src/features/passport/store.ts';
 import { classifyManualCommand } from '../src/features/terminal/safety.ts';
+import { closeModal } from '../src/state/modals.ts';
+import { activeProfile, setActiveProfile } from '../src/state/session.ts';
 import { customSensors } from '../src/state/telemetry.ts';
 import {
+  exportSettingsBackup,
   parseSettingsBackup,
   restoreSettingsBackup,
   SETTINGS_BACKUP_FORMAT
@@ -960,5 +985,523 @@ describe('Audit regressions: Critical & High fixes', () => {
     const pkg = JSON.parse(fs.readFileSync(path.join(ROOT, 'package.json'), 'utf8'));
     expect(pkg.type).toBe('module');
     expect(pkg.scripts['build:native']).toBe('vite build --mode native');
+  });
+
+  test('P0 C-1: 29-bit CAN headers use AT CP <hi2> + AT SH <lo6> without failing ElmBusTracker', async () => {
+    const tracker = new ElmBusTracker();
+    const sent: string[] = [];
+    const elm = makeScriptedElm((cmd) => {
+      sent.push(cmd);
+      const up = cmd.replace(/\s+/g, '').toUpperCase();
+      // Реальный ELM327 отвергает 8-символьный AT SH вопросительным знаком
+      const resp = up.startsWith('ATSH') && up.slice(4).length > 6 ? '?' : 'OK';
+      tracker.updateFromCommand(cmd, resp);
+      return resp;
+    });
+    elm.state = tracker;
+
+    const obd = new Obd2Protocol(elm, {
+      id: 'can29_test',
+      name: 'CAN 29-bit Test',
+      protocolCode: '7',
+      defaultHeader: '18DB33F1'
+    });
+    obd.busFormat = 'CAN_29BIT';
+
+    await obd._ensureBusTarget('18DB33F1', '');
+    await obd._ensureBusTarget('18DA10F1', '18DAF110');
+    await obd._ensureBusTarget('18DA18F1', '18DAF118');
+
+    expect(sent).toContain('AT CP 18');
+    expect(sent).toContain('AT SH DB33F1');
+    expect(sent).toContain('AT SH DA10F1');
+    expect(sent).toContain('AT SH DA18F1');
+    // Повторный AT CP 18 не шлётся зря благодаря кэшу ElmBusTracker
+    expect(sent.filter((c) => c === 'AT CP 18')).toHaveLength(1);
+    expect(sent.some((c) => /^AT SH [0-9A-F]{8}$/i.test(c))).toBe(false);
+    expect(tracker.failedCriticalAtCmds.has('ATSH')).toBe(false);
+  });
+
+  test('P0 C-2: multi-frame KWP/ISO9141 Mode 03/07/0A DTC strips repeated SID bytes without shifting codes', () => {
+    const rawMode03 = '43 01 33 03 00 04 20\r\n43 01 71 01 72 00 00';
+    const parsed03 = IsoTpParser.parse(rawMode03, 'KWP', '03');
+    const dtcs03 = extractStandardObdDtcs(parsed03, 'KWP', 0x43, 'Активная', true, (c) => c);
+    expect(dtcs03.map((d) => d.code)).toEqual(['P0133', 'P0300', 'P0420', 'P0171', 'P0172']);
+
+    const rawMode07 = '47 03 01 03 02 03 03\r\n47 03 04 00 00 00 00';
+    const parsed07 = IsoTpParser.parse(rawMode07, 'ISO9141', '07');
+    const dtcs07 = extractStandardObdDtcs(parsed07, 'ISO9141', 0x47, 'Ожидающая', false, (c) => c);
+    expect(dtcs07.map((d) => d.code)).toEqual(['P0301', 'P0302', 'P0303', 'P0304']);
+  });
+
+  test('P0 H-1: positive CAN/KWP payloads containing 7F <SID> xx never trigger false NRC or MikasSecurityAccessError', () => {
+    // CAN UDS 59 02 FF (DTC list) со статус-байтом 0x7F перед кодом 19 01 -> даёт байты 7F 19 01 внутри payload
+    const dtcPositiveCan = '7E8 10 0B 59 02 FF 01 02 00\r\n7E8 21 7F 19 01 00 08 00 00';
+    expect(_extractCanNegativeResponse(dtcPositiveCan, '19')).toBeNull();
+    expect(_extractNegativeResponse(dtcPositiveCan, '19')).toBeNull();
+
+    // CAN IOControl 6F с данными 7F 2F 22 внутри положительного кадра
+    const ioPositiveCan = '7E8 06 6F 01 03 7F 2F 22';
+    expect(_extractCanNegativeResponse(ioPositiveCan, '2F')).toBeNull();
+    // А реальный отказ CAN 7F 2F 22 (в т.ч. после 7F 2F 78) по-прежнему распознаётся
+    expect(_extractCanNegativeResponse('7E8 03 7F 2F 78\r\n7E8 03 7F 2F 22', '2F')?.nrc).toBe(0x22);
+
+    // Микас 61 07 (100+ байт телеметрии), внутри которой случайно оказались байты 7F 21 33
+    const mikasTelemetry = `6107${'00'.repeat(12)}7F2133${'00'.repeat(30)}`;
+    expect(detectKwpSecurityAccessDenied(mikasTelemetry)).toBeNull();
+    expect(_extractNegativeNrc(mikasTelemetry, '21')).toBeNull();
+    // Реальные 7F 21 33 и 7F 21 78 + 7F 21 33 по-прежнему распознаются
+    expect(detectKwpSecurityAccessDenied('7F 21 33')?.nrcHex).toBe('33');
+    expect(detectKwpSecurityAccessDenied('7F 21 78 7F 21 33')?.nrcHex).toBe('33');
+    expect(_extractNegativeNrc('7F 21 78 7F 21 22', '21')).toBe('22');
+
+    // ВАЗ Legacy K-Line: положительный кадр с 7F 21 22 внутри игнорируется, а 7F 30 78 + 7F 30 22 возвращает '22'
+    expect(
+      _checkNegativeResponse(`6101${'00'.repeat(10)}7F2122${'00'.repeat(10)}`, '21')
+    ).toBeNull();
+    expect(_checkNegativeResponse('7F 30 78 7F 30 22', '30')).toBe('22');
+    expect(_checkNegativeResponse('7F 30 78', '30')).toBeNull();
+  });
+
+  test('P0 H-2: resumeFromNativeBackground preserves JSONL file when page 2+ fetch fails even if page 1 checkpoint succeeds', async () => {
+    const elm = makeFakeElm();
+    const m73 = new ItelmaM73Protocol(elm);
+    const frameBody = `6101${'00'.repeat(65)}`;
+    const clearedFiles: string[] = [];
+    const savedCheckpoints: number[] = [];
+    const records: Array<unknown[]> = [];
+
+    const ctx = {
+      elm,
+      m73,
+      protocol: m73,
+      isNativeApp: true,
+      shouldBeConnected: true,
+      _nativeBgActive: true,
+      _nativeBgPendingResume: false,
+      _nativeBgResumingPromise: null,
+      _resumeBgRecoveryPending: false,
+      peakRpm: 0,
+      lastAutoSavedTrip: null,
+      logger: {
+        isRecording: true,
+        currentTripId: 77,
+        startWallTime: 1_700_000_000_000,
+        records,
+        lastFrameTime: 0,
+        addPoint: (_p: unknown, opts: { timestampMs: number }) => {
+          records.push([(opts.timestampMs - 1_700_000_000_000) / 1000]);
+        },
+        saveCheckpoint: async () => {
+          savedCheckpoints.push(records.length);
+          return { id: 77 };
+        }
+      },
+      nativeBridge: {
+        isNative: () => true,
+        getPlatform: () => 'ios',
+        stopBackgroundPolling: async () => ({
+          sessionFile: 'bg_session_77.jsonl',
+          tripId: 77,
+          tripStartedAt: 1_700_000_000_000,
+          hasMore: true,
+          nextOffset: 1,
+          frames: [{ hex: frameBody, timestampMs: 1_700_000_001_000, rttMs: 40 }],
+          events: [],
+          transportConnected: true
+        }),
+        getPendingBackgroundLog: async () => {
+          throw new Error('Disk read error on page 2');
+        },
+        clearPendingBackgroundLog: async (file: string) => {
+          clearedFiles.push(file);
+        }
+      },
+      getActiveM73Protocol: () => m73,
+      callbacks: {},
+      logSys: () => {},
+      delay: async () => {},
+      wakeBgPause: () => {},
+      dispatchDashboardFrame: () => {}
+    } as unknown as SessionInternalContext;
+
+    await resumeFromNativeBackground(ctx, { trigger: 'test_page2_fail' });
+
+    // 1-я страница сохранена в чекпоинт, но файл НЕ удалён из-за ошибки чтения 2-й страницы
+    expect(savedCheckpoints).toEqual([1]);
+    expect(clearedFiles).toEqual([]);
+  });
+
+  test('P1 H-4, H-6, H-7: activeProfile updates on customPids/catalogStub, TripViewer drops closed load, passport drops stale async', async () => {
+    // H-4: обновление activeProfile при изменении catalogStub / customPids без смены id/name
+    setActiveProfile({
+      id: 'toyota_test',
+      name: 'Toyota Test',
+      shortBadge: 'TOY',
+      protocolType: 'obd2',
+      catalogStub: true,
+      customPids: []
+    });
+    expect(activeProfile.value.catalogStub).toBe(true);
+    setActiveProfile({
+      id: 'toyota_test',
+      name: 'Toyota Test',
+      shortBadge: 'TOY',
+      protocolType: 'obd2',
+      catalogStub: false,
+      customPids: [{ id: 'pid1', title: 'PID 1', cmd: '2201', formula: 'A' }]
+    });
+    expect(activeProfile.value.catalogStub).toBe(false);
+    expect(activeProfile.value.customPids?.length).toBe(1);
+
+    // H-6: закрытие TripViewer до завершения getTrip не оставляет данные поездки в сигнале
+    let resolveTrip!: (t: unknown) => void;
+    const tripPromise = new Promise((r) => {
+      resolveTrip = r;
+    });
+    const viewerHost = {
+      getLogger: () => ({
+        storage: {
+          getTrip: () => tripPromise
+        }
+      })
+    } as unknown as DashboardLoggerHost;
+    const openP = openTripViewerAction(viewerHost, 42);
+    expect(tripViewerLoading.value).toBe(true);
+    closeModal('tripViewer');
+    resolveTrip({
+      id: 42,
+      records: [
+        [0, 800, 0],
+        [1, 900, 10]
+      ]
+    });
+    await openP;
+    expect(tripViewerData.value).toBeNull();
+
+    // H-7: resetPassportFeatureState отбрасывает устаревший ответ readEcuInfo
+    let resolveInfo!: (v: unknown) => void;
+    const infoPromise = new Promise((r) => {
+      resolveInfo = r;
+    });
+    const passportHost: PassportHost = {
+      getElm: () => null,
+      getActiveProtocol: () => ({
+        readEcuInfo: () => infoPromise as Promise<import('../src/core/types.ts').EcuInfo>
+      }),
+      isObd2Mode: () => false,
+      isEcuChannelReady: () => true,
+      isActuatorBusy: () => false,
+      isDisconnectingOrReconnecting: () => false,
+      isPollingOrShouldBeConnected: () => false,
+      beginBusyOperation: () => {},
+      stopPolling: async () => {},
+      finishBusy: async () => {},
+      showToast: () => {},
+      showConfirm: async () => false
+    };
+    const refreshP = refreshEcuPassportAction(passportHost);
+    resetPassportFeatureState();
+    resolveInfo({ firmware: 'OLD_ECU_FW' });
+    await refreshP;
+    expect(passportSections.value).toEqual([]);
+  });
+
+  test('P1 H-8..H-14: native iOS/Android concurrency fixes and SHA-pinned GitHub Actions', () => {
+    const swiftPlugin = fs.readFileSync(
+      path.join(ROOT, 'native/m73-ble-plugin/ios/Sources/M73BlePlugin/M73BlePlugin.swift'),
+      'utf8'
+    );
+    expect(swiftPlugin).toContain('private let streamExecutor = SerialTaskExecutor()');
+    expect(swiftPlugin).toContain('private let streamGate = ConnectCancellationGate()');
+    expect(swiftPlugin).toContain('guard streamGate.isCurrent(myStreamGen)');
+
+    const swiftBle = fs.readFileSync(
+      path.join(ROOT, 'native/m73-ble-plugin/ios/Sources/M73BlePlugin/BleTransportManager.swift'),
+      'utf8'
+    );
+    expect(swiftBle).toContain('var waitReadyRetries: Int = 0');
+    expect(swiftBle).toContain('if state.waitReadyRetries < 12');
+    expect(swiftBle).toContain('state.writeType = .withResponse');
+
+    const ktPoller = fs.readFileSync(
+      path.join(
+        ROOT,
+        'native/m73-ble-plugin/android/src/main/java/io/github/weissvv/carlab/ble/BackgroundPoller.kt'
+      ),
+      'utf8'
+    );
+    expect(ktPoller).toContain(
+      'private suspend fun canContinue(token: Long, transport: ElmTransport)'
+    );
+    expect(ktPoller).toContain('allowBackgroundStart = (reason != "app_background")');
+
+    const ktBle = fs.readFileSync(
+      path.join(
+        ROOT,
+        'native/m73-ble-plugin/android/src/main/java/io/github/weissvv/carlab/ble/BleTransportManager.kt'
+      ),
+      'utf8'
+    );
+    expect(
+      ktBle.match(/staleNoResponseCallbacksExpected = \(staleNoResponseCallbacksExpected \+ 1\)/g)
+        ?.length ?? 0
+    ).toBeGreaterThanOrEqual(2);
+
+    const ktPlugin = fs.readFileSync(
+      path.join(
+        ROOT,
+        'native/m73-ble-plugin/android/src/main/java/io/github/weissvv/carlab/ble/M73BlePlugin.kt'
+      ),
+      'utf8'
+    );
+    expect(ktPlugin).toContain('transport.disconnect(null)');
+    expect(ktPlugin).toContain('sppTransport.disconnect(null)');
+    expect(ktPlugin).toContain('wifiTransport.disconnect(null)');
+
+    const ktFgs = fs.readFileSync(
+      path.join(
+        ROOT,
+        'native/m73-ble-plugin/android/src/main/java/io/github/weissvv/carlab/ble/M73ForegroundService.kt'
+      ),
+      'utf8'
+    );
+    expect(ktFgs).toContain(
+      'shouldCancelNotification = wasActiveInstance && !startRequested && !isServiceRunning'
+    );
+    expect(ktFgs).toContain('allowBackgroundStart: Boolean = true');
+
+    // H-14: все uses: в release.yml и pages.yml закреплены на 40-символьный commit SHA
+    for (const wf of ['.github/workflows/release.yml', '.github/workflows/pages.yml']) {
+      const content = fs.readFileSync(path.join(ROOT, wf), 'utf8');
+      const usesLines = content
+        .split(/\r?\n/)
+        .map((l) => l.trim())
+        .filter((l) => l.startsWith('uses:'));
+      expect(usesLines.length).toBeGreaterThan(0);
+      for (const line of usesLines) {
+        expect(line, `${wf}: ${line}`).toMatch(/^uses:\s+[^@\s]+@[0-9a-f]{40}\b/);
+      }
+    }
+  });
+
+  test('P2 M-1..M-5: protocol safety guards, multi-ECU AT H0 framing, and VAG TP 2.0 seq/mask hardening', async () => {
+    // M-1: MikasKwpProtocol.resetWithInit блокируется при RPM > 0 и для Микас 11 (не только Микас 12)
+    const mikasElm = makeScriptedElm(() => 'OK');
+    const mikas = new MikasKwpProtocol(mikasElm, {
+      id: 'mikas_11',
+      name: 'Микас 11',
+      ecuFamily: 'mikas_11'
+    });
+    mikas.latestData.rpm = 850;
+    await expect(mikas.resetWithInit()).rejects.toThrow(/заблокирован/i);
+
+    // M-4: два ЭБУ при AT H0 с ELM_SEQ не смешиваются в одном ключе DEFAULT
+    const multiEcuAtH0 = '00A\r0:490201313233\r1:343536373839\r00A\r0:490201414243\r1:444546474849';
+    const parsedMulti = IsoTpParser.parse(multiEcuAtH0, 'CAN_11BIT', '09');
+    expect(parsedMulti.size).toBe(2);
+
+    // M-4: плоский 8-байтный кадр AT H0 при CAN_29BIT не обрезается как 29-bit CAN ID
+    const flatCan29 = '06 41 00 BE 3F A8 13 00';
+    const parsedFlat29 = IsoTpParser.parse(flatCan29, 'CAN_29BIT', '01');
+    expect(parsedFlat29.get('DEFAULT')?.length).toBe(8);
+    expect(parsedFlat29.get('DEFAULT')?.[1]).toBe(0x41);
+
+    // M-5: VAG TP 2.0 отклоняет бит невалидного ID (0x10) и маскирует 11-bit CAN ID (& 0x07)
+    const badVagElm = makeScriptedElm((cmd) => {
+      if (cmd.startsWith('01C0')) return '201 00 D0 00 13 40 07 01';
+      return 'OK';
+    });
+    const badVag = new VagTp20Protocol(badVagElm);
+    await expect(badVag.openChannel(0x01)).rejects.toThrow(/невалидный CAN ID/i);
+
+    // M-5: VAG TP 2.0 игнорирует ретрансляцию дубля кадра с тем же seq
+    const dupVagElm = makeScriptedElm((cmd) => {
+      if (cmd === '1000022101') {
+        // Два кадра с одинаковым seq=0 (дубль ретрансмиссии)
+        return '300 10 00 04 61 01 AA BB\r\n300 10 00 04 61 01 AA BB';
+      }
+      return 'OK';
+    });
+    const dupVag = new VagTp20Protocol(dupVagElm);
+    dupVag.channelOpen = true;
+    const kwpResp = await dupVag.sendKwpRequest('2101');
+    expect(kwpResp ? Array.from(kwpResp) : []).toEqual([0x61, 0x01, 0xaa, 0xbb]);
+  });
+
+  test('P2 M-6..M-23 & O-2..O-5: BCM backup preservation, safe-area CSS, passive scroll, native streaming and CI', () => {
+    // M-10: экспорт включает carlab_bcm_config_backups_v1, а старый бэкап без него не затирает локальный снимок
+    const mem = new Map<string, string>();
+    const storage = {
+      getItem: (k: string) => mem.get(k) ?? null,
+      setItem: (k: string, v: string) => {
+        mem.set(k, v);
+      },
+      removeItem: (k: string) => {
+        mem.delete(k);
+      }
+    };
+    mem.set('carlab_bcm_config_backups_v1', JSON.stringify({ bcm_41: { savedAt: 1 } }));
+    const exported = exportSettingsBackup(storage, 'v70.0');
+    expect(exported.entries.carlab_bcm_config_backups_v1).toBeDefined();
+
+    // Восстанавливаем старый бэкап без ключа ЦБКЭ — локальный снимок ЦБКЭ должен сохраниться
+    restoreSettingsBackup(
+      {
+        format: SETTINGS_BACKUP_FORMAT,
+        schemaVersion: 1,
+        exportedAt: new Date().toISOString(),
+        appVersion: 'v61.8',
+        entries: { m73_autorecord: '1' }
+      },
+      storage,
+      { clearMissing: true }
+    );
+    expect(mem.get('carlab_bcm_config_backups_v1')).toBeDefined();
+    expect(mem.get('m73_autorecord')).toBe('1');
+
+    // M-8, M-9, O-3
+    const dockCss = fs.readFileSync(path.join(ROOT, 'src/styles/dock-and-responsive.css'), 'utf8');
+    expect(dockCss).not.toMatch(/env\(safe-area-inset-bottom\)/);
+    const tripsCss = fs.readFileSync(path.join(ROOT, 'src/styles/trips-history.css'), 'utf8');
+    expect(tripsCss).toContain('max-height: 80dvh');
+    const dndTs = fs.readFileSync(path.join(ROOT, 'src/features/dashboard/pointer-dnd.ts'), 'utf8');
+    expect(dndTs).toContain(
+      "window.addEventListener('pointermove', onPointerMove, { passive: true })"
+    );
+    expect(dndTs).toContain('attachTouchScrollBlocker');
+
+    // M-13, M-18, M-19, M-20, M-22, M-23
+    const storeSwift = fs.readFileSync(
+      path.join(ROOT, 'native/m73-ble-plugin/ios/Sources/M73BlePlugin/BackgroundLogStore.swift'),
+      'utf8'
+    );
+    expect(storeSwift).toContain('countExistingLinesLocked');
+    expect(storeSwift).toContain('frameTypeMarker');
+
+    const storeKt = fs.readFileSync(
+      path.join(
+        ROOT,
+        'native/m73-ble-plugin/android/src/main/java/io/github/weissvv/carlab/ble/BackgroundLogStore.kt'
+      ),
+      'utf8'
+    );
+    expect(storeKt).toContain('val inWindow = totalFramesSeen >= safeOffset');
+
+    const audioSwift = fs.readFileSync(
+      path.join(ROOT, 'native/m73-ble-plugin/ios/Sources/M73BlePlugin/SilentAudioKeeper.swift'),
+      'utf8'
+    );
+    expect(audioSwift).toContain('guard shouldBeActive, !isInterrupted else');
+    expect(audioSwift).toContain('AVAudioSessionRouteChangeReasonKey');
+
+    const shareSwift = fs.readFileSync(
+      path.join(ROOT, 'native/m73-ble-plugin/ios/Sources/M73BlePlugin/FileShareHelper.swift'),
+      'utf8'
+    );
+    expect(shareSwift).not.toContain('DispatchQueue.global(qos: .userInitiated).async');
+
+    const sppKt = fs.readFileSync(
+      path.join(
+        ROOT,
+        'native/m73-ble-plugin/android/src/main/java/io/github/weissvv/carlab/ble/BluetoothSppTransportManager.kt'
+      ),
+      'utf8'
+    );
+    expect(sppKt).toContain('b == 0x3E.toByte()');
+
+    const wifiKt = fs.readFileSync(
+      path.join(
+        ROOT,
+        'native/m73-ble-plugin/android/src/main/java/io/github/weissvv/carlab/ble/WifiTcpTransportManager.kt'
+      ),
+      'utf8'
+    );
+    expect(wifiKt).toContain('parseNumericIpv4');
+
+    const releaseYml = fs.readFileSync(path.join(ROOT, '.github/workflows/release.yml'), 'utf8');
+    expect(releaseYml).toContain('PlistBuddy');
+    expect(releaseYml).toMatch(
+      /ANDROID_KEYSTORE_BASE64:-.*&&.*ANDROID_KEYSTORE_PASSWORD:-.*&&.*ANDROID_KEY_ALIAS:-/
+    );
+  });
+
+  test('O-1..O-5: lazy splitting, unified CAN codec, fast CAN init cache, iOS single main hop, CI SPM cache & maskable PWA icon', async () => {
+    // O-1: vaz.ts не тянет VazBodyScanner, App.tsx использует createLazyComponent
+    const vazSrc = fs.readFileSync(path.join(ROOT, 'src/core/protocols/vaz.ts'), 'utf8');
+    expect(vazSrc).not.toContain("from './vaz-body-modules'");
+    const appSrc = fs.readFileSync(path.join(ROOT, 'src/App.tsx'), 'utf8');
+    expect(appSrc).toContain('createLazyComponent');
+    expect(appSrc).toContain("import('./features/dtc/DtcTab')");
+
+    // O-2: DashboardTab размонтирует контент вне активной вкладки, AllSensorsModal троттлит обновления
+    const dashSrc = fs.readFileSync(
+      path.join(ROOT, 'src/features/dashboard/DashboardTab.tsx'),
+      'utf8'
+    );
+    expect(dashSrc).toContain('isActive ? <DashboardTabContent');
+    const allSensorsSrc = fs.readFileSync(
+      path.join(ROOT, 'src/features/dashboard/AllSensorsModal.tsx'),
+      'utf8'
+    );
+    expect(allSensorsSrc).toContain('ALL_SENSORS_RENDER_THROTTLE_MS');
+
+    // O-4: Единый CAN кодек (extractCanPayload / extractCanNegativeResponse)
+    const p = extractCanPayload('7E8 05 62 00 91 49 34', '22', 0x62, {
+      sub1: 0x00,
+      sub2: 0x91,
+      preferredRxId: '7E8'
+    });
+    expect(p).not.toBeNull();
+    expect(Array.from(p ?? [])).toEqual([0x62, 0x00, 0x91, 0x49, 0x34]);
+    expect(extractCanNegativeResponse('7E8 03 7F 22 31', '22')?.nrc).toBe(0x31);
+    expect(extractCanNegativeResponse('7E8 06 62 00 01 7F 22 31', '22')).toBeNull();
+
+    // O-4: Ускорение CAN-подключения ВАЗ — VazCanUdsProtocol не дублирует AT SP 6 / AT FCSH после _tryCanIdent()
+    const sentCmds: string[] = [];
+    const canElm = makeScriptedElm((cmd) => {
+      const norm = cmd.replace(/\s+/g, '').toUpperCase();
+      sentCmds.push(norm);
+      if (norm === '220091') {
+        // I765BH03 (М86 CAN)
+        return '7E8 10 0B 62 00 91 49 37 36\n7E8 21 35 42 48 30 33 00 00';
+      }
+      if (norm === '220001') {
+        return [
+          '7E8 10 24 62 00 01 00 00 00',
+          '7E8 21 00 00 00 00 00 00 00',
+          '7E8 22 00 00 00 00 00 00 00',
+          '7E8 23 00 00 00 00 00 00 00',
+          '7E8 24 00 00 00 00 00 00 00',
+          '7E8 25 00 00 00 00 00 00 00'
+        ].join('\n');
+      }
+      return 'OK';
+    });
+    const vaz = new VazExtendedProtocol(canElm, {
+      id: 'vaz_m86',
+      name: 'ВАЗ М86',
+      ecuFamily: 'vaz_m86'
+    });
+    vaz.delay = async () => {};
+    await vaz.initEcu();
+    expect(sentCmds.filter((c) => c === 'ATSP6').length).toBe(1);
+    expect(sentCmds.filter((c) => c === 'ATFCSH7E0').length).toBe(1);
+
+    // O-5: Устранён двойной DispatchQueue.main.async в BleTransportManager.swift, добавлен SwiftPM cache и maskable иконка PWA
+    const bleSwift = fs.readFileSync(
+      path.join(ROOT, 'native/m73-ble-plugin/ios/Sources/M73BlePlugin/BleTransportManager.swift'),
+      'utf8'
+    );
+    expect(bleSwift).not.toContain('DispatchQueue.main.async');
+    const releaseYmlSrc = fs.readFileSync(path.join(ROOT, '.github/workflows/release.yml'), 'utf8');
+    expect(releaseYmlSrc).toContain('-clonedSourcePackagesDirPath build/SourcePackages');
+    expect(releaseYmlSrc).toContain('ios-spm-');
+    const manifestJson = JSON.parse(
+      fs.readFileSync(path.join(ROOT, 'public/manifest.json'), 'utf8')
+    ) as { icons: Array<{ src: string; purpose?: string }> };
+    const maskableIcon = manifestJson.icons.find((i) => i.purpose === 'maskable');
+    expect(maskableIcon).toBeDefined();
+    expect(fs.existsSync(path.join(ROOT, 'public', maskableIcon?.src || ''))).toBe(true);
   });
 });

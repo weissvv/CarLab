@@ -54,6 +54,12 @@ import type {
   VehicleProfile
 } from '../types';
 import { BaseProtocol } from './base';
+import {
+  bytesToAscii as _bytesToAscii,
+  round1Sym as _round1,
+  round2Sym as _round2,
+  round3Sym as _round3
+} from './hex-utils';
 import { sendFinalAtReset } from './kline-helpers';
 import { decodeReadinessBytes, extractStandardObdDtcs, formatObdDtcBytes } from './obd2/decoders';
 import { _hexToUint8, BusProtocolDetector, IsoTpParser, PROTOCOL_NAMES } from './obd2/framing';
@@ -116,25 +122,6 @@ export {
   STANDARD_MODE01_PIDS,
   UDS_DID_LENGTHS_STORAGE_KEY
 };
-
-function _round1(v: number): number {
-  return (v < 0 ? -Math.round(-v * 10) : Math.round(v * 10)) / 10;
-}
-function _round2(v: number): number {
-  return (v < 0 ? -Math.round(-v * 100) : Math.round(v * 100)) / 100;
-}
-function _round3(v: number): number {
-  return (v < 0 ? -Math.round(-v * 1000) : Math.round(v * 1000)) / 1000;
-}
-
-function _bytesToAscii(bytes: Uint8Array, start = 0, end = bytes.length): string {
-  let s = '';
-  for (let i = start; i < Math.min(bytes.length, end); i++) {
-    const b = bytes[i];
-    if (b >= 0x20 && b <= 0x7e) s += String.fromCharCode(b);
-  }
-  return s.trim();
-}
 
 function setTelemetryField(data: TelemetryData, field: string, value: number): void {
   (data as unknown as Record<string, unknown>)[field] = value;
@@ -563,11 +550,7 @@ export class Obd2Protocol extends BaseProtocol {
     if (st && this.elm.state !== st) st.updateFromCommand(`AT SP ${protoCode}`, spResp);
 
     if (this.profile.defaultHeader) {
-      const shResp = await this.elm.send(`AT SH ${this.profile.defaultHeader}`, 600);
-      if (st && this.elm.state !== st) {
-        st.updateFromCommand(`AT SH ${this.profile.defaultHeader}`, shResp);
-      }
-      this._activeHeader = this.profile.defaultHeader;
+      await this._setTxHeader(this.profile.defaultHeader, 600);
     }
 
     const isCanCapableProfile =
@@ -818,6 +801,48 @@ export class Obd2Protocol extends BaseProtocol {
     }
   }
 
+  private async _setTxHeader(headerHex: string, timeoutMs = 500): Promise<boolean> {
+    const clean = String(headerHex || '')
+      .replace(/\s+/g, '')
+      .toUpperCase();
+    if (!clean) return false;
+    const st = this._getElmState();
+
+    if (st?.setTxHeader) {
+      const resp = await st.setTxHeader(this.elm, clean, timeoutMs);
+      if (ElmBusTracker.isOkResponse(resp)) {
+        this._activeHeader = clean;
+        return true;
+      }
+      return false;
+    }
+
+    if (/^[0-9A-F]{8}$/.test(clean)) {
+      const priority = clean.slice(0, 2);
+      const low6 = clean.slice(2);
+      const needCp = st ? !st.isAlreadySet(`AT CP ${priority}`) : true;
+      if (needCp) {
+        const cpResp = await this._sendAt(`AT CP ${priority}`, timeoutMs);
+        if (!ElmBusTracker.isOkResponse(cpResp)) return false;
+      }
+      const needSh = st ? !st.isAlreadySet(`AT SH ${low6}`) : this._activeHeader !== clean;
+      if (needSh) {
+        const shResp = await this._sendAt(`AT SH ${low6}`, timeoutMs);
+        if (!ElmBusTracker.isOkResponse(shResp)) return false;
+      }
+      this._activeHeader = clean;
+      return true;
+    }
+
+    const needHeader = st ? !st.isAlreadySet(`AT SH ${clean}`) : clean !== this._activeHeader;
+    if (needHeader) {
+      const resp = await this._sendAt(`AT SH ${clean}`, timeoutMs);
+      if (!ElmBusTracker.isOkResponse(resp)) return false;
+    }
+    this._activeHeader = clean;
+    return true;
+  }
+
   async _ensureBusTarget(
     header: string | null | undefined,
     rxFilter: string | null | undefined
@@ -828,30 +853,23 @@ export class Obd2Protocol extends BaseProtocol {
     const st = this._getElmState();
 
     if (targetHdr) {
-      const needHeader = st
-        ? !st.isAlreadySet(`AT SH ${targetHdr}`)
-        : targetHdr !== this._activeHeader;
-      if (needHeader) {
-        const resp = await this._sendAt(`AT SH ${targetHdr}`, 500);
-        if (ElmBusTracker.isOkResponse(resp)) {
-          this._activeHeader = targetHdr;
-        }
-      }
+      await this._setTxHeader(targetHdr, 500);
     }
     const elmOpts = getActiveElmOptions();
     const useAtcmOpt = this._isCanBus() && elmOpts.optimizeAtcraWithAtcm;
+    const is29Bit = this.busFormat === 'CAN_29BIT';
 
     if (targetRx) {
       if (st?.applyRxFilter && useAtcmOpt) {
         const resp = await st
           .applyRxFilter(this.elm, targetRx, {
             optimizeAtcraWithAtcm: true,
-            is29Bit: this.busFormat === 'CAN_29BIT',
+            is29Bit,
             timeoutMs: 500
           })
           .catch(() => '');
         if (ElmBusTracker.isOkResponse(resp)) {
-          this._activeRxFilter = st.isOpenCanMask?.() ? '' : targetRx;
+          this._activeRxFilter = st.hasDiagnosticCanMask?.(targetRx, is29Bit) ? '' : targetRx;
         }
         if (targetHdr && targetHdr !== '7DF') {
           await st.configureFlowControl(this.elm, targetHdr, targetRx);
@@ -1493,7 +1511,7 @@ export class Obd2Protocol extends BaseProtocol {
         if (isBroadcastHeader) {
           const physTx = derivePhysicalTxHeader(targetRxId);
           if (physTx) {
-            await this._sendAt(`AT SH ${physTx}`, 500).catch(() => {});
+            await this._setTxHeader(physTx, 500).catch(() => {});
             switchedHeader = true;
           }
         }
@@ -1531,7 +1549,7 @@ export class Obd2Protocol extends BaseProtocol {
       return rawFrameLines.join('\r');
     } finally {
       if (switchedHeader) {
-        await this._sendAt(`AT SH ${origHeader}`, 500).catch(() => {});
+        await this._setTxHeader(origHeader, 500).catch(() => {});
       }
       await this._sendAt('AT CAF 1', 500).catch(() => {});
       await this._sendAt('AT CFC 1', 500).catch(() => {});

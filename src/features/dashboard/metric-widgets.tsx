@@ -6,14 +6,14 @@ import { UnitConverter } from '../../core/formula-engine';
 import {
   addAdapt,
   dutyCycle,
-  ecuFlags,
   intakeTemp,
+  isEngineRunning,
   isEuro2Mode,
+  isFuelCutActive,
   maf,
   multAdapt,
   o2Volt2,
   roughRoad,
-  rpm,
   voltage
 } from '../../state/telemetry';
 import { unitPrefs } from './store';
@@ -103,17 +103,16 @@ export function IntakeTempWidget() {
 
 export function VoltageWidget() {
   const v = voltage.value;
-  const r = rpm.value;
-  const col =
-    r > 300
-      ? v >= 13.8 && v <= 14.7
-        ? 'var(--apple-green)'
-        : v < 13.2 || v > 14.8
-          ? 'var(--apple-rose)'
-          : 'var(--apple-amber)'
-      : v >= 12.2
-        ? 'var(--text-primary)'
-        : 'var(--apple-amber)';
+  const running = isEngineRunning.value;
+  const col = running
+    ? v >= 13.8 && v <= 14.7
+      ? 'var(--apple-green)'
+      : v < 13.2 || v > 14.8
+        ? 'var(--apple-rose)'
+        : 'var(--apple-amber)'
+    : v >= 12.2
+      ? 'var(--text-primary)'
+      : 'var(--apple-amber)';
   return (
     <SimpleTile label="Бортовая сеть" id="valVoltage" value={v.toFixed(1)} unit="В" color={col} />
   );
@@ -148,7 +147,7 @@ export function MultAdaptWidget() {
       label="Коррекция (нагрузка)"
       id="valMultAdapt"
       value={v.toFixed(3)}
-      unit="коэфф."
+      unit="множитель"
       color={col}
     />
   );
@@ -188,8 +187,8 @@ export function RoughRoadWidget() {
 
 export function O2Volt2Widget() {
   const v = o2Volt2.value;
-  const isStopped = rpm.value <= 300;
-  const isFuelCutLow = Boolean(ecuFlags.value.fuelCut && v < 0.05);
+  const isStopped = !isEngineRunning.value;
+  const isFuelCutLow = Boolean(isFuelCutActive.value && v < 0.05);
   const col =
     isEuro2Mode.value || isStopped || isFuelCutLow
       ? 'var(--text-tertiary)'

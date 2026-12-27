@@ -26,7 +26,7 @@ export interface ElmConnectionOptions {
   mode22MultiPid: boolean;
   /** Аппаратная сегментация длинных CAN-кадров на адаптерах STN / vLinker (`STCSEGT1` / `STCSEGR1`) с откатом на ISO-TP при `?`. */
   stnSegmentation: boolean;
-  /** Оптимизация CAN-фильтра: замена повторяющихся `AT CRA <ID>` / `AT AR` на открытую маску `AT CM 000` (`00000000` для 29-bit). */
+  /** Оптимизация CAN-фильтра: замена повторяющихся `AT CRA <ID>` / `AT AR` на диагностическую маску `AT CM`/`AT CF` (`7F8`/`7E8`, `700`/`700`, `1FFFFF00`/`18DAF100`). */
   optimizeAtcraWithAtcm: boolean;
 }
 

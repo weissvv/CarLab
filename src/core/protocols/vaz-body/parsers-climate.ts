@@ -36,7 +36,7 @@ export function parseCcsKalina(raw2101: string): VazBodyParamItem[] {
   return [
     {
       id: 'cabin_temp',
-      label: 'Температура салона (ДТВС)',
+      label: 'Температура в салоне',
       value: `${cabinTemp.toFixed(1)} °C`,
       numericValue: cabinTemp,
       unit: '°C'
@@ -51,7 +51,7 @@ export function parseCcsKalina(raw2101: string): VazBodyParamItem[] {
     { id: 'temp_target', label: 'Задатчик температуры', value: tempSet },
     {
       id: 'flap_pos',
-      label: 'Положение заслонки (ДПВ)',
+      label: 'Положение заслонки печки',
       value: `${flapPos} Ом`,
       numericValue: flapPos,
       unit: 'Ом'
@@ -89,7 +89,7 @@ export function parseCcsPriora(raw2101: string): VazBodyParamItem[] {
   return [
     {
       id: 'cabin_temp',
-      label: 'Температура салона (ДТВС)',
+      label: 'Температура в салоне',
       value: `${cabinTemp.toFixed(1)} °C`,
       numericValue: cabinTemp,
       unit: '°C'
@@ -108,7 +108,7 @@ export function parseCcsPriora(raw2101: string): VazBodyParamItem[] {
     },
     {
       id: 'flap_pos',
-      label: 'Положение заслонки ММР',
+      label: 'Положение заслонки температуры',
       value: `${flapPos}`,
       numericValue: flapPos
     },
@@ -271,7 +271,7 @@ export function parseCcsUaz(raw2101: string): VazBodyParamItem[] {
   const modeMap: Record<number, string> = {
     1: 'Ручной',
     2: 'Auto',
-    3: 'Ветр. стекло',
+    3: 'Лобовое стекло',
     4: 'Обогрев салона'
   };
   const mode = modeMap[b[20] & 0x07] || '—';
@@ -304,7 +304,7 @@ export function parseCcsUaz(raw2101: string): VazBodyParamItem[] {
     },
     {
       id: 'fan_speed',
-      label: 'Скорость вентилятора / ШИМ',
+      label: 'Скорость вентилятора',
       value: `${fanLevel} (${fanPwm}%)`,
       numericValue: fanPwm,
       unit: '%'
@@ -319,7 +319,7 @@ export function parseCcsUaz(raw2101: string): VazBodyParamItem[] {
     { id: 'ccs_mode', label: 'Режим работы', value: mode },
     {
       id: 'voltage',
-      label: 'Напряжение бортсети',
+      label: 'Напряжение сети',
       value: `${volt.toFixed(1)} В`,
       numericValue: volt,
       unit: 'В'
@@ -338,11 +338,11 @@ export function parseCcsVisteonSuperluxCan(frames: Record<string, string>): VazB
 
   const distVal = p[8];
   const distMap: Record<number, string> = {
-    0: 'В лицо (Vent)',
-    1: 'Лицо / ноги (B/L)',
-    2: 'В ноги (Floor)',
-    3: 'Ноги / стекло (Mix)',
-    4: 'На стекло (Def)'
+    0: 'В лицо',
+    1: 'Лицо и ноги',
+    2: 'В ноги',
+    3: 'Ноги и стекло',
+    4: 'На лобовое стекло'
   };
 
   const recircOn = (p[9] & 0x01) !== 0;
@@ -360,7 +360,7 @@ export function parseCcsVisteonSuperluxCan(frames: Record<string, string>): VazB
   const blowerAct = p[15];
   const blowerActMap: Record<number, string> = {
     0: 'Выкл',
-    1: 'Не исп.',
+    1: 'Не используется',
     2: 'Скорость 1',
     3: 'Скорость 2',
     4: 'Скорость 3',
@@ -377,7 +377,7 @@ export function parseCcsVisteonSuperluxCan(frames: Record<string, string>): VazB
     {
       id: 'ccs_recirc',
       label: 'Забор воздуха',
-      value: recircOn ? 'Рециркуляция (REC)' : 'Снаружи (FRE)',
+      value: recircOn ? 'Из салона (рециркуляция)' : 'С улицы',
       numericValue: recircOn ? 1 : 0,
       status: recircOn ? 'info' : 'ok'
     },
@@ -410,7 +410,7 @@ export function parseCcsVestaCan(frames: Record<string, string>): VazBodyParamIt
       v === 1 ? 'Нет' : v === 9 ? '900 / 1000 Вт' : v === 21 ? '1500 / 1800 Вт' : `Код ${v}`;
     out.push({
       id: 'ccs_vesta_ptc',
-      label: 'Электродогреватель (PTC)',
+      label: 'Электродогреватель печки',
       value: text,
       numericValue: v
     });
@@ -431,14 +431,14 @@ export function parseCcsVestaCan(frames: Record<string, string>): VazBodyParamIt
   if (p07 && p07.length >= 3) {
     const v = p07[2];
     const map: Record<number, string> = {
-      1: 'Внешнее упр. + муфта',
+      1: 'Внешнее управление + муфта',
       33: 'Электрокомпрессор',
-      67: 'Внутреннее упр. + муфта',
-      68: 'Фиксир. объём + муфта'
+      67: 'Внутреннее управление + муфта',
+      68: 'Фиксированный объём + муфта'
     };
     out.push({
       id: 'ccs_vesta_comp_type',
-      label: 'Тип компрессора A/C',
+      label: 'Тип компрессора кондиционера',
       value: map[v] || `Код ${v}`,
       numericValue: v
     });

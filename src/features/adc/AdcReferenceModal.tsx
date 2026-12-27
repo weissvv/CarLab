@@ -23,8 +23,8 @@ interface AdcRefSection {
 
 const ADC_REFERENCE_SECTIONS: readonly AdcRefSection[] = [
   {
-    title: 'ДМРВ (Датчик массового расхода воздуха)',
-    hintPrefix: 'Замеряется при включенном зажигании на ',
+    title: 'Датчик расхода воздуха',
+    hintPrefix: 'Проверяется при включённом зажигании на ',
     hintBold: 'заглушенном двигателе',
     hintSuffix: ':',
     rows: [
@@ -38,31 +38,31 @@ const ADC_REFERENCE_SECTIONS: readonly AdcRefSection[] = [
         badgeClass: 'badge-health-ok',
         range: '1.021–1.035\u00A0В',
         label: 'Норма:',
-        desc: ' Рабочий датчик с небольшим налетом'
+        desc: ' Рабочий датчик с небольшим износом'
       },
       {
         badgeClass: 'badge-health-warn',
         range: '1.036–1.050\u00A0В',
         label: 'Износ:',
-        desc: ' Дрейф нуля. Обогащение смеси, повышенный расход'
+        desc: ' Показания завышены, возможен повышенный расход топлива'
       },
       {
         badgeClass: 'badge-health-danger',
         range: '>\u00A01.050\u00A0В',
         label: 'Неисправен:',
-        desc: ' Критический износ кристалла. Требуется замена'
+        desc: ' Сильный износ элемента, рекомендуется замена датчика'
       }
     ]
   },
   {
-    title: 'ДПДЗ (Датчик положения дросселя)',
-    hintPrefix: 'Потенциометр с питанием 5.0\u00A0В:',
+    title: 'Датчик положения дроссельной заслонки',
+    hintPrefix: 'Питание датчика 5.0\u00A0В:',
     rows: [
       {
         badgeClass: 'badge-health-ok',
         range: '0.35–0.65\u00A0В',
-        label: 'Закрыт (0%):',
-        desc: ' Заводская калибровка упора заслонки'
+        label: 'Закрыта (0%):',
+        desc: ' Заводская норма на отпущенной педали газа'
       },
       {
         badgeClass: 'badge-health-warn',
@@ -84,32 +84,32 @@ const ADC_REFERENCE_SECTIONS: readonly AdcRefSection[] = [
       {
         badgeClass: 'badge-health-ok',
         range: '12.4–12.8\u00A0В',
-        label: 'Покой (АКБ):',
-        desc: ' Нормальный заряд батареи'
+        label: 'Заглушен:',
+        desc: ' Нормальный заряд аккумулятора'
       },
       {
         badgeClass: 'badge-health-ok',
         range: '13.8–14.7\u00A0В',
-        label: 'Работа (Генератор):',
-        desc: ' Нормальный цикл зарядки под нагрузкой'
+        label: 'Работает (генератор):',
+        desc: ' Нормальная зарядка под нагрузкой'
       },
       {
         badgeClass: 'badge-health-danger',
         range: '<\u00A013.2\u00A0В',
         label: 'Недозаряд:',
-        desc: ' Износ щеток генератора, диодного моста или ремня'
+        desc: ' Износ щёток генератора, диодного моста или слабый ремень'
       },
       {
         badgeClass: 'badge-health-danger',
         range: '>\u00A014.7\u00A0В',
         label: 'Перезаряд:',
-        desc: ' Пробит регулятор напряжения генератора'
+        desc: ' Неисправен регулятор напряжения генератора'
       }
     ]
   },
   {
-    title: 'ДТОЖ и ДТВ (Терморезисторы)',
-    hintPrefix: 'Цепи подтяжки 5.0\u00A0В через сопротивление ЭБУ:',
+    title: 'Датчики температуры двигателя и воздуха',
+    hintPrefix: 'Проверка целостности проводки и датчика:',
     rows: [
       {
         badgeClass: 'badge-health-ok',
@@ -121,65 +121,65 @@ const ADC_REFERENCE_SECTIONS: readonly AdcRefSection[] = [
         badgeClass: 'badge-health-danger',
         range: '>\u00A04.80\u00A0В',
         label: 'Обрыв цепи:',
-        desc: ' Опорные 5.0\u00A0В (обрыв провода датчика)'
+        desc: ' Около 5.0\u00A0В — обрыв провода или снят разъём датчика'
       },
       {
         badgeClass: 'badge-health-danger',
         range: '<\u00A00.20\u00A0В',
-        label: 'КЗ на массу:',
-        desc: ' Замыкание сигнального провода на корпус'
+        label: 'Замыкание на массу:',
+        desc: ' Короткое замыкание сигнального провода на кузов'
       }
     ]
   },
   {
-    title: 'ДК1, ДК2 и ДНД',
+    title: 'Датчики кислорода и неровной дороги',
     rows: [
       {
         badgeClass: 'badge-health-ok',
         range: '0.10–0.90\u00A0В',
-        label: 'ДК1 (регулирование):',
-        desc: ' Переключение вокруг опорных 0.45\u00A0В'
+        label: 'Датчик кислорода 1:',
+        desc: ' Плавно меняется вокруг 0.45\u00A0В при работе двигателя'
       },
       {
         badgeClass: 'badge-health-ok',
         range: '0.55–0.78\u00A0В',
-        label: 'ДК2 (катализатор):',
-        desc: ' Ровный уровень исправного нейтрализатора'
+        label: 'Датчик кислорода 2:',
+        desc: ' Ровный сигнал при исправном катализаторе'
       },
       {
         badgeClass: 'badge-health-ok',
         range: '~2.50\u00A0В',
-        label: 'ДНД (покой 0g):',
-        desc: ' Опорный уровень датчика неровной дороги'
+        label: 'Неровная дорога:',
+        desc: ' Норма на стоящем автомобиле'
       }
     ]
   },
   {
-    title: 'Нагреватели ДК1 / ДК2 и клапан КПА',
+    title: 'Подогрев датчиков кислорода и клапан продувки бака',
     rows: [
       {
         badgeClass: 'badge-health-ok',
         range: '4–30\u00A0Ом',
-        label: 'Нагреватель ОК:',
-        desc: ' Исправная спираль подогрева лямбда-зонда'
+        label: 'Подогрев в норме:',
+        desc: ' Исправная спираль подогрева датчика кислорода'
       },
       {
         badgeClass: 'badge-health-warn',
         range: '31–60\u00A0Ом',
-        label: 'Высокое сопр.:',
-        desc: ' Окисление разъёма или деградация нагревателя'
+        label: 'Повышенное сопротивление:',
+        desc: ' Окисление разъёма или износ нагревателя'
       },
       {
         badgeClass: 'badge-health-danger',
         range: '>60 / <4\u00A0Ом',
-        label: 'Обрыв или КЗ:',
-        desc: ' Неисправность цепи нагревателя ДК'
+        label: 'Обрыв или замыкание:',
+        desc: ' Неисправность цепи подогрева датчика кислорода'
       },
       {
         badgeClass: 'badge-health-ok',
         range: '0–14.8\u00A0В',
-        label: 'КПА норма:',
-        desc: ' Импульсное напряжение в цепи продувки адсорбера'
+        label: 'Клапан продувки бака:',
+        desc: ' Нормальное напряжение управления клапаном'
       }
     ]
   }
@@ -205,7 +205,7 @@ export function AdcReferenceModal() {
       <div class="glass-modal adc-ref-sheet">
         <div class="modal-header">
           <div class="modal-title" id="adcRefModalTitle">
-            Справочник допусков АЦП
+            Справочник норм датчиков
           </div>
           <button
             id="btnCloseAdcRef"

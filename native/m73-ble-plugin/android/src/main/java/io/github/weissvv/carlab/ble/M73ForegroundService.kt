@@ -82,7 +82,12 @@ class M73ForegroundService : Service() {
             ) == PackageManager.PERMISSION_GRANTED
         }
 
-        fun start(context: Context, isRecording: Boolean, transportKind: String = "ble") {
+        fun start(
+            context: Context,
+            isRecording: Boolean,
+            transportKind: String = "ble",
+            allowBackgroundStart: Boolean = true
+        ) {
             val cleanTransport = when (transportKind) {
                 "spp", "wifi" -> transportKind
                 else -> "ble"
@@ -93,10 +98,14 @@ class M73ForegroundService : Service() {
             }
             val existing: M73ForegroundService?
             synchronized(stateLock) {
+                existing = if (isServiceRunning) activeInstance else null
+                if (existing == null && !allowBackgroundStart && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                    lastStartError = "SkippedBgStart"
+                    return
+                }
                 startRequested = true
                 desiredRecordingState = isRecording
                 desiredTransportKind = cleanTransport
-                existing = if (isServiceRunning) activeInstance else null
                 if (existing != null && existing.wakeLock?.isHeld == true && currentRecordingState == isRecording && currentTransportKind == cleanTransport) {
                     return
                 }
@@ -260,24 +269,28 @@ class M73ForegroundService : Service() {
     }
 
     override fun onDestroy() {
+        val shouldCancelNotification: Boolean
         synchronized(stateLock) {
-            if (activeInstance === this) {
+            val wasActiveInstance = activeInstance === this
+            if (wasActiveInstance) {
                 activeInstance = null
                 isServiceRunning = false
                 currentRecordingState = null
                 startRequested = false
             }
+            shouldCancelNotification = wasActiveInstance && !startRequested && !isServiceRunning
         }
         releaseWakeLock()
-        stopForegroundCompat()
+        stopForegroundCompat(cancelNotification = shouldCancelNotification)
         super.onDestroy()
     }
 
-    private fun stopForegroundCompat() {
+    private fun stopForegroundCompat(cancelNotification: Boolean = true) {
         try {
             ServiceCompat.stopForeground(this, ServiceCompat.STOP_FOREGROUND_REMOVE)
         } catch (_: Exception) {
         }
+        if (!cancelNotification) return
         try {
             val nm = getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager
             nm?.cancel(NOTIFICATION_ID)

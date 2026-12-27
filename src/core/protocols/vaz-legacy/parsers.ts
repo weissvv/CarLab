@@ -45,8 +45,8 @@ export function parseJanvar5Frame2101(
   d.throttle = b[12];
   d.rpm = b[13] * 40;
   d.idleRpm = b[14] * 10;
-  d.iacSteps = b[15];
-  // b[16] — желаемое положение РХХ (шаги)
+  // b[15] — желаемое положение РХХ (шаги), b[16] — текущее положение РХХ (шаги) (OpenDiag yj.java / tj.java)
+  d.iacSteps = b[16];
   d.lambdaCorr = _round3((b[17] + 128) / 256);
   d.spark = _round1(_s8(b[18]) / 2);
   d.speed = b[19];
@@ -68,6 +68,9 @@ export function parseJanvar5Frame2101(
   if (!isR83 && b.length >= 37) {
     d.intakeTemp = _round1(b[36] - 40);
   }
+  if (!isR83 && b.length >= 38) {
+    d.dtcCount = b[37];
+  }
 
   _computeDerivedEngineMetrics(d);
 
@@ -78,15 +81,18 @@ export function parseJanvar5Frame2101(
     d.flags.idle = (f1 & 0x02) !== 0;
     d.flags.fullLoad = (f1 & 0x04) !== 0;
     d.flags.fuelCut = (f1 & 0x08) !== 0;
-    d.flags.lambda = (f1 & 0x10) !== 0 || (!isR83 && (o2Flags & 0x02) !== 0);
-    d.flags.knock = (f1 & 0x20) !== 0;
+    // b[23] & 0x02 — разрешение нагрева ДК, а не замкнутая петля регулирования по ДК (OpenDiag yj.java case 111)
+    d.flags.lambda = (f1 & 0x10) !== 0;
+    // b[4] & 0x20 — зона детонации, b[5] & 0x20 — обнаружение детонации (OpenDiag yj.java case 55 / case 65)
+    d.flags.knock = (f1 & 0x20) !== 0 || (f2 & 0x20) !== 0;
     d.flags.purgeActive = (f1 & 0x40) !== 0;
     d.flags.baseAdapt = (f1 & 0x80) !== 0;
-    d.flags.fuelPump = (f2 & 0x01) !== 0;
-    d.flags.fan1 = (f2 & 0x02) !== 0;
-    d.flags.fan2 = (f2 & 0x04) !== 0;
-    d.flags.mil = (f2 & 0x08) !== 0;
-    d.flags.acAllowed = (f2 & 0x10) !== 0;
+    // В кадре 21 01 Январь 5.1/7.2 байт b[5] — флаги режимов (прошлый цикл ХХ/детонации/ДК), а не реле БН/ВСО/MIL/АС.
+    d.flags.fuelPump = false;
+    d.flags.fan1 = false;
+    d.flags.fan2 = false;
+    d.flags.mil = false;
+    d.flags.acAllowed = false;
     d.flags.o2Ready = !isR83 && (o2Flags & 0x01) !== 0;
   }
 
@@ -96,7 +102,10 @@ export function parseJanvar5Frame2101(
 
 /**
  * Парсер кадра АЦП 21 03 -> 61 03 для Январь-5.1 / Bosch M1.5.4 / Итэлма VS5.1 / Январь 7.2.
- * Калибровка каналов: b[2..4, 6..7] = raw * 5.0 / 256.0, b[5] (бортсеть) = raw / 11.0.
+ * Калибровка каналов (OpenDiag tj.java / yj.java):
+ *  - Январь 5.1 / VS5.1 / M1.5.4: b[2..4, 6..7] = raw * 5.0 / 256.0, b[5] (бортсеть) = raw / 11.0.
+ *  - Январь 7.2 (`familyId: 'vaz_j72'`): b[5] = raw * 0.09084302, b[6] (ДК1) = raw * 1.25 / 256.0,
+ *    b[12] (ДТВ) = raw * 5.0 / 256.0.
  */
 export function parseJanvar5Frame2103(
   rawResp: string,
@@ -105,14 +114,15 @@ export function parseJanvar5Frame2103(
   const b = _extractPayload(rawResp, 0x61, Boolean(options?.requireHeadered));
   if (!b || b.length < 8 || b[1] !== 0x03) return null;
 
+  const isJ72 = options?.familyId === 'vaz_j72';
   const d = options?.target || BaseProtocol.createEmptyData();
   d.knockVolt = _round3((b[2] * 5.0) / 256);
   d.adc.temp = _round3((b[3] * 5.0) / 256);
   d.adc.maf = _round3((b[4] * 5.0) / 256);
-  d.adc.volt = _round3(b[5] / 11.0);
-  d.adc.o2 = _round3((b[6] * 5.0) / 256);
+  d.adc.volt = isJ72 ? _round3(b[5] * 0.09084302) : _round3(b[5] / 11.0);
+  d.adc.o2 = isJ72 ? _round3((b[6] * 1.25) / 256) : _round3((b[6] * 5.0) / 256);
   d.adc.tps = _round3((b[7] * 5.0) / 256);
-  d.adc.airTemp = null;
+  d.adc.airTemp = isJ72 && b.length >= 13 ? _round3((b[12] * 5.0) / 256) : null;
   d.adc.o2_2 = null;
   d.adc.o2Resist1 = null;
   d.adc.o2Resist2 = null;
@@ -264,10 +274,11 @@ export function parseMp70ReadMemoryChannel(
 }
 
 /**
- * Парсер кадра пропусков воспламенения Январь 7.2 / Bosch M7.9.7 `21 04` -> `61 04 ...`
- * (Little-Endian):
- *  - `b[10..17]` — неравномерность вращения по цилиндрам 1–4 (`u16LE / 32768`) -> `customSensors.roughCyl1..4`
- *  - `b[18..25]` — счётчики пропусков воспламенения по цилиндрам 1–4 (`u16LE`) -> `misfires.cyl1..4`
+ * Парсер кадра пропусков воспламенения Январь 7.2 `21 04` -> `61 04 ...`
+ * (Little-Endian, OpenDiag yj.java):
+ *  - `b[10..17]` — адаптация неравномерности вращения по диапазонам 1–4 (`u16LE / 32768`) -> `customSensors.roughCyl1..4`
+ *  - `b[18..25]` — счётчики пропусков воспламенения по цилиндрам (`u16LE`):
+ *    `b[24..25]` = цил. 1, `b[18..19]` = цил. 2(3), `b[22..23]` = цил. 3(2), `b[20..21]` = цил. 4.
  */
 export function parseJ72Frame2104(
   rawResp: string,
@@ -283,10 +294,10 @@ export function parseJ72Frame2104(
   d.customSensors.roughCyl3 = _round3(_u16le(b[14], b[15]) / 32768);
   d.customSensors.roughCyl4 = _round3(_u16le(b[16], b[17]) / 32768);
 
-  const cyl1 = _u16le(b[18], b[19]);
-  const cyl2 = _u16le(b[20], b[21]);
+  const cyl1 = _u16le(b[24], b[25]);
+  const cyl2 = _u16le(b[18], b[19]);
   const cyl3 = _u16le(b[22], b[23]);
-  const cyl4 = _u16le(b[24], b[25]);
+  const cyl4 = _u16le(b[20], b[21]);
   d.misfires.cyl1 = cyl1;
   d.misfires.cyl2 = cyl2;
   d.misfires.cyl3 = cyl3;

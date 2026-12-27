@@ -547,8 +547,8 @@ describe('VAZ CAN 11-bit body / chassis / transmission modules', () => {
       elmVisteon,
       'ccs_visteon_superlux_can'
     );
-    expect(slLive.params.find((p) => p.id === 'ccs_air_dist')?.value).toContain('Mix');
-    expect(slLive.params.find((p) => p.id === 'ccs_recirc')?.value).toContain('REC');
+    expect(slLive.params.find((p) => p.id === 'ccs_air_dist')?.value).toContain('Ноги и стекло');
+    expect(slLive.params.find((p) => p.id === 'ccs_recirc')?.value).toContain('рециркуляция');
     expect(slLive.params.find((p) => p.id === 'ccs_blower_req')?.value).toBe('Авто');
     expect(slLive.params.find((p) => p.id === 'ccs_blower_act')?.value).toBe('Скорость 2');
 

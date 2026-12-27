@@ -543,18 +543,25 @@ describe('VazCanUdsProtocol & VazExtendedProtocol: extra standard sensors and dy
     }
     expect(cng.customPids.map((p) => p.id)).not.toContain('cngActiveFuelMode');
 
-    // 3) ME17.9.7 CAN: exposes 220006 ME17 PIDs and drops them on NRC
-    const me17 = new VazCanUdsProtocol(elm, { id: 'vaz_me1797', ecuFamily: 'vaz_me1797' });
-    me17.delay = async () => {};
-    await me17.initEcu();
-    const me17Ids = me17.customPids.map((p) => p.id);
+    // 3) УАЗ ME17.9.71 CAN: exposes 220006 ME17 PIDs and drops them on NRC; ВАЗ ME17.9.7 CAN does not expose 220006
+    const uazMe17 = new VazCanUdsProtocol(elm, { id: 'uaz_me1797', ecuFamily: 'uaz_me1797' });
+    uazMe17.delay = async () => {};
+    await uazMe17.initEcu();
+    const uazMe17Ids = uazMe17.customPids.map((p) => p.id);
     for (const def of VAZ_CAN_220006_ME17_CUSTOM_PIDS) {
-      expect(me17Ids).toContain(def.id);
+      expect(uazMe17Ids).toContain(def.id);
     }
+    expect(uazMe17Ids).toContain('roughRef');
     for (let i = 0; i < 8; i++) {
-      await me17.pollCycle();
+      await uazMe17.pollCycle();
     }
-    expect(me17.customPids.map((p) => p.id)).not.toContain('me17Gear');
+    expect(uazMe17.customPids.map((p) => p.id)).not.toContain('me17Gear');
+
+    const vazMe17 = new VazCanUdsProtocol(elm, { id: 'vaz_me1797', ecuFamily: 'vaz_me1797' });
+    vazMe17.delay = async () => {};
+    await vazMe17.initEcu();
+    expect(vazMe17.customPids.map((p) => p.id)).not.toContain('me17Gear');
+    expect(vazMe17.customPids.map((p) => p.id)).not.toContain('roughRef');
 
     // 4) OBD-II fallback: getExtraSupportedSensorIds() -> [] and no native CAN customPids
     const fallbackElm = {
@@ -612,13 +619,30 @@ describe('UAZ Bosch ME17.9.71 CAN actuators (diff lock ID 60 & throttle ID 55)',
 
     const vazCat = getActuatorCatalogForFamily('vaz_me1797', { bus: 'CAN' });
     expect(vazCat.relays.some((r) => r.id === 'diff_lock_on')).toBe(false);
+    expect(vazCat.relays.some((r) => r.id === 'adapt_throttle')).toBe(false);
+    expect(vazCat.relays.some((r) => r.id === 'starter_on')).toBe(true);
+    expect(vazCat.regulators.some((r) => r.key === 'throttleOpen')).toBe(false);
 
     let rpm = 850;
     const sent: string[] = [];
+    const buildUazMe17620001 = (r: number, spd: number): Uint8Array => {
+      const b = new Uint8Array(64);
+      b[0] = 0x62;
+      b[1] = 0x00;
+      b[2] = 0x01;
+      const p = b.subarray(1);
+      p[3] = 140;
+      p[4] = 184; // 90 C (1-byte temp in wf.java)
+      const rawRpm = Math.round(r * 4);
+      p[5] = (rawRpm >> 8) & 0xff;
+      p[6] = rawRpm & 0xff;
+      p[7] = Math.round(spd / 1.25);
+      return b;
+    };
     const elm = makeFakeElm((cmd) => {
       const up = cmd.replace(/\s+/g, '').toUpperCase();
       sent.push(up);
-      if (up === '220001') return encodeCan11IsoTp(buildSample620001({ rpm, speed: 0 }));
+      if (up === '220001') return encodeCan11IsoTp(buildUazMe17620001(rpm, 0));
       if (up.startsWith('2F00')) return `7E8 04 6F 00 ${up.slice(4, 6)} ${up.slice(6, 8)}`;
       return 'OK';
     });
@@ -878,8 +902,8 @@ describe('VAZ K-Line M74/M75/ME17.9.7 extra sensors, flags, customPids & readine
       return 'OK';
     });
 
-    // 1) M74 / M75 K-Line: 12 extra sensors, 4 flags, 4 (2102) + 11 (2107) customPids
-    for (const fam of ['vaz_m74', 'vaz_m75'] as const) {
+    // 1) M74 / M75 / ВАЗ ME17.9.7 K-Line: M74 extra sensors, flags, pedalPos + 2102 + 2107 customPids
+    for (const fam of ['vaz_m74', 'vaz_m75', 'vaz_me1797'] as const) {
       const proto = new VazExtendedProtocol(elm, { id: fam, ecuFamily: fam });
       proto.delay = async () => {};
       proto.detectedBus = 'KLINE';
@@ -893,6 +917,7 @@ describe('VAZ K-Line M74/M75/ME17.9.7 extra sensors, flags, customPids & readine
       expect(proto.getExtraSupportedFlagKeys()).toEqual([...VAZ_M74_KLINE_EXTRA_FLAG_KEYS]);
 
       const pidIds = proto.customPids.map((p) => p.id);
+      expect(pidIds).toContain('pedalPos');
       for (const def of [...VAZ_M74_KLINE_2102_CUSTOM_PIDS, ...VAZ_M74_KLINE_2107_CUSTOM_PIDS]) {
         expect(pidIds).toContain(def.id);
       }
@@ -908,14 +933,14 @@ describe('VAZ K-Line M74/M75/ME17.9.7 extra sensors, flags, customPids & readine
       expect(proto.customPids.map((p) => p.id)).not.toContain('sparkRetardCyl1');
     }
 
-    // 2) Bosch ME17.9.7 K-Line: 10 extra sensors, o2Ready flag, no M74 2102/2107 customPids
-    const me17 = new VazExtendedProtocol(elm, { id: 'vaz_me1797', ecuFamily: 'vaz_me1797' });
-    me17.detectedBus = 'KLINE';
-    me17.detectedFamily = VAZ_ECU_FAMILIES.vaz_me1797;
-    me17.isInitialized = true;
-    expect(me17.getExtraSupportedSensorIds()).toEqual([...VAZ_ME1797_KLINE_EXTRA_SENSOR_IDS]);
-    expect(me17.getExtraSupportedFlagKeys()).toEqual([...VAZ_ME1797_KLINE_EXTRA_FLAG_KEYS]);
-    expect(me17.customPids).toEqual([]);
+    // 2) УАЗ Bosch ME17.9.7 K-Line: 10 extra sensors, o2Ready flag, pedalPos only (no M74 2102/2107 customPids)
+    const uazMe17 = new VazExtendedProtocol(elm, { id: 'uaz_me1797', ecuFamily: 'uaz_me1797' });
+    uazMe17.detectedBus = 'KLINE';
+    uazMe17.detectedFamily = VAZ_ECU_FAMILIES.uaz_me1797;
+    uazMe17.isInitialized = true;
+    expect(uazMe17.getExtraSupportedSensorIds()).toEqual([...VAZ_ME1797_KLINE_EXTRA_SENSOR_IDS]);
+    expect(uazMe17.getExtraSupportedFlagKeys()).toEqual([...VAZ_ME1797_KLINE_EXTRA_FLAG_KEYS]);
+    expect(uazMe17.customPids.map((p) => p.id)).toEqual(['pedalPos']);
   });
 
   it('implements K-Line readReadinessMonitors() for M74/M75 K-Line and forwards M73/B797 via _m73Delegate', async () => {
@@ -976,9 +1001,17 @@ describe('VAZ K-Line M74/M75/ME17.9.7 extra sensors, flags, customPids & readine
     expect(rdB797.dtcCount).toBe(0);
     expect(rdB797.monitors.every((m) => m.ready)).toBe(true);
 
-    // ME17.9.7 K-Line and legacy J7.2 do not support K-Line readiness
-    const me17 = new VazExtendedProtocol(elmM74, { id: 'vaz_me1797', ecuFamily: 'vaz_me1797' });
-    expect(me17.capabilities.readiness).toBe(false);
-    await expect(me17.readReadinessMonitors()).rejects.toThrow(/Мониторы готовности/);
+    // УАЗ ME17.9.7 K-Line does not support K-Line readiness; ВАЗ ME17.9.7 K-Line (`kl.java`) supports readiness
+    const uazMe17 = new VazExtendedProtocol(elmM74, { id: 'uaz_me1797', ecuFamily: 'uaz_me1797' });
+    expect(uazMe17.capabilities.readiness).toBe(false);
+    await expect(uazMe17.readReadinessMonitors()).rejects.toThrow(/Мониторы готовности/);
+
+    const vazMe17 = new VazExtendedProtocol(elmM74, { id: 'vaz_me1797', ecuFamily: 'vaz_me1797' });
+    vazMe17.delay = async () => {};
+    vazMe17.detectedFamily = VAZ_ECU_FAMILIES.vaz_me1797;
+    vazMe17.detectedBus = 'KLINE';
+    expect(vazMe17.capabilities.readiness).toBe(true);
+    const rdVazMe17 = await vazMe17.readReadinessMonitors();
+    expect(rdVazMe17.monitors).toHaveLength(4);
   });
 });

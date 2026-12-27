@@ -9,6 +9,7 @@
 
 import { getActiveElmOptions, getSpacesAtCommand } from '../elm-options';
 import type { ElmTransportLike } from '../types';
+import { bytesToHex, s16beAt as s16be, u16beAt as u16be, u32beAt as u32be } from './hex-utils';
 import { IsoTpParser } from './obd2';
 import { computeAmtKissPointIndex, parseAmtKissPointReply } from './vaz-transmission-params';
 
@@ -160,42 +161,40 @@ const TX_ID = '7E1';
 const RX_ID = '7E9';
 
 const UDS_NRC_DESCRIPTIONS: Readonly<Record<number, string>> = Object.freeze({
-  16: 'Общий отказ ЭБУ',
-  17: 'Сервис не поддерживается данным блоком',
-  18: 'Подфункция не поддерживается',
-  19: 'Некорректная длина или формат сообщения',
-  20: 'Ответ превышает допустимую длину',
-  33: 'Блок занят, повторите запрос',
-  34: 'Условия выполнения процедуры не соблюдены',
-  36: 'Нарушена последовательность команд',
-  49: 'Запрос вне допустимого диапазона (функция не поддерживается)',
-  51: 'Требуется доступ безопасности (Security Access)',
+  16: 'Блок управления отклонил запрос',
+  17: 'Функция не поддерживается этим блоком',
+  18: 'Этот режим не поддерживается блоком',
+  19: 'Некорректный формат запроса',
+  20: 'Слишком длинный ответ блока',
+  33: 'Блок занят, повторите попытку чуть позже',
+  34: 'Не выполнены условия для запуска процедуры',
+  36: 'Нарушен порядок шагов процедуры',
+  49: 'Функция не поддерживается этим автомобилем',
+  51: 'Блок защищён от изменений ключом безопасности',
   53: 'Неверный ключ доступа',
   54: 'Превышено число попыток доступа',
-  55: 'Таймер блокировки доступа не истёк',
-  112: 'Загрузка / запись отклонена',
-  114: 'Ошибка записи в энергонезависимую память',
-  120: 'Ожидание ответа ЭБУ (Response Pending)',
-  126: 'Подфункция не поддерживается в текущей сессии',
-  127: 'Сервис не поддерживается в текущей диагностической сессии',
-  129: 'Обороты двигателя слишком высоки',
-  130: 'Обороты двигателя слишком низки',
-  131: 'Двигатель запущен (требуется заглушить ДВС)',
-  132: 'Двигатель не запущен (требуется работающий ДВС)',
-  136: 'Скорость автомобиля слишком высока (требуется 0 км/ч)',
-  137: 'Педаль акселератора нажата',
-  138: 'Селектор КПП не в положении N / P',
-  143: 'Педаль тормоза не нажата',
-  146: 'Напряжение бортовой сети слишком высоко',
-  147: 'Напряжение бортовой сети слишком низко'
+  55: 'Блок временно заблокирован — подождите и повторите',
+  112: 'Запись отклонена блоком управления',
+  114: 'Ошибка сохранения в память блока',
+  120: 'Блок ещё обрабатывает запрос, подождите',
+  126: 'Режим недоступен в текущем состоянии блока',
+  127: 'Функция недоступна в текущем состоянии блока',
+  129: 'Обороты двигателя слишком высокие',
+  130: 'Обороты двигателя слишком низкие',
+  131: 'Двигатель работает — нужно его заглушить',
+  132: 'Двигатель заглушён — нужно его запустить',
+  136: 'Автомобиль движется — остановитесь до 0 км/ч',
+  137: 'Нажата педаль газа — отпустите её',
+  138: 'Коробка передач не в положении N или P',
+  143: 'Не нажата педаль тормоза',
+  146: 'Слишком высокое напряжение сети',
+  147: 'Слишком низкое напряжение аккумулятора'
 });
 
 /** Возвращает понятное описание кода отрицательного ответа UDS/KWP (NRC) */
 export function decodeUdsNrc(nrc: number): string {
   const code = nrc & 0xff;
-  const hex = code.toString(16).toUpperCase().padStart(2, '0');
-  const desc = UDS_NRC_DESCRIPTIONS[code];
-  return desc ? `${desc} (NRC 0x${hex})` : `Отрицательный ответ ЭБУ (NRC 0x${hex})`;
+  return UDS_NRC_DESCRIPTIONS[code] || 'Блок управления отклонил запрос';
 }
 
 function cleanHex(raw: string | null | undefined): string {
@@ -209,27 +208,6 @@ function isCanBusFatal(raw: string | null | undefined): boolean {
   return /CAN\s*ERROR|BUS\s*ERROR|BUS\s*INIT\s*:?.*ERROR|UNABLE\s*TO\s*CONNECT|FB\s*ERROR/i.test(
     String(raw || '')
   );
-}
-
-function bytesToHex(bytes: Uint8Array): string {
-  let out = '';
-  for (let i = 0; i < bytes.length; i++) {
-    out += bytes[i].toString(16).toUpperCase().padStart(2, '0');
-  }
-  return out;
-}
-
-function u16be(b: Uint8Array, off: number): number {
-  return ((b[off] << 8) | b[off + 1]) >>> 0;
-}
-
-function s16be(b: Uint8Array, off: number): number {
-  const v = (b[off] << 8) | b[off + 1];
-  return v >= 0x8000 ? v - 0x10000 : v;
-}
-
-function u32be(b: Uint8Array, off: number): number {
-  return ((b[off] << 24) | (b[off + 1] << 16) | (b[off + 2] << 8) | b[off + 3]) >>> 0;
 }
 
 /**
@@ -370,7 +348,7 @@ async function initTransmissionCanChannel(
       nrc: sdsReply.nrc,
       nrcHex: sdsReply.nrcHex,
       rawErrorHex: sdsReply.rawHex,
-      error: `Блок трансмиссии отклонил вход в диагностическую сессию (10 C0): ${sdsReply.message}`
+      error: `Блок коробки передач отклонил подключение: ${sdsReply.message}`
     };
   }
   if (sdsReply.kind === 'bus_error') {
@@ -378,7 +356,7 @@ async function initTransmissionCanChannel(
   }
   return {
     ok: false,
-    error: 'Блок трансмиссии (CAN 7E1/7E9) не ответил на открытие сессии (10 C0)'
+    error: 'Блок коробки передач не ответил при подключении'
   };
 }
 
@@ -420,7 +398,7 @@ export async function checkAmtKissPointPreconditions(
       checks: [
         {
           id: 'tcu_link',
-          label: 'Связь с ЭБУ АМТ (7E1/7E9)',
+          label: 'Связь с блоком коробки передач',
           status: 'fail',
           value: 'Нет связи',
           detail: init.error
@@ -472,7 +450,7 @@ export async function checkAmtKissPointPreconditions(
         id: 'vehicle_stopped',
         label: 'Автомобиль неподвижен',
         status: 'pass',
-        value: '0 км/ч (по ЭБУ ДВС)'
+        value: '0 км/ч (по двигателю)'
       });
     } else {
       checks.push({
@@ -495,31 +473,31 @@ export async function checkAmtKissPointPreconditions(
     if (rpm === null) {
       checks.push({
         id: 'engine_idle',
-        label: 'Двигатель работает на ХХ',
+        label: 'Двигатель на холостом ходу',
         status: 'warn',
         value: 'Нет данных об/мин',
-        detail: 'Убедитесь, что двигатель запущен и работает устойчиво на холостом ходу.'
+        detail: 'Убедитесь, что двигатель запущен и работает ровно на холостом ходу.'
       });
     } else if (rpm < 400) {
       checks.push({
         id: 'engine_idle',
-        label: 'Двигатель работает на ХХ',
+        label: 'Двигатель на холостом ходу',
         status: 'fail',
         value: `${rpm} об/мин`,
-        detail: 'Для обучения точки касания двигатель должен быть запущен на холостом ходу.'
+        detail: 'Для обучения точки касания двигатель должен работать на холостом ходу.'
       });
     } else if (rpm > 1600) {
       checks.push({
         id: 'engine_idle',
-        label: 'Двигатель работает на ХХ',
+        label: 'Двигатель на холостом ходу',
         status: 'fail',
         value: `${rpm} об/мин`,
-        detail: 'Отпустите педаль акселератора и дождитесь оборотов холостого хода.'
+        detail: 'Отпустите педаль газа и дождитесь оборотов холостого хода.'
       });
     } else {
       checks.push({
         id: 'engine_idle',
-        label: 'Двигатель работает на ХХ',
+        label: 'Двигатель на холостом ходу',
         status: 'pass',
         value: `${rpm} об/мин`
       });
@@ -629,13 +607,13 @@ export async function checkAmtKissPointPreconditions(
     if (dtcChecked) {
       checks.push({
         id: 'no_active_dtc',
-        label: 'Отсутствие активных ошибок АМТ',
+        label: 'Нет активных ошибок коробки',
         status: activeDtcCount === 0 ? 'pass' : 'fail',
-        value: activeDtcCount === 0 ? 'Активных DTC нет' : `Активных DTC: ${activeDtcCount}`,
+        value: activeDtcCount === 0 ? 'Ошибок нет' : `Активных ошибок: ${activeDtcCount}`,
         detail:
           activeDtcCount === 0
             ? undefined
-            : 'Устраните неисправности и сбросьте коды ошибок АМТ перед адаптацией.'
+            : 'Устраните неисправности и сбросьте ошибки коробки передач перед обучением.'
       });
     }
 
@@ -731,7 +709,7 @@ export async function runAmtKissPointAdaptation(
     };
   }
 
-  emit('running', 5, 'Подключение к ЭБУ АМТ (7E1/7E9) и открытие сессии 10 C0...');
+  emit('running', 5, 'Подключение к блоку коробки передач...');
   const init = await initTransmissionCanChannel(elm, {
     extendedTimeout: true,
     openSession: true,
@@ -739,7 +717,7 @@ export async function runAmtKissPointAdaptation(
   });
   if (!init.ok) {
     await closeTransmissionCanChannel(elm);
-    const msg = init.error || 'Не удалось открыть сессию ЭБУ АМТ';
+    const msg = init.error || 'Не удалось подключиться к блоку коробки передач';
     emit('error', 0, msg, {
       nrc: init.nrc,
       nrcHex: init.nrcHex,
@@ -791,7 +769,7 @@ export async function runAmtKissPointAdaptation(
       };
     }
 
-    emit('running', 12, 'Запуск обучения точки касания (31 19 00). Удерживайте педаль тормоза!', {
+    emit('running', 12, 'Запуск обучения точки касания сцепления. Удерживайте педаль тормоза!', {
       beforeLabel: formatKissPoint(before)
     });
 
@@ -819,7 +797,7 @@ export async function runAmtKissPointAdaptation(
         // 71 19 03 -> выполнение операции невозможно
         if (p.length >= 3 && p[1] === 0x19 && p[2] === 0x03) {
           const msg =
-            'ЭБУ АМТ прервал адаптацию (код 71 19 03): выполнение невозможно. Проверьте удержание тормоза, нейтраль и работу ДВС на ХХ.';
+            'Блок коробки передач прервал обучение: выполнение невозможно. Проверьте, что нажата педаль тормоза, включена нейтраль и двигатель работает на холостом ходу.';
           emit('error', 0, msg, {
             beforeLabel: formatKissPoint(before),
             rawErrorHex: bytesToHex(p.subarray(0, 3))
@@ -848,7 +826,7 @@ export async function runAmtKissPointAdaptation(
           );
           if (options.signal?.aborted) {
             await sendStopRoutine();
-            const msg = 'Процедура прервана пользователем (отправлена команда остановки 32 19).';
+            const msg = 'Процедура остановлена пользователем.';
             emit('aborted', 0, msg, { beforeLabel: formatKissPoint(before) });
             return {
               ok: false,
@@ -863,7 +841,7 @@ export async function runAmtKissPointAdaptation(
           await delayFn(pollIntervalMs);
           if (options.signal?.aborted) {
             await sendStopRoutine();
-            const msg = 'Процедура прервана пользователем (отправлена команда остановки 32 19).';
+            const msg = 'Процедура остановлена пользователем.';
             emit('aborted', 0, msg, { beforeLabel: formatKissPoint(before) });
             return {
               ok: false,
@@ -881,7 +859,7 @@ export async function runAmtKissPointAdaptation(
         }
         // Неожиданный положительный кадр
         const hex = bytesToHex(p);
-        const msg = `Неожиданный ответ ЭБУ АМТ во время адаптации (${hex})`;
+        const msg = 'Неожиданный ответ блока коробки передач во время обучения';
         emit('error', 0, msg, { beforeLabel: formatKissPoint(before), rawErrorHex: hex });
         return {
           ok: false,
@@ -900,12 +878,9 @@ export async function runAmtKissPointAdaptation(
         pollCount += 1;
         if (pollCount > maxPolls) break;
         const pct = Math.min(88, 15 + Math.round((pollCount / Math.min(maxPolls, 60)) * 73));
-        emit(
-          'running',
-          pct,
-          `ЭБУ АМТ обрабатывает процедуру (ожидание 7F 31 78, цикл ${pollCount})...`,
-          { beforeLabel: formatKissPoint(before) }
-        );
+        emit('running', pct, `Блок коробки передач выполняет обучение (шаг ${pollCount})...`, {
+          beforeLabel: formatKissPoint(before)
+        });
         if (options.signal?.aborted) {
           await sendStopRoutine();
           const msg = 'Процедура прервана пользователем (отправлена команда остановки 32 19).';
@@ -941,7 +916,7 @@ export async function runAmtKissPointAdaptation(
       }
 
       if (reply.kind === 'negative') {
-        const msg = `ЭБУ АМТ отклонил адаптацию: ${reply.message}`;
+        const msg = `Блок коробки передач отклонил обучение: ${reply.message}`;
         emit('error', 0, msg, {
           beforeLabel: formatKissPoint(before),
           nrc: reply.nrc,
@@ -975,7 +950,7 @@ export async function runAmtKissPointAdaptation(
         };
       }
 
-      const msg = 'ЭБУ АМТ не ответил во время адаптации точки касания (NO DATA).';
+      const msg = 'Блок коробки передач перестал отвечать во время обучения.';
       emit('error', 0, msg, { beforeLabel: formatKissPoint(before) });
       return {
         ok: false,
@@ -1004,14 +979,9 @@ export async function runAmtKissPointAdaptation(
     }
 
     // Финализация: 32 19 -> чтение новой точки касания 22 2E0C -> перезагрузка ЭБУ 11 02
-    emit(
-      'finishing',
-      92,
-      'Завершение процедуры (32 19) и чтение нового значения точки касания...',
-      {
-        beforeLabel: formatKissPoint(before)
-      }
-    );
+    emit('finishing', 92, 'Завершение обучения и проверка нового значения точки касания...', {
+      beforeLabel: formatKissPoint(before)
+    });
     await sendStopRoutine();
     routineStarted = false;
 
@@ -1019,7 +989,7 @@ export async function runAmtKissPointAdaptation(
     const rawAfter = await elm.send('222E0C', 1400).catch(() => '');
     after = parseAmtKissPointReply(rawAfter, RX_ID);
 
-    emit('finishing', 96, 'Перезагрузка ЭБУ АМТ (11 02) для фиксации результатов...', {
+    emit('finishing', 96, 'Перезапуск блока коробки передач для сохранения настроек...', {
       beforeLabel: formatKissPoint(before),
       afterLabel: formatKissPoint(after)
     });
@@ -1030,8 +1000,8 @@ export async function runAmtKissPointAdaptation(
     }
 
     const postNotice =
-      'ОБЯЗАТЕЛЬНО: выключите зажигание и подождите не менее 60 секунд (до отключения главного реле) для сохранения точки касания в энергонезависимой памяти ЭБУ АМТ.';
-    const doneMsg = 'Адаптация точки касания сцепления АМТ успешно завершена.';
+      'ОБЯЗАТЕЛЬНО: выключите зажигание и подождите не менее 60 секунд, чтобы блок коробки передач сохранил новое положение сцепления в постоянную память.';
+    const doneMsg = 'Адаптация точки касания сцепления успешно завершена.';
     emit('completed', 100, doneMsg, {
       beforeLabel: formatKissPoint(before),
       afterLabel: formatKissPoint(after),
@@ -1114,7 +1084,7 @@ async function readJatcoCounterInSession(
         ok: false,
         supported: true,
         counter: null,
-        error: 'Превышено время ожидания ответа ЭБУ (7F 21 78) при чтении счётчика масла',
+        error: 'Блок управления не успел ответить при чтении счётчика масла',
         sentCommands
       };
     }
@@ -1143,7 +1113,7 @@ async function readJatcoCounterInSession(
       ok: false,
       supported: false,
       counter: null,
-      error: 'ЭБУ трансмиссии не ответил на чтение счётчика старения масла (21 03)',
+      error: 'Блок коробки передач не ответил при чтении счётчика старения масла',
       sentCommands
     };
   }
@@ -1289,7 +1259,7 @@ export async function runJatcoOilAgingReset(
     };
   }
 
-  emit('reading_before', 10, 'Открытие диагностической сессии CAN 7E1/7E9 (10 C0)...');
+  emit('reading_before', 10, 'Подключение к блоку коробки передач...');
   const init = await initTransmissionCanChannel(elm, {
     extendedTimeout: true,
     openSession: true,
@@ -1297,7 +1267,7 @@ export async function runJatcoOilAgingReset(
   });
   if (!init.ok) {
     await closeTransmissionCanChannel(elm);
-    const msg = init.error || 'Не удалось открыть сессию ЭБУ Jatco';
+    const msg = init.error || 'Не удалось подключиться к блоку коробки передач';
     emit('error', 0, msg, {
       nrc: init.nrc,
       nrcHex: init.nrcHex,
@@ -1323,7 +1293,7 @@ export async function runJatcoOilAgingReset(
   try {
     // Шаг 1: чтение счётчика до сброса (если не было передано заранее)
     if (beforeCounter === null) {
-      emit('reading_before', 25, 'Чтение текущего счётчика старения масла (21 03)...');
+      emit('reading_before', 25, 'Чтение текущего счётчика старения масла...');
       const beforeRead = await readJatcoCounterInSession(
         elm,
         sentCommands,
@@ -1337,7 +1307,7 @@ export async function runJatcoOilAgingReset(
     }
 
     const beforeLabel = beforeCounter !== null ? String(beforeCounter) : 'недоступно';
-    emit('running', 50, 'Отправка команды сброса счётчика старения масла (3B 02 00 00 00 00)...', {
+    emit('running', 50, 'Сброс счётчика старения масла...', {
       beforeLabel
     });
 
@@ -1374,12 +1344,9 @@ export async function runJatcoOilAgingReset(
       }
 
       if (rep.kind === 'pending') {
-        emit(
-          'running',
-          62,
-          `ЭБУ обрабатывает сброс (ожидание 7F 3B 78, попытка ${attempt + 1})...`,
-          { beforeLabel }
-        );
+        emit('running', 62, `Блок коробки выполняет сброс (попытка ${attempt + 1})...`, {
+          beforeLabel
+        });
         await delayFn(pendingDelayMs);
         // Проверяем, не обнулился ли уже счётчик после обработки pending
         const probe = await readJatcoCounterInSession(
@@ -1397,7 +1364,7 @@ export async function runJatcoOilAgingReset(
         if (attempt < maxPendingRetries) {
           continue;
         }
-        const msg = 'Превышено время ожидания подтверждения сброса (7F 3B 78).';
+        const msg = 'Блок управления не успел подтвердить сброс.';
         emit('error', 0, msg, { beforeLabel });
         return {
           ok: false,
@@ -1411,7 +1378,7 @@ export async function runJatcoOilAgingReset(
       }
 
       if (rep.kind === 'negative') {
-        const msg = `ЭБУ Jatco отклонил сброс счётчика масла: ${rep.message}`;
+        const msg = `Блок коробки передач отклонил сброс счётчика масла: ${rep.message}`;
         emit('error', 0, msg, {
           beforeLabel,
           nrc: rep.nrc,
@@ -1445,7 +1412,7 @@ export async function runJatcoOilAgingReset(
         };
       }
 
-      const msg = 'ЭБУ Jatco не ответил на команду сброса счётчика старения масла (NO DATA).';
+      const msg = 'Блок коробки передач не ответил на команду сброса счётчика масла.';
       emit('error', 0, msg, { beforeLabel });
       return {
         ok: false,
@@ -1459,7 +1426,7 @@ export async function runJatcoOilAgingReset(
     }
 
     if (!resetAccepted) {
-      const msg = 'Сброс счётчика старения масла не был подтверждён ЭБУ.';
+      const msg = 'Сброс счётчика старения масла не был подтверждён блоком.';
       emit('error', 0, msg, { beforeLabel });
       return {
         ok: false,
@@ -1477,14 +1444,9 @@ export async function runJatcoOilAgingReset(
       if (postResetDelayMs > 0) {
         await delayFn(postResetDelayMs);
       }
-      emit(
-        'reading_after',
-        85,
-        'Контрольное чтение счётчика старения масла после сброса (21 03)...',
-        {
-          beforeLabel
-        }
-      );
+      emit('reading_after', 85, 'Проверка счётчика старения масла после сброса...', {
+        beforeLabel
+      });
       const afterRead = await readJatcoCounterInSession(
         elm,
         sentCommands,
@@ -1502,8 +1464,8 @@ export async function runJatcoOilAgingReset(
     const summaryMsg = verifiedZero
       ? `Счётчик старения масла сброшен и подтверждён (было: ${beforeLabel} → стало: 0).`
       : afterCounter !== null
-        ? `Команда сброса принята ЭБУ (было: ${beforeLabel} → стало: ${afterLabel}).`
-        : `Команда сброса принята ЭБУ (было: ${beforeLabel}, контрольное чтение 21 03 недоступно).`;
+        ? `Сброс принят блоком (было: ${beforeLabel} → стало: ${afterLabel}).`
+        : `Сброс принят блоком (было: ${beforeLabel}, проверить новое значение не удалось).`;
 
     emit('completed', 100, summaryMsg, {
       beforeLabel,

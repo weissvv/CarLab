@@ -109,7 +109,6 @@ import {
   evaluateMikasThrottlePreconditions,
   formatMikasRoutineNrc,
   getMikasCalibrationSpec,
-  getMikasCalibrationsForFamily,
   getMikasServiceProceduresForFamily,
   getMikasThrottleCalibrationCommands,
   type Mikas12GasFuelSwitchTarget,
@@ -934,7 +933,7 @@ export class MikasKwpProtocol extends BaseProtocol {
   async readDtcCodes(): Promise<DtcCode[]> {
     await this.elm.send('AT AT 0', 500).catch(() => {});
     await this.elm.send('AT ST 40', 500).catch(() => {});
-    await this.elm.send('AT SH 84 10 F1', 500).catch(() => {});
+    await this.elm.send(this._headerForCmd('1800FF00'), 500).catch(() => {});
     try {
       let raw = await this.elm.send('1800FF00', 2200);
       this._throwIfSecurityDenied(raw);
@@ -989,7 +988,7 @@ export class MikasKwpProtocol extends BaseProtocol {
   async clearDtcCodes(): Promise<boolean> {
     await this.elm.send('AT AT 0', 500).catch(() => {});
     await this.elm.send('AT ST FF', 500).catch(() => {});
-    await this.elm.send('AT SH 83 10 F1', 500).catch(() => {});
+    await this.elm.send(this._headerForCmd('14FF00'), 500).catch(() => {});
     try {
       const raw = await this.elm.send('14FF00', 3500);
       this._throwIfSecurityDenied(raw);
@@ -1072,14 +1071,6 @@ export class MikasKwpProtocol extends BaseProtocol {
 
   setCylinderCount(count: 4 | 8): void {
     this.cylinderCount = count === 8 ? 8 : 4;
-  }
-
-  getSupportedCalibrations() {
-    return getMikasCalibrationsForFamily(this.getActuatorFamilyId());
-  }
-
-  getSupportedServiceProcedures() {
-    return getMikasServiceProceduresForFamily(this.getActuatorFamilyId());
   }
 
   private _getActuatorMap(): Readonly<Record<string, MikasActuatorDef>> {
@@ -1402,10 +1393,6 @@ export class MikasKwpProtocol extends BaseProtocol {
       built.cmd,
       target === 'gas' ? 'Переключение на газ' : 'Переключение на бензин'
     );
-  }
-
-  async releaseGasControl(idHex: '82' | '83'): Promise<boolean> {
-    return this.releaseActuatorControl(idHex);
   }
 
   private async _sendIoControlSingle(cmd: string, label: string): Promise<boolean> {
@@ -1793,14 +1780,12 @@ export class MikasKwpProtocol extends BaseProtocol {
 
   async resetWithInit(): Promise<M73ResetResult> {
     if (!this.elm?.isConnected) return 'failed';
-    if (this._isMikas12Family()) {
-      const speed = Number(this.latestData.speed || 0);
-      const rpm = Number(this.latestData.rpm || 0);
-      if (speed > 0 || rpm > 0) {
-        throw new Error(
-          `Сброс ЭБУ с инициализацией заблокирован: разрешено строго на стоянке при заглушенном двигателе (текущие: ${speed} км/ч, ${rpm} об/мин).`
-        );
-      }
+    const speed = Number(this.latestData.speed || 0);
+    const rpm = Number(this.latestData.rpm || 0);
+    if (speed > 0 || rpm > 0) {
+      throw new Error(
+        `Сброс ЭБУ с инициализацией заблокирован: разрешено строго на стоянке при заглушенном двигателе (текущие: ${speed} км/ч, ${rpm} об/мин).`
+      );
     }
     const wasInitialized = this.isInitialized;
     let dispatched = false;
@@ -1808,7 +1793,7 @@ export class MikasKwpProtocol extends BaseProtocol {
     try {
       await this.elm.send('AT AT 0', 500).catch(() => {});
       await this.elm.send('AT ST FF', 500).catch(() => {});
-      const shResp = await this.elm.send('AT SH 82 10 F1', 500);
+      const shResp = await this.elm.send(this._headerForCmd('1101'), 500);
       if (!_isAtOk(shResp)) return 'failed';
       if (!this.elm?.isConnected) return 'failed';
       dispatched = true;

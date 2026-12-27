@@ -9,6 +9,7 @@ import { ensureDtcCatalogLoaded } from '../../core/dtc-catalog';
 import { isBcmConfigSupported } from '../../core/protocols/vaz-bcm-config';
 import { VazBodyScanner } from '../../core/protocols/vaz-body-modules';
 import type { DtcCode } from '../../core/types';
+import { registerLazyFeatureHooks } from '../../state/feature-hooks';
 import { activeProfile, capabilities, isConnected } from '../../state/session';
 import { dtcCount } from '../../state/telemetry';
 import { getBcmConfigBackup } from './bcm-config-backup';
@@ -20,7 +21,6 @@ import {
   bcmConfigLastVerified,
   bcmConfigModuleId,
   bcmConfigOriginalRaw,
-  bcmConfigReadAt,
   bcmConfigStatus,
   bcmConfigWriting,
   readBcmConfigAction,
@@ -49,6 +49,7 @@ import {
   connectSingleBodyModuleAction,
   detectActiveEngineBus,
   filterBodyModules,
+  invalidateBodyLiveRequests,
   readBodyModuleParamsAction,
   runBodyModuleActuatorAction,
   scanBodyModulesAction,
@@ -96,7 +97,6 @@ export {
   bcmConfigLastVerified,
   bcmConfigModuleId,
   bcmConfigOriginalRaw,
-  bcmConfigReadAt,
   bcmConfigStatus,
   bcmConfigWriting,
   bodyActiveModuleId,
@@ -147,7 +147,7 @@ export {
 
 export const dtcViewMode = signal<DtcViewMode>('idle');
 export const dtcCodes = signal<DtcCode[]>([]);
-export const dtcCleanTitle = signal<string>('Ошибок в ЭБУ не обнаружено');
+export const dtcCleanTitle = signal<string>('Ошибок не обнаружено');
 export const dtcCleanSubtitle = signal<string>('Память неисправностей чиста, все цепи исправны');
 export const dtcErrorMessage = signal<string>('');
 
@@ -164,7 +164,7 @@ export const dtcClearMuted = computed<boolean>(
 
 export const dtcIdleMessage = computed<string>(() =>
   isConnected.value
-    ? 'Нажмите «Считать ошибки» для опроса памяти ЭБУ'
+    ? 'Нажмите «Считать», чтобы проверить ошибки'
     : 'Подключитесь к адаптеру для чтения ошибок'
 );
 
@@ -184,11 +184,11 @@ export async function readDtcAction(host: DtcHost): Promise<void> {
     return;
   }
   if (!host.isEcuChannelReady()) {
-    host.showToast('Идёт инициализация или переподключение ЭБУ, подождите');
+    host.showToast('Идёт подключение к автомобилю, подождите');
     return;
   }
   if (host.isActuatorBusy()) {
-    host.showToast('Шина K-Line занята завершением предыдущей команды, подождите');
+    host.showToast('Адаптер занят предыдущей командой, подождите');
     return;
   }
 
@@ -203,7 +203,7 @@ export async function readDtcAction(host: DtcHost): Promise<void> {
   try {
     const activeProto = host.getActiveProtocol();
     if (!activeProto) {
-      throw new Error('Активный протокол ЭБУ не инициализирован');
+      throw new Error('Связь с блоком управления ещё не установлена');
     }
     await ensureDtcCatalogLoaded();
     const errors = await activeProto.readDtcCodes();
@@ -219,11 +219,11 @@ export async function readDtcAction(host: DtcHost): Promise<void> {
       const hrsVal = activeProto.latestData?.timeSinceResetHours;
       const hrs =
         !isPureObd && hrsVal !== undefined
-          ? `Время наработки после сброса: ${Number(hrsVal).toFixed(1)} ч`
+          ? `Время работы после сброса: ${Number(hrsVal).toFixed(1)} ч`
           : 'Память неисправностей чиста, все цепи исправны';
       batch(() => {
         dtcCodes.value = [];
-        dtcCleanTitle.value = 'Ошибок в ЭБУ не обнаружено';
+        dtcCleanTitle.value = 'Ошибок не обнаружено';
         dtcCleanSubtitle.value = hrs;
         dtcErrorMessage.value = '';
         dtcViewMode.value = 'clean';
@@ -253,22 +253,19 @@ export async function clearDtcAction(host: DtcHost): Promise<void> {
     return;
   }
   if (!host.isEcuChannelReady()) {
-    host.showToast('Идёт инициализация или переподключение ЭБУ, подождите');
+    host.showToast('Идёт подключение к автомобилю, подождите');
     return;
   }
   if (host.isActuatorBusy()) {
-    host.showToast('Шина K-Line занята завершением предыдущей команды, подождите');
+    host.showToast('Адаптер занят предыдущей командой, подождите');
     return;
   }
 
-  const confirmed = await host.showConfirm(
-    'Вы действительно хотите сбросить ошибки в контроллере?',
-    {
-      title: 'Сброс ошибок ЭБУ',
-      confirmText: 'Сбросить',
-      danger: true
-    }
-  );
+  const confirmed = await host.showConfirm('Вы действительно хотите сбросить сохранённые ошибки?', {
+    title: 'Сброс ошибок',
+    confirmText: 'Сбросить',
+    danger: true
+  });
   if (!confirmed) return;
   if (!host.isEcuChannelReady() || host.isActuatorBusy()) return;
 
@@ -283,7 +280,7 @@ export async function clearDtcAction(host: DtcHost): Promise<void> {
   try {
     const activeProto = host.getActiveProtocol();
     if (!activeProto) {
-      throw new Error('Активный протокол ЭБУ не инициализирован');
+      throw new Error('Связь с блоком управления ещё не установлена');
     }
     const ok = await activeProto.clearDtcCodes();
     if (ok) {
@@ -294,7 +291,7 @@ export async function clearDtcAction(host: DtcHost): Promise<void> {
         dtcCodes.value = [];
       });
     } else {
-      pendingAlert = 'Контроллер отклонил команду сброса';
+      pendingAlert = 'Блок управления отклонил команду сброса';
     }
   } catch (err) {
     const message = err instanceof Error ? err.message : String(err);
@@ -304,16 +301,16 @@ export async function clearDtcAction(host: DtcHost): Promise<void> {
   }
 
   if (pendingAlert) {
-    host.showAlert(pendingAlert, { title: 'Сброс ошибок ЭБУ' });
+    host.showAlert(pendingAlert, { title: 'Сброс ошибок' });
   } else if (clearedOk && host.isEcuChannelReady()) {
     await readDtcAction(host);
     if (dtcViewMode.value === 'clean') {
-      dtcCleanTitle.value = 'Ошибки ЭБУ успешно сброшены';
-      elm.log('info', 'Ошибки ЭБУ успешно сброшены');
+      dtcCleanTitle.value = 'Ошибки успешно сброшены';
+      elm.log('info', 'Ошибки успешно сброшены');
     } else {
       elm.log(
         'warn',
-        'Команда сброса принята ЭБУ, но после повторного чтения остались активные ошибки'
+        'Команда сброса принята, но после повторного чтения остались активные ошибки'
       );
     }
   }
@@ -324,6 +321,7 @@ export function openBodyModuleDetailsAction(host: DtcHost, moduleId: string): vo
   if (!mod) return;
   const switching = bodyActiveModuleId.value !== moduleId;
   if (switching) {
+    invalidateBodyLiveRequests();
     stopBodyModuleLivePollAction();
     resetTransmissionServiceState();
     resetBcmConfigState();
@@ -348,6 +346,7 @@ export function openBodyModuleDetailsAction(host: DtcHost, moduleId: string): vo
 }
 
 export function closeBodyModuleDetailsAction(): void {
+  invalidateBodyLiveRequests();
   stopBodyModuleLivePollAction();
   resetTransmissionServiceState();
   resetBcmConfigState();
@@ -359,13 +358,14 @@ export function closeBodyModuleDetailsAction(): void {
 }
 
 export function resetDtcFeatureState(): void {
+  invalidateBodyLiveRequests();
   stopBodyModuleLivePollAction();
   resetTransmissionServiceState();
   resetBcmConfigState();
   batch(() => {
     dtcViewMode.value = 'idle';
     dtcCodes.value = [];
-    dtcCleanTitle.value = 'Ошибок в ЭБУ не обнаружено';
+    dtcCleanTitle.value = 'Ошибок не обнаружено';
     dtcCleanSubtitle.value = 'Память неисправностей чиста, все цепи исправны';
     dtcErrorMessage.value = '';
     bodySelectedBus.value = 'ALL';
@@ -384,76 +384,7 @@ export function resetDtcFeatureState(): void {
   });
 }
 
-export const dtcStore = {
-  dtcViewMode,
-  dtcCodes,
-  dtcCleanTitle,
-  dtcCleanSubtitle,
-  dtcErrorMessage,
-  dtcPanelSubtitle,
-  dtcClearMuted,
-  dtcIdleMessage,
-  bodySelectedGroup,
-  bodySelectedBus,
-  bodyBusManuallyChosen,
-  bodySelectedModuleId,
-  bodyScanBusy,
-  bodyScanResults,
-  bodyScanStatus,
-  bodyActiveModuleId,
-  bodyParamGroupId,
-  bodyLiveData,
-  bodyLiveBusy,
-  bodyLiveError,
-  bodyLivePollingActive,
-  bodyLivePollingPaused,
-  bodyRunningActuatorId,
-  transServiceBusy,
-  transServiceSnapshot,
-  amtCheckResult,
-  jatcoOilBefore,
-  bcmConfigBusy,
-  bcmConfigWriting,
-  bcmConfigModuleId,
-  bcmConfigOriginalRaw,
-  bcmConfigCurrentValues,
-  bcmConfigDraftValues,
-  bcmConfigBackup,
-  bcmConfigReadAt,
-  bcmConfigError,
-  bcmConfigStatus,
-  bcmConfigLastVerified,
-  resetDtcErrorToIdle,
-  readDtcAction,
-  clearDtcAction,
-  filterBodyModules,
-  detectActiveEngineBus,
-  syncBodyBusWithActiveEngine,
-  selectBodyGroupAction,
-  selectBodyBusAction,
-  selectBodyModuleAction,
-  selectBodyParamGroupAction,
-  scanBodyModulesAction,
-  connectSingleBodyModuleAction,
-  clearBodyModuleDtcAction,
-  openBodyModuleDetailsAction,
-  closeBodyModuleDetailsAction,
-  readBodyModuleParamsAction,
-  startBodyModuleLivePollAction,
-  stopBodyModuleLivePollAction,
-  toggleBodyModuleLivePollAction,
-  runBodyModuleActuatorAction,
-  checkAmtKissPointPreconditionsAction,
-  runAmtKissPointAdaptationAction,
-  readJatcoOilAgingCounterAction,
-  runJatcoOilAgingResetAction,
-  abortTransmissionServiceAction,
-  resetTransmissionServiceState,
-  readBcmConfigAction,
-  setBcmConfigDraftValueAction,
-  resetBcmConfigDraftAction,
-  writeBcmConfigAction,
-  restoreBcmConfigBackupAction,
-  resetBcmConfigState,
-  resetDtcFeatureState
-};
+registerLazyFeatureHooks({
+  resetDtcFeatureState,
+  resetDtcErrorToIdle
+});

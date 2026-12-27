@@ -51,6 +51,16 @@ import type {
   UdsEcuTarget
 } from '../types';
 import { BaseProtocol } from './base';
+import { extractCanNegativeResponse, extractCanPayload } from './can-codec';
+import {
+  bytesToHex as _bytesToHex,
+  cleanElmHex as _cleanHex,
+  bytesToAscii as _decodeAscii,
+  formatDtc2Bytes as _formatDtc2Bytes,
+  hexToBytes as _hexToBytes,
+  isAtOk as _isAtOk,
+  stripLeadingPending78 as _stripLeadingPending78
+} from './hex-utils';
 import {
   isBusInitErrorResponse,
   isLegacyElmV13,
@@ -219,6 +229,7 @@ export interface VazEms31xxInitOptions {
   initialHardwareId?: string;
   initialRawIdent?: string;
   initialHeadersFallback?: boolean;
+  cachedCanResponses?: Record<string, string>;
 }
 
 export interface VazEms31xxActuatorRunOptions {
@@ -237,14 +248,14 @@ interface ExplicitRejectError extends Error {
  */
 export const EMS3132_ACTUATOR_MAP: Readonly<Record<string, ActuatorDef>> = Object.freeze({
   pump_on: { id: '80', duration: 3000, name: 'Реле бензонасоса' },
-  purge_valve_on: { id: '86', duration: 3000, name: 'Клапан продувки адсорбера (КПА)' },
-  o2_heater1_on: { id: '88', duration: 3500, name: 'Нагреватель ДК1' },
-  o2_heater2_on: { id: 'A7', duration: 3500, name: 'Нагреватель ДК2' },
+  purge_valve_on: { id: '86', duration: 3000, name: 'Клапан продувки бака' },
+  o2_heater1_on: { id: '88', duration: 3500, name: 'Подогрев датчика кислорода 1' },
+  o2_heater2_on: { id: 'A7', duration: 3500, name: 'Подогрев датчика кислорода 2' },
   fan1_on: { id: '9F', duration: 4000, name: 'Вентилятор охлаждения (1 скорость)' },
   fan2_on: { id: 'A0', duration: 4000, name: 'Вентилятор охлаждения (2 скорость)' },
   mil_test: { id: '94', duration: 3500, name: 'Лампа «Check Engine» (MIL)' },
   ac_on: { id: '82', duration: 3500, name: 'Муфта компрессора кондиционера' },
-  iac_valve_on: { id: '83', duration: 3000, name: 'Клапан регулятора холостого хода (РХХ)' },
+  iac_valve_on: { id: '83', duration: 3000, name: 'Регулятор холостого хода' },
   overheat_lamp_on: { id: '9E', duration: 3500, name: 'Лампа перегрева двигателя' }
 });
 
@@ -261,7 +272,7 @@ export const EMS3120_ACTUATOR_MAP: Readonly<Record<string, ActuatorDef>> = Objec
   inj4_test: { id: '38', duration: 2500, name: 'Форсунка цилиндра 4' },
   fan2_on: { id: '04', duration: 4000, name: 'Вентилятор охлаждения (высокая скорость)' },
   fan1_on: { id: '03', duration: 4000, name: 'Вентилятор охлаждения (низкая скорость)' },
-  purge_valve_on: { id: '20', duration: 3000, name: 'Клапан продувки адсорбера (КПА)' },
+  purge_valve_on: { id: '20', duration: 3000, name: 'Клапан продувки бака' },
   ac_on: { id: '27', duration: 3500, name: 'Реле компрессора кондиционера' },
   coil1_test: { id: '29', duration: 2500, name: 'Катушка зажигания 1' },
   coil2_test: { id: '30', duration: 2500, name: 'Катушка зажигания 2' },
@@ -283,46 +294,6 @@ const EMS3125_MARKERS = [
 ];
 const EMS3120_MARKERS = [/EMS\s*3120/i, /\bHW4319R?\b/i, /\b23710(?:47|54|59|60|61)\d*R\b/i];
 
-function _bytesToHex(bytes: Uint8Array, start = 0, end = bytes.length): string {
-  let out = '';
-  for (let i = start; i < Math.min(bytes.length, end); i++) {
-    out += bytes[i].toString(16).toUpperCase().padStart(2, '0');
-  }
-  return out;
-}
-
-function _cleanHex(raw: string | null | undefined): string {
-  return String(raw || '')
-    .replace(/SEARCHING\.*/gi, '')
-    .replace(
-      /(?:ELM327[^\r\n]*|BUS\s*INIT\s*:?[^\r\n]*|UNABLE\s*TO\s*CONNECT|BUFFER\s*FULL|LV\s*RESET|NO\s*DATA|BUS\s*ERROR|BUS\s*BUSY|CAN\s*ERROR|FB\s*ERROR|DATA\s*ERROR|STOPPED|\bERROR\b|\bOK\b|\?|>)/gi,
-      ''
-    )
-    .replace(/[^0-9A-Fa-f]/g, '')
-    .toUpperCase();
-}
-
-function _hexToBytes(hex: string | null | undefined): Uint8Array {
-  const clean = _cleanHex(hex);
-  const len = clean.length >> 1;
-  const out = new Uint8Array(len);
-  for (let i = 0; i < len; i++) {
-    out[i] = Number.parseInt(clean.slice(i * 2, i * 2 + 2), 16);
-  }
-  return out;
-}
-
-function _decodeAscii(bytes: Uint8Array, start = 0, end = bytes.length): string {
-  let out = '';
-  for (let i = start; i < Math.min(bytes.length, end); i++) {
-    const c = bytes[i];
-    if (c >= 0x20 && c <= 0x7e) {
-      out += String.fromCharCode(c);
-    }
-  }
-  return out.trim();
-}
-
 function _isMostlyPrintableAscii(bytes: Uint8Array, start = 0, end = bytes.length): boolean {
   const sliceEnd = Math.min(bytes.length, end);
   let total = 0;
@@ -334,12 +305,6 @@ function _isMostlyPrintableAscii(bytes: Uint8Array, start = 0, end = bytes.lengt
     if (c >= 0x21 && c <= 0x7e) printable++;
   }
   return total >= 4 && printable / total >= 0.85;
-}
-
-function _stripLeadingPending78(hex: string, reqSidHex: string): string {
-  if (!hex) return '';
-  const sid = reqSidHex.slice(0, 2).toUpperCase();
-  return hex.replace(new RegExp(`^(?:7F${sid}78)+`), '');
 }
 
 function _hasPending78(raw: string | null | undefined, reqSidHex: string): boolean {
@@ -371,16 +336,6 @@ function _isOnlyPending78(raw: string | null | undefined, reqSidHex: string): bo
     }
   }
   return false;
-}
-
-function _formatDtc2Bytes(b1: number, b2: number): string {
-  const letters = ['P', 'C', 'B', 'U'];
-  const prefix = letters[(b1 >> 6) & 0x03];
-  const d1 = (b1 >> 4) & 0x03;
-  const d2 = b1 & 0x0f;
-  const d3 = (b2 >> 4) & 0x0f;
-  const d4 = b2 & 0x0f;
-  return `${prefix}${d1}${d2.toString(16).toUpperCase()}${d3.toString(16).toUpperCase()}${d4.toString(16).toUpperCase()}`;
 }
 
 function _extractKlinePayload(
@@ -455,36 +410,11 @@ function _extractCanPayload(
   expectedByte1?: number,
   expectedByte2?: number
 ): Uint8Array | null {
-  if (!rawOrBytes) return null;
-  if (rawOrBytes instanceof Uint8Array) {
-    if (rawOrBytes.length < 1 || rawOrBytes[0] !== expectedRespSid) return null;
-    if (expectedByte1 !== undefined && (rawOrBytes.length < 2 || rawOrBytes[1] !== expectedByte1)) {
-      return null;
-    }
-    if (expectedByte2 !== undefined && (rawOrBytes.length < 3 || rawOrBytes[2] !== expectedByte2)) {
-      return null;
-    }
-    return rawOrBytes;
-  }
-  if (IsoTpParser.isNegativeOrEmpty(rawOrBytes)) return null;
-  const parsed = IsoTpParser.parse(rawOrBytes, 'CAN_11BIT', expectedReqSidHex);
-  const preferredKeys = ['7E8', 'DEFAULT'];
-  const ordered: Uint8Array[] = [];
-  for (const k of preferredKeys) {
-    const v = parsed.get(k);
-    if (v) ordered.push(v);
-  }
-  for (const [k, v] of parsed.entries()) {
-    if (!preferredKeys.includes(k)) ordered.push(v);
-  }
-  for (const bytes of ordered) {
-    if (!bytes || bytes.length < 1) continue;
-    if (bytes[0] !== expectedRespSid) continue;
-    if (expectedByte1 !== undefined && (bytes.length < 2 || bytes[1] !== expectedByte1)) continue;
-    if (expectedByte2 !== undefined && (bytes.length < 3 || bytes[2] !== expectedByte2)) continue;
-    return bytes;
-  }
-  return null;
+  return extractCanPayload(rawOrBytes, expectedReqSidHex, expectedRespSid, {
+    sub1: expectedByte1,
+    sub2: expectedByte2,
+    preferredRxId: '7E8'
+  });
 }
 
 function _extractNegativeResponse(
@@ -493,30 +423,60 @@ function _extractNegativeResponse(
   bus: Ems31xxTransportMode
 ): { sid: number; nrc: number; rawHex: string } | null {
   if (!rawResp) return null;
+  if (bus === 'CAN') {
+    return extractCanNegativeResponse(rawResp, expectedReqSidHex);
+  }
   const sidUp = expectedReqSidHex.slice(0, 2).toUpperCase();
-  if (bus === 'CAN' && !IsoTpParser.isNegativeOrEmpty(rawResp)) {
-    const parsed = IsoTpParser.parse(rawResp, 'CAN_11BIT', sidUp);
-    for (const bytes of parsed.values()) {
-      if (bytes.length >= 3 && bytes[0] === 0x7f && bytes[2] !== 0x78) {
+  const reqSidNum = Number.parseInt(sidUp, 16);
+  const posSidNum = (reqSidNum + 0x40) & 0xff;
+  const posSidHex = posSidNum.toString(16).toUpperCase().padStart(2, '0');
+
+  const { text: stripped } = stripDataErrorTail(rawResp);
+  if (bus === 'KLINE' && looksLikeKwpHeaderedFrame(stripped)) {
+    const parsed = parseKwpFrame(rawResp);
+    if (parsed.ok && parsed.payloadBytes.length >= 1) {
+      if (parsed.payloadBytes[0] === posSidNum) return null;
+      if (
+        parsed.payloadBytes[0] === 0x7f &&
+        parsed.payloadBytes[1] === reqSidNum &&
+        parsed.payloadBytes.length >= 3 &&
+        parsed.payloadBytes[2] !== 0x78
+      ) {
         return {
-          sid: bytes[1],
-          nrc: bytes[2],
-          rawHex: _bytesToHex(bytes, 0, 3)
+          sid: parsed.payloadBytes[1],
+          nrc: parsed.payloadBytes[2],
+          rawHex: _bytesToHex(parsed.payloadBytes, 0, 3)
         };
+      }
+      if (!(parsed.payloadBytes[0] === 0x7f && parsed.payloadBytes[2] === 0x78)) {
+        return null;
       }
     }
   }
-  const clean = _cleanHex(stripDataErrorTail(rawResp).text);
+
+  const clean = _stripLeadingPending78(_cleanHex(stripped), sidUp);
+  if (clean.length < 6 || clean.startsWith(posSidHex)) return null;
   const prefix = `7F${sidUp}`;
-  for (let pos = 0; pos + 5 < clean.length; pos += 2) {
-    if (clean.slice(pos, pos + 4) === prefix) {
-      const nrcHex = clean.slice(pos + 4, pos + 6);
-      if (nrcHex === '78') continue;
-      return {
-        sid: Number.parseInt(sidUp, 16),
-        nrc: Number.parseInt(nrcHex, 16),
-        rawHex: `7F${sidUp}${nrcHex}`
-      };
+  if (clean.startsWith(prefix)) {
+    const nrcHex = clean.slice(4, 6);
+    if (nrcHex === '78') return null;
+    return {
+      sid: reqSidNum,
+      nrc: Number.parseInt(nrcHex, 16),
+      rawHex: `7F${sidUp}${nrcHex}`
+    };
+  }
+  if (clean.length <= 20) {
+    for (let pos = 0; pos + 5 < clean.length; pos += 2) {
+      if (clean.slice(pos, pos + 4) === prefix) {
+        const nrcHex = clean.slice(pos + 4, pos + 6);
+        if (nrcHex === '78') continue;
+        return {
+          sid: reqSidNum,
+          nrc: Number.parseInt(nrcHex, 16),
+          rawHex: `7F${sidUp}${nrcHex}`
+        };
+      }
     }
   }
   return null;
@@ -530,13 +490,6 @@ function _isBgHandoffError(err: unknown): boolean {
         rec.code === 'BG_HANDOFF' ||
         String(rec.message || '').includes('BG_HANDOFF'))
   );
-}
-
-function _isAtOk(resp: string | null | undefined): boolean {
-  const clean = String(resp || '')
-    .replace(/[\s\r\n>]/g, '')
-    .toUpperCase();
-  return clean.includes('OK') && !/ERROR|\?/.test(clean);
 }
 
 function _isFatalBusError(resp: string | null | undefined): boolean {
@@ -1362,7 +1315,18 @@ export class VazEms31xxProtocol extends BaseProtocol {
     ok: boolean;
     ident: Ems31xxIdentInfo | null;
   }> {
-    await this.configureCanBus('AT ST 40');
+    if (initOpts?.skipBusInit) {
+      const timing = resolveElmPollingTiming(this._getElmOptions(), {
+        atCmd: 'AT AT 1',
+        stCmd: 'AT ST 40',
+        fixedAutoStCmd: 'AT ST 40'
+      });
+      await this.elm.send(timing.atCmd, 500).catch(() => '');
+      await this.elm.send(timing.stCmd, 500).catch(() => '');
+      this._busConfigDirty = false;
+    } else {
+      await this.configureCanBus('AT ST 40');
+    }
 
     // Пробуем открыть Renault CAN диагностическую сессию: 10 81 -> 10 C0 -> 10 03
     let sessionOpened = false;
@@ -1379,9 +1343,13 @@ export class VazEms31xxProtocol extends BaseProtocol {
     }
 
     // Сбор идентификаторов Renault / UDS (`21 80`, `22 F1 80/87/90/91/94/95`, `22 00 9A/91`)
+    // Повторно используем уже прочитанные во время CAN-автоопределения ответы, чтобы не дублировать запросы.
+    const cachedCan = initOpts?.cachedCanResponses || {};
     let ident2180: Ems31xxIdent2180Parsed | null = null;
     let raw2180 = '';
-    const rawId2180 = await this._sendWithPending78Retry('2180', '21', 1500, 1).catch(() => '');
+    const rawId2180 =
+      cachedCan['2180'] ??
+      (await this._sendWithPending78Retry('2180', '21', 1500, 1).catch(() => ''));
     if (_isFatalBusError(rawId2180)) {
       return { ok: false, ident: null };
     }
@@ -1391,7 +1359,10 @@ export class VazEms31xxProtocol extends BaseProtocol {
     }
 
     const readDid = async (did: string): Promise<string> => {
-      const r = await this._sendWithPending78Retry(`22${did}`, '22', 1200, 1).catch(() => '');
+      const cmdKey = `22${did.toUpperCase()}`;
+      const r =
+        cachedCan[cmdKey] ??
+        (await this._sendWithPending78Retry(cmdKey, '22', 1200, 1).catch(() => ''));
       if (!r || _isFatalBusError(r)) return '';
       return Ems31xxFrameParsers.parseUdsAsciiDid(r, did) || '';
     };

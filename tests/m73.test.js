@@ -42,7 +42,7 @@ test('M73 parseFrame2101 decodes real 74-byte payload accurately', () => {
   assert.ok(parsed, 'parseFrame2101 must succeed');
   assert.strictEqual(parsed.temp, 90);
   assert.strictEqual(parsed.intakeTemp, 24);
-  assert.strictEqual(parsed.throttle, 20);
+  assert.strictEqual(parsed.throttle, 19.92);
   assert.strictEqual(parsed.rpm, 840);
   assert.strictEqual(parsed.speed, 60);
   assert.strictEqual(parsed.iacSteps, 45);
@@ -569,12 +569,12 @@ test('Elm327BLE _writePayload respects missing properties.write and does not set
   assert.strictEqual(elm._forceWriteWithResponse, false, 'must NOT stick _forceWriteWithResponse without props.write');
 });
 
-// 31. resetWithInit возвращает uncertain даже если send(1101) синхронно уронил GATT и сбросил isInitialized
-test('ItelmaM73Protocol resetWithInit returns uncertain when BLE disconnects during 1101', async () => {
+// 31. resetWithInit возвращает uncertain даже если send(1190) синхронно уронил GATT и сбросил isInitialized
+test('ItelmaM73Protocol resetWithInit returns uncertain when BLE disconnects during 1190', async () => {
   const { ctx } = loadAppContext();
   const m73Holder = { m73: null };
   const elm = makeFakeElm(async (cmd) => {
-    if (cmd === '1101') {
+    if (cmd === '1190') {
       // Имитируем синхронный разрыв BLE до reject из send()
       elm.isConnected = false;
       m73Holder.m73.isInitialized = false;
@@ -587,7 +587,7 @@ test('ItelmaM73Protocol resetWithInit returns uncertain when BLE disconnects dur
   m73.isInitialized = true;
 
   const status = await m73.resetWithInit();
-  assert.strictEqual(status, 'uncertain', 'resetWithInit must return uncertain after 1101 was sent');
+  assert.strictEqual(status, 'uncertain', 'resetWithInit must return uncertain after 1190 was sent');
 });
 
 // 32. restoreBusConfig проверяет OK, восстанавливает AT AT 2 и сбрасывает _regulatorBusActive даже при hidden
@@ -836,7 +836,7 @@ test('ItelmaM73Protocol safety: BUSINIT+7F3078 keeps actuator OFF, header check 
   // resetWithInit при BG_HANDOFF возвращает failed (команда не отправлялась)
   m73.isInitialized = true;
   fakeElm.send = async (cmd) => {
-    if (cmd === '1101') {
+    if (cmd === '1190') {
       const err = new Error('BG_HANDOFF');
       err.isBgHandoff = true;
       throw err;
@@ -919,7 +919,7 @@ test('ItelmaM73Protocol parseFrame2105 and readRecorder2105 decode M73 black-box
   assert.strictEqual(rec.totalMileageKm, 123456.7);
   assert.strictEqual(rec.totalFuelLiters, 9876.54);
   assert.strictEqual(rec.totalEngineTimeMin, 4200);
-  assert.strictEqual(rec.overheatTimeMin, 12);
+  assert.strictEqual(rec.overheatTimeSec, 12);
   assert.strictEqual(rec.knockTimeMin, 35);
   assert.strictEqual(rec.overRevCount, 4);
   assert.strictEqual(rec.engineStartsCount, 5120);
@@ -1544,7 +1544,9 @@ test('Stage 3: session-poll-recovery watchdog trips at >=1500ms on NO DATA/BUS E
     await handlePollLoopError(fakeCtx, err2, state, () => {});
     assert.strictEqual(reinitCalls, 1, 'Watchdog must trigger recovery after >=1500ms and >=2 failures');
     assert.ok(sysLogs.some((m) => m.includes('BUS_WATCHDOG_TRIPPED')));
-    assert.ok(banners.some((b) => b.level === 'warn' && /Нет ответа ЭБУ|ЭБУ не отвечает/.test(b.text)));
+    assert.ok(
+      banners.some((b) => b.level === 'warn' && /Нет ответа от автомобиля|проверьте зажигание/.test(b.text))
+    );
 
     // 2) Нулевые RX-таймауты -> adapter_silent + баннер danger
     fakeCtx.elm.consecutiveZeroRxTimeouts = 2;
@@ -1629,4 +1631,93 @@ test('ItelmaM73Protocol exposes capabilities.readiness and readReadinessMonitors
   const m73Fail = new ctx.ItelmaM73Protocol(failingElm);
   m73Fail.delay = async () => {};
   await assert.rejects(() => m73Fail.readReadinessMonitors(), /21 01/);
+});
+
+// Эталон OpenDiag по M73: 11 01 vs 11 90 (с fallback 7F 11 12 -> 11 01), чтение уставки 30 <ID> 01,
+// структурированный паспорт 1A 80 вместе с 21 05 и точность скорости 1.25 км/ч
+test('ItelmaM73Protocol matches OpenDiag reference: 1101/1190 resets, 30 <ID> 01 setpoint read, 1A80 structured passport, speed 1.25', async () => {
+  const { ctx } = loadAppContext();
+
+  // 1) Раздельные сбросы: resetController -> 1101, resetWithInit -> 1190, и fallback 7F 11 12 -> 1101
+  const sent = [];
+  const elmReset = makeFakeElm((cmd) => {
+    const up = cmd.replace(/\s+/g, '').toUpperCase();
+    sent.push(up);
+    if (up === '1101') return '51 01';
+    if (up === '1190') return '51 90';
+    if (up === '304101') return '70 41 01 2A';
+    if (up === '304201') return '70 42 01 54';
+    return 'OK';
+  });
+  const m73 = new ctx.ItelmaM73Protocol(elmReset);
+  m73.isInitialized = true;
+  assert.strictEqual(await m73.resetController(), 'ok');
+  assert.ok(sent.includes('1101') && !sent.includes('1190'));
+
+  sent.length = 0;
+  m73.isInitialized = true;
+  assert.strictEqual(await m73.resetWithInit(), 'ok');
+  assert.ok(sent.includes('1190') && !sent.includes('1101'));
+
+  // Fallback 1190 -> 7F 11 12 -> 1101
+  const sentFb = [];
+  const elmFb = makeFakeElm((cmd) => {
+    const up = cmd.replace(/\s+/g, '').toUpperCase();
+    sentFb.push(up);
+    if (up === '1190') return '7F 11 12';
+    if (up === '1101') return '51 01';
+    return 'OK';
+  });
+  const m73Fb = new ctx.ItelmaM73Protocol(elmFb);
+  m73Fb.isInitialized = true;
+  assert.strictEqual(await m73Fb.resetWithInit(), 'ok');
+  assert.ok(sentFb.includes('1190') && sentFb.includes('1101'));
+
+  // 2) Чтение текущей уставки регулятора 30 <ID> 01
+  assert.strictEqual(await m73.readActuatorSetpoint('41'), 0x2a);
+  assert.strictEqual(await m73.readActuatorSetpoint('42'), 0x54);
+  assert.strictEqual(m73._busConfigDirty, false);
+
+  // 3) readEcuInfo дочитывает структурированный 1A 80 (схема OpenDiag t8) даже при доступном 21 05
+  const asciiHex = (str, len) =>
+    Buffer.from(str.padEnd(len, ' ').slice(0, len), 'ascii').toString('hex').toUpperCase();
+  const payload1A80 =
+    asciiHex('21126-1411020-11', 16) + // hardwareId (32 hex)
+    '0102' + // diagDataId (4 hex)
+    asciiHex('21126', 6) + // engineType (12 hex)
+    '0102030405' + // supplierCode (10 hex)
+    asciiHex('M73', 5) + // softwareCode (10 hex)
+    asciiHex('I373DA02', 8) + // softwareVersion (16 hex)
+    '07'; // approvalNumber (2 hex) -> 86 hex
+  const recBuf = new Uint8Array(82);
+  recBuf[0] = 0x61;
+  recBuf[1] = 0x05;
+  Buffer.from('XTA21703090123456').copy(recBuf, 2);
+  Buffer.from('21126     ').copy(recBuf, 19);
+  Buffer.from('I373DA0').copy(recBuf, 29);
+  recBuf[55] = 0x7d; // 125 sec overheat (LE)
+  recBuf[56] = 0x00;
+  const recHex = Array.from(recBuf)
+    .map((b) => b.toString(16).padStart(2, '0').toUpperCase())
+    .join('');
+
+  const elmPassport = makeFakeElm((cmd) => {
+    const up = cmd.replace(/\s+/g, '').toUpperCase();
+    if (up === '2105') return recHex;
+    if (up === '1A80') return `5A80${payload1A80}`;
+    return 'OK';
+  });
+  const m73Pass = new ctx.ItelmaM73Protocol(elmPassport);
+  const info = await m73Pass.readEcuInfo();
+  assert.strictEqual(info.hardwareId, '21126-1411020-11');
+  assert.strictEqual(info.passport1A80?.softwareVersion, 'I373DA02');
+  assert.strictEqual(info.passport1A80?.supplierCode, '0102030405');
+  assert.strictEqual(info.passport1A80?.approvalNumber, '07');
+  assert.strictEqual(info.recorder?.overheatTimeSec, 125);
+
+  // 4) Скорость 1.25 км/ч сохраняет десятые (49 * 1.25 = 61.25 -> 61.3)
+  const frameHex = buildSample6101Hex();
+  const speedPatched = frameHex.slice(0, 4 + 10) + '31' + frameHex.slice(4 + 12); // payload[5] = 0x31 = 49
+  const parsedSpeed = m73.parseFrame2101(speedPatched);
+  assert.strictEqual(parsedSpeed?.speed, 61.3);
 });

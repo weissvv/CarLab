@@ -181,8 +181,13 @@ class BluetoothSppTransportManager(private val appContext: Context) : ElmTranspo
                     if (n > 0) {
                         synchronized(rxLock) {
                             for (i in 0 until n) {
+                                val b = buf[i]
                                 if (rxRing.size < MAX_RX_BUFFER_BYTES) {
-                                    rxRing.addLast(buf[i])
+                                    rxRing.addLast(b)
+                                } else if (b == 0x3E.toByte() && rxRing.isNotEmpty()) {
+                                    // Сохраняем промпт '>' даже при переполнении буфера, чтобы команда не зависла до timeoutMs
+                                    rxRing.removeLast()
+                                    rxRing.addLast(b)
                                 }
                             }
                             rxLock.notifyAll()

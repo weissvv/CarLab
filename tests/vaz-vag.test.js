@@ -23,18 +23,20 @@ import { computeKwpChecksum } from '../src/core/protocols/kwp-frame.ts';
 import { ItelmaM73Protocol } from '../src/core/protocols/m73.ts';
 import { OBD2_DTC_DICTIONARY, Obd2Protocol } from '../src/core/protocols/obd2.ts';
 import { VagTp20Protocol } from '../src/core/protocols/vag-tp20.ts';
+import { VAZ_BODY_DTC_DICT } from '../src/core/dtc-catalog/index.ts';
 import {
   identifyEcuFirmware,
-  VAZ_BODY_DTC_DICT,
-  VAZ_BODY_GROUPS,
-  VAZ_BODY_MODULES,
-  VazBodyFrameParsers,
-  VazBodyScanner,
   VazCanFrameParsers,
   VazCanUdsProtocol,
   VazExtendedProtocol,
   VazFrameParsers
 } from '../src/core/protocols/vaz.ts';
+import {
+  VAZ_BODY_GROUPS,
+  VAZ_BODY_MODULES,
+  VazBodyFrameParsers,
+  VazBodyScanner
+} from '../src/core/protocols/vaz-body-modules.ts';
 import { BUILTIN_PROFILES } from '../src/core/vehicle-profiles.ts';
 import { getActuatorCatalogForFamily } from '../src/features/actuators/catalog.ts';
 import { collectActiveObdSensorIds } from '../src/features/dashboard/layout-presets.ts';
@@ -56,14 +58,14 @@ test('Block B: VAZ ECU autodetection, J7.2/B797/M86 protocols, and K-Line body m
   const j72Frame = new Uint8Array(38);
   j72Frame[0] = 0x61; j72Frame[1] = 0x01;
   j72Frame[4] = 0x12; // idle (0x02) + lambda (0x10)
-  j72Frame[5] = 0x03; // fuelPump (0x01) + fan1 (0x02)
+  j72Frame[5] = 0x03; // флаги режимов (прошлый цикл ХХ и т.д. — не реле!)
   j72Frame[10] = 130; // 90 C
   j72Frame[11] = 128; // AFR ~14.7 -> targetLambda ~1.000
   j72Frame[12] = 0;   // throttle 0%
   j72Frame[13] = 21;  // 840 rpm
   j72Frame[14] = 84;  // 840 idleRpm
-  j72Frame[15] = 48;  // IAC 48 steps
-  j72Frame[16] = 50;  // желаемый РХХ (не должен сдвигать последующие поля!)
+  j72Frame[15] = 48;  // желаемый РХХ (шаги, OpenDiag yj.java case 15)
+  j72Frame[16] = 50;  // текущее положение РХХ (шаги, OpenDiag yj.java case 16)
   j72Frame[17] = 128; // lambdaCorr = 128/256 + 0.5 = 1.000
   j72Frame[18] = 24;  // spark = 24/2 = 12.0 deg
   j72Frame[19] = 60;  // speed = 60 km/h
@@ -95,7 +97,7 @@ test('Block B: VAZ ECU autodetection, J7.2/B797/M86 protocols, and K-Line body m
   assert.strictEqual(d.rpm, 840);
   assert.strictEqual(d.idleRpm, 840);
   assert.strictEqual(d.temp, 90);
-  assert.strictEqual(d.iacSteps, 48);
+  assert.strictEqual(d.iacSteps, 50);
   assert.strictEqual(d.lambdaCorr, 1.0);
   assert.strictEqual(d.spark, 12.0);
   assert.strictEqual(d.speed, 60);
@@ -109,8 +111,8 @@ test('Block B: VAZ ECU autodetection, J7.2/B797/M86 protocols, and K-Line body m
   assert.strictEqual(d.fuelInst100, 7.0);
   assert.strictEqual(d.flags.idle, true);
   assert.strictEqual(d.flags.lambda, true);
-  assert.strictEqual(d.flags.fuelPump, true);
-  assert.strictEqual(d.flags.fan1, true);
+  assert.strictEqual(d.flags.fuelPump, false);
+  assert.strictEqual(d.flags.fan1, false);
   assert.strictEqual(d.flags.o2Ready, true);
   const dtcs = await vazProto.readDtcCodes();
   assert.ok(dtcs.length === 1 && dtcs[0].code === 'P0171');
@@ -396,7 +398,7 @@ test('Stage 1 VAZ KWP2000 parsers: J7.2 signed spark, Bosch 7.9.7 Euro-2 short f
   assert.strictEqual(b797E2Parsed.intakeTemp, 24);
   assert.strictEqual(b797E2Parsed.voltage, 13.79);
   assert.strictEqual(b797E2Parsed.speed, 60);
-  assert.strictEqual(b797E2Parsed.throttle, 20);
+  assert.strictEqual(b797E2Parsed.throttle, 19.92);
   assert.strictEqual(b797E2Parsed.rpm, 1200);
   assert.strictEqual(b797E2Parsed.maf, 15.0);
   assert.strictEqual(b797E2Parsed.spark, 15.0);
@@ -455,7 +457,7 @@ test('Stage 1 VAZ KWP2000 parsers: J7.2 signed spark, Bosch 7.9.7 Euro-2 short f
   assert.strictEqual(m74Data.flags.fuelPump, true);
   assert.strictEqual(m74Data.flags.lambda, true);
 
-  // 4) ME17.9.7 K-Line (KWP2000)
+  // 4) УАЗ ME17.9.7 K-Line (KWP2000, `hf.java`/`lg.java`/`ah.java`)
   const me17 = new Uint8Array(118);
   me17[0] = 0x61; me17[1] = 0x01;
   me17[2] = 0x0E; me17[3] = 0x10; // rpm = 3600*0.25 = 900
@@ -479,14 +481,14 @@ test('Stage 1 VAZ KWP2000 parsers: J7.2 signed spark, Bosch 7.9.7 Euro-2 short f
   const elmMe17 = makeFakeElm((cmd) => {
     const up = cmd.replace(/\s+/g, '').toUpperCase();
     if (up === 'ATFI') return 'BUS INIT: OK';
-    if (up === '1A91') return '5A91' + Buffer.from('B574DB03').toString('hex').toUpperCase();
+    if (up === '1A91') return '5A91' + Buffer.from('VM35B292').toString('hex').toUpperCase();
     if (up === '2101') return me17Hex;
     return 'OK';
   });
   const vazMe17 = new VazExtendedProtocol(elmMe17, { id: 'vaz_auto', name: 'ВАЗ Авто', ecuFamily: 'auto' });
   vazMe17.delay = async () => {};
   await vazMe17.initEcu();
-  assert.strictEqual(vazMe17.detectedFamily.id, 'vaz_me1797');
+  assert.strictEqual(vazMe17.detectedFamily.id, 'uaz_me1797');
   const me17Data = await vazMe17.pollCycle();
   assert.strictEqual(me17Data.rpm, 900);
   assert.strictEqual(me17Data.idleTarget, 850);
@@ -563,6 +565,7 @@ test('Stage 1 vaz_auto delegation: M73/B7.9.7+ exposes full M73 capabilities, de
     if (up === '2105') return sample2105;
     if (up.startsWith('30')) return `70${up.slice(2, 4)}01`;
     if (up === '1101') return '5101';
+    if (up === '1190') return '5190';
     if (up === '3E') return '7E';
     return 'OK';
   });
@@ -601,9 +604,12 @@ test('Stage 1 vaz_auto delegation: M73/B7.9.7+ exposes full M73 capabilities, de
   }
   assert.strictEqual(actOk, true);
   assert.ok(sentCmds.includes('300A06FF'), 'Delegated runActuatorTest must send KWP2000 30 0A 06 FF');
+  const ctrlResetRes = await vazAuto.resetController();
+  assert.strictEqual(ctrlResetRes, 'ok');
+  assert.ok(sentCmds.includes('1101'), 'Delegated resetController must send KWP2000 11 01');
   const resetRes = await vazAuto.resetWithInit();
   assert.strictEqual(resetRes, 'ok');
-  assert.ok(sentCmds.includes('1101'), 'Delegated resetWithInit must send KWP2000 11 01');
+  assert.ok(sentCmds.includes('1190'), 'Delegated resetWithInit must send KWP2000 11 90');
 
   // 1b) Standalone VazExtendedProtocol (vaz_auto -> B7.9.7+): также получает полные capabilities M73
   const elmB797Auto = makeFakeElm((cmd) => {
@@ -778,12 +784,12 @@ test('Stage 2A firmware registry: identifies 30+ VAZ/GAZ/UAZ/ZAZ firmwares, cata
     ecuName: m86Match.name,
     ecuMeta: m86Match
   });
-  const classSec = sections.find((s) => s.title.includes('Классификация ЭБУ'));
+  const classSec = sections.find((s) => s.title.includes('Определение блока управления'));
   assert.ok(classSec, 'Passport sections must include registry classification section');
   const flatRows = Object.fromEntries(classSec.rows);
   assert.strictEqual(flatRows['Марка'], 'ВАЗ / LADA');
   assert.strictEqual(flatRows['Экокласс'], 'Евро-5');
-  assert.strictEqual(flatRows['Привод дросселя'], 'Электронный (E-Gas)');
+  assert.strictEqual(flatRows['Привод дросселя'], 'Электронная педаль газа');
 });
 
 // 84. Этап 2А: Модульный каталог DTC + декодер симптомов ISO 14229-1 (FTB 00..9F) + обратная совместимость
@@ -1358,7 +1364,7 @@ test('Stage 4: VazCanUdsProtocol multi-frame ISO-TP 62 00 01/02/03/05/07, ADC ev
   assert.strictEqual(ecuInfo.recorder.engineStartsCount, 800);
   assert.strictEqual(ecuInfo.recorder.recorderActive, true);
   const passportSections = buildEcuInfoSections(ecuInfo);
-  assert.ok(passportSections.some((s) => s.title.includes('22 00 05')));
+  assert.ok(passportSections.some((s) => /Бортовой регистратор/i.test(s.title)));
 
   // Проверка UDS DTC 19 02 FF -> 59 02 с FTB-симптомом и сброс 14 FF FF FF
   const dtcs = await vaz.readDtcCodes();
@@ -1409,18 +1415,23 @@ test('Stage 4: VazCanUdsProtocol multi-frame ISO-TP 62 00 01/02/03/05/07, ADC ev
   assert.strictEqual(uds30.ioControlPrefix, '30');
   assert.ok(sent.includes('3042075A'));
 
-  // Каталоги ИМ по семействам (М73 vs М74 CAN vs ME17.9.7 CAN)
+  // Каталоги ИМ по семействам (М73 vs М74 CAN vs ВАЗ ME17.9.7 CAN vs УАЗ ME17.9.71 CAN)
   const catM73 = getActuatorCatalogForFamily('vaz_m73');
   const catM74 = getActuatorCatalogForFamily('vaz_m74_can_map');
-  const catMe17 = getActuatorCatalogForFamily('vaz_me1797');
-  assert.ok(catM73.regulators.some((r) => r.key === 'rxx') && !catM73.hasSeparateControllerReset);
+  const catVazMe17 = getActuatorCatalogForFamily('vaz_me1797', { bus: 'CAN' });
+  const catUazMe17 = getActuatorCatalogForFamily('uaz_me1797', { bus: 'CAN' });
+  assert.ok(catM73.regulators.some((r) => r.key === 'rxx') && catM73.hasSeparateControllerReset);
   assert.ok(!catM74.regulators.some((r) => r.key === 'rxx') && catM74.hasSeparateControllerReset);
   assert.ok(
-    catMe17.regulators.some((r) => r.key === 'throttleOpen') &&
-      !catMe17.relays.some((r) => r.id === 'starter_on')
+    !catVazMe17.regulators.some((r) => r.key === 'throttleOpen') &&
+      catVazMe17.relays.some((r) => r.id === 'starter_on')
+  );
+  assert.ok(
+    catUazMe17.regulators.some((r) => r.key === 'throttleOpen') &&
+      !catUazMe17.relays.some((r) => r.id === 'starter_on')
   );
 
-  // Проверка прямого парсинга компактного кадра ME17.9.7 CAN (1-байтная температура p[4])
+  // Проверка прямого парсинга компактного кадра УАЗ ME17.9.71 CAN (`wf.java`, 1-байтная температура p[4])
   const me17Bytes = new Uint8Array(60);
   me17Bytes[0] = 0x62;
   me17Bytes[1] = 0x00;
@@ -1434,7 +1445,7 @@ test('Stage 4: VazCanUdsProtocol multi-frame ISO-TP 62 00 01/02/03/05/07, ADC ev
   mp[44] = 0x00;
   mp[45] = 0x6e; // 11.0 kg/h
   const me17Parsed = VazCanFrameParsers.parseFrame220001(me17Bytes, null, {
-    familyId: 'vaz_me1797'
+    familyId: 'uaz_me1797'
   });
   assert.ok(me17Parsed);
   assert.strictEqual(me17Parsed.voltage, 14.2);
@@ -1959,14 +1970,14 @@ test('ADC and Actuator capabilities matrix across all BUILTIN_PROFILES + K-Line 
   assert.strictEqual(await m74Proto.resetWithInit(), 'ok');
   assert.ok(m74Sent.includes('1190') && !m74Sent.includes('1101'));
 
-  // K-Line Bosch ME17.9.7: порядок цилиндров 1-3-4-2 (inj3_test -> ID 02) и АЦП 21 03
+  // K-Line ВАЗ Bosch ME17.9.7(1) (`kl.java` + `m74_im_menu.xml`): порядок цилиндров 1-2-3-4 (inj3_test -> ID 03), 21 01 по карте M74 и АЦП 21 03
   const meSent = [];
   const elmMeKline = makeFakeElm((cmd) => {
     const up = cmd.replace(/\s+/g, '').toUpperCase();
     meSent.push(up);
     if (up === 'ATFI') return 'BUS INIT: OK';
     if (up === '1A91') return '5A91' + Buffer.from('B574DB03').toString('hex').toUpperCase();
-    if (up === '2101') return buildMe17Kline2101Hex({ rpm: 0, speed: 0, temp: 90 });
+    if (up === '2101') return buildM74Kline2101Hex({ rpm: 0, speed: 0 });
     if (up === '2103') return m74AdcHex;
     if (up.startsWith('30')) return `70${up.slice(2, 4)}01`;
     return 'OK';
@@ -1983,7 +1994,9 @@ test('ADC and Actuator capabilities matrix across all BUILTIN_PROFILES + K-Line 
   assert.strictEqual(meProto.capabilities.actuators, true);
   assert.strictEqual(meProto.capabilities.recorder2105, true);
   assert.strictEqual(await meProto.runActuatorTest('inj3_test', { durationMs: 10 }), true);
-  assert.ok(meSent.includes('300206FF'), 'ME17.9.7 K-Line inj3_test must use cylinder firing order ID 02');
+  assert.ok(meSent.includes('300306FF'), 'VAZ ME17.9.7 K-Line inj3_test must use 1-2-3-4 order ID 03');
+  assert.strictEqual(await meProto.runActuatorTest('starter_on', { durationMs: 10 }), true);
+  assert.ok(meSent.includes('300E06FF'), 'VAZ ME17.9.7 K-Line must support starter_on ID 0E');
 
   // K-Line М74K: профиль АЦП синхронизирован с parseM74KlineFrame2103 ('vaz_can_uds')
   const elmM74k = makeFakeElm((cmd) => {
@@ -2003,7 +2016,7 @@ test('ADC and Actuator capabilities matrix across all BUILTIN_PROFILES + K-Line 
   assert.strictEqual(m74kProto.detectedFamily.id, 'vaz_m74k');
   assert.strictEqual(m74kProto.getAdcProfile(), 'vaz_can_uds');
 
-  // K-Line УАЗ Bosch ME17.9.7 (uaz_me1797): парсер ME17.9.7, профиль АЦП vaz_can_uds и карта ИМ ME17.9.7 (inj3_test -> ID 02)
+  // K-Line УАЗ Bosch ME17.9.7 (`b18_im_menu.xml`): парсер ME17.9.7, встроенный АЦП в 21 01 (без 21 03) и ИМ 1-2-3-4 (inj3_test -> ID 03, без 0E)
   const uazSent = [];
   let uazRpm = 880;
   const elmUazMe17 = makeFakeElm((cmd) => {
@@ -2028,10 +2041,15 @@ test('ADC and Actuator capabilities matrix across all BUILTIN_PROFILES + K-Line 
   assert.strictEqual(uazProto.getAdcProfile(), 'vaz_can_uds');
   const uazData = await uazProto.pollCycle();
   assert.ok(uazData && uazData.rpm === 880 && uazData.temp === 87, 'uaz_me1797 K-Line must use ME17.9.7 parser');
+  uazSent.length = 0;
+  const uazAdc = await uazProto.pollAdcCycle();
+  assert.ok(uazAdc && uazAdc.adc.volt === 14, 'uaz_me1797 K-Line pollAdcCycle must extract ADC from 2101');
+  assert.ok(!uazSent.includes('2103'), 'uaz_me1797 K-Line pollAdcCycle must not send 2103');
   uazRpm = 0;
   uazSent.length = 0;
   assert.strictEqual(await uazProto.runActuatorTest('inj3_test', { durationMs: 10 }), true);
-  assert.ok(uazSent.includes('300206FF'), 'uaz_me1797 K-Line inj3_test must use ME17.9.7 firing order ID 02');
+  assert.ok(uazSent.includes('300306FF'), 'uaz_me1797 K-Line inj3_test must use 1-2-3-4 order ID 03');
+  await assert.rejects(() => uazProto.runActuatorTest('starter_on', { durationMs: 10 }), /не поддерживается/);
 });
 
 // K-Line регистратор 21 05 (M74/M74K/M75/ME17.9.7), 7F 21 xx fallback, и периодические пропуски 21 02 / 61 01
@@ -2081,7 +2099,7 @@ test('K-Line VAZ M74/M75/ME17.9.7: recorder 21 05, 7F 21 xx fallback, and period
     totalMileageKm: 84512.3,
     totalFuelLiters: 6123.45,
     totalEngineTimeMin: 3150,
-    overheatTimeMin: 5,
+    overheatTimeSec: 5,
     knockTimeMin: 18,
     overRevCount: 2,
     engineStartsCount: 2450,
@@ -2118,7 +2136,7 @@ test('K-Line VAZ M74/M75/ME17.9.7: recorder 21 05, 7F 21 xx fallback, and period
   assert.strictEqual(rec.totalMileageKm, 84512.3);
   assert.strictEqual(rec.totalFuelLiters, 6123.45);
   assert.strictEqual(rec.totalEngineTimeMin, 3150);
-  assert.strictEqual(rec.overheatTimeMin, 5);
+  assert.strictEqual(rec.overheatTimeSec, 5);
   assert.strictEqual(rec.knockTimeMin, 18);
   assert.strictEqual(rec.overRevCount, 2);
   assert.strictEqual(rec.engineStartsCount, 2450);
@@ -2130,8 +2148,8 @@ test('K-Line VAZ M74/M75/ME17.9.7: recorder 21 05, 7F 21 xx fallback, and period
   assert.ok(info.recorder && info.recorder.totalMileageKm === 84512.3);
   const sections = buildEcuInfoSections(info);
   assert.ok(
-    sections.some((s) => s.title === 'Регистратор ЭБУ (Кадр 21 05)'),
-    'K-Line M74 passport must show generic 21 05 recorder title'
+    sections.some((s) => s.title === 'Бортовой регистратор'),
+    'K-Line M74 passport must show generic recorder title'
   );
 
   // Периодический опрос 21 02: циклы 1..3 не шлют 2102, цикл 4 шлёт 2102
@@ -2467,7 +2485,7 @@ test('Modern VAZ CAN subfamilies: M86/CNG (22 00 0B, extra DIDs, 22 00 04/0C, 11
     catalystWear: cw,
     m86ExtraDids: extraDids
   });
-  assert.ok(passportSections.some((s) => s.title.includes('22 00 0B')));
+  assert.ok(passportSections.some((s) => s.title.includes('Состояние катализатора')));
   assert.ok(passportSections.some((s) => s.title.includes('M86')));
 
   // Сброс конфигурации ЭБУ M86 (11 C1): запрет при rpm > 0, успех при rpm === 0
@@ -2513,14 +2531,28 @@ test('Modern VAZ CAN subfamilies: M86/CNG (22 00 0B, extra DIDs, 22 00 04/0C, 11
   assert.strictEqual(await m749.setActuatorSetpoint('43', purgeM749.toRaw(50)), true);
   assert.ok(sentM749.includes('2FA8430380'), 'M74.9 purge must use subcmd=03: 2F A8 43 03 80');
 
-  // 3) Bosch ME17.9.7 / ME17.9.71 CAN: кадры 22 00 04/06/0B, дроссель 55 и адаптация дросселя 50 (строго 0 об/мин)
+  // 3) УАЗ Bosch ME17.9.71 CAN (`wf.java`): кадры 22 00 04/06/0B, дроссель 55 и адаптация дросселя 50 (строго 0 об/мин)
   const sentMe17 = [];
   let me17Rpm = 0;
+  const buildUazMe17620001Bytes = ({ rpm = 0, speed = 0 } = {}) => {
+    const b = new Uint8Array(64);
+    b[0] = 0x62;
+    b[1] = 0x00;
+    b[2] = 0x01;
+    const p = b.subarray(1);
+    p[3] = 140;
+    p[4] = 184; // 90 C (u8)
+    const rawRpm = Math.round(rpm * 4);
+    p[5] = (rawRpm >> 8) & 0xff;
+    p[6] = rawRpm & 0xff;
+    p[7] = Math.round(speed / 1.25);
+    return b;
+  };
   const elmMe17 = makeFakeElm((cmd) => {
     const up = cmd.replace(/\s+/g, '').toUpperCase();
     sentMe17.push(up);
     if (up === '220001') {
-      return encodeCan11IsoTp(buildSample620001Bytes({ rpm: me17Rpm, speed: 0 }));
+      return encodeCan11IsoTp(buildUazMe17620001Bytes({ rpm: me17Rpm, speed: 0 }));
     }
     if (up === '220006') {
       const b06 = new Uint8Array([0x62, 0x00, 0x06, 0x03, 0x01, 0xf4, 0x02, 204, 0x05, 0x00, 0x04, 0x00]);
@@ -2534,7 +2566,7 @@ test('Modern VAZ CAN subfamilies: M86/CNG (22 00 0B, extra DIDs, 22 00 04/0C, 11
     if (up.startsWith('2F00')) return `7E8 04 6F 00 ${up.slice(4, 6)} ${up.slice(6, 8)}`;
     return 'OK';
   });
-  const me17 = new VazCanUdsProtocol(elmMe17, { id: 'vaz_me1797', ecuFamily: 'vaz_me1797' });
+  const me17 = new VazCanUdsProtocol(elmMe17, { id: 'uaz_me1797', ecuFamily: 'uaz_me1797' });
   me17.delay = async () => {};
   await me17.initEcu();
   const me17Cat = await me17.readCatalyst22000B();
@@ -2555,16 +2587,16 @@ test('Modern VAZ CAN subfamilies: M86/CNG (22 00 0B, extra DIDs, 22 00 04/0C, 11
   assert.strictEqual(me17Parsed04.customSensors.me17Counter1, 10);
   assert.strictEqual(me17Parsed04.customSensors.me17Counter2, 20);
 
-  const catMe17Can = getActuatorCatalogForFamily('vaz_me1797', { bus: 'CAN' });
-  assert.ok(catMe17Can.relays.some((r) => r.id === 'adapt_throttle'));
-  assert.ok(catMe17Can.regulators.some((r) => r.idHex === '55'));
+  const catUazMe17Can = getActuatorCatalogForFamily('uaz_me1797', { bus: 'CAN' });
+  assert.ok(catUazMe17Can.relays.some((r) => r.id === 'adapt_throttle'));
+  assert.ok(catUazMe17Can.regulators.some((r) => r.idHex === '55'));
 
   // Адаптация дросселя 50 блокируется при rpm > 0 и выполняется при rpm === 0
   me17Rpm = 900;
   await assert.rejects(() => me17.runActuatorTest('adapt_throttle', { durationMs: 100 }), /заглушенном ДВС/);
   me17Rpm = 0;
   assert.strictEqual(await me17.runActuatorTest('adapt_throttle', { durationMs: 100 }), true);
-  assert.ok(sentMe17.includes('2F005006FF'), 'ME17.9.7 CAN must activate adapt_throttle via 2F 00 50 06 FF');
+  assert.ok(sentMe17.includes('2F005006FF'), 'UAZ ME17.9.71 CAN must activate adapt_throttle via 2F 00 50 06 FF');
 });
 
 test('Expanded DTC catalog & firmware registry: extended VAZ body/chassis/powertrain, lazy SAE J2012, text hygiene, and Mikas 12 / M74M MAP', async () => {

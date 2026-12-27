@@ -34,15 +34,6 @@ export function getSensorById(id: string): SensorDefinition | null {
   return SENSORS_BY_ID.get(id) ?? null;
 }
 
-export function getSensorsForGroup(group: ProfileGroup): SensorDefinition[] {
-  return SENSOR_DEFINITIONS.filter((def) => !def.groups || def.groups.includes(group));
-}
-
-export function getCsvHeaderForSensor(id: string): string | null {
-  const def = SENSORS_BY_ID.get(id);
-  return def?.csvHeader ?? null;
-}
-
 /**
  * Формирует словарь каналов осциллографа напрямую из декларативного реестра датчиков.
  */

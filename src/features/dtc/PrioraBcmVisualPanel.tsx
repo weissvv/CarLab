@@ -157,13 +157,13 @@ export function PrioraBcmVisualPanel({
 
   const liveBadgeText = livePollingActive
     ? livePollingPaused
-      ? 'Пауза на время ИМ'
+      ? 'Пауза (идёт тест)'
       : 'Живой опрос активен'
     : liveBusy
-      ? 'Чтение кадра...'
+      ? 'Чтение данных...'
       : live
         ? 'Одиночный снимок'
-        : 'Нет данных 21 01';
+        : 'Нет данных';
 
   const liveBadgeClass = livePollingActive
     ? livePollingPaused
@@ -186,12 +186,12 @@ export function PrioraBcmVisualPanel({
     ? mdv.doorDriver
       ? 'ОТКРЫТА'
       : mdv.driverLockUnlocked
-        ? 'РАЗБЛОК.'
-        : 'ЗАБЛОК.'
-    : 'ТЕСТ ИМ';
+        ? 'ОТКРЫТ'
+        : 'ЗАКРЫТ'
+    : 'ТЕСТ';
 
-  const passDoorSub = mdv ? (mdv.doorPass || mdv.doorRear ? 'ОТКРЫТА' : 'ЗАКРЫТЫ') : 'ТЕСТ ИМ';
-  const trunkSub = mdv ? (mdv.trunk ? 'ОТКРЫТ' : 'ЗАКРЫТ') : 'ТЕСТ ИМ';
+  const passDoorSub = mdv ? (mdv.doorPass || mdv.doorRear ? 'ОТКРЫТА' : 'ЗАКРЫТЫ') : 'ТЕСТ';
+  const trunkSub = mdv ? (mdv.trunk ? 'ОТКРЫТ' : 'ЗАКРЫТ') : 'ТЕСТ';
 
   return (
     <div class="priora-visual-wrap" id="prioraBcmVisualPanel">
@@ -200,13 +200,13 @@ export function PrioraBcmVisualPanel({
         <span class={liveBadgeClass}>{liveBadgeText}</span>
         <span class="priora-status-pill">{`Бортсеть: ${voltParam ? voltParam.value : '—'}`}</span>
         <span class={mdv?.ignition ? 'priora-status-pill is-ok' : 'priora-status-pill'}>
-          {`Кл. 15: ${mdv ? (mdv.ignition ? 'Вкл' : 'Выкл') : '—'}`}
+          {`Зажигание: ${mdv ? (mdv.ignition ? 'Вкл' : 'Выкл') : '—'}`}
         </span>
         <span class={pressedCount > 0 ? 'priora-status-pill is-live' : 'priora-status-pill'}>
-          {`МДВ нажато: ${pressedCount}`}
+          {`Нажато кнопок: ${pressedCount}`}
         </span>
         {runningAction ? (
-          <span class="priora-status-pill is-running">{`ИМ: ${runningAction.label}`}</span>
+          <span class="priora-status-pill is-running">{`Тест: ${runningAction.label}`}</span>
         ) : null}
       </div>
 
@@ -220,17 +220,17 @@ export function PrioraBcmVisualPanel({
         {/* Блок 1: Панель двери водителя (МДВ) */}
         <div class="priora-visual-card">
           <div class="priora-visual-card-head">
-            <span class="body-section-title">Панель двери водителя (МДВ)</span>
-            <span class="priora-visual-hint">Живые 16 кнопок + тесты ЭСП / ЦЗ</span>
+            <span class="body-section-title">Панель двери водителя</span>
+            <span class="priora-visual-hint">16 кнопок + проверка стёкол и замков</span>
           </div>
 
           <svg
             class="priora-svg priora-mdv-svg"
             viewBox="0 0 260 440"
             role="img"
-            aria-label="Интерактивная панель модуля двери водителя Приоры"
+            aria-label="Интерактивная панель двери водителя Приоры"
           >
-            <title>Панель двери водителя (МДВ) ЦБКЭ Приора</title>
+            <title>Панель двери водителя Приоры</title>
             <defs>
               <linearGradient id="mdvHousingGrad" x1="0" y1="0" x2="0" y2="1">
                 <stop offset="0%" stopColor="rgba(34, 46, 70, 0.85)" />
@@ -256,7 +256,7 @@ export function PrioraBcmVisualPanel({
 
             {/* Секция 1: Зеркала (МДВ 0..5, живые индикаторы) */}
             <text x="130" y="33" textAnchor="middle" class="priora-svg-section-label">
-              ЗЕРКАЛА (МДВ 0–5)
+              ЗЕРКАЛА
             </text>
 
             <circle
@@ -366,7 +366,7 @@ export function PrioraBcmVisualPanel({
 
             {/* Секция 2: 4 спаренные клавиши ЭСП (МДВ 6..13 + запуск ИМ) */}
             <text x="130" y="182" textAnchor="middle" class="priora-svg-section-label">
-              ЭСП (НАЖАТИЕ = ТЕСТ ИМ)
+              СТЁКЛА (НАЖМИТЕ ДЛЯ ТЕСТА)
             </text>
 
             {WINDOW_ROCKERS.map((rocker) => {
@@ -382,7 +382,7 @@ export function PrioraBcmVisualPanel({
                   <g
                     role="button"
                     tabIndex={actionsDisabled ? -1 : 0}
-                    aria-label={upAction?.label || `ЭСП ${rocker.label} вверх`}
+                    aria-label={upAction?.label || `Стеклоподъёмник ${rocker.label} вверх`}
                     aria-disabled={actionsDisabled}
                     data-actuator-id={rocker.upActId}
                     data-mdv-key={rocker.upKey}
@@ -418,7 +418,7 @@ export function PrioraBcmVisualPanel({
                   <g
                     role="button"
                     tabIndex={actionsDisabled ? -1 : 0}
-                    aria-label={downAction?.label || `ЭСП ${rocker.label} вниз`}
+                    aria-label={downAction?.label || `Стеклоподъёмник ${rocker.label} вниз`}
                     aria-disabled={actionsDisabled}
                     data-actuator-id={rocker.downActId}
                     data-mdv-key={rocker.downKey}
@@ -467,7 +467,7 @@ export function PrioraBcmVisualPanel({
               role="button"
               tabIndex={actionsDisabled ? -1 : 0}
               aria-label={
-                actuatorMap.get('bcm_priora_lock_driver')?.label || 'Центральный замок (тест ИМ)'
+                actuatorMap.get('bcm_priora_lock_driver')?.label || 'Центральный замок (тест)'
               }
               aria-disabled={actionsDisabled}
               data-actuator-id="bcm_priora_lock_driver"
@@ -506,11 +506,11 @@ export function PrioraBcmVisualPanel({
                 strokeWidth="1.5"
               />
               <text x="86" y="401" textAnchor="middle" class="priora-svg-key-label">
-                ЦЗ
+                ЗАМОК
               </text>
             </g>
 
-            {/* 15: Блокировка задних ЭСП (индикатор МДВ) */}
+            {/* 15: Блокировка задних стеклоподъёмников */}
             <g
               class={mdv?.rearWindowLock ? 'priora-mdv-ind is-pressed' : 'priora-mdv-ind'}
               data-mdv-key="rearWindowLock"
@@ -518,7 +518,7 @@ export function PrioraBcmVisualPanel({
             >
               <rect x="136" y="378" width="94" height="38" rx="10" class="priora-mdv-pill-rect" />
               <text x="183" y="401" textAnchor="middle" class="priora-svg-key-label">
-                БЛОК З.
+                БЛОК ЗАД.
               </text>
             </g>
           </svg>
@@ -528,7 +528,7 @@ export function PrioraBcmVisualPanel({
               <i class="priora-dot priora-dot-green" /> Кнопка нажата в авто
             </span>
             <span class="priora-legend-item">
-              <i class="priora-dot priora-dot-blue" /> Активен тест ИМ
+              <i class="priora-dot priora-dot-blue" /> Идёт проверка
             </span>
           </div>
         </div>
@@ -537,16 +537,16 @@ export function PrioraBcmVisualPanel({
         <div class="priora-visual-card">
           <div class="priora-visual-card-head">
             <span class="body-section-title">Кузов Приоры (вид сверху)</span>
-            <span class="priora-visual-hint">Нажмите зону для теста ИМ (0 км/ч)</span>
+            <span class="priora-visual-hint">Нажмите зону для проверки (0 км/ч)</span>
           </div>
 
           <svg
             class="priora-svg priora-car-svg"
             viewBox="0 0 320 440"
             role="img"
-            aria-label="Интерактивная схема кузова Приоры для запуска исполнительных механизмов"
+            aria-label="Интерактивная схема кузова Приоры для проверки электрики"
           >
-            <title>Схема кузова Приоры — управление ИМ ЦБКЭ</title>
+            <title>Схема кузова Приоры — проверка электрики</title>
             <defs>
               <linearGradient id="prioraBodyGrad" x1="0" y1="0" x2="0" y2="1">
                 <stop offset="0%" stopColor="rgba(56, 78, 114, 0.42)" />
@@ -763,7 +763,7 @@ export function PrioraBcmVisualPanel({
               role="button"
               tabIndex={actionsDisabled ? -1 : 0}
               aria-label={
-                actuatorMap.get('bcm_priora_fog_front')?.label || 'Противотуманные фары (ПТФ)'
+                actuatorMap.get('bcm_priora_fog_front')?.label || 'Передние противотуманные фары'
               }
               aria-disabled={actionsDisabled}
               data-actuator-id="bcm_priora_fog_front"
@@ -856,7 +856,7 @@ export function PrioraBcmVisualPanel({
                   СИРЕНА
                 </text>
                 <text x="269" y="136" textAnchor="middle" class="priora-svg-zone-sub">
-                  {mdv?.hood ? 'КАП. ОТКР.' : 'ТЕСТ ИМ'}
+                  {mdv?.hood ? 'КАПОТ ОТКР.' : 'ТЕСТ'}
                 </text>
               </g>
             ) : null}

@@ -241,7 +241,9 @@ public class M73BlePlugin: CAPPlugin, CAPBridgedPlugin {
 
     private let state = PluginState()
     private let sessionExecutor = SerialTaskExecutor()
+    private let streamExecutor = SerialTaskExecutor()
     private let connectGate = ConnectCancellationGate()
+    private let streamGate = ConnectCancellationGate()
     private let lifecycleGate = LifecycleGate()
 
     private static func prepareTransportSwitch(
@@ -378,8 +380,10 @@ public class M73BlePlugin: CAPPlugin, CAPBridgedPlugin {
                     "rttMs": rttMs,
                     "timestampMs": Double(timestampMs)
                 ])
-                Task { @MainActor in
-                    weakSelf.value?.notifyListeners("pollFrame", data: data.value)
+                DispatchQueue.main.async {
+                    MainActor.assumeIsolated {
+                        weakSelf.value?.notifyListeners("pollFrame", data: data.value)
+                    }
                 }
             },
             onStreamError: { target, message, code, rawResponse, rttMs, zeroRxTimeouts in
@@ -740,9 +744,13 @@ public class M73BlePlugin: CAPPlugin, CAPBridgedPlugin {
         let callBox = SendableBox(call)
         let state = self.state
         let bleBox = SendableBox(transport)
+        let streamGate = self.streamGate
+        let myStreamGen = streamGate.begin()
 
-        Task(priority: .userInitiated) {
-            guard await state.activeKindIfNotSwitching() == "ble" else {
+        streamExecutor.enqueue {
+            guard streamGate.isCurrent(myStreamGen),
+                  await state.activeKindIfNotSwitching() == "ble",
+                  streamGate.isCurrent(myStreamGen) else {
                 callBox.value.resolve(["started": false])
                 return
             }
@@ -753,7 +761,14 @@ public class M73BlePlugin: CAPPlugin, CAPBridgedPlugin {
 
     @objc func stopPollingStream(_ call: CAPPluginCall) {
         let callBox = SendableBox(call)
-        transport.stopPollingStream {
+        let bleBox = SendableBox(transport)
+        _ = streamGate.begin()
+        streamExecutor.enqueue {
+            await withCheckedContinuation { continuation in
+                bleBox.value.stopPollingStream {
+                    continuation.resume()
+                }
+            }
             callBox.value.resolve()
         }
     }

@@ -4,15 +4,11 @@
 
 export { SpeedTestModal } from './SpeedTestModal';
 export {
-  clearSpeedTestHistory,
   closeSpeedTestModal,
   feedSpeedTestSample,
   isSpeedTestActiveOrOpen,
   openSpeedTestModal,
   resetSpeedTestFeatureState,
-  resetSpeedTestRun,
-  setSpeedTestMode,
   speedTestEngine,
-  speedTestSnapshot,
-  toggleSpeedTestStart
+  speedTestSnapshot
 } from './store';

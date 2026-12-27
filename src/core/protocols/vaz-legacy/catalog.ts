@@ -19,6 +19,7 @@ export interface LegacyVazBusConfig {
 
 export interface LegacyParseOptions {
   variant?: LegacyVazVariant;
+  familyId?: LegacyVazFamilyId;
   target?: TelemetryData | null;
   requireHeadered?: boolean;
 }
@@ -74,24 +75,36 @@ export interface Mp70RamChannelDef {
 
 /** Каналы ReadMemoryByAddress Bosch MP7.0 (сервис `23`, адреса `40000001..40000D01`). */
 export const MP70_RAM_CHANNELS: readonly Mp70RamChannelDef[] = Object.freeze([
-  { key: 'maf', cmd: '2340000001', label: 'АЦП ДМРВ', scale: 'adc5v' },
+  { key: 'maf', cmd: '2340000001', label: 'Сигнал расхода воздуха', scale: 'adc5v' },
   {
     key: 'airTemp',
     cmd: '2340000101',
-    label: 'АЦП доп. канала RAM 01',
+    label: 'Сигнал доп. канала 1',
     scale: 'adc5v',
     customSensorKey: 'mp70Ram01'
   },
-  { key: 'temp', cmd: '2340000201', label: 'АЦП ДТОЖ', scale: 'adc5v' },
-  { key: 'tps', cmd: '2340000301', label: 'АЦП ДПДЗ', scale: 'adc5v' },
-  { key: 'volt', cmd: '2340000401', label: 'АЦП бортсети', scale: 'volt' },
-  { key: 'o2', cmd: '2340000501', label: 'АЦП ДК1', scale: 'adc5v' },
-  { key: 'o2_2', cmd: '2340000601', label: 'АЦП ДК2', scale: 'adc5v', e3Only: true },
-  { key: 'roughRoad', cmd: '2340000701', label: 'АЦП ДНД', scale: 'adc5v', e3Only: true },
+  { key: 'temp', cmd: '2340000201', label: 'Сигнал температуры двигателя', scale: 'adc5v' },
+  { key: 'tps', cmd: '2340000301', label: 'Сигнал положения дросселя', scale: 'adc5v' },
+  { key: 'volt', cmd: '2340000401', label: 'Напряжение сети', scale: 'volt' },
+  { key: 'o2', cmd: '2340000501', label: 'Сигнал датчика кислорода 1', scale: 'adc5v' },
+  {
+    key: 'o2_2',
+    cmd: '2340000601',
+    label: 'Сигнал датчика кислорода 2',
+    scale: 'adc5v',
+    e3Only: true
+  },
+  {
+    key: 'roughRoad',
+    cmd: '2340000701',
+    label: 'Сигнал датчика неровной дороги',
+    scale: 'adc5v',
+    e3Only: true
+  },
   {
     key: 'knock',
     cmd: '2340000D01',
-    label: 'АЦП канала детонации (RAM 0D)',
+    label: 'Сигнал датчика детонации',
     scale: 'adc5v',
     customSensorKey: 'mp70Ram0D'
   }
@@ -125,11 +138,19 @@ export const J5_ACTUATOR_MAP: Readonly<Record<string, LegacyActuatorCommand>> = 
   },
   mil_test: {
     id: '0C',
-    name: 'Лампа Check Engine (MIL)',
+    name: 'Лампа Check Engine',
     durationMs: 3500,
     startCmd: '300C0601',
     stopCmd: '300C0600',
     releaseCmd: '300C00'
+  },
+  purge_valve_on: {
+    id: '0D',
+    name: 'Клапан продувки адсорбера',
+    durationMs: 3000,
+    startCmd: '300D0601',
+    stopCmd: '300D0600',
+    releaseCmd: '300D00'
   },
   inj1_test: {
     id: '01',
@@ -178,6 +199,19 @@ export const J5_ACTUATOR_MAP: Readonly<Record<string, LegacyActuatorCommand>> = 
     startCmd: '30060601',
     stopCmd: '30060600',
     releaseCmd: '300600'
+  }
+});
+
+/** Таблица ИМ для Январь 7.2 (`j72e2_im_menu.xml`): все механизмы Я5 + Реле вентилятора 2 (`0F`). */
+export const J72_ACTUATOR_MAP: Readonly<Record<string, LegacyActuatorCommand>> = Object.freeze({
+  ...J5_ACTUATOR_MAP,
+  fan2_on: {
+    id: '0F',
+    name: 'Вентилятор охлаждения 2',
+    durationMs: 4000,
+    startCmd: '300F0601',
+    stopCmd: '300F0600',
+    releaseCmd: '300F00'
   }
 });
 
@@ -258,38 +292,38 @@ export const MP70_ACTUATOR_MAP: Readonly<Record<string, LegacyActuatorCommand>> 
 /** Каналы ReadMemoryByAddress Bosch MP7.0 для АЦП (23 40 00 xx 01) */
 export const MP70_ADC_MEM_CMDS: readonly Mp70RamChannelDef[] = MP70_RAM_CHANNELS;
 
-/** Неравномерность вращения по цилиндрам 1–4 для Январь 7.2 (кадр `21 04`). */
+/** Адаптация неравномерности вращения по диапазонам 1–4 для Январь 7.2 (кадр `21 04`, байты 10..17). */
 export const VAZ_LEGACY_J72_2104_CUSTOM_PIDS: readonly CustomPidDef[] = Object.freeze([
   {
     id: 'roughCyl1',
-    title: 'Неравномерность вращения Ц1',
-    shortTitle: 'Неравн. Ц1',
+    title: 'Адаптация неравномерности (диапазон 1)',
+    shortTitle: 'Адапт. д.1',
     cmd: '2104',
-    unit: 'рад/с²',
+    unit: '',
     decimals: 3
   },
   {
     id: 'roughCyl2',
-    title: 'Неравномерность вращения Ц2',
-    shortTitle: 'Неравн. Ц2',
+    title: 'Адаптация неравномерности (диапазон 2)',
+    shortTitle: 'Адапт. д.2',
     cmd: '2104',
-    unit: 'рад/с²',
+    unit: '',
     decimals: 3
   },
   {
     id: 'roughCyl3',
-    title: 'Неравномерность вращения Ц3',
-    shortTitle: 'Неравн. Ц3',
+    title: 'Адаптация неравномерности (диапазон 3)',
+    shortTitle: 'Адапт. д.3',
     cmd: '2104',
-    unit: 'рад/с²',
+    unit: '',
     decimals: 3
   },
   {
     id: 'roughCyl4',
-    title: 'Неравномерность вращения Ц4',
-    shortTitle: 'Неравн. Ц4',
+    title: 'Адаптация неравномерности (диапазон 4)',
+    shortTitle: 'Адапт. д.4',
     cmd: '2104',
-    unit: 'рад/с²',
+    unit: '',
     decimals: 3
   }
 ]);
@@ -298,8 +332,8 @@ export const VAZ_LEGACY_J72_2104_CUSTOM_PIDS: readonly CustomPidDef[] = Object.f
 export const VAZ_LEGACY_R83_CUSTOM_PIDS: readonly CustomPidDef[] = Object.freeze([
   {
     id: 'coCorrection',
-    title: 'Коррекция СО',
-    shortTitle: 'Корр. СО',
+    title: 'Коррекция смеси (CO)',
+    shortTitle: 'Корр. CO',
     cmd: '2101',
     unit: 'коэфф.',
     decimals: 3
@@ -310,16 +344,16 @@ export const VAZ_LEGACY_R83_CUSTOM_PIDS: readonly CustomPidDef[] = Object.freeze
 export const VAZ_LEGACY_MP70_RAM_CUSTOM_PIDS: readonly CustomPidDef[] = Object.freeze([
   {
     id: 'mp70Ram01',
-    title: 'Доп. канал АЦП RAM 01',
-    shortTitle: 'АЦП RAM 01',
+    title: 'Дополнительный датчик 1',
+    shortTitle: 'Датчик 1',
     cmd: '2340000101',
     unit: 'В',
     decimals: 3
   },
   {
     id: 'mp70Ram0D',
-    title: 'Канал детонации RAM 0D',
-    shortTitle: 'Детонация 0D',
+    title: 'Сигнал датчика детонации',
+    shortTitle: 'Детонация',
     cmd: '2340000D01',
     unit: 'В',
     decimals: 3

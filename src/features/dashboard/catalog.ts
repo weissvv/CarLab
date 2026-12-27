@@ -84,15 +84,15 @@ export const STANDARD_WIDGETS_CATALOG: readonly DashboardWidgetMeta[] = Object.f
     id: 'maf',
     title: 'Расход воздуха',
     category: 'air',
-    desc: 'Массовый расход воздуха (ДМРВ / расчётный, кг/ч)',
+    desc: 'Количество воздуха, поступающего в двигатель (кг/ч)',
     groups: ['m73', 'vaz_kline', 'vag', 'obd2'],
     obdCheck: obdHasMafOrSd
   },
   {
     id: 'cycle-air',
-    title: 'Цикловой воздух',
+    title: 'Воздух за такт',
     category: 'air',
-    desc: 'Наполнение цилиндра воздухом (мг/такт)',
+    desc: 'Наполнение цилиндра воздухом за один такт (мг/такт)',
     groups: ['m73', 'vaz_kline', 'obd2'],
     obdCheck: (hasPid) => hasPid('0C') && (hasPid('10') || hasPid('0B'))
   },
@@ -128,7 +128,7 @@ export const STANDARD_WIDGETS_CATALOG: readonly DashboardWidgetMeta[] = Object.f
     id: 'spark',
     title: 'Зажигание и детонация',
     category: 'ignition',
-    desc: 'Угол опережения зажигания и отскок при детонации',
+    desc: 'Угол опережения зажигания и коррекция при детонации',
     groups: ['m73', 'vaz_kline', 'vag', 'obd2'],
     obdCheck: (hasPid) => hasPid('0E')
   },
@@ -203,9 +203,9 @@ export const STANDARD_WIDGETS_CATALOG: readonly DashboardWidgetMeta[] = Object.f
   },
   {
     id: 'o2-volt',
-    title: 'График датчиков (Осциллограф)',
+    title: 'Живой график датчиков',
     category: 'fuel',
-    desc: 'Живой график любого выбранного датчика',
+    desc: 'График любого выбранного датчика в реальном времени',
     groups: ['m73', 'vaz_kline', 'vag', 'obd2']
   },
   {
@@ -233,9 +233,9 @@ export const STANDARD_WIDGETS_CATALOG: readonly DashboardWidgetMeta[] = Object.f
   },
   {
     id: 'purge-rate',
-    title: 'Продувка адсорбера',
+    title: 'Продувка бака',
     category: 'fuel',
-    desc: 'Степень открытия клапана продувки бака (%)',
+    desc: 'Степень открытия клапана вентиляции бака (%)',
     groups: ['m73', 'obd2'],
     obdCheck: (hasPid) => hasPid('2E')
   },
@@ -256,9 +256,9 @@ export const STANDARD_WIDGETS_CATALOG: readonly DashboardWidgetMeta[] = Object.f
   },
   {
     id: 'logger-card',
-    title: 'Запись поездки (CSV)',
+    title: 'Запись поездки',
     category: 'main',
-    desc: 'Запись поездки, автозапись и экспорт в CSV',
+    desc: 'Запись поездки, автозапись и сохранение в таблицу',
     groups: ['m73', 'vaz_kline', 'vag', 'obd2'],
     defaultSize: 'wide',
     system: true
@@ -269,10 +269,10 @@ const EXTRA_SENSOR_TITLE_OVERRIDES: Readonly<Record<string, string>> = {
   'extra-fuel-inst': 'Мгновенный расход',
   'extra-map': 'Давление впуска',
   'extra-boost': 'Наддув',
-  'extra-stft': 'Коррекция (кр.)',
-  'extra-ltft': 'Коррекция (долг.)',
+  'extra-stft': 'Быстрая коррекция',
+  'extra-ltft': 'Долгая коррекция',
   'extra-cat-temp': 'Катализатор',
-  'extra-baro': 'Атмосф. давление'
+  'extra-baro': 'Атмосферное давление'
 };
 
 function buildExtraSensorsCatalog(defs: readonly SensorDefinition[]): DashboardWidgetMeta[] {
@@ -283,7 +283,7 @@ function buildExtraSensorsCatalog(defs: readonly SensorDefinition[]): DashboardW
     out.push({
       id: wid,
       title: EXTRA_SENSOR_TITLE_OVERRIDES[wid] || def.title,
-      desc: def.desc || `Канал ЭБУ: ${def.unit || ''}`,
+      desc: def.desc || `Показание датчика${def.unit ? ` (${def.unit})` : ''}`,
       category: def.category,
       groups: def.groups ? [...def.groups] : ['m73', 'vaz_kline', 'vag', 'obd2'],
       field: def.field || def.id,
@@ -309,7 +309,7 @@ function buildExtendedMode01WidgetsCatalog(): DashboardWidgetMeta[] {
       customId: p.id,
       obdPid: p.pid,
       title: p.title,
-      desc: `OBD-II PID 01 ${p.pid}${p.unit ? ` (${p.unit})` : ''}`,
+      desc: `Показание автомобиля${p.unit ? ` (${p.unit})` : ''}`,
       unit: p.unit,
       decimals: p.decimals,
       valueMap: p.valueMap ?? null,

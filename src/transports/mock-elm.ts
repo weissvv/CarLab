@@ -73,7 +73,7 @@ export interface MockM73Recorder {
   totalMileageKm: number;
   totalFuelLiters: number;
   totalEngineTimeMin: number;
-  overheatTimeMin: number;
+  overheatTimeSec: number;
   knockTimeMin: number;
   overRevCount: number;
   engineStartsCount: number;
@@ -180,7 +180,7 @@ const DEFAULT_M73_RECORDER: MockM73Recorder = {
   totalMileageKm: 123456.7,
   totalFuelLiters: 9876.54,
   totalEngineTimeMin: 4200,
-  overheatTimeMin: 12,
+  overheatTimeSec: 12,
   knockTimeMin: 35,
   overRevCount: 4,
   engineStartsCount: 5120,
@@ -352,7 +352,7 @@ export function buildM73Frame2105(overrides: Partial<MockM73Recorder> = {}): str
   writeU32LE(buf, 43, Math.round(rec.totalMileageKm * 10));
   writeU32LE(buf, 47, Math.round(rec.totalFuelLiters * 100));
   writeU32LE(buf, 51, rec.totalEngineTimeMin);
-  writeU16LE(buf, 55, rec.overheatTimeMin);
+  writeU16LE(buf, 55, rec.overheatTimeSec);
   writeU16LE(buf, 57, rec.knockTimeMin);
   writeU16LE(buf, 59, rec.overRevCount);
   writeU16LE(buf, 61, rec.engineStartsCount);
@@ -795,8 +795,13 @@ export class MockElm327Adapter {
       this._m73Dtcs = [];
       return '54 FF 00';
     }
+    if (norm === '1101') return '51 01';
+    if (norm === '1190') return '51 90';
     if (norm === '3E' || norm === '3E01') return '7E';
     if (norm === '1A80') return '5A8032313132362D313431313032302D3131';
+    if (norm === '304101') return '70 41 01 2A';
+    if (norm === '304201') return '70 42 01 54';
+    if (norm === '304301') return '70 43 01 00';
     if (norm.startsWith('30') && norm.length >= 4) {
       return `70 ${norm.slice(2, 4)}`;
     }

@@ -595,10 +595,6 @@ export class FormulaEngine {
     return deps;
   }
 
-  hasCrossPidDependencies(expr: string | RpnToken[]): boolean {
-    return this.extractDependencies(expr).length > 0;
-  }
-
   evaluate(
     expr: string | RpnToken[],
     bytes: ArrayLike<number> | null | undefined,

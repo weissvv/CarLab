@@ -88,17 +88,17 @@ export const VazBodyFrameParsers = {
       {
         cmd: '22F187',
         id: 'uds_part_number',
-        label: 'Каталожный номер (F187)',
+        label: 'Каталожный номер',
         didHi: 0xf1,
         didLo: 0x87
       },
-      { cmd: '22F190', id: 'uds_vin', label: 'VIN автомобиля (F190)', didHi: 0xf1, didLo: 0x90 },
-      { cmd: '22F194', id: 'uds_sw_number', label: 'Номер ПО (F194)', didHi: 0xf1, didLo: 0x94 },
-      { cmd: '22F195', id: 'uds_sw_version', label: 'Версия ПО (F195)', didHi: 0xf1, didLo: 0x95 },
+      { cmd: '22F190', id: 'uds_vin', label: 'VIN автомобиля', didHi: 0xf1, didLo: 0x90 },
+      { cmd: '22F194', id: 'uds_sw_number', label: 'Номер прошивки', didHi: 0xf1, didLo: 0x94 },
+      { cmd: '22F195', id: 'uds_sw_version', label: 'Версия прошивки', didHi: 0xf1, didLo: 0x95 },
       {
         cmd: '22F18A',
         id: 'uds_supplier',
-        label: 'Код поставщика (F18A)',
+        label: 'Код производителя',
         didHi: 0xf1,
         didLo: 0x8a
       }
@@ -116,7 +116,7 @@ export const VazBodyFrameParsers = {
         label: spec.label,
         value: decoded,
         status: 'info',
-        category: 'Идентификация UDS (ISO 14229)'
+        category: 'Паспорт блока'
       });
     }
     return out;

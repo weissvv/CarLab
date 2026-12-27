@@ -25,7 +25,6 @@ export interface ConnectionHost {
   switchTab(tabId: string): void;
   openVehicleProfileModal(): void;
   openSpeedTestModal(): void;
-  openAllSensorsModal?(): void;
   toggleDashboardEditMode(): void;
   isDashboardEditMode(): boolean;
 }
@@ -115,23 +114,21 @@ export async function handleVersionBadgeClick(host: ConnectionHost): Promise<voi
     const bundleId = info.bundleId || 'io.github.weissvv.carlab';
     if (platform === 'android') {
       await openAlert(
-        `Нативное приложение Android (Capacitor)\n` +
-          `Версия сборки: v${ver} (build ${build})\n` +
-          `Фоновая запись: Android Foreground Service (BLE)\n\n` +
-          `Сборка .apk выполняется через Gradle / GitHub Actions.`,
-        { title: `CarLab — ${APP_VERSION}`, monoText: `Application ID: ${bundleId}` }
+        `Приложение CarLab для Android\n` +
+          `Версия: v${ver} (сборка ${build})\n` +
+          `Фоновая запись поездок: поддерживается`,
+        { title: `CarLab — ${APP_VERSION}`, monoText: `ID приложения: ${bundleId}` }
       );
       return;
     }
     const audioMode = host.isNativeBgAudioEnabled()
-      ? 'включена (CoreBluetooth + тихое аудио)'
-      : 'только CoreBluetooth (без аудио)';
+      ? 'включена (удержание связи в фоне)'
+      : 'стандартная (без удержания звука)';
     await openAlert(
-      `Нативное приложение iOS (Capacitor)\n` +
-        `Версия сборки: v${ver} (build ${build})\n` +
-        `Фоновая запись: ${audioMode}\n\n` +
-        `Обновления .ipa и продление 7-дневной подписи выполняются через SideStore по source.json.`,
-      { title: `CarLab — ${APP_VERSION}`, monoText: `Bundle ID: ${bundleId}` }
+      `Приложение CarLab для iOS\n` +
+        `Версия: v${ver} (сборка ${build})\n` +
+        `Фоновая запись поездок: ${audioMode}`,
+      { title: `CarLab — ${APP_VERSION}`, monoText: `ID приложения: ${bundleId}` }
     );
     return;
   }
@@ -209,16 +206,16 @@ export async function handleVersionBadgeClick(host: ConnectionHost): Promise<voi
   let swStatus = 'Не поддерживается';
   if (typeof navigator !== 'undefined' && 'serviceWorker' in navigator && !M73Native.isNative()) {
     swStatus = navigator.serviceWorker.controller
-      ? 'Активен (оффлайн готов)'
-      : 'Не активен (обновите страницу с интернетом)';
+      ? 'Готово к работе без интернета'
+      : 'Обновите страницу при наличии интернета';
   }
   const updatePendingNote =
     pwaUpdateReady.value && !canReloadNow()
-      ? 'Доступно обновление приложения: отключитесь от ЭБУ (и сохраните поездку, если есть несохранённая) и нажмите на бейдж версии ещё раз.\n\n'
+      ? 'Доступно обновление приложения: отключитесь от автомобиля (и сохраните поездку, если она не сохранена), затем нажмите на версию ещё раз.\n\n'
       : '';
   const summaryText =
-    `${updatePendingNote}Service Worker: ${swStatus}\n\n` +
-    `CarLab ${APP_VERSION} — мультипротокольный сканер (Preact + Signals, iOS SideStore / Android APK / PWA).`;
+    `${updatePendingNote}Автономный режим: ${swStatus}\n\n` +
+    `CarLab ${APP_VERSION} — диагностика автомобиля и бортовой компьютер.`;
 
   if (!canReloadNow()) {
     await openAlert(summaryText, { title: `CarLab — ${APP_VERSION}` });
@@ -226,7 +223,7 @@ export async function handleVersionBadgeClick(host: ConnectionHost): Promise<voi
   }
 
   const shouldForceRefresh = await openConfirm(
-    `${summaryText}\n\nЕсли браузер держит устаревший кэш, можно принудительно обновить PWA при наличии интернета.`,
+    `${summaryText}\n\nЕсли отображается устаревшая версия, можно принудительно обновить приложение при наличии интернета.`,
     {
       title: `CarLab — ${APP_VERSION}`,
       confirmText: 'Обновить кэш',
@@ -296,29 +293,29 @@ export function showCadenceInfo(host: ConnectionHost): void {
   if (host.isObd2Mode()) {
     const { bus, pidCount } = host.getObdBusSummary();
     void openAlert(
-      `Режим опроса: ${host.getActiveProfileName()} (Релиз ${APP_VERSION})\n\n` +
-        `• Транспорт: ${host.getTransportLabel()}\n` +
-        `• Шина / протокол: ${bus}\n` +
-        `• Поддерживаемые PID (Mode 01): ${pidCount || 'по профилю'}\n` +
-        `• Умный опрос: активны только видимые виджеты + выбранный канал осциллографа\n` +
-        `• Multi-PID + адаптивный суффикс CAN: автоматическая подстройка под ЭБУ`,
-      { title: `Режим опроса (${host.getActiveProfileBadge()})` }
+      `Профиль: ${host.getActiveProfileName()} (${APP_VERSION})\n\n` +
+        `• Подключение: ${host.getTransportLabel()}\n` +
+        `• Тип связи: ${bus}\n` +
+        `• Доступных датчиков: ${pidCount || 'по профилю'}\n` +
+        `• Умный опрос: запрашиваются только открытые виджеты и выбранный график\n` +
+        `• Пакетное чтение: автоматическая подстройка под автомобиль`,
+      { title: `Скорость обновления (${host.getActiveProfileBadge()})` }
     );
     return;
   }
   const suffix = host.getM73SuffixSupported();
   const suffixInfo =
     suffix === true
-      ? 'Включен (закрытие кадра 0 мс)'
+      ? 'Включено (максимальная скорость)'
       : suffix === false
-        ? 'Отключен адаптером'
+        ? 'Отключено адаптером'
         : 'Определяется...';
   void openAlert(
-    `Режим опроса: Турбо + Конвейер (Релиз ${APP_VERSION})\n\n` +
-      `• Адаптивный тайминг: AT AT 2\n` +
-      `• Таймаут шины: AT ST 10 (~64 мс, на сервисных операциях временно AT ST 40)\n` +
-      `• Турбо-суффикс кадра: ${suffixInfo}\n` +
-      `• Конвейер (Request Pipelining): Активен (BLE-запрос параллельно с рендером CPU)`,
-    { title: 'Режим опроса K-Line' }
+    `Режим обновления данных: Быстрый (${APP_VERSION})\n\n` +
+      `• Подключение: ${host.getTransportLabel()}\n` +
+      `• Автоподстройка скорости обмена: активна\n` +
+      `• Ускоренное чтение: ${suffixInfo}\n` +
+      `• Плавное обновление: запросы к автомобилю идут параллельно с отрисовкой экрана`,
+    { title: 'Скорость обновления данных' }
   );
 }

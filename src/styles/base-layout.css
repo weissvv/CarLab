@@ -5,20 +5,12 @@
    ========================================================================== */
 
 :root {
-  /* Базовые цвета холста */
-  --canvas-deep: #000000;
-  --canvas-surface: #0a0a0c;
-
   /* Материалы жидкого стекла (Liquid Glass) */
-  --glass-bg: linear-gradient(135deg, rgba(255, 255, 255, 0.07) 0%, rgba(255, 255, 255, 0.02) 100%);
-  --glass-bg-hover: linear-gradient(135deg, rgba(255, 255, 255, 0.1) 0%, rgba(255, 255, 255, 0.04) 100%);
   --glass-border: rgba(255, 255, 255, 0.11);
   --glass-bevel-top: rgba(255, 255, 255, 0.26); /* Фаска стекла, ловящая верхний свет */
-  --glass-bevel-bottom: rgba(0, 0, 0, 0.4);
 
   /* Системные акценты Apple */
   --apple-blue: #0a84ff;
-  --apple-blue-pressed: #0071e3;
   --apple-green: #30d158;
   --apple-amber: #ffd60a;
   --apple-rose: #ff453a;

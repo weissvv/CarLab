@@ -348,7 +348,7 @@ export class RawCommandLogger {
     this.capacity = capacity;
     this.storage = new RawLogStorage();
     const win = getWindowBridge();
-    this.appVersion = win?.M73_APP_VERSION ? win.M73_APP_VERSION : 'v61.9';
+    this.appVersion = win?.M73_APP_VERSION ? win.M73_APP_VERSION : 'v70.0';
     this._resetRing();
   }
 
@@ -466,10 +466,6 @@ export class RawCommandLogger {
 
   get dropped(): number {
     return this._dropped;
-  }
-
-  get totalSeq(): number {
-    return this._seq;
   }
 
   clear(): void {
@@ -597,7 +593,7 @@ export class RawCommandLogger {
     lines.push('================================================================================');
     lines.push('CARLAB — RAW DIAGNOSTIC FLIGHT LOG');
     lines.push('================================================================================');
-    lines.push(`App Version:    ${snapshot.appVersion || win?.M73_APP_VERSION || 'v61.9'}`);
+    lines.push(`App Version:    ${snapshot.appVersion || win?.M73_APP_VERSION || 'v70.0'}`);
     lines.push(`Session ID:     ${snapshot.id}`);
     lines.push(
       `Started At:     ${RawCommandLogger.formatDateTimeMs(snapshot.startedAt || snapshot.id)} (${new Date(snapshot.startedAt || snapshot.id).toISOString()})`
@@ -755,11 +751,11 @@ export class RawCommandLogger {
     if (this._count === 0) {
       const win = getWindowBridge();
       if (win?.M73App && typeof win.M73App.showAlert === 'function') {
-        win.M73App.showAlert('В буфере терминала пока нет записей для экспорта.', {
-          title: 'Экспорт сырого лога'
+        win.M73App.showAlert('В журнале терминала пока нет записей для сохранения.', {
+          title: 'Сохранение журнала'
         });
       } else if (typeof alert === 'function') {
-        alert('В буфере терминала пока нет записей для экспорта.');
+        alert('В журнале терминала пока нет записей для сохранения.');
       }
       return false;
     }

@@ -3,7 +3,7 @@
  */
 
 import { batch, signal } from '@preact/signals';
-import { closeModal, openModal } from '../../state/modals';
+import { closeModal, isModalOpen, openModal } from '../../state/modals';
 import type { TripData } from '../../storage/trip-logger';
 import type { DashboardLoggerHost } from './logger-store';
 import { type ParsedTripData, parseTripForViewer, resolvePresetColumns } from './trip-viewer-data';
@@ -41,7 +41,7 @@ export async function openTripViewerAction(
 
   try {
     const trip = await host.getLogger().storage.getTrip(tripId);
-    if (seq !== loadSeq) return;
+    if (seq !== loadSeq || !isModalOpen('tripViewer')) return;
     if (!trip || !Array.isArray(trip.records) || trip.records.length === 0) {
       batch(() => {
         tripViewerLoading.value = false;
@@ -135,20 +135,6 @@ export async function exportViewingTripCsvAction(host: DashboardLoggerHost): Pro
       );
   } catch (err) {
     const msg = err instanceof Error ? err.message : String(err);
-    host.showAlert(`Ошибка экспорта: ${msg}`, { title: 'Экспорт CSV' });
+    host.showAlert(`Ошибка сохранения: ${msg}`, { title: 'Сохранение поездки' });
   }
-}
-
-export function resetTripViewerState(): void {
-  loadSeq += 1;
-  activeRawTrip = null;
-  batch(() => {
-    tripViewerData.value = null;
-    tripViewerLoading.value = false;
-    tripViewerError.value = '';
-    tripViewerSelectedCols.value = [];
-    tripViewerZoom.value = 1;
-    tripViewerOffsetRatio.value = 0;
-    tripViewerCursorIdx.value = null;
-  });
 }

@@ -107,13 +107,43 @@ export function _checkNegativeResponse(
   rawResp: string | null | undefined,
   reqSidHex: string
 ): string | null {
-  const clean = _cleanHex(stripDataErrorTail(rawResp).text);
-  const prefix = `7F${reqSidHex.toUpperCase()}`;
-  const idx = clean.indexOf(prefix);
-  if (idx < 0 || idx + 6 > clean.length) return null;
-  const nrc = clean.slice(idx + 4, idx + 6);
-  if (nrc === '78') return null; // ResponsePending
-  return nrc;
+  const reqSidUpper = reqSidHex.slice(0, 2).toUpperCase();
+  const reqSidNum = Number.parseInt(reqSidUpper, 16);
+  const posSidNum = (reqSidNum + 0x40) & 0xff;
+  const posSidHex = posSidNum.toString(16).toUpperCase().padStart(2, '0');
+
+  const { text: stripped } = stripDataErrorTail(rawResp);
+  if (looksLikeKwpHeaderedFrame(stripped)) {
+    const parsed = parseKwpFrame(rawResp);
+    if (parsed.ok && parsed.payloadBytes.length >= 1) {
+      const p = parsed.payloadBytes;
+      if (p[0] === posSidNum) return null;
+      if (p[0] === 0x7f && p[1] === reqSidNum && p.length >= 3 && p[2] !== 0x78) {
+        return p[2].toString(16).toUpperCase().padStart(2, '0');
+      }
+      if (!(p[0] === 0x7f && p.length >= 3 && p[2] === 0x78)) {
+        return null;
+      }
+    }
+  }
+
+  const clean = _stripLeadingPending78(_cleanHex(stripped), reqSidUpper);
+  if (clean.length < 6 || clean.startsWith(posSidHex)) return null;
+  const prefix = `7F${reqSidUpper}`;
+  if (clean.startsWith(prefix)) {
+    const nrc = clean.slice(4, 6);
+    return nrc === '78' ? null : nrc;
+  }
+  if (clean.length <= 18) {
+    for (let pos = 0; pos + 5 < clean.length; pos += 2) {
+      if (clean.slice(pos, pos + 4) === prefix) {
+        const nrc = clean.slice(pos + 4, pos + 6);
+        if (nrc === '78') continue;
+        return nrc;
+      }
+    }
+  }
+  return null;
 }
 
 export function _computeDerivedEngineMetrics(d: TelemetryData): void {

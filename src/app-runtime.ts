@@ -13,45 +13,43 @@ import type { SessionProtocolLike, StreamableElmTransport } from './core/session
 import type { CustomPidDef, VehicleProfile } from './core/types';
 import { VehicleProfileManager } from './core/vehicle-profiles';
 import {
-  releaseRegulatorAction,
-  resetActuatorsFeatureState,
-  syncActiveRegulatorKey
-} from './features/actuators/index';
-import {
   evaluateAndStoreAdcHealth,
   initEuro2Mode,
   resetAdcPending,
   resetAdcWindowState
-} from './features/adc/index';
+} from './features/adc/store';
 import {
   BackgroundKeeper,
+  type RegisterSwFn,
+  WakeLockManager
+} from './features/connection/platform-keepers';
+import { initPwaUpdater } from './features/connection/pwa-updater';
+import {
   handleNativeScanResult,
   initElmConnectionOptions,
-  initPwaUpdater,
   pickNativeBleDevice,
-  type RegisterSwFn,
-  setDockDtcBadgeCount,
-  WakeLockManager
-} from './features/connection/index';
+  setDockDtcBadgeCount
+} from './features/connection/store';
 import {
-  applyProfileContext,
   autoRecordEnabled,
-  getActiveObdSensorIds,
   hideTripBanner,
-  oscEngine,
   refreshHistoryCountAction,
   showTripSavedBanner,
   showTripUnsavedBanner,
   syncLoggerUiFromLogger
-} from './features/dashboard/index';
-import { resetDtcErrorToIdle, resetDtcFeatureState } from './features/dtc/index';
-import { resetPassportFeatureState } from './features/passport/index';
-import { feedSpeedTestSample, isSpeedTestActiveOrOpen } from './features/speed-test/index';
+} from './features/dashboard/logger-store';
+import { oscEngine } from './features/dashboard/osc-engine';
+import {
+  applyProfileContext,
+  type DashboardProtocolHint,
+  getActiveObdSensorIds
+} from './features/dashboard/store';
 import {
   appendTerminalEntry,
   refreshRawLogHistoryCount,
   syncTerminalFromLogger
-} from './features/terminal/index';
+} from './features/terminal/store';
+import { getLazyFeatureHooks } from './state/feature-hooks';
 import { cancelPendingConfirm, openAlert, openConfirm, showToast } from './state/modals';
 import {
   setActiveProfile,
@@ -189,15 +187,12 @@ export function createCarLabRuntime(): CarLabRuntime {
       },
       onProfileApplied: (profile, protocol) => {
         setActiveProfile(profile, protocol.capabilities);
-        applyProfileContext(
-          profile,
-          protocol as unknown as import('./features/dashboard/index').DashboardProtocolHint
-        );
+        applyProfileContext(profile, protocol as unknown as DashboardProtocolHint);
         syncLoggerExtraColumns(logger, profile, protocol);
       },
       onTelemetryFrame: (data, opts) => {
         updateTelemetry(data);
-        feedSpeedTestSample(data.speed);
+        getLazyFeatureHooks().feedSpeedTestSample?.(data.speed);
         if (!opts?.skipOscFeed) {
           oscEngine.feed(data as unknown as Record<string, unknown>);
         }
@@ -226,7 +221,7 @@ export function createCarLabRuntime(): CarLabRuntime {
         setDockDtcBadgeCount(count);
         dtcCount.value = count;
       },
-      onActiveRegulatorSync: (key) => syncActiveRegulatorKey(key),
+      onActiveRegulatorSync: (key) => getLazyFeatureHooks().syncActiveRegulatorKey?.(key),
       onTerminalEntry: (type, msg, tab, meta) => {
         appendTerminalEntry(
           rawLogger,
@@ -239,16 +234,17 @@ export function createCarLabRuntime(): CarLabRuntime {
       onSyncTerminal: () => syncTerminalFromLogger(rawLogger),
       onResetAdcPending: () => resetAdcPending(),
       onResetAdcWindow: () => resetAdcWindowState(),
-      onResetDtcErrorToIdle: () => resetDtcErrorToIdle(),
+      onResetDtcErrorToIdle: () => getLazyFeatureHooks().resetDtcErrorToIdle?.(),
       onResetFeatureStatesOnDisconnect: () => {
-        resetActuatorsFeatureState();
+        getLazyFeatureHooks().resetActuatorsFeatureState?.();
         resetAdcPending();
         resetAdcFrame();
       },
       onResetFeatureStatesOnProfileChange: () => {
-        resetActuatorsFeatureState();
-        resetDtcFeatureState();
-        resetPassportFeatureState();
+        const lazyHooks = getLazyFeatureHooks();
+        lazyHooks.resetActuatorsFeatureState?.();
+        lazyHooks.resetDtcFeatureState?.();
+        lazyHooks.resetPassportFeatureState?.();
         resetAdcPending();
         resetAdcWindowState();
         resetAdcFrame();
@@ -265,7 +261,9 @@ export function createCarLabRuntime(): CarLabRuntime {
         if (hostsRef) void refreshRawLogHistoryCount(hostsRef.terminal);
       },
       getActiveObdSensorIds: () =>
-        logger.isRecording ? null : getActiveObdSensorIds(isSpeedTestActiveOrOpen()),
+        logger.isRecording
+          ? null
+          : getActiveObdSensorIds(Boolean(getLazyFeatureHooks().isSpeedTestActiveOrOpen?.())),
       isAutoRecordEnabled: () => autoRecordEnabled.value,
       showConfirm: (msg, opts) =>
         opts?.returnDetail
@@ -281,7 +279,7 @@ export function createCarLabRuntime(): CarLabRuntime {
   hostsRef = hosts;
 
   session.onReleaseRegulatorRequest = (key) => {
-    void releaseRegulatorAction(hosts.actuators, key);
+    void getLazyFeatureHooks().releaseRegulator?.(hosts.actuators, key);
   };
 
   if (isNative && typeof document !== 'undefined') {
@@ -362,6 +360,7 @@ export function createCarLabRuntime(): CarLabRuntime {
     };
 
     if (isNative) {
+      elm.ensureListeners?.();
       registerNative('appBackground', () => {
         session.handleNativeAppBackground();
       });

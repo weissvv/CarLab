@@ -5,16 +5,13 @@
 
 import { FormulaEngine } from '../../formula-engine';
 import type { CustomPidDef, Mode06SensorMeta, Mode06TestResult } from '../../types';
+import { round3Sym as _round3 } from '../hex-utils';
 
 interface UasidScale {
   mul: number;
   unit: string;
   signed: boolean;
   offset?: number;
-}
-
-function _round3(v: number): number {
-  return (v < 0 ? -Math.round(-v * 1000) : Math.round(v * 1000)) / 1000;
 }
 
 const MODE06_UASID_TABLE: Record<number, UasidScale> = {

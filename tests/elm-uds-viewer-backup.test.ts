@@ -130,11 +130,11 @@ describe('ElmBusTracker extended commands, vLinker VTFCTRA & quality counters', 
       protocol: 'OBD-II',
       adapter: summary
     });
-    const adapterSec = sections.find((s) => s.title.includes('Адаптер'));
+    const adapterSec = sections.find((s) => /адаптер/i.test(s.title));
     expect(adapterSec).toBeDefined();
     const qualityRow = adapterSec?.rows.find((r) => r[0] === 'Качество связи адаптера');
-    expect(String(qualityRow?.[1])).toContain('неполных CAN-кадров: 2');
-    expect(String(qualityRow?.[1])).toContain('сбоев кадрирования: 1');
+    expect(String(qualityRow?.[1])).toContain('неполных ответов: 2');
+    expect(String(qualityRow?.[1])).toContain('ошибок приёма: 1');
   });
 });
 
@@ -396,7 +396,7 @@ describe('Offline Trip Viewer data parser & downsampler', () => {
     expect(parsed.pointCount).toBe(120);
     expect(parsed.durationSec).toBeCloseTo(59.5, 1);
     expect(parsed.flags.length).toBe(1);
-    expect(parsed.flags[0].shortTitle).toBe('Детон.');
+    expect(parsed.flags[0].shortTitle).toBe('Детонация');
 
     const presetCols = resolvePresetColumns(parsed.channels, 'main');
     expect(presetCols).toContain(1);
@@ -428,7 +428,7 @@ describe('Settings JSON backup & restore', () => {
       unrelated_key: 'should_not_export'
     });
 
-    const backup = exportSettingsBackup(srcStorage, '61.9.0');
+    const backup = exportSettingsBackup(srcStorage, '70.0.0');
     expect(backup.format).toBe(SETTINGS_BACKUP_FORMAT);
     expect(backup.entries.carlab_active_profile_id_v1).toBe('vaz_m86');
     expect(backup.entries.m73_euro2_mode).toBe('true');

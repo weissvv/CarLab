@@ -31,6 +31,7 @@ import {
   rcoActive,
   rcoSaving,
   rcoValue,
+  readRegulatorSetpointAction,
   regulatorValues,
   releaseRcoAction,
   releaseRegulatorAction,
@@ -73,6 +74,7 @@ export function ActuatorsTab({ host }: ActuatorsTabProps) {
   // Подписка на connectionState гарантирует обновление каталога после автоопределения ЭБУ (vaz_auto / mikas_auto)
   void connectionState.value;
   const activeProto = host.getActiveProtocol();
+  const canReadSetpoint = typeof activeProto?.readActuatorSetpoint === 'function';
   const activeFamily = host.getActiveEcuFamily?.() || profile.ecuFamily || profile.id || 'vaz_m73';
   const activeBus: 'CAN' | 'KLINE' = host.isCanActuatorBus
     ? host.isCanActuatorBus()
@@ -117,6 +119,11 @@ export function ActuatorsTab({ host }: ActuatorsTabProps) {
         const release = btn.getAttribute('data-reg-release') as RegulatorKey | null;
         if (release) {
           void releaseRegulatorAction(host, release);
+          return;
+        }
+        const readKey = btn.getAttribute('data-reg-read') as RegulatorKey | null;
+        if (readKey) {
+          void readRegulatorSetpointAction(host, readKey);
         }
       }),
     [host]
@@ -129,12 +136,11 @@ export function ActuatorsTab({ host }: ActuatorsTabProps) {
   if (!hasAny) {
     return (
       <div id="obdActuatorsNotice" class="glass-card obd-mode-notice">
-        <h2 class="panel-heading">Тесты механизмов недоступны для этого ЭБУ</h2>
+        <h2 class="panel-heading">Тесты механизмов недоступны для этого авто</h2>
         <p class="panel-sub">
           Ручное управление вентиляторами, форсунками, регуляторами и сбросами работает на
-          поддерживаемых ЭБУ ВАЗ / LADA (Январь 5.1 / 7.2, VS5.1, M1.5.4, MP7.0, М73, Bosch 7.9.7+,
-          М74 / М75 / М86 / ME17.9.7) и ГАЗ / УАЗ / ЗАЗ (Микас 7.6 / 10.3 / 11 / 12 / 12.3 / 12.48)
-          и отключено для остальных авто в целях безопасности.
+          поддерживаемых автомобилях ВАЗ / LADA, ГАЗ, УАЗ и ЗАЗ и отключено для остальных авто в
+          целях безопасности.
         </p>
         <div class="obd-notice-actions">
           <button
@@ -166,7 +172,7 @@ export function ActuatorsTab({ host }: ActuatorsTabProps) {
               <h2 class="panel-heading">Ручная регулировка</h2>
               <p class="panel-sub">
                 {catalog.isCanUds
-                  ? `Временное управление уставками (${catalog.familyLabel})`
+                  ? `Временное ручное управление (${catalog.familyLabel})`
                   : 'Временное управление оборотами, холостым ходом и продувкой'}
               </p>
             </div>
@@ -204,7 +210,7 @@ export function ActuatorsTab({ host }: ActuatorsTabProps) {
                       id={reg.statusId}
                     >
                       <span class="badge-dot" />
-                      {isActive ? 'Удерживается' : 'Штатно (ЭБУ)'}
+                      {isActive ? 'Удерживается' : 'Авто (штатно)'}
                     </span>
                   </div>
 
@@ -231,6 +237,16 @@ export function ActuatorsTab({ host }: ActuatorsTabProps) {
                       </button>
                     </div>
                     <div class="regulator-actions-row">
+                      {canReadSetpoint ? (
+                        <button
+                          class="glass-btn btn-glass-secondary reg-action-btn"
+                          type="button"
+                          data-reg-read={reg.key}
+                          title="Считать текущее фактическое значение из ЭБУ (30 ID 01)"
+                        >
+                          Считать
+                        </button>
+                      ) : null}
                       <button
                         class="glass-btn btn-primary-glass reg-action-btn"
                         type="button"
@@ -243,7 +259,7 @@ export function ActuatorsTab({ host }: ActuatorsTabProps) {
                         type="button"
                         data-reg-release={reg.key}
                       >
-                        Штатно (ЭБУ)
+                        Вернуть штатно
                       </button>
                     </div>
                   </div>
@@ -263,7 +279,7 @@ export function ActuatorsTab({ host }: ActuatorsTabProps) {
                         <div class="regulator-title-group">
                           <div
                             class="act-icon-box act-icon-purge"
-                            title="Коэффициент коррекции СО (RCO)"
+                            title="Коррекция топливной смеси (CO)"
                           >
                             <RegulatorIcon regKey="purge" />
                           </div>
@@ -280,8 +296,8 @@ export function ActuatorsTab({ host }: ActuatorsTabProps) {
                           {isRcoSaving
                             ? 'Запись...'
                             : isRcoActive
-                              ? 'Изменён (ОЗУ)'
-                              : 'Штатно (ЭБУ)'}
+                              ? 'Временно изменено'
+                              : 'Авто (штатно)'}
                         </span>
                       </div>
 
@@ -344,7 +360,7 @@ export function ActuatorsTab({ host }: ActuatorsTabProps) {
                               void releaseRcoAction(host);
                             }}
                           >
-                            Штатно (ЭБУ)
+                            Вернуть штатно
                           </button>
                         </div>
                         <div class="regulator-actions-row" style={{ marginTop: '6px' }}>
@@ -357,7 +373,7 @@ export function ActuatorsTab({ host }: ActuatorsTabProps) {
                               void saveRcoToEcuAction(host);
                             }}
                           >
-                            {isRcoSaving ? 'Сохранение в ЭБУ...' : 'Сохранить в ЭБУ'}
+                            {isRcoSaving ? 'Сохранение в блок...' : 'Сохранить навсегда'}
                           </button>
                         </div>
                       </div>
@@ -376,7 +392,7 @@ export function ActuatorsTab({ host }: ActuatorsTabProps) {
             <div>
               <h2 class="panel-heading">Реле и индикация</h2>
               <p class="panel-sub">
-                Вентиляторы 1/2 и Check доступны на заведённом моторе (на стоянке)
+                Вентиляторы и лампа Check Engine доступны на заведённом моторе (на стоянке)
               </p>
             </div>
           </div>
@@ -437,10 +453,10 @@ export function ActuatorsTab({ host }: ActuatorsTabProps) {
         <div class="glass-card mb-3" id="mikas12GasActuatorsCard">
           <div class="panel-header">
             <div>
-              <h2 class="panel-heading">Газовая система ГБО (Микас 12 CNG / LPG)</h2>
+              <h2 class="panel-heading">Газовая система ГБО (Микас 12)</h2>
               <p class="panel-sub">
                 Газовые форсунки 1–4, запорные клапаны 1–3, клапан редуктора и переключение
-                Газ/Бензин (строго 0 км/ч, 0 об/мин)
+                Газ/Бензин (только на стоянке при заглушенном двигателе)
               </p>
             </div>
           </div>
@@ -562,8 +578,8 @@ export function ActuatorsTab({ host }: ActuatorsTabProps) {
               <h2 class="panel-heading">Цепи форсунок и зажигания</h2>
               <p class="panel-sub">
                 {balanceMode
-                  ? 'Эксперт-режим ХХ: отключение форсунки на 3 с при 0 км/ч, ХХ и 500–1500 об/мин'
-                  : 'Проводить на заглушенном двигателе при включенном зажигании'}
+                  ? 'Проверка вклада цилиндров: отключение форсунки на 3 с на холостом ходу (0 км/ч, 500–1500 об/мин)'
+                  : 'Проводить на заглушенном двигателе при включённом зажигании'}
               </p>
             </div>
           </div>
@@ -603,25 +619,28 @@ export function ActuatorsTab({ host }: ActuatorsTabProps) {
                 }}
               />
               <span class="switch-slider" />
-              <span class="cyl-balance-label-text">Режим проверки баланса цилиндров (на ХХ)</span>
+              <span class="cyl-balance-label-text">
+                Проверка баланса цилиндров (на холостом ходу)
+              </span>
             </label>
             {balanceMode ? (
               <div class="cyl-balance-warning">
-                Кратковременное отключение форсунки на 3 с (автоотмена). Допуск: 0 км/ч, признак ХХ,
-                500–1500 об/мин. При нажатии газа или движении тест мгновенно прерывается.
+                Кратковременное отключение форсунки на 3 с (автовозврат). Условия: стоянка 0 км/ч,
+                холостой ход, 500–1500 об/мин. При нажатии газа или движении тест мгновенно
+                прерывается.
               </div>
             ) : null}
             {hasBalanceResults ? (
               <div class="cyl-balance-actions-row">
                 <span class="cyl-balance-hint">
-                  Чем меньше падение ΔRPM, тем слабее вклад цилиндра
+                  Чем меньше падение оборотов, тем слабее работает цилиндр
                 </span>
                 <button
                   type="button"
                   class="glass-btn btn-glass-secondary btn-sm"
                   onClick={() => clearCylinderBalanceResultsAction()}
                 >
-                  Сбросить ΔRPM
+                  Сбросить замеры
                 </button>
               </div>
             ) : null}
@@ -669,13 +688,13 @@ export function ActuatorsTab({ host }: ActuatorsTabProps) {
                 >
                   <div class="act-compact-info">
                     <strong>{item.title}</strong>
-                    <span>{balanceMode ? 'Откл. на ХХ (3\u00A0сек)' : item.subtitle}</span>
+                    <span>{balanceMode ? 'Откл. на 3\u00A0сек' : item.subtitle}</span>
                     {bal ? (
                       <span
                         class={`badge-health cyl-delta-badge ${deltaBadgeClass}`}
-                        title={`ХХ: ${bal.baselineRpm} → мин. ${bal.minRpm} об/мин`}
+                        title={`Обороты: ${bal.baselineRpm} → мин. ${bal.minRpm} об/мин`}
                       >
-                        {bal.abortedReason ? 'Прерван' : `ΔRPM ${formatDeltaRpm(bal.deltaRpm)}`}
+                        {bal.abortedReason ? 'Прерван' : formatDeltaRpm(bal.deltaRpm)}
                       </span>
                     ) : null}
                   </div>
@@ -795,16 +814,14 @@ export function ActuatorsTab({ host }: ActuatorsTabProps) {
             </svg>
             <span>
               {catalog.hasSeparateControllerReset
-                ? catalog.isCanUds
-                  ? 'Сервисные сбросы ЭБУ (UDS)'
-                  : 'Сервисные сбросы ЭБУ'
-                : 'Сброс с инициализацией (сброс адаптаций)'}
+                ? 'Сервисные сбросы блока двигателя'
+                : 'Сброс адаптаций блока двигателя'}
             </span>
           </div>
           <p class="danger-text">
             {catalog.hasSeparateControllerReset
-              ? 'Сброс контроллера перезапускает ЭБУ без очистки адаптаций. Сброс с инициализацией обнуляет таблицы самообучения топлива, дросселя и УОЗ. Проводить строго при 0 км/ч и 0 об/мин.'
-              : 'Очищает таблицы самообучения топлива и угла опережения зажигания к заводским значениям. Проводить строго при включенном зажигании и заглушенном моторе.'}
+              ? 'Перезапуск перезагружает блок без стирания обучения. Сброс с обучением обнуляет накопленные настройки топлива, дросселя и зажигания. Проводить строго на стоянке при заглушенном двигателе.'
+              : 'Очищает таблицы самообучения топлива и зажигания к заводским значениям. Проводить строго при включённом зажигании и заглушенном двигателе.'}
           </p>
           {catalog.hasSeparateControllerReset ? (
             <div style={{ display: 'flex', flexDirection: 'column', gap: '8px' }}>
@@ -816,7 +833,7 @@ export function ActuatorsTab({ host }: ActuatorsTabProps) {
                   void resetControllerAction(host);
                 }}
               >
-                Сброс контроллера (11 01)
+                Перезапустить блок двигателя
               </button>
               <button
                 class="glass-btn btn-danger-fluid"
@@ -826,7 +843,7 @@ export function ActuatorsTab({ host }: ActuatorsTabProps) {
                   void resetWithInitAction(host);
                 }}
               >
-                Сброс с инициализацией обучения (11 90)
+                Сброс с обнулением обучения
               </button>
               {catalog.hasConfigReset ? (
                 <button
@@ -837,7 +854,7 @@ export function ActuatorsTab({ host }: ActuatorsTabProps) {
                     void resetConfigurationAction(host);
                   }}
                 >
-                  Сброс конфигурации ЭБУ (11 C1)
+                  Сброс комплектации блока
                 </button>
               ) : null}
             </div>
@@ -849,7 +866,7 @@ export function ActuatorsTab({ host }: ActuatorsTabProps) {
                 void resetWithInitAction(host);
               }}
             >
-              Выполнить сброс с инициализацией
+              Выполнить сброс адаптаций
             </button>
           )}
         </div>

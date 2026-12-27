@@ -57,7 +57,6 @@ const initialTelemetry = createInitialTelemetry();
 
 // Снимок последнего кадра телеметрии и счётчик кадров
 export const telemetryData = signal<TelemetryData>(initialTelemetry);
-export const telemetryTimestamp = signal<number>(0);
 export const telemetryFrameSeq = signal<number>(0);
 
 // Гранулярные сигналы ключевых параметров телеметрии (автоматический dirty-checking)
@@ -128,10 +127,10 @@ export const adcValvePurge = signal<number | null>(null);
 export const adcHealth = signal<AdcEvaluationResult | null>(null);
 export const hasAdcFrame = signal<boolean>(false);
 export const isEuro2Mode = signal<boolean>(false);
-export const adcFrameSeq = signal<number>(0);
 
 export const hasTelemetryFrame = computed<boolean>(() => telemetryFrameSeq.value > 0);
 export const isEngineRunning = computed<boolean>(() => rpm.value > 300);
+export const isFuelCutActive = computed<boolean>(() => Boolean(ecuFlags.value.fuelCut));
 
 export function updateTelemetry(data: Partial<TelemetryData> | null | undefined): void {
   if (!data) return;
@@ -249,7 +248,6 @@ export function updateTelemetry(data: Partial<TelemetryData> | null | undefined)
 
     const nextTs =
       typeof data.timestamp === 'number' && data.timestamp > 0 ? data.timestamp : Date.now();
-    telemetryTimestamp.value = nextTs;
 
     telemetryData.value = {
       ...prevSnapshot,
@@ -332,7 +330,6 @@ export function updateAdc(
       adcHealth.value = health;
     }
     hasAdcFrame.value = true;
-    adcFrameSeq.value = adcFrameSeq.value + 1;
   });
 }
 
@@ -361,7 +358,6 @@ export function resetTelemetryState(): void {
   const freshAdc = createInitialAdc();
   batch(() => {
     telemetryData.value = fresh;
-    telemetryTimestamp.value = 0;
     telemetryFrameSeq.value = 0;
     rpm.value = 0;
     peakRpm.value = 0;
@@ -426,13 +422,11 @@ export function resetTelemetryState(): void {
     adcHealth.value = null;
     hasAdcFrame.value = false;
     isEuro2Mode.value = false;
-    adcFrameSeq.value = 0;
   });
 }
 
 export const telemetryStore = {
   telemetryData,
-  telemetryTimestamp,
   telemetryFrameSeq,
   rpm,
   peakRpm,
@@ -497,7 +491,6 @@ export const telemetryStore = {
   adcHealth,
   hasAdcFrame,
   isEuro2Mode,
-  adcFrameSeq,
   hasTelemetryFrame,
   isEngineRunning,
   updateTelemetry,

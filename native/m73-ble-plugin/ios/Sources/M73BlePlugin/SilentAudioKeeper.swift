@@ -9,20 +9,21 @@ public final class SilentAudioKeeper: NSObject, AVAudioPlayerDelegate {
     private var observersRegistered = false
 
     public func start() {
-        DispatchQueue.main.async {
+        DispatchQueue.main.async { [weak self] in
+            guard let self = self else { return }
             self.shouldBeActive = true
             self.startOnMain(forceRecreate: false)
         }
     }
 
     public func stop() {
-        DispatchQueue.main.async {
-            self.stopOnMain()
+        DispatchQueue.main.async { [weak self] in
+            self?.stopOnMain()
         }
     }
 
     private func startOnMain(forceRecreate: Bool) {
-        guard shouldBeActive else { return }
+        guard shouldBeActive, !isInterrupted else { return }
         registerObserversIfNeeded()
 
         if !forceRecreate, let p = player, p.isPlaying {
@@ -99,8 +100,9 @@ public final class SilentAudioKeeper: NSObject, AVAudioPlayerDelegate {
 
     @objc private func handleInterruption(_ notification: Notification) {
         let rawType = notification.userInfo?[AVAudioSessionInterruptionTypeKey] as? UInt
-        DispatchQueue.main.async {
-            guard let raw = rawType,
+        DispatchQueue.main.async { [weak self] in
+            guard let self = self,
+                  let raw = rawType,
                   let type = AVAudioSession.InterruptionType(rawValue: raw) else {
                 return
             }
@@ -117,8 +119,18 @@ public final class SilentAudioKeeper: NSObject, AVAudioPlayerDelegate {
     }
 
     @objc private func handleRouteChange(_ notification: Notification) {
-        DispatchQueue.main.async {
-            guard self.shouldBeActive, !self.isInterrupted else { return }
+        let rawReason = notification.userInfo?[AVAudioSessionRouteChangeReasonKey] as? UInt
+        DispatchQueue.main.async { [weak self] in
+            guard let self = self, self.shouldBeActive, !self.isInterrupted else { return }
+            if let raw = rawReason,
+               let reason = AVAudioSession.RouteChangeReason(rawValue: raw) {
+                switch reason {
+                case .oldDeviceUnavailable, .newDeviceAvailable, .categoryChange, .override:
+                    break
+                default:
+                    return
+                }
+            }
             if self.player == nil || self.player?.isPlaying == false {
                 self.startOnMain(forceRecreate: false)
             }
@@ -126,7 +138,8 @@ public final class SilentAudioKeeper: NSObject, AVAudioPlayerDelegate {
     }
 
     @objc private func handleMediaServicesReset(_ notification: Notification) {
-        DispatchQueue.main.async {
+        DispatchQueue.main.async { [weak self] in
+            guard let self = self else { return }
             self.player = nil
             self.isInterrupted = false
             guard self.shouldBeActive else { return }
@@ -178,5 +191,7 @@ public final class SilentAudioKeeper: NSObject, AVAudioPlayerDelegate {
 
     deinit {
         NotificationCenter.default.removeObserver(self)
+        player?.stop()
+        player = nil
     }
 }

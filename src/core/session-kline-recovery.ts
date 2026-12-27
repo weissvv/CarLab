@@ -463,13 +463,13 @@ export async function reinitAfterTerminal(ctx: SessionInternalContext): Promise<
     if (reinitOk) {
       ctx.applyProtocolCapabilities();
     } else if (ctx.elm.isConnected && !ctx._disconnecting && !ctx.isReconnecting) {
-      ctx.setConnectionStatus('ЭБУ не отвечает — проверьте зажигание', 'warn');
+      ctx.setConnectionStatus('Нет ответа от автомобиля (проверьте зажигание)', 'warn');
     }
   } catch (e) {
     const msg = e instanceof Error ? e.message : String(e);
     ctx.elm.log('warn', `Не удалось переинициализировать ЭБУ после команды терминала: ${msg}`);
     if (ctx.elm.isConnected && !ctx._disconnecting && !ctx.isReconnecting) {
-      ctx.setConnectionStatus('ЭБУ не отвечает — проверьте зажигание', 'warn');
+      ctx.setConnectionStatus('Нет ответа от автомобиля (проверьте зажигание)', 'warn');
     }
   } finally {
     await ctx.finishBusy(prevPolling, { forceRestartPolling: !reinitOk });

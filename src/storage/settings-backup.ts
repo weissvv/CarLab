@@ -36,12 +36,16 @@ export const CARLAB_BACKUP_KEYS: readonly string[] = Object.freeze([
   'carlab_osc_points',
   'carlab_osc_autoscale',
   'carlab_uds_did_lengths_v1',
+  'carlab_bcm_config_backups_v1',
   'm73_autorecord',
   'm73_native_bg_audio',
   'm73_euro2_mode'
 ]);
 
 const ALLOWED_BACKUP_KEY_SET = new Set<string>(CARLAB_BACKUP_KEYS);
+
+// Ключи, которые не должны удаляться при восстановлении старого бэкапа без них (заводские снимки отката ЦБКЭ)
+const PRESERVE_WHEN_MISSING_KEYS = new Set<string>(['carlab_bcm_config_backups_v1']);
 
 const JSON_ENCODED_KEYS = new Set<string>([
   'carlab_custom_profiles_v1',
@@ -57,7 +61,8 @@ const JSON_ENCODED_KEYS = new Set<string>([
   'carlab_flags_layout_v1',
   'carlab_speedtest_history_v1',
   'carlab_wifi_elm_addr',
-  'carlab_uds_did_lengths_v1'
+  'carlab_uds_did_lengths_v1',
+  'carlab_bcm_config_backups_v1'
 ]);
 
 const FORBIDDEN_KEYS = new Set<string>(['__proto__', 'constructor', 'prototype']);
@@ -100,7 +105,7 @@ function resolveStorage(storage?: KeyValueStorage | null): KeyValueStorage | nul
  */
 export function exportSettingsBackup(
   storage?: KeyValueStorage | null,
-  appVersion = '61.9.0'
+  appVersion = '70.0.0'
 ): CarLabSettingsBackup {
   const st = resolveStorage(storage);
   const entries: Record<string, string> = {};
@@ -155,17 +160,15 @@ export function parseSettingsBackup(rawText: string): CarLabSettingsBackup {
 
   const obj = parsed as Record<string, unknown>;
   if (obj.format !== SETTINGS_BACKUP_FORMAT) {
-    throw new Error(
-      'Этот файл не является резервной копией настроек CarLab (неверный маркер format).'
-    );
+    throw new Error('Этот файл не является резервной копией настроек CarLab.');
   }
   if (obj.schemaVersion !== SETTINGS_BACKUP_SCHEMA_VERSION) {
     throw new Error(
-      `Неподдерживаемая версия схемы резервной копии: ${String(obj.schemaVersion ?? '—')}.`
+      `Неподдерживаемая версия файла резервной копии: ${String(obj.schemaVersion ?? '—')}.`
     );
   }
   if (!obj.entries || typeof obj.entries !== 'object' || Array.isArray(obj.entries)) {
-    throw new Error('В резервной копии отсутствует раздел entries.');
+    throw new Error('Файл резервной копии повреждён (нет данных настроек).');
   }
 
   const cleanEntries: Record<string, string> = {};
@@ -231,7 +234,7 @@ export function restoreSettingsBackup(
 
   if (options?.clearMissing !== false && typeof st.removeItem === 'function') {
     for (const key of CARLAB_BACKUP_KEYS) {
-      if (!restoredSet.has(key)) {
+      if (!restoredSet.has(key) && !PRESERVE_WHEN_MISSING_KEYS.has(key)) {
         try {
           st.removeItem(key);
         } catch {

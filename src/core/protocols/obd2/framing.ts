@@ -181,6 +181,8 @@ export const IsoTpParser = {
 
     const elmDeclaredLenByEcu = new Map<string, number>();
     let pendingElmLen = 0;
+    let defaultSeqBucket = 0;
+    let currentDefaultEcuId = 'DEFAULT';
 
     for (const line of cleanLines) {
       // Формат без заголовков с префиксом длины (например "014" перед "0:490201...")
@@ -194,10 +196,15 @@ export const IsoTpParser = {
       if (colonIdx !== -1) {
         const left = line.slice(0, colonIdx);
         const dataHex = line.slice(colonIdx + 1);
-        let ecuId = 'DEFAULT';
+        let ecuId = currentDefaultEcuId;
         let seqNum = 0;
         if (left.length === 1) {
           seqNum = Number.parseInt(left, 16);
+          if (seqNum === 0 && perEcu.has(currentDefaultEcuId)) {
+            defaultSeqBucket += 1;
+            currentDefaultEcuId = `DEFAULT_${defaultSeqBucket}`;
+          }
+          ecuId = currentDefaultEcuId;
         } else if (left.length === 4) {
           ecuId = left.slice(0, 3);
           seqNum = Number.parseInt(left[3], 16);
@@ -217,11 +224,11 @@ export const IsoTpParser = {
       }
 
       // CAN 29-bit с 8-символьным заголовком (например 18DAF110 + PCI + data).
-      // 29-bit CAN ID <= 0x1FFFFFFF всегда начинается с '0' или '1' — это защищает плоские ответы AT H0 (41../49..).
+      // Для не-18DA/18DB заголовков требуем длину >= 18 (> 8 байт одиночного кадра AT H0),
+      // чтобы плоские 8-байтные CAN-кадры без заголовков (01../10..) не обрезались как 29-bit ID.
       if (
-        (/^18DA[0-9A-F]{4}|^18DB[0-9A-F]{4}/.test(line) ||
-          (fmt === 'CAN_29BIT' && /^[01][0-9A-F]{7}/.test(line))) &&
-        line.length >= 12 &&
+        ((/^18DA[0-9A-F]{4}|^18DB[0-9A-F]{4}/.test(line) && line.length >= 12) ||
+          (fmt === 'CAN_29BIT' && /^[01][0-9A-F]{7}/.test(line) && line.length >= 18)) &&
         line.length % 2 === 0
       ) {
         const ecuId = line.slice(0, 8);
@@ -396,12 +403,16 @@ export const IsoTpParser = {
       if (plainChunks.length === 1) {
         result.set(ecuId, plainChunks[0]);
       } else if (plainChunks.length > 1) {
-        // Многострочный KWP ответ (например 09 02 VIN или 03 DTC)
+        // Многострочный KWP ответ (например 09 02 VIN или 03/07/0A DTC)
         const first = plainChunks[0];
         const isIndexedKwp =
           first.length >= 3 &&
           first[0] === 0x49 &&
           plainChunks.every((c) => c.length >= 3 && c[0] === first[0] && c[1] === first[1]);
+        const isMultiFrameDtc =
+          first.length >= 3 &&
+          (first[0] === 0x43 || first[0] === 0x47 || first[0] === 0x4a) &&
+          plainChunks.every((c) => c.length >= 3 && c[0] === first[0]);
         if (isIndexedKwp) {
           // Склеиваем payload после [49 PID FrameIdx]
           const bodyLen = plainChunks.reduce((acc, c) => acc + Math.max(0, c.length - 3), 0);
@@ -411,6 +422,19 @@ export const IsoTpParser = {
           let pos = 2;
           for (const c of plainChunks) {
             const part = c.subarray(3);
+            merged.set(part, pos);
+            pos += part.length;
+          }
+          result.set(ecuId, merged);
+        } else if (isMultiFrameDtc) {
+          // Многокадровый OBD-II Mode 03/07/0A на KWP2000/ISO 9141-2/J1850:
+          // каждый кадр повторяет ведущий байт SID (0x43/0x47/0x4A), его нельзя оставлять в середине потока DTC-пар
+          const bodyLen = plainChunks.reduce((acc, c) => acc + Math.max(0, c.length - 1), 0);
+          const merged = new Uint8Array(1 + bodyLen);
+          merged[0] = first[0];
+          let pos = 1;
+          for (const c of plainChunks) {
+            const part = c.subarray(1);
             merged.set(part, pos);
             pos += part.length;
           }

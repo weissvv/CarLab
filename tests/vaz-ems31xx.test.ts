@@ -1382,7 +1382,7 @@ describe('Интеграция EMS31xx с VazExtendedProtocol, UI виджета
     resetDashboardFeatureState();
   });
 
-  test('профиль vaz_ems31xx зарегистрирован в BUILTIN_PROFILES и каталоге ИМ (EMS3132 vs EMS3120/3125)', () => {
+  test('профиль vaz_ems31xx зарегистрирован в BUILTIN_PROFILES и каталоге ИМ (EMS3132 vs EMS3120/3125)', async () => {
     const profile = BUILTIN_PROFILES.find((p) => p.id === 'vaz_ems31xx');
     assert.ok(profile, 'Профиль vaz_ems31xx должен присутствовать в BUILTIN_PROFILES');
     assert.strictEqual(profile.protocolType, 'vaz_ext');
@@ -1390,7 +1390,7 @@ describe('Интеграция EMS31xx с VazExtendedProtocol, UI виджета
 
     const mgr = new VehicleProfileManager();
     const fakeElm = makeFakeElm(() => 'OK');
-    const proto = mgr.createProtocolInstance(fakeElm, profile);
+    const proto = await mgr.createProtocolInstance(fakeElm, profile);
     assert.ok(proto instanceof VazExtendedProtocol);
     assert.strictEqual(resolveProfileGroup(profile), 'obd2');
 

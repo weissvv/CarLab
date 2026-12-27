@@ -92,7 +92,7 @@ export function DtcTab({ host }: DtcTabProps) {
 
         <div class="dtc-scroll-list" id="dtcList">
           {mode === 'loading' ? (
-            <div class="empty-state-card">Опрос памяти ошибок ЭБУ...</div>
+            <div class="empty-state-card">Чтение ошибок автомобиля...</div>
           ) : mode === 'error' ? (
             <div class="empty-state-card" style={{ color: 'var(--apple-rose)' }}>
               {dtcErrorMessage.value}
@@ -127,11 +127,14 @@ export function DtcTab({ host }: DtcTabProps) {
                 ? 'dtc-item dtc-item-active'
                 : 'dtc-item dtc-item-stored';
               const statusLabel = item.statusText || 'Сохранённая';
-              const hexByte =
-                typeof item.statusByte === 'number'
-                  ? `0x${item.statusByte.toString(16).toUpperCase().padStart(2, '0')}`
-                  : '';
               const hasMil = typeof item.statusByte === 'number' && (item.statusByte & 0x80) !== 0;
+              // KWP2000 ISO 14230-3 statusOfDTC: бит 6 (0x40) = текущая, бит 5 (0x20) = сохранённая (как Т + С в OpenDiag)
+              const hasStoredAlongActive = Boolean(
+                item.isActive &&
+                  typeof item.statusByte === 'number' &&
+                  (item.statusByte & 0x40) !== 0 &&
+                  (item.statusByte & 0x20) !== 0
+              );
               const parsedCode = splitDtcCode(item.code);
               const ftbHex = item.ftbHex || parsedCode.ftbHex;
               const ftbSymptom =
@@ -168,33 +171,28 @@ export function DtcTab({ host }: DtcTabProps) {
                       {item.ecu ? (
                         <span class="badge-health badge-health-info">{String(item.ecu)}</span>
                       ) : null}
-                      {ftbHex && ftbSymptom ? (
-                        <span
-                          class="badge-health badge-health-neutral"
-                          title={`ISO 14229-1 FTB 0x${ftbHex}: ${ftbSymptom}`}
-                        >
-                          {`FTB ${ftbHex}`}
-                        </span>
-                      ) : null}
                       {hasMil ? (
                         <span
                           class="badge-health badge-health-danger"
-                          title="Запрос лампы Check Engine (бит 0x80)"
+                          title="Горит лампа Check Engine на приборной панели"
                         >
-                          MIL
+                          Check Engine
                         </span>
                       ) : null}
-                      <span
-                        class={`badge-health ${badgeClass}`}
-                        title={hexByte ? `statusOfDTC: ${hexByte}` : undefined}
-                      >
-                        {`${statusLabel}${hexByte ? ` (${hexByte})` : ''}`}
-                      </span>
+                      <span class={`badge-health ${badgeClass}`}>{statusLabel}</span>
+                      {hasStoredAlongActive ? (
+                        <span
+                          class="badge-health badge-health-warn"
+                          title="Ошибка также зафиксирована в энергонезависимой памяти ЭБУ (бит 0x20)"
+                        >
+                          Сохранённая
+                        </span>
+                      ) : null}
                     </div>
                   </div>
                   <div class="dtc-desc">{displayDesc}</div>
                   {ftbHex && ftbSymptom ? (
-                    <div class="dtc-ftb">{`Симптом (0x${ftbHex}): ${ftbSymptom}`}</div>
+                    <div class="dtc-ftb">{`Уточнение: ${ftbSymptom}`}</div>
                   ) : null}
                 </div>
               );
@@ -247,9 +245,8 @@ export function DtcTab({ host }: DtcTabProps) {
             <div class="panel-header-text">
               <h2 class="panel-heading">Сервисные процедуры и калибровки Микас</h2>
               <p class="panel-sub">
-                Калибровка электронного дросселя, тесты нейтрализатора и ДК, раздельный сброс
-                адаптаций, моточасов и калибровки УОЗ/RCOD/RCOK доступны во вкладке «Тесты и
-                сервис».
+                Калибровка электронного дросселя, проверка катализатора и датчиков кислорода, сброс
+                адаптаций, моточасов и коррекция смеси доступны во вкладке «Тесты».
               </p>
             </div>
             <div class="panel-btns">

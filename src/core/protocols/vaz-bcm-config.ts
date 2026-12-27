@@ -27,7 +27,6 @@ import {
   validateBcmConfigValues
 } from './vaz-bcm/codec';
 import {
-  BCM_CONFIG_MODULE_IDS,
   BCM_CONFIG_SCHEMAS,
   type BcmConfigBooleanParam,
   type BcmConfigDiffItem,
@@ -72,7 +71,6 @@ export type {
 export {
   applyBitMaskRmw,
   areBcmConfigValuesEqual,
-  BCM_CONFIG_MODULE_IDS,
   BCM_CONFIG_SCHEMAS,
   buildBcmConfigConfirmText,
   buildPrioraWriteByteFrom2101,
@@ -123,7 +121,7 @@ function extractKwpReply(
       : null;
 
   const { text: stripped, hadDataError } = stripDataErrorTail(rawResp);
-  if (hadDataError && looksLikeKwpHeaderedFrame(rawResp)) {
+  if (looksLikeKwpHeaderedFrame(hadDataError ? rawResp : stripped)) {
     const parsed = parseKwpFrame(rawResp);
     if (parsed.ok && parsed.payloadBytes.length >= 1) {
       if (parsed.payloadBytes[0] === posSid) {
@@ -144,23 +142,39 @@ function extractKwpReply(
         };
       }
     }
-    return { kind: 'no_data' };
+    if (hadDataError) {
+      return { kind: 'no_data' };
+    }
   }
 
   let clean = cleanHex(stripped);
   clean = clean.replace(new RegExp(`^(?:7F${reqSidHex}78)+`), '');
   if (!clean || clean.length < 2) return { kind: 'no_data' };
 
-  const negMatch = clean.match(new RegExp(`7F${reqSidHex}([0-9A-F]{2})`));
-  if (negMatch && negMatch[1] !== '78') {
-    const nrc = Number.parseInt(negMatch[1], 16);
-    return { kind: 'negative', nrc, rawHex: `7F${reqSidHex}${negMatch[1]}` };
+  const negPrefix = `7F${reqSidHex}`;
+  if (clean.startsWith(negPrefix) && clean.length >= 6) {
+    const nrcHex = clean.slice(4, 6);
+    if (nrcHex !== '78') {
+      const nrc = Number.parseInt(nrcHex, 16);
+      return { kind: 'negative', nrc, rawHex: `7F${reqSidHex}${nrcHex}` };
+    }
   }
 
   for (let pos = 0; pos + 1 < clean.length; pos += 2) {
     if (clean.slice(pos, pos + 2) === posSidHex) {
       if (subHex && clean.slice(pos + 2, pos + 4) !== subHex) continue;
       return { kind: 'positive', payload: hexToUint8Array(clean.slice(pos)) };
+    }
+  }
+
+  if (clean.length <= 18) {
+    for (let pos = 0; pos + 5 < clean.length; pos += 2) {
+      if (clean.slice(pos, pos + 4) === negPrefix) {
+        const nrcHex = clean.slice(pos + 4, pos + 6);
+        if (nrcHex === '78') continue;
+        const nrc = Number.parseInt(nrcHex, 16);
+        return { kind: 'negative', nrc, rawHex: `7F${reqSidHex}${nrcHex}` };
+      }
     }
   }
   return { kind: 'no_data' };
@@ -409,9 +423,9 @@ export async function readBcmConfig(
     prevPrioraWriteByte?: number;
   }
 ): Promise<BcmConfigReadResult> {
-  if (!elm?.isConnected) throw new Error('Адаптер не подключен');
+  if (!elm?.isConnected) throw new Error('Адаптер не подключён');
   const mod = VazBodyScanner.getModuleById(moduleId);
-  if (!mod) throw new Error(`Неизвестный блок ЦБКЭ: ${moduleId}`);
+  if (!mod) throw new Error(`Неизвестный блок электропакета: ${moduleId}`);
 
   const delayFn = options?.delayFn ?? ((ms: number) => new Promise((r) => setTimeout(r, ms)));
   const pendingDelayMs = options?.pendingDelayMs ?? 300;
@@ -421,9 +435,7 @@ export async function readBcmConfig(
   const alive = await VazBodyScanner._initTarget(elm, mod);
   if (!alive) {
     await VazBodyScanner._closeTarget(elm, mod);
-    throw new Error(
-      `Блок «${mod.shortName}» (${VazBodyScanner.getModuleAddressLabel(mod)}) не ответил на инициализацию`
-    );
+    throw new Error(`Блок «${mod.shortName}» не ответил при подключении`);
   }
 
   try {
@@ -462,14 +474,14 @@ export async function writeBcmConfig(
   targetValues: BcmConfigValues,
   options?: BcmConfigWriteOptions
 ): Promise<BcmConfigWriteResult> {
-  if (!elm?.isConnected) throw new Error('Адаптер не подключен');
+  if (!elm?.isConnected) throw new Error('Адаптер не подключён');
   const mod = VazBodyScanner.getModuleById(moduleId);
-  if (!mod) throw new Error(`Неизвестный блок ЦБКЭ: ${moduleId}`);
+  if (!mod) throw new Error(`Неизвестный блок электропакета: ${moduleId}`);
 
   const encoded = encodeBcmConfigRmw(moduleId, baseRawSlots, targetValues);
   const errorMessages = Object.values(encoded.validationErrors);
   if (errorMessages.length > 0) {
-    throw new Error(`Ошибка валидации конфигурации: ${errorMessages[0]}`);
+    throw new Error(`Проверьте введённые значения: ${errorMessages[0]}`);
   }
 
   const schema = BCM_CONFIG_SCHEMAS[moduleId];
@@ -482,9 +494,7 @@ export async function writeBcmConfig(
   const alive = await VazBodyScanner._initTarget(elm, mod);
   if (!alive) {
     await VazBodyScanner._closeTarget(elm, mod);
-    throw new Error(
-      `Блок «${mod.shortName}» (${VazBodyScanner.getModuleAddressLabel(mod)}) не ответил на инициализацию`
-    );
+    throw new Error(`Блок «${mod.shortName}» не ответил при подключении`);
   }
 
   try {
@@ -642,7 +652,7 @@ export async function writeBcmConfig(
       ...(verified
         ? {}
         : {
-            error: `Запись выполнена, но верификация выявила расхождения (${mismatches.length})`
+            error: `Настройки записаны, но при проверке обнаружены расхождения (${mismatches.length})`
           })
     };
   } finally {

@@ -2,12 +2,14 @@
  * Модальное окно замера динамики и торможения (0–60, 0–100, 60–100, 80–120, 402 м, 100–0).
  */
 
+import { useEffect } from 'preact/hooks';
 import { isModalOpen } from '../../state/modals';
 import {
   clearSpeedTestHistory,
   closeSpeedTestModal,
   resetSpeedTestRun,
   setSpeedTestMode,
+  speedTestEngine,
   speedTestSnapshot,
   toggleSpeedTestStart
 } from './store';
@@ -17,6 +19,9 @@ function fmtSec(val: number | null | undefined): string {
 }
 
 function SpeedTestModalContent() {
+  useEffect(() => {
+    speedTestSnapshot.value = speedTestEngine.getSnapshot();
+  }, []);
   const snap = speedTestSnapshot.value;
   const r = snap.results;
   const isActive = snap.state === 'armed' || snap.state === 'running' || snap.state === 'braking';

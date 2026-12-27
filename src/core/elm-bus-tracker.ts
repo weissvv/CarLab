@@ -508,6 +508,57 @@ export class ElmBusTracker implements ElmBusTrackerLike {
     return this.canMask === '000' || this.canMask === '00000000';
   }
 
+  private _resolveDiagnosticCanMask(
+    rxFilter: string | null | undefined,
+    is29Bit: boolean
+  ): { mask: string; filter: string } | null {
+    const rx = ElmBusTracker.normalizeCmd(rxFilter);
+    if (is29Bit) {
+      if (!rx || /^18DAF1[0-9A-F]{2}$/.test(rx)) {
+        return { mask: '1FFFFF00', filter: '18DAF100' };
+      }
+      return null;
+    }
+    if (!rx || /^7E[8-9A-F]$/.test(rx)) {
+      if (this.canMask === '700' && this.canFilter === '700') {
+        return { mask: '700', filter: '700' };
+      }
+      return { mask: '7F8', filter: '7E8' };
+    }
+    if (/^7[0-9A-F]{2}$/.test(rx)) {
+      return { mask: '700', filter: '700' };
+    }
+    return null;
+  }
+
+  hasDiagnosticCanMask(rxFilter?: string | null, is29Bit?: boolean): boolean {
+    if (this.isOpenCanMask(is29Bit)) return true;
+    const is29 = is29Bit ?? Boolean(this.canMask && this.canMask.length === 8);
+    const desired = this._resolveDiagnosticCanMask(rxFilter, is29);
+    if (!desired) return false;
+    return this.canMask === desired.mask && this.canFilter === desired.filter;
+  }
+
+  /**
+   * Устанавливает CAN/K-Line TX-заголовок по спецификации ELM327:
+   * для 29-bit CAN ID (8 hex-символов, например `18DB33F1` / `18DA10F1`)
+   * отправляет `AT CP <hi2>` + `AT SH <lo6>`, для 11-bit/K-Line — `AT SH <header>`.
+   */
+  async setTxHeader(elm: ElmTransportLike, headerHex: string, timeoutMs = 600): Promise<string> {
+    const clean = ElmBusTracker.normalizeCmd(headerHex);
+    if (!clean) return 'OK';
+    if (/^[0-9A-F]{8}$/.test(clean)) {
+      const priority = clean.slice(0, 2);
+      const low6 = clean.slice(2);
+      const cpResp = await this.sendIfChanged(elm, `AT CP ${priority}`, timeoutMs);
+      if (!ElmBusTracker.isOkResponse(cpResp)) {
+        return cpResp;
+      }
+      return this.sendIfChanged(elm, `AT SH ${low6}`, timeoutMs);
+    }
+    return this.sendIfChanged(elm, `AT SH ${headerHex.trim()}`, timeoutMs);
+  }
+
   hasFlowControlPair(txHeader: string, rxHeader: string): boolean {
     const tx = ElmBusTracker.normalizeCmd(txHeader);
     const rx = ElmBusTracker.normalizeCmd(rxHeader);
@@ -670,8 +721,10 @@ export class ElmBusTracker implements ElmBusTrackerLike {
 
   /**
    * Настраивает CAN-фильтр приёма (`AT CRA <ID>` / `AT CRA`), либо при включённой
-   * оптимизации `optimizeAtcraWithAtcm` один раз открывает маску `AT CM 000` (`00000000` для 29-bit)
-   * и кэширует её состояние, устраняя лишние переключения фильтра между ЭБУ.
+   * оптимизации `optimizeAtcraWithAtcm` задаёт безопасную диагностическую пару
+   * `AT CM` + `AT CF` (`7F8`/`7E8` для OBD-II 7E8..7EF, `700`/`700` для 11-bit UDS 7xx,
+   * `1FFFFF00`/`18DAF100` для 29-bit 18DAF1xx), отсекая broadcast-трафик шины.
+   * Нестандартные ID вне диагностического диапазона (например 6xx/5xx) используют `AT CRA`.
    */
   async applyRxFilter(
     elm: ElmTransportLike,
@@ -680,20 +733,32 @@ export class ElmBusTracker implements ElmBusTrackerLike {
   ): Promise<string> {
     const rx = ElmBusTracker.normalizeCmd(rxFilter);
     const timeoutMs = options?.timeoutMs ?? 500;
+    const is29Bit = Boolean(options?.is29Bit);
     const useAtcmOpt =
       (options?.optimizeAtcraWithAtcm ?? getActiveElmOptions().optimizeAtcraWithAtcm) &&
       !this.canMaskOptUnsupported;
 
     if (useAtcmOpt) {
-      if (this.isOpenCanMask(Boolean(options?.is29Bit))) {
-        return 'OK';
+      const diagPair = this._resolveDiagnosticCanMask(rx, is29Bit);
+      if (diagPair) {
+        if (this.hasDiagnosticCanMask(rx, is29Bit)) {
+          return 'OK';
+        }
+        const maskResp = await this.sendIfChanged(elm, `AT CM ${diagPair.mask}`, timeoutMs).catch(
+          () => ''
+        );
+        if (ElmBusTracker.isOkResponse(maskResp)) {
+          const filterResp = await this.sendIfChanged(
+            elm,
+            `AT CF ${diagPair.filter}`,
+            timeoutMs
+          ).catch(() => '');
+          if (ElmBusTracker.isOkResponse(filterResp)) {
+            return filterResp;
+          }
+        }
+        this.canMaskOptUnsupported = true;
       }
-      const maskCmd = options?.is29Bit ? 'AT CM 00000000' : 'AT CM 000';
-      const resp = await this.sendIfChanged(elm, maskCmd, timeoutMs).catch(() => '');
-      if (ElmBusTracker.isOkResponse(resp)) {
-        return resp;
-      }
-      this.canMaskOptUnsupported = true;
     }
 
     const craCmd = rx ? `AT CRA ${rx}` : 'AT CRA';

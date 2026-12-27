@@ -29,7 +29,7 @@ function PollHzPill({ host }: { host: ConnectionHost }) {
     <button
       type="button"
       class="cadence-pill"
-      title={`Частота опроса K-Line: Турбо + Конвейер ${APP_VERSION}`}
+      title={`Частота обновления данных (${APP_VERSION})`}
       onClick={() => showCadenceInfo(host)}
     >
       <span class="cadence-dot" aria-hidden="true" />
@@ -91,7 +91,7 @@ export function NavbarHeader({ host, isEditMode }: NavbarHeaderProps) {
               id="btnVehicleProfile"
               class={obd2 ? 'profile-pill-btn profile-obd2' : 'profile-pill-btn'}
               type="button"
-              title="Выбор автомобиля (ВАЗ / Иномарки / VAG)"
+              title="Выбор автомобиля (ВАЗ, ГАЗ, УАЗ, иномарки)"
               onClick={() => host.openVehicleProfileModal()}
             >
               <span id="vehicleProfileBadge">{profileBadgeText}</span>
@@ -104,34 +104,6 @@ export function NavbarHeader({ host, isEditMode }: NavbarHeaderProps) {
 
         <div class="navbar-right">
           <PollHzPill host={host} />
-
-          <button
-            id="btnAllSensors"
-            class="glass-nav-icon-btn"
-            type="button"
-            title="Все датчики (живой список)"
-            aria-label="Все датчики"
-            onClick={() => host.openAllSensorsModal?.()}
-          >
-            <svg
-              width="15"
-              height="15"
-              viewBox="0 0 24 24"
-              fill="none"
-              stroke="currentColor"
-              strokeWidth="2.2"
-              strokeLinecap="round"
-              strokeLinejoin="round"
-              aria-hidden="true"
-            >
-              <line x1="8" y1="6" x2="21" y2="6" />
-              <line x1="8" y1="12" x2="21" y2="12" />
-              <line x1="8" y1="18" x2="21" y2="18" />
-              <circle cx="4" cy="6" r="1" />
-              <circle cx="4" cy="12" r="1" />
-              <circle cx="4" cy="18" r="1" />
-            </svg>
-          </button>
 
           <button
             id="btnSpeedTest"

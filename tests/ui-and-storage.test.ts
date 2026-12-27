@@ -22,13 +22,14 @@ import { AdcTab } from '../src/features/adc/AdcTab.tsx';
 import type { AdcHost } from '../src/features/adc/store.ts';
 import { NavbarHeader } from '../src/features/connection/NavbarHeader.tsx';
 import type { ConnectionHost } from '../src/features/connection/store.ts';
-import { AllSensorsModal } from '../src/features/dashboard/AllSensorsModal.tsx';
 import {
   allSensorsVisibleIds,
-  setAllSensorsVisibleIds
+  setAllSensorsVisibleIds,
+  setWidgetGalleryTab
 } from '../src/features/dashboard/all-sensors-store.ts';
 import { OscilloscopeModal } from '../src/features/dashboard/OscilloscopeModal.tsx';
 import { oscEngine } from '../src/features/dashboard/osc-engine.ts';
+import { WidgetGalleryModal } from '../src/features/dashboard/WidgetGalleryModal.tsx';
 import { SpeedTestModal } from '../src/features/speed-test/SpeedTestModal.tsx';
 import { closeAllModals, openModal } from '../src/state/modals.ts';
 import { pollHzText, setActiveTab, setCapabilities, setPollHz } from '../src/state/session.ts';
@@ -215,14 +216,15 @@ describe('UI component render & isolation tests (Wave 3 & 4)', () => {
     }
   });
 
-  test('AllSensorsModal, OscilloscopeModal, and SpeedTestModal do not render heavy body while closed', async () => {
+  test('WidgetGalleryModal (with All Sensors tab), OscilloscopeModal, and SpeedTestModal do not render heavy body while closed', async () => {
     const { doc, root } = createMiniDom();
     (globalThis as Record<string, unknown>).document = doc;
     closeAllModals();
+    setWidgetGalleryTab('widgets');
 
     render(
       h('div', null, [
-        h(AllSensorsModal, null),
+        h(WidgetGalleryModal, null),
         h(OscilloscopeModal, { engine: oscEngine }),
         h(SpeedTestModal, null)
       ]),
@@ -233,19 +235,28 @@ describe('UI component render & isolation tests (Wave 3 & 4)', () => {
     const closedSheets = root.querySelectorAll((n) => (n.className || '').includes('glass-modal'));
     expect(closedSheets.length).toBe(0);
 
-    // Открываем AllSensorsModal — появляется таблица и поиск
+    // Открываем WidgetGalleryModal на вкладке «Виджеты» — показывается каталог, без живого списка
+    openModal('widgetGallery');
+    render(h(WidgetGalleryModal, null), root as unknown as Element);
+    expect(root.querySelectorAll((n) => n.attributes.id === 'gallerySearchInput').length).toBe(1);
+    expect(root.querySelectorAll((n) => n.attributes.id === 'allSensorsSearchInput').length).toBe(
+      0
+    );
+
+    // Переключаемся на вкладку «Все датчики» — появляется таблица и поиск
     setAllSensorsVisibleIds(['rpm']);
-    openModal('allSensors');
+    setWidgetGalleryTab('sensors');
     updateTelemetry({ rpm: 850, temp: 90 });
-    render(h(AllSensorsModal, null), root as unknown as Element);
+    render(h(WidgetGalleryModal, null), root as unknown as Element);
     const openSearch = root.querySelectorAll((n) => n.attributes.id === 'allSensorsSearchInput');
     expect(openSearch.length).toBe(1);
 
-    // Закрытие AllSensorsModal очищает видимые ID через cleanup эффекта (в Node Preact flush = 100 мс)
+    // Закрытие WidgetGalleryModal очищает видимые ID через cleanup эффекта (в Node Preact flush = 100 мс)
     closeAllModals();
-    render(h(AllSensorsModal, null), root as unknown as Element);
+    render(h(WidgetGalleryModal, null), root as unknown as Element);
     await new Promise((r) => setTimeout(r, 130));
     expect(allSensorsVisibleIds.value).toEqual([]);
+    setWidgetGalleryTab('widgets');
 
     // Открываем OscilloscopeModal — появляются селект и HUD
     openModal('oscilloscope');
@@ -294,7 +305,6 @@ describe('UI component render & isolation tests (Wave 3 & 4)', () => {
 
     const host = {
       openVehicleProfileModal: () => {},
-      openAllSensorsModal: () => {},
       openSpeedTestModal: () => {},
       toggleDashboardEditMode: () => {},
       toggleConnection: async () => {},
@@ -307,6 +317,7 @@ describe('UI component render & isolation tests (Wave 3 & 4)', () => {
     const hzEl = root.querySelectorAll((n) => n.attributes.id === 'hzValue')[0];
     expect(hzEl?.textContent).toBe(pollHzText.value);
     expect(hzEl?.textContent).toBe('14.5');
+    expect(root.querySelectorAll((n) => n.attributes.id === 'btnAllSensors')).toHaveLength(0);
   });
 });
 

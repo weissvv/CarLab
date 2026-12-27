@@ -57,7 +57,7 @@ export const pickerTransport = signal<NativeTransportKind>('ble');
 export const pickerShowAllBle = signal<boolean>(false);
 export const pickerScanning = signal<boolean>(false);
 export const pickerAutoDetecting = signal<boolean>(false);
-export const pickerStatusText = signal<string>('Поиск OBD BLE адаптеров...');
+export const pickerStatusText = signal<string>('Поиск адаптеров Bluetooth...');
 export const scannedBleDevices = signal<ScannedBleDevice[]>([]);
 export const bondedSppDevices = signal<BondedSppDevice[]>([]);
 export const wifiHost = signal<string>('192.168.0.10');
@@ -78,8 +78,8 @@ export const connectButtonLabel = computed<string>(() => {
   return 'Подключить';
 });
 
-export const ECU_SILENT_STATUS_TEXT = 'Нет ответа ЭБУ (проверьте зажигание / ATST)';
-export const ADAPTER_SILENT_STATUS_TEXT = 'Адаптер ELM не отвечает (таймаут связи)';
+export const ECU_SILENT_STATUS_TEXT = 'Нет ответа от автомобиля (проверьте зажигание)';
+export const ADAPTER_SILENT_STATUS_TEXT = 'Адаптер ELM327 не отвечает (проверьте подключение)';
 
 export type ConnectionLinkStatusKind =
   'disconnected' | 'reconnecting' | 'ok' | 'ecu_silent' | 'adapter_silent';
@@ -134,8 +134,8 @@ export const connectionLinkStatus = computed<ConnectionLinkStatusView>(() => {
     return {
       kind: 'ok',
       indicatorClass: banner.level === 'normal' ? 'status-pulse connected' : 'status-pulse',
-      indicatorTitle: 'Связь с ЭБУ активна',
-      statusText: banner.text || 'Подключено к ЭБУ',
+      indicatorTitle: 'Связь с автомобилем активна',
+      statusText: banner.text || 'Подключено к автомобилю',
       bannerLevel: banner.level,
       bannerVisible: banner.visible,
       bannerText: banner.visible ? banner.text : ''
@@ -217,7 +217,7 @@ export function handleNativeScanResult(dev: Record<string, unknown>): void {
   if (!pendingPicker || !dev || typeof dev.id !== 'string' || !dev.id) return;
   scannedMap.set(dev.id, {
     id: dev.id,
-    name: typeof dev.name === 'string' && dev.name ? dev.name : 'ELM327 BLE',
+    name: typeof dev.name === 'string' && dev.name ? dev.name : 'Адаптер ELM327',
     rssi: typeof dev.rssi === 'number' ? dev.rssi : -99,
     matchedService: Boolean(dev.matchedService)
   });
@@ -244,7 +244,7 @@ export async function switchNativePickerTransport(kind: NativeTransportKind): Pr
 
   if (allowed === 'spp') {
     pickerScanning.value = false;
-    pickerStatusText.value = 'Сопряжённые Bluetooth Classic (SPP) устройства:';
+    pickerStatusText.value = 'Сопряжённые устройства Bluetooth Classic:';
     try {
       const res = await M73Native.listBondedSppDevices();
       if (mySeq !== pickerTransportSwitchSeq || !pendingPicker) return;
@@ -255,7 +255,7 @@ export async function switchNativePickerTransport(kind: NativeTransportKind): Pr
         .filter((d): d is Record<string, unknown> => Boolean(d && typeof d === 'object'))
         .map((d) => ({
           id: String(d.id || ''),
-          name: String(d.name || d.id || 'BT SPP'),
+          name: String(d.name || d.id || 'Bluetooth'),
           transport: 'spp' as const
         }))
         .filter((d) => Boolean(d.id))
@@ -266,7 +266,8 @@ export async function switchNativePickerTransport(kind: NativeTransportKind): Pr
         });
     } catch (err) {
       if (mySeq !== pickerTransportSwitchSeq || !pendingPicker) return;
-      pickerStatusText.value = err instanceof Error ? err.message : 'Ошибка чтения BT Classic SPP';
+      pickerStatusText.value =
+        err instanceof Error ? err.message : 'Ошибка чтения списка Bluetooth';
       bondedSppDevices.value = [];
     }
     return;
@@ -275,12 +276,12 @@ export async function switchNativePickerTransport(kind: NativeTransportKind): Pr
   scannedMap.clear();
   scannedBleDevices.value = [];
   pickerStatusText.value = pickerShowAllBle.value
-    ? 'Поиск всех устройств BLE...'
-    : 'Поиск OBD BLE адаптеров...';
+    ? 'Поиск всех устройств Bluetooth...'
+    : 'Поиск адаптеров Bluetooth...';
   pickerScanning.value = true;
   M73Native.startScan(pickerShowAllBle.value).catch((err) => {
     if (mySeq !== pickerTransportSwitchSeq || !pendingPicker) return;
-    const msg = err instanceof Error ? err.message : 'Ошибка сканирования BLE';
+    const msg = err instanceof Error ? err.message : 'Ошибка поиска Bluetooth';
     pickerScanning.value = false;
     pickerStatusText.value = msg;
     pickerErrorText.value = msg || 'Не удалось запустить поиск Bluetooth';
@@ -294,16 +295,23 @@ export async function restartNativeScan(): Promise<void> {
     return;
   }
   if (pickerTransport.value === 'wifi') return;
+  const mySeq = ++pickerTransportSwitchSeq;
   scannedMap.clear();
   scannedBleDevices.value = [];
   pickerErrorText.value = '';
   pickerStatusText.value = pickerShowAllBle.value
-    ? 'Поиск всех устройств BLE...'
-    : 'Поиск OBD BLE адаптеров...';
+    ? 'Поиск всех устройств Bluetooth...'
+    : 'Поиск адаптеров Bluetooth...';
   pickerScanning.value = true;
   await M73Native.stopScan();
+  if (mySeq !== pickerTransportSwitchSeq || !pendingPicker || pickerTransport.value !== 'ble') {
+    return;
+  }
   M73Native.startScan(pickerShowAllBle.value).catch((err) => {
-    const msg = err instanceof Error ? err.message : 'Ошибка сканирования BLE';
+    if (mySeq !== pickerTransportSwitchSeq || !pendingPicker || pickerTransport.value !== 'ble') {
+      return;
+    }
+    const msg = err instanceof Error ? err.message : 'Ошибка поиска Bluetooth';
     pickerScanning.value = false;
     pickerStatusText.value = msg;
     pickerErrorText.value = msg;
@@ -343,7 +351,7 @@ export function submitWifiConnect(): void {
   const rawPort = wifiPort.value.trim() || '35000';
   const port = Number(rawPort);
   if (!host || /\s/.test(host) || host.length > 253) {
-    showToast('Некорректный IP-адрес или хост Wi-Fi адаптера');
+    showToast('Некорректный IP-адрес Wi-Fi адаптера');
     return;
   }
   if (!Number.isInteger(port) || port < 1 || port > 65535) {
@@ -419,7 +427,7 @@ export async function autoDetectNativeAdapter(): Promise<void> {
                 .filter((d): d is Record<string, unknown> => Boolean(d && typeof d === 'object'))
                 .map((d) => ({
                   id: String(d.id || ''),
-                  name: String(d.name || d.id || 'BT SPP')
+                  name: String(d.name || d.id || 'Bluetooth')
                 }))
                 .filter((d) => Boolean(d.id));
             }
@@ -464,7 +472,7 @@ export async function autoDetectNativeAdapter(): Promise<void> {
       showToast(result.reason, 3000, 'info');
       await switchNativePickerTransport(firstTransport);
     } else {
-      pickerStatusText.value = 'OBD-адаптеры не найдены. Проверьте питание адаптера и Bluetooth.';
+      pickerStatusText.value = 'Адаптеры не найдены. Проверьте питание адаптера и Bluetooth.';
       showToast(result.reason, 3200, 'warn');
     }
   } finally {
@@ -504,7 +512,7 @@ export function resetConnectionFeatureState(): void {
     pickerShowAllBle.value = false;
     pickerScanning.value = false;
     pickerAutoDetecting.value = false;
-    pickerStatusText.value = 'Поиск OBD BLE адаптеров...';
+    pickerStatusText.value = 'Поиск адаптеров Bluetooth...';
     scannedBleDevices.value = [];
     bondedSppDevices.value = [];
     pickerErrorText.value = '';

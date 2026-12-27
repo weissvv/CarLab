@@ -9,7 +9,7 @@
 import { batch, signal } from '@preact/signals';
 import { ensureDtcCatalogLoaded } from '../../core/dtc-catalog';
 import { createCustomPidFromMode06Test } from '../../core/protocols/obd2';
-import { VazBodyScanner } from '../../core/protocols/vaz';
+import { VazBodyScanner } from '../../core/protocols/vaz-body-modules';
 import type {
   CustomPidDef,
   DiscoveredEcu,
@@ -21,6 +21,7 @@ import type {
   ReadinessResult,
   VehicleProfile
 } from '../../core/types';
+import { registerLazyFeatureHooks } from '../../state/feature-hooks';
 import { type ConfirmOptions, closeModal, openModal } from '../../state/modals';
 import {
   buildCanScanSections,
@@ -77,6 +78,8 @@ export const passportMessage = signal<string>('Нажмите «Обновить
 export const passportSections = signal<PassportSection[]>([]);
 export const addedMode06SensorIds = signal<Record<string, boolean>>({});
 
+let _passportOpSeq = 0;
+
 function setLoading(message: string): void {
   batch(() => {
     passportMessage.value = message;
@@ -98,7 +101,7 @@ export function openEcuPassportModalAction(host: PassportHost): void {
     void refreshEcuPassportAction(host);
   } else {
     batch(() => {
-      passportMessage.value = 'Подключитесь к адаптеру для чтения паспорта ЭБУ';
+      passportMessage.value = 'Подключитесь к адаптеру для чтения паспорта автомобиля';
       passportSections.value = [];
       passportViewMode.value = 'idle';
     });
@@ -111,16 +114,17 @@ export function closeEcuPassportModalAction(): void {
 
 export async function refreshEcuPassportAction(host: PassportHost): Promise<void> {
   if (!host.isEcuChannelReady()) {
-    host.showToast('Сначала подключитесь к ЭБУ');
+    host.showToast('Сначала подключитесь к автомобилю');
     return;
   }
   if (host.isActuatorBusy()) {
-    host.showToast('Шина занята другой операцией, подождите');
+    host.showToast('Адаптер занят другой операцией, подождите');
     return;
   }
 
+  const myOpSeq = ++_passportOpSeq;
   host.beginBusyOperation();
-  setLoading('Чтение данных паспорта ЭБУ...');
+  setLoading('Чтение паспорта автомобиля...');
   const prevPolling = host.isPollingOrShouldBeConnected();
   await host.stopPolling();
 
@@ -130,8 +134,10 @@ export async function refreshEcuPassportAction(host: PassportHost): Promise<void
       throw new Error('Активный протокол не поддерживает чтение паспорта');
     }
     const info = await proto.readEcuInfo();
+    if (myOpSeq !== _passportOpSeq) return;
     setSections(buildEcuInfoSections(info));
   } catch (err) {
+    if (myOpSeq !== _passportOpSeq) return;
     const msg = err instanceof Error ? err.message : String(err);
     batch(() => {
       passportMessage.value = `Ошибка чтения паспорта: ${msg}`;
@@ -147,16 +153,19 @@ export async function runVazBodyScanAction(host: PassportHost): Promise<void> {
   const elm = host.getElm();
   if (!elm || !host.isEcuChannelReady() || host.isActuatorBusy()) return;
 
+  const myOpSeq = ++_passportOpSeq;
   host.beginBusyOperation();
-  setLoading('Поиск кузовных блоков ВАЗ (ЭУР, АБС, подушки, блок комфорта)...');
+  setLoading('Поиск кузовных блоков ВАЗ (усилитель руля, АБС, подушки, блок комфорта)...');
   const prevPolling = host.isPollingOrShouldBeConnected();
   await host.stopPolling();
 
   try {
     await ensureDtcCatalogLoaded();
     const results = await VazBodyScanner.scanAllBodyModules(elm);
+    if (myOpSeq !== _passportOpSeq) return;
     setSections(buildVazBodySections(results));
   } catch (err) {
+    if (myOpSeq !== _passportOpSeq) return;
     const msg = err instanceof Error ? err.message : String(err);
     host.showToast(`Ошибка сканера кузова ВАЗ: ${msg}`);
     setSections([{ title: 'Сканер кузова ВАЗ', rows: [['Ошибка', msg]] }]);
@@ -208,7 +217,7 @@ export async function clearVazBodyModuleAction(
     );
   } catch (err) {
     const msg = err instanceof Error ? err.message : String(err);
-    host.showToast(`Ошибка сброса DTC блока: ${msg}`);
+    host.showToast(`Ошибка сброса ошибок блока: ${msg}`);
   } finally {
     let restored = true;
     if (elm.isConnected && !host.isDisconnectingOrReconnecting()) {
@@ -236,21 +245,25 @@ export async function runReadinessAction(host: PassportHost): Promise<void> {
   const allowed = proto?.capabilities ? Boolean(proto.capabilities.readiness) : host.isObd2Mode();
   if (!allowed && !host.isObd2Mode()) return;
   if (!proto?.readReadinessMonitors || !allowed) {
-    host.showToast('Мониторы готовности 01 01 не поддерживаются активным профилем');
+    host.showToast('Проверка готовности систем не поддерживается выбранным профилем');
     return;
   }
 
+  const myOpSeq = ++_passportOpSeq;
   host.beginBusyOperation();
   setLoading('Проверка готовности систем автомобиля...');
   const prevPolling = host.isPollingOrShouldBeConnected();
   await host.stopPolling();
 
   try {
-    setSections(buildReadinessSections(await proto.readReadinessMonitors()));
+    const readiness = await proto.readReadinessMonitors();
+    if (myOpSeq !== _passportOpSeq) return;
+    setSections(buildReadinessSections(readiness));
   } catch (err) {
+    if (myOpSeq !== _passportOpSeq) return;
     const msg = err instanceof Error ? err.message : String(err);
-    host.showToast(`Ошибка готовности 01 01: ${msg}`);
-    setSections([{ title: 'Мониторы готовности (01 01)', rows: [['Ошибка', msg]] }]);
+    host.showToast(`Ошибка проверки готовности: ${msg}`);
+    setSections([{ title: 'Готовность систем', rows: [['Ошибка', msg]] }]);
   } finally {
     await host.finishBusy(prevPolling);
   }
@@ -266,6 +279,7 @@ export async function runMode06Action(host: PassportHost): Promise<void> {
     return;
   }
 
+  const myOpSeq = ++_passportOpSeq;
   host.beginBusyOperation();
   setLoading('Чтение бортовых тестов (пропуски, катализатор, датчики кислорода)...');
   const prevPolling = host.isPollingOrShouldBeConnected();
@@ -278,12 +292,15 @@ export async function runMode06Action(host: PassportHost): Promise<void> {
         if (cp?.id) existingMap[cp.id] = true;
       }
     }
+    const mode06Tests = await proto.readMode06Tests();
+    if (myOpSeq !== _passportOpSeq) return;
     addedMode06SensorIds.value = existingMap;
-    setSections(buildMode06Sections(await proto.readMode06Tests()));
+    setSections(buildMode06Sections(mode06Tests));
   } catch (err) {
+    if (myOpSeq !== _passportOpSeq) return;
     const msg = err instanceof Error ? err.message : String(err);
-    host.showToast(`Ошибка Mode 06: ${msg}`);
-    setSections([{ title: 'Бортовые тесты (Mode 06)', rows: [['Ошибка', msg]] }]);
+    host.showToast(`Ошибка бортовых тестов: ${msg}`);
+    setSections([{ title: 'Бортовые тесты', rows: [['Ошибка', msg]] }]);
   } finally {
     await host.finishBusy(prevPolling);
   }
@@ -299,17 +316,21 @@ export async function runFreezeFrameAction(host: PassportHost): Promise<void> {
     return;
   }
 
+  const myOpSeq = ++_passportOpSeq;
   host.beginBusyOperation();
   setLoading('Чтение стоп-кадра ошибки...');
   const prevPolling = host.isPollingOrShouldBeConnected();
   await host.stopPolling();
 
   try {
-    setSections(buildFreezeFrameSections(await proto.readFreezeFrame()));
+    const ff = await proto.readFreezeFrame();
+    if (myOpSeq !== _passportOpSeq) return;
+    setSections(buildFreezeFrameSections(ff));
   } catch (err) {
+    if (myOpSeq !== _passportOpSeq) return;
     const msg = err instanceof Error ? err.message : String(err);
     host.showToast(`Ошибка стоп-кадра: ${msg}`);
-    setSections([{ title: 'Стоп-кадр (Mode 02)', rows: [['Ошибка', msg]] }]);
+    setSections([{ title: 'Стоп-кадр ошибки', rows: [['Ошибка', msg]] }]);
   } finally {
     await host.finishBusy(prevPolling);
   }
@@ -321,21 +342,25 @@ export async function runCanEcuScanAction(host: PassportHost): Promise<void> {
   const allowed = proto?.capabilities ? Boolean(proto.capabilities.canScan) : host.isObd2Mode();
   if (!allowed && !host.isObd2Mode()) return;
   if (!proto?.scanSupportedEcus || !allowed) {
-    host.showToast('Сканер CAN-блоков не поддерживается активным профилем');
+    host.showToast('Сканер блоков не поддерживается выбранным профилем');
     return;
   }
 
+  const myOpSeq = ++_passportOpSeq;
   host.beginBusyOperation();
-  setLoading('Сканирование CAN-блоков (7E0–7E7)...');
+  setLoading('Поиск блоков управления автомобиля...');
   const prevPolling = host.isPollingOrShouldBeConnected();
   await host.stopPolling();
 
   try {
-    setSections(buildCanScanSections(await proto.scanSupportedEcus()));
+    const ecus = await proto.scanSupportedEcus();
+    if (myOpSeq !== _passportOpSeq) return;
+    setSections(buildCanScanSections(ecus));
   } catch (err) {
+    if (myOpSeq !== _passportOpSeq) return;
     const msg = err instanceof Error ? err.message : String(err);
-    host.showToast(`Ошибка сканера CAN: ${msg}`);
-    setSections([{ title: 'Сканер CAN / UDS', rows: [['Ошибка', msg]] }]);
+    host.showToast(`Ошибка сканера блоков: ${msg}`);
+    setSections([{ title: 'Сканер блоков управления', rows: [['Ошибка', msg]] }]);
   } finally {
     await host.finishBusy(prevPolling);
   }
@@ -369,12 +394,13 @@ export function addMode06TestAsSensorAction(
     return saved.pid;
   } catch (err) {
     const msg = err instanceof Error ? err.message : String(err);
-    host.showToast(`Ошибка создания датчика Mode 06: ${msg}`);
+    host.showToast(`Ошибка добавления датчика: ${msg}`);
     return null;
   }
 }
 
 export function resetPassportFeatureState(): void {
+  _passportOpSeq += 1;
   batch(() => {
     passportViewMode.value = 'idle';
     passportMessage.value = 'Нажмите «Обновить» для чтения данных автомобиля';
@@ -382,3 +408,7 @@ export function resetPassportFeatureState(): void {
     addedMode06SensorIds.value = {};
   });
 }
+
+registerLazyFeatureHooks({
+  resetPassportFeatureState
+});

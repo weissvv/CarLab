@@ -143,7 +143,7 @@ export function BcmConfigPanel({
               <span class="bcm-config-pill is-clean">Без изменений</span>
             ) : null}
             {lastVerified === true ? (
-              <span class="bcm-config-pill is-ok">Верифицировано</span>
+              <span class="bcm-config-pill is-ok">Проверено</span>
             ) : lastVerified === false ? (
               <span class="bcm-config-pill is-error">Требует проверки</span>
             ) : null}
@@ -158,18 +158,18 @@ export function BcmConfigPanel({
             void readBcmConfigAction(host, moduleId);
           }}
         >
-          {busy && !writing ? 'Чтение...' : isLoaded ? 'Перечитать блок' : 'Считать конфигурацию'}
+          {busy && !writing ? 'Чтение...' : isLoaded ? 'Перечитать блок' : 'Считать настройки'}
         </button>
       </div>
 
-      {/* Снимок исходных байтов и откат */}
+      {/* Копия исходных настроек */}
       <div class="bcm-config-backup-bar">
         <div class="bcm-config-backup-info">
-          <strong>Резервный снимок (откат)</strong>
+          <strong>Исходные настройки (возврат)</strong>
           <span>
             {backup
-              ? `Сохранён исходный снимок от ${formatBackupDateRu(backup.savedAt)}`
-              : 'Перед первой записью автоматически сохраняется снимок исходных байтов блока'}
+              ? `Сохранена копия заводских настроек от ${formatBackupDateRu(backup.savedAt)}`
+              : 'Перед первой записью автоматически сохраняется копия исходных настроек блока'}
           </span>
         </div>
         {backup ? (
@@ -200,9 +200,8 @@ export function BcmConfigPanel({
       {!originalRaw || !currentValues || !draftValues ? (
         <div class="bcm-config-empty">
           <p>
-            Нажмите «Считать конфигурацию», чтобы загрузить текущие байты из «{module.shortName}».
-            Запись выполняется по принципу read-modify-write без затрагивания зарезервированных
-            битов.
+            Нажмите «Считать настройки», чтобы загрузить текущие параметры из «{module.shortName}».
+            Изменяются только выбранные пункты, остальные настройки блока не затрагиваются.
           </p>
         </div>
       ) : (
@@ -373,7 +372,7 @@ export function BcmConfigPanel({
               }}
             >
               {writing
-                ? 'Запись и верификация...'
+                ? 'Запись и проверка...'
                 : diff.length > 0
                   ? `Записать в блок (${diff.length})`
                   : 'Записать в блок'}
@@ -389,10 +388,10 @@ export function BcmConfigPanel({
             </button>
           </div>
 
-          {/* Сырые байты конфигурации */}
+          {/* Технические данные конфигурации */}
           {currentHexSlots ? (
             <details class="bcm-config-raw-details">
-              <summary>Сырые байты конфигурации (read-modify-write)</summary>
+              <summary>Технические данные памяти блока (для специалистов)</summary>
               <div class="bcm-config-raw-grid">
                 {Object.entries(currentHexSlots).map(([slot, curHex]) => {
                   const nextHex = nextHexSlots?.[slot];

@@ -5,6 +5,14 @@
  */
 
 import type { PidValueMap, SensorCategory, TelemetryData } from '../types';
+import {
+  s16beAt as i16,
+  round1Sym as round1,
+  round2Sym as round2,
+  round3Sym as round3,
+  u16beAt as u16,
+  u32beAt as u32
+} from './hex-utils';
 
 export type NumericTelemetryKey = {
   [K in keyof TelemetryData]: TelemetryData[K] extends number ? K : never;
@@ -27,31 +35,6 @@ export interface StandardMode01PidDef {
   decode: (b: Uint8Array) => number;
 }
 
-function round1(v: number): number {
-  return (v < 0 ? -Math.round(-v * 10) : Math.round(v * 10)) / 10;
-}
-
-function round2(v: number): number {
-  return (v < 0 ? -Math.round(-v * 100) : Math.round(v * 100)) / 100;
-}
-
-function round3(v: number): number {
-  return (v < 0 ? -Math.round(-v * 1000) : Math.round(v * 1000)) / 1000;
-}
-
-function u16(b: Uint8Array, off = 0): number {
-  return (b[off] << 8) | b[off + 1];
-}
-
-function i16(b: Uint8Array, off = 0): number {
-  const raw = (b[off] << 8) | b[off + 1];
-  return raw >= 0x8000 ? raw - 0x10000 : raw;
-}
-
-function u32(b: Uint8Array, off = 0): number {
-  return ((b[off] << 24) | (b[off + 1] << 16) | (b[off + 2] << 8) | b[off + 3]) >>> 0;
-}
-
 function pct255(byte: number): number {
   return round1((byte * 100) / 255);
 }
@@ -72,10 +55,10 @@ function temp01(b: Uint8Array, off = 0): number {
 export const FUEL_SYSTEM_STATUS_MAP: PidValueMap = Object.freeze({
   '0': 'Выкл.',
   '1': 'Разомкнут (прогрев)',
-  '2': 'Замкнут (по ДК)',
-  '4': 'Разомкнут (нагрузка / ПХХ)',
+  '2': 'Замкнут (по датчику кислорода)',
+  '4': 'Разомкнут (нагрузка / накат)',
   '8': 'Разомкнут (ошибка)',
-  '16': 'Замкнут (ошибка ДК)'
+  '16': 'Замкнут (ошибка датчика кислорода)'
 });
 
 /** Справочник типов топлива SAE J1979 PID 51. */
@@ -96,12 +79,12 @@ export const OBD_FUEL_TYPE_MAP: PidValueMap = Object.freeze({
   '13': 'Битопливо (CNG)',
   '14': 'Битопливо (Пропан)',
   '15': 'Битопливо (Электро)',
-  '16': 'Битопливо (ДВС+Электро)',
+  '16': 'Битопливо (Двигатель + Электро)',
   '17': 'Гибрид (Бензин)',
   '18': 'Гибрид (Этанол)',
   '19': 'Гибрид (Дизель)',
   '20': 'Гибрид (Электро)',
-  '21': 'Гибрид (ДВС+Электро)',
+  '21': 'Гибрид (Двигатель + Электро)',
   '22': 'Гибрид (Рекуперация)',
   '23': 'Битопливо (Дизель)'
 });
@@ -190,7 +173,7 @@ export const STANDARD_MODE01_PIDS: StandardMode01PidDef[] = [
     bytes: 1,
     priority: 1,
     skipCyclesTarget: 0,
-    title: 'Расчётная нагрузка ДВС',
+    title: 'Нагрузка двигателя',
     unit: '%',
     decimals: 1,
     category: 'air',
@@ -203,7 +186,7 @@ export const STANDARD_MODE01_PIDS: StandardMode01PidDef[] = [
     bytes: 2,
     priority: 1,
     skipCyclesTarget: 0,
-    title: 'Расход воздуха (ДМРВ)',
+    title: 'Расход воздуха',
     unit: 'кг/ч',
     decimals: 1,
     category: 'air',
@@ -216,7 +199,7 @@ export const STANDARD_MODE01_PIDS: StandardMode01PidDef[] = [
     bytes: 1,
     priority: 1,
     skipCyclesTarget: 0,
-    title: 'Давление во впуске (MAP)',
+    title: 'Давление во впуске',
     unit: 'кПа',
     decimals: 0,
     category: 'air',
@@ -229,7 +212,7 @@ export const STANDARD_MODE01_PIDS: StandardMode01PidDef[] = [
     bytes: 1,
     priority: 1,
     skipCyclesTarget: 0,
-    title: 'Угол опережения (УОЗ)',
+    title: 'Угол зажигания',
     unit: '°',
     decimals: 1,
     category: 'ignition',
@@ -242,7 +225,7 @@ export const STANDARD_MODE01_PIDS: StandardMode01PidDef[] = [
     bytes: 2,
     priority: 1,
     skipCyclesTarget: 0,
-    title: 'Датчик кислорода B1S1',
+    title: 'Датчик кислорода 1',
     unit: 'В',
     decimals: 3,
     category: 'fuel',
@@ -257,7 +240,7 @@ export const STANDARD_MODE01_PIDS: StandardMode01PidDef[] = [
     bytes: 1,
     priority: 3,
     skipCyclesTarget: 2,
-    title: 'Краткосрочная корр. (STFT)',
+    title: 'Краткосрочная коррекция топлива',
     unit: '%',
     decimals: 2,
     category: 'fuel',
@@ -270,7 +253,7 @@ export const STANDARD_MODE01_PIDS: StandardMode01PidDef[] = [
     bytes: 1,
     priority: 3,
     skipCyclesTarget: 2,
-    title: 'Долгосрочная корр. (LTFT)',
+    title: 'Долгосрочная коррекция топлива',
     unit: '%',
     decimals: 2,
     category: 'fuel',
@@ -283,7 +266,7 @@ export const STANDARD_MODE01_PIDS: StandardMode01PidDef[] = [
     bytes: 2,
     priority: 3,
     skipCyclesTarget: 2,
-    title: 'Датчик кислорода B1S2',
+    title: 'Датчик кислорода 2',
     unit: 'В',
     decimals: 3,
     category: 'fuel',
@@ -309,7 +292,7 @@ export const STANDARD_MODE01_PIDS: StandardMode01PidDef[] = [
     bytes: 2,
     priority: 3,
     skipCyclesTarget: 2,
-    title: 'Расход топлива ДВС',
+    title: 'Расход топлива',
     unit: 'л/ч',
     decimals: 2,
     category: 'fuel',
@@ -322,7 +305,7 @@ export const STANDARD_MODE01_PIDS: StandardMode01PidDef[] = [
     bytes: 2,
     priority: 3,
     skipCyclesTarget: 2,
-    title: 'Заданная лямбда (EQ)',
+    title: 'Целевой состав смеси',
     unit: 'λ',
     decimals: 3,
     category: 'fuel',
@@ -335,7 +318,7 @@ export const STANDARD_MODE01_PIDS: StandardMode01PidDef[] = [
     bytes: 1,
     priority: 3,
     skipCyclesTarget: 2,
-    title: 'Продувка адсорбера (EVAP)',
+    title: 'Продувка бака (адсорбер)',
     unit: '%',
     decimals: 1,
     category: 'fuel',
@@ -363,7 +346,7 @@ export const STANDARD_MODE01_PIDS: StandardMode01PidDef[] = [
     bytes: 1,
     priority: 6,
     skipCyclesTarget: 5,
-    title: 'Температура ОЖ',
+    title: 'Температура двигателя',
     unit: '°C',
     decimals: 0,
     category: 'ignition',
@@ -376,7 +359,7 @@ export const STANDARD_MODE01_PIDS: StandardMode01PidDef[] = [
     bytes: 1,
     priority: 6,
     skipCyclesTarget: 5,
-    title: 'Температура впуска (IAT)',
+    title: 'Температура воздуха на впуске',
     unit: '°C',
     decimals: 0,
     category: 'air',
@@ -389,7 +372,7 @@ export const STANDARD_MODE01_PIDS: StandardMode01PidDef[] = [
     bytes: 2,
     priority: 6,
     skipCyclesTarget: 5,
-    title: 'Напряжение ЭБУ',
+    title: 'Напряжение сети',
     unit: 'В',
     decimals: 2,
     category: 'main',
@@ -428,7 +411,7 @@ export const STANDARD_MODE01_PIDS: StandardMode01PidDef[] = [
     bytes: 1,
     priority: 8,
     skipCyclesTarget: 7,
-    title: 'Температура масла ДВС',
+    title: 'Температура масла двигателя',
     unit: '°C',
     decimals: 0,
     category: 'ignition',
@@ -454,7 +437,7 @@ export const STANDARD_MODE01_PIDS: StandardMode01PidDef[] = [
     bytes: 2,
     priority: 8,
     skipCyclesTarget: 7,
-    title: 'Температура катализатора B1S1',
+    title: 'Температура катализатора 1',
     unit: '°C',
     decimals: 1,
     category: 'obd2',
@@ -482,7 +465,7 @@ export const STANDARD_MODE01_PIDS: StandardMode01PidDef[] = [
     bytes: 2,
     priority: 3,
     skipCyclesTarget: 2,
-    title: 'Статус топливной системы (B1)',
+    title: 'Режим топливной системы',
     unit: '',
     decimals: 0,
     category: 'fuel',
@@ -496,7 +479,7 @@ export const STANDARD_MODE01_PIDS: StandardMode01PidDef[] = [
     bytes: 1,
     priority: 3,
     skipCyclesTarget: 2,
-    title: 'Краткосрочная корр. Банк 2 (STFT2)',
+    title: 'Краткосрочная коррекция (ряд 2)',
     unit: '%',
     decimals: 2,
     category: 'fuel',
@@ -509,7 +492,7 @@ export const STANDARD_MODE01_PIDS: StandardMode01PidDef[] = [
     bytes: 1,
     priority: 3,
     skipCyclesTarget: 2,
-    title: 'Долгосрочная корр. Банк 2 (LTFT2)',
+    title: 'Долгосрочная коррекция (ряд 2)',
     unit: '%',
     decimals: 2,
     category: 'fuel',
@@ -649,7 +632,7 @@ export const STANDARD_MODE01_PIDS: StandardMode01PidDef[] = [
     bytes: 2,
     priority: 8,
     skipCyclesTarget: 7,
-    title: 'Пробег с горящим MIL',
+    title: 'Пробег с горящим Check Engine',
     unit: 'км',
     decimals: 0,
     category: 'obd2',
@@ -688,7 +671,7 @@ export const STANDARD_MODE01_PIDS: StandardMode01PidDef[] = [
     bytes: 4,
     priority: 2,
     skipCyclesTarget: 1,
-    title: 'ШДК O2S1 (лямбда, напр.)',
+    title: 'Широкополосный датчик кислорода 1',
     unit: 'λ',
     decimals: 3,
     category: 'fuel',
@@ -701,7 +684,7 @@ export const STANDARD_MODE01_PIDS: StandardMode01PidDef[] = [
     bytes: 4,
     priority: 3,
     skipCyclesTarget: 2,
-    title: 'ШДК O2S2 (лямбда, напр.)',
+    title: 'Широкополосный датчик кислорода 2',
     unit: 'λ',
     decimals: 3,
     category: 'fuel',
@@ -714,7 +697,7 @@ export const STANDARD_MODE01_PIDS: StandardMode01PidDef[] = [
     bytes: 4,
     priority: 3,
     skipCyclesTarget: 2,
-    title: 'ШДК O2S3 (лямбда, напр.)',
+    title: 'Широкополосный датчик кислорода 3',
     unit: 'λ',
     decimals: 3,
     category: 'fuel',
@@ -727,7 +710,7 @@ export const STANDARD_MODE01_PIDS: StandardMode01PidDef[] = [
     bytes: 4,
     priority: 3,
     skipCyclesTarget: 2,
-    title: 'ШДК O2S4 (лямбда, напр.)',
+    title: 'Широкополосный датчик кислорода 4',
     unit: 'λ',
     decimals: 3,
     category: 'fuel',
@@ -818,7 +801,7 @@ export const STANDARD_MODE01_PIDS: StandardMode01PidDef[] = [
     bytes: 1,
     priority: 8,
     skipCyclesTarget: 7,
-    title: 'Прогревов после сброса DTC',
+    title: 'Прогревов после сброса ошибок',
     unit: 'шт',
     decimals: 0,
     category: 'obd2',
@@ -831,7 +814,7 @@ export const STANDARD_MODE01_PIDS: StandardMode01PidDef[] = [
     bytes: 2,
     priority: 8,
     skipCyclesTarget: 7,
-    title: 'Пробег после сброса DTC',
+    title: 'Пробег после сброса ошибок',
     unit: 'км',
     decimals: 0,
     category: 'obd2',
@@ -844,7 +827,7 @@ export const STANDARD_MODE01_PIDS: StandardMode01PidDef[] = [
     bytes: 2,
     priority: 6,
     skipCyclesTarget: 5,
-    title: 'Давление паров EVAP',
+    title: 'Давление паров в баке',
     unit: 'Па',
     decimals: 2,
     category: 'fuel',
@@ -857,7 +840,7 @@ export const STANDARD_MODE01_PIDS: StandardMode01PidDef[] = [
     bytes: 4,
     priority: 2,
     skipCyclesTarget: 1,
-    title: 'ШДК O2S1 (лямбда, ток)',
+    title: 'Широкополосный датчик кислорода 1 (ток)',
     unit: 'λ',
     decimals: 3,
     category: 'fuel',
@@ -870,7 +853,7 @@ export const STANDARD_MODE01_PIDS: StandardMode01PidDef[] = [
     bytes: 4,
     priority: 3,
     skipCyclesTarget: 2,
-    title: 'ШДК O2S2 (лямбда, ток)',
+    title: 'Широкополосный датчик кислорода 2 (ток)',
     unit: 'λ',
     decimals: 3,
     category: 'fuel',
@@ -1093,7 +1076,7 @@ export const STANDARD_MODE01_PIDS: StandardMode01PidDef[] = [
     bytes: 2,
     priority: 8,
     skipCyclesTarget: 7,
-    title: 'Время работы с MIL',
+    title: 'Время работы с Check Engine',
     unit: 'мин',
     decimals: 0,
     category: 'obd2',
@@ -1106,7 +1089,7 @@ export const STANDARD_MODE01_PIDS: StandardMode01PidDef[] = [
     bytes: 2,
     priority: 8,
     skipCyclesTarget: 7,
-    title: 'Время после сброса DTC',
+    title: 'Время после сброса ошибок',
     unit: 'мин',
     decimals: 0,
     category: 'obd2',
@@ -1119,7 +1102,7 @@ export const STANDARD_MODE01_PIDS: StandardMode01PidDef[] = [
     bytes: 4,
     priority: 10,
     skipCyclesTarget: 15,
-    title: 'Макс. предел ДМРВ',
+    title: 'Макс. расход воздуха',
     unit: 'г/с',
     decimals: 0,
     category: 'air',
@@ -1159,7 +1142,7 @@ export const STANDARD_MODE01_PIDS: StandardMode01PidDef[] = [
     bytes: 2,
     priority: 6,
     skipCyclesTarget: 5,
-    title: 'Абс. давление паров EVAP',
+    title: 'Давление паров в баке (абс.)',
     unit: 'кПа',
     decimals: 2,
     category: 'fuel',
@@ -1172,7 +1155,7 @@ export const STANDARD_MODE01_PIDS: StandardMode01PidDef[] = [
     bytes: 2,
     priority: 6,
     skipCyclesTarget: 5,
-    title: 'Давление системы EVAP (расшир.)',
+    title: 'Давление паров в баке (расшир.)',
     unit: 'Па',
     decimals: 0,
     category: 'fuel',
@@ -1185,7 +1168,7 @@ export const STANDARD_MODE01_PIDS: StandardMode01PidDef[] = [
     bytes: 2,
     priority: 4,
     skipCyclesTarget: 3,
-    title: 'Кратк. корр. втор. ДК B1',
+    title: 'Краткосрочная коррекция (2-й датчик, ряд 1)',
     unit: '%',
     decimals: 2,
     category: 'fuel',
@@ -1198,7 +1181,7 @@ export const STANDARD_MODE01_PIDS: StandardMode01PidDef[] = [
     bytes: 2,
     priority: 4,
     skipCyclesTarget: 3,
-    title: 'Долг. корр. втор. ДК B1',
+    title: 'Долгосрочная коррекция (2-й датчик, ряд 1)',
     unit: '%',
     decimals: 2,
     category: 'fuel',
@@ -1211,7 +1194,7 @@ export const STANDARD_MODE01_PIDS: StandardMode01PidDef[] = [
     bytes: 2,
     priority: 4,
     skipCyclesTarget: 3,
-    title: 'Кратк. корр. втор. ДК B2',
+    title: 'Краткосрочная коррекция (2-й датчик, ряд 2)',
     unit: '%',
     decimals: 2,
     category: 'fuel',
@@ -1224,7 +1207,7 @@ export const STANDARD_MODE01_PIDS: StandardMode01PidDef[] = [
     bytes: 2,
     priority: 4,
     skipCyclesTarget: 3,
-    title: 'Долг. корр. втор. ДК B2',
+    title: 'Долгосрочная коррекция (2-й датчик, ряд 2)',
     unit: '%',
     decimals: 2,
     category: 'fuel',
@@ -1263,7 +1246,7 @@ export const STANDARD_MODE01_PIDS: StandardMode01PidDef[] = [
     bytes: 1,
     priority: 8,
     skipCyclesTarget: 7,
-    title: 'Остаток ресурса АКБ гибрида',
+    title: 'Ресурс батареи гибрида',
     unit: '%',
     decimals: 1,
     category: 'obd2',
@@ -1317,7 +1300,7 @@ export const STANDARD_MODE01_PIDS: StandardMode01PidDef[] = [
     bytes: 2,
     priority: 10,
     skipCyclesTarget: 15,
-    title: 'Опорный крутящий момент ДВС',
+    title: 'Макс. крутящий момент двигателя',
     unit: 'Н·м',
     decimals: 0,
     category: 'dynamics',
@@ -1330,7 +1313,7 @@ export const STANDARD_MODE01_PIDS: StandardMode01PidDef[] = [
     bytes: 5,
     priority: 6,
     skipCyclesTarget: 5,
-    title: 'Крутящий момент на ХХ (%)',
+    title: 'Крутящий момент на холостых (%)',
     unit: '%',
     decimals: 0,
     category: 'dynamics',
@@ -1343,7 +1326,7 @@ export const STANDARD_MODE01_PIDS: StandardMode01PidDef[] = [
     bytes: 5,
     priority: 2,
     skipCyclesTarget: 1,
-    title: 'Датчик ДМРВ A (расшир.)',
+    title: 'Расход воздуха A (расшир.)',
     unit: 'кг/ч',
     decimals: 1,
     category: 'air',
@@ -1359,7 +1342,7 @@ export const STANDARD_MODE01_PIDS: StandardMode01PidDef[] = [
     bytes: 3,
     priority: 6,
     skipCyclesTarget: 5,
-    title: 'Температура ОЖ (датчик 1, расшир.)',
+    title: 'Температура двигателя (датчик 1)',
     unit: '°C',
     decimals: 0,
     category: 'ignition',
@@ -1515,7 +1498,7 @@ export const STANDARD_MODE01_PIDS: StandardMode01PidDef[] = [
     bytes: 5,
     priority: 3,
     skipCyclesTarget: 2,
-    title: 'Давление ОГ на выпуске B1',
+    title: 'Давление выхлопных газов (ряд 1)',
     unit: 'кПа',
     decimals: 2,
     category: 'air',
@@ -1580,7 +1563,7 @@ export const STANDARD_MODE01_PIDS: StandardMode01PidDef[] = [
     bytes: 9,
     priority: 4,
     skipCyclesTarget: 3,
-    title: 'Температура ОГ (EGT B1S1)',
+    title: 'Температура выхлопа (ряд 1)',
     unit: '°C',
     decimals: 1,
     category: 'obd2',
@@ -1593,7 +1576,7 @@ export const STANDARD_MODE01_PIDS: StandardMode01PidDef[] = [
     bytes: 9,
     priority: 4,
     skipCyclesTarget: 3,
-    title: 'Температура ОГ (EGT B2S1)',
+    title: 'Температура выхлопа (ряд 2)',
     unit: '°C',
     decimals: 1,
     category: 'obd2',
@@ -1671,7 +1654,7 @@ export const STANDARD_MODE01_PIDS: StandardMode01PidDef[] = [
     bytes: 13,
     priority: 8,
     skipCyclesTarget: 7,
-    title: 'Общая наработка ДВС',
+    title: 'Общее время работы двигателя',
     unit: 'с',
     decimals: 0,
     category: 'obd2',
@@ -1738,7 +1721,7 @@ export const STANDARD_MODE01_PIDS: StandardMode01PidDef[] = [
     bytes: 5,
     priority: 2,
     skipCyclesTarget: 1,
-    title: 'Давление во впуске MAP A (расшир.)',
+    title: 'Давление во впуске A (расшир.)',
     unit: 'кПа',
     decimals: 1,
     category: 'air',
@@ -1751,7 +1734,7 @@ export const STANDARD_MODE01_PIDS: StandardMode01PidDef[] = [
     bytes: 17,
     priority: 3,
     skipCyclesTarget: 2,
-    title: 'ШДК O2S1 (широкий диапазон)',
+    title: 'Широкополосный датчик кислорода 1 (широкий)',
     unit: 'λ',
     decimals: 3,
     category: 'fuel',
@@ -1777,7 +1760,7 @@ export const STANDARD_MODE01_PIDS: StandardMode01PidDef[] = [
     bytes: 1,
     priority: 6,
     skipCyclesTarget: 5,
-    title: 'Потери на трение ДВС',
+    title: 'Потери на трение двигателя',
     unit: '%',
     decimals: 0,
     category: 'dynamics',
@@ -1803,7 +1786,7 @@ export const STANDARD_MODE01_PIDS: StandardMode01PidDef[] = [
     bytes: 9,
     priority: 4,
     skipCyclesTarget: 3,
-    title: 'Температура ОГ B1S1 (расшир.)',
+    title: 'Температура выхлопа (ряд 1, расшир.)',
     unit: '°C',
     decimals: 1,
     category: 'obd2',
@@ -1816,7 +1799,7 @@ export const STANDARD_MODE01_PIDS: StandardMode01PidDef[] = [
     bytes: 9,
     priority: 4,
     skipCyclesTarget: 3,
-    title: 'Температура ОГ B2S1 (расшир.)',
+    title: 'Температура выхлопа (ряд 2, расшир.)',
     unit: '°C',
     decimals: 1,
     category: 'obd2',
@@ -1829,7 +1812,7 @@ export const STANDARD_MODE01_PIDS: StandardMode01PidDef[] = [
     bytes: 6,
     priority: 6,
     skipCyclesTarget: 5,
-    title: 'Напряжение тяговой АКБ (HV)',
+    title: 'Напряжение тяговой батареи',
     unit: 'В',
     decimals: 1,
     category: 'obd2',
@@ -1855,7 +1838,7 @@ export const STANDARD_MODE01_PIDS: StandardMode01PidDef[] = [
     bytes: 17,
     priority: 6,
     skipCyclesTarget: 5,
-    title: 'Температура ОГ / ДК (расшир.)',
+    title: 'Температура выхлопа / датчика кислорода',
     unit: '°C',
     decimals: 1,
     category: 'obd2',
@@ -1868,7 +1851,7 @@ export const STANDARD_MODE01_PIDS: StandardMode01PidDef[] = [
     bytes: 4,
     priority: 3,
     skipCyclesTarget: 2,
-    title: 'Расход топлива ДВС (мульти, г/с)',
+    title: 'Расход топлива (г/с)',
     unit: 'г/с',
     decimals: 2,
     category: 'fuel',
@@ -1881,7 +1864,7 @@ export const STANDARD_MODE01_PIDS: StandardMode01PidDef[] = [
     bytes: 2,
     priority: 4,
     skipCyclesTarget: 3,
-    title: 'Массовый расход ОГ',
+    title: 'Расход выхлопных газов',
     unit: 'кг/ч',
     decimals: 1,
     category: 'air',
@@ -1907,7 +1890,7 @@ export const STANDARD_MODE01_PIDS: StandardMode01PidDef[] = [
     bytes: 4,
     priority: 3,
     skipCyclesTarget: 2,
-    title: 'Передаточное число КПП',
+    title: 'Передаточное число коробки',
     unit: '',
     decimals: 3,
     category: 'dynamics',
@@ -1930,10 +1913,6 @@ export const STANDARD_MODE01_PIDS: StandardMode01PidDef[] = [
 
 export const MODE01_BY_HEX: ReadonlyMap<string, StandardMode01PidDef> = new Map(
   STANDARD_MODE01_PIDS.map((p) => [p.pid, p])
-);
-
-export const MODE01_BY_ID: ReadonlyMap<string, StandardMode01PidDef> = new Map(
-  STANDARD_MODE01_PIDS.map((p) => [p.id, p])
 );
 
 /** Блоки битовых масок поддержки Mode 01 SAE J1979 (0100..01C0). */

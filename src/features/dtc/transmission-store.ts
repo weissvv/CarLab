@@ -56,11 +56,11 @@ export async function checkAmtKissPointPreconditionsAction(
     return null;
   }
   if (!host.isEcuChannelReady()) {
-    host.showToast('Идёт инициализация или переподключение ЭБУ, подождите');
+    host.showToast('Идёт подключение к автомобилю, подождите');
     return null;
   }
   if (host.isActuatorBusy() || bodyLiveBusy.value || transServiceBusy.value || bodyScanBusy.value) {
-    host.showToast('Шина занята другой операцией, подождите');
+    host.showToast('Адаптер занят другой операцией, подождите');
     return null;
   }
 
@@ -107,7 +107,7 @@ export async function checkAmtKissPointPreconditionsAction(
           : 'Не все обязательные условия выполнены — устраните замечания и повторите проверку.',
         ...(res.initialKissPoint
           ? {
-              beforeLabel: `${res.initialKissPoint.rawInc} inc (индекс ${res.initialKissPoint.index.toFixed(2)})`
+              beforeLabel: `${res.initialKissPoint.rawInc} шагов (индекс ${res.initialKissPoint.index.toFixed(2)})`
             }
           : {})
       };
@@ -139,11 +139,11 @@ export async function runAmtKissPointAdaptationAction(
     return null;
   }
   if (!host.isEcuChannelReady()) {
-    host.showToast('Идёт инициализация или переподключение ЭБУ, подождите');
+    host.showToast('Идёт подключение к автомобилю, подождите');
     return null;
   }
   if (host.isActuatorBusy() || bodyLiveBusy.value || transServiceBusy.value || bodyScanBusy.value) {
-    host.showToast('Шина занята другой операцией, подождите');
+    host.showToast('Адаптер занят другой операцией, подождите');
     return null;
   }
 
@@ -154,13 +154,13 @@ export async function runAmtKissPointAdaptationAction(
   }
 
   const confirmed = await host.showConfirm(
-    'ВНИМАНИЕ! Запустить адаптацию точки касания сцепления АМТ ZF?\n\n' +
-      '• Автомобиль неподвижен (0 км/ч), стояночный тормоз затянут\n' +
-      '• КПП в нейтральном положении (N), двигатель работает на ХХ\n' +
+    'ВНИМАНИЕ! Запустить адаптацию точки касания сцепления (АМТ)?\n\n' +
+      '• Автомобиль неподвижен (0 км/ч), ручник затянут\n' +
+      '• Коробка передач в нейтрали (N), двигатель работает на холостом ходу\n' +
       '• НАЖМИТЕ И УДЕРЖИВАЙТЕ ПЕДАЛЬ ТОРМОЗА до окончания процедуры (~15 сек)\n' +
       '• После завершения выключите зажигание минимум на 60 секунд!',
     {
-      title: 'Адаптация точки касания сцепления АМТ',
+      title: 'Адаптация точки касания сцепления',
       confirmText: 'Запустить адаптацию',
       danger: true
     }
@@ -254,11 +254,11 @@ export async function readJatcoOilAgingCounterAction(
     return null;
   }
   if (!host.isEcuChannelReady()) {
-    host.showToast('Идёт инициализация или переподключение ЭБУ, подождите');
+    host.showToast('Идёт подключение к автомобилю, подождите');
     return null;
   }
   if (host.isActuatorBusy() || bodyLiveBusy.value || transServiceBusy.value || bodyScanBusy.value) {
-    host.showToast('Шина занята другой операцией, подождите');
+    host.showToast('Адаптер занят другой операцией, подождите');
     return null;
   }
 
@@ -271,7 +271,7 @@ export async function readJatcoOilAgingCounterAction(
       procedureId: 'jatco_oil_aging_reset',
       phase: 'reading_before',
       progress: 25,
-      message: 'Чтение счётчика старения масла Jatco (21 03)...'
+      message: 'Чтение счётчика старения масла...'
     };
   });
   host.logSys('sys', 'ACTION readJatcoOilAgingCounter()');
@@ -326,11 +326,11 @@ export async function runJatcoOilAgingResetAction(
     return null;
   }
   if (!host.isEcuChannelReady()) {
-    host.showToast('Идёт инициализация или переподключение ЭБУ, подождите');
+    host.showToast('Идёт подключение к автомобилю, подождите');
     return null;
   }
   if (host.isActuatorBusy() || bodyLiveBusy.value || transServiceBusy.value || bodyScanBusy.value) {
-    host.showToast('Шина занята другой операцией, подождите');
+    host.showToast('Адаптер занят другой операцией, подождите');
     return null;
   }
 
@@ -341,12 +341,12 @@ export async function runJatcoOilAgingResetAction(
       : 'будет считано перед сбросом';
 
   const confirmed = await host.showConfirm(
-    `Выполнить сброс счётчика старения масла CVT / АКПП Jatco?\n\n` +
+    `Выполнить сброс счётчика старения масла коробки передач?\n\n` +
       `• Текущее значение: ${beforeTxt}\n` +
-      `• Условия: автомобиль неподвижен (0 км/ч), зажигание ВКЛ, двигатель ЗАГЛУШЁН (0 об/мин)\n` +
-      `• Выполняйте процедуру только после фактической замены трансмиссионной жидкости.`,
+      `• Условия: автомобиль неподвижен (0 км/ч), зажигание включено, двигатель заглушён (0 об/мин)\n` +
+      `• Выполняйте процедуру только после замены масла в коробке.`,
     {
-      title: 'Сброс счётчика старения масла Jatco',
+      title: 'Сброс счётчика старения масла',
       confirmText: 'Сбросить счётчик',
       danger: true
     }
@@ -377,7 +377,7 @@ export async function runJatcoOilAgingResetAction(
     const fresh = await host.readFresh2101ForSafety({ checkRegCancel: false }).catch(() => null);
     if (!fresh || !Number.isFinite(fresh.speed)) {
       pendingAlert =
-        'Не удалось проверить скорость автомобиля (нет ответа ЭБУ ДВС). Сброс счётчика масла заблокирован в целях безопасности.';
+        'Не удалось проверить скорость автомобиля (нет ответа блока двигателя). Сброс счётчика масла заблокирован в целях безопасности.';
       transServiceSnapshot.value = {
         procedureId: 'jatco_oil_aging_reset',
         phase: 'error',
@@ -409,7 +409,9 @@ export async function runJatcoOilAgingResetAction(
         };
       }
       host.showToast(
-        res.verifiedZero ? 'Счётчик старения масла обнулён' : 'Команда сброса принята ЭБУ'
+        res.verifiedZero
+          ? 'Счётчик старения масла обнулён'
+          : 'Команда сброса принята блоком управления'
       );
     } else {
       pendingAlert = res.message;

@@ -69,7 +69,28 @@ export function attachPointerDnd(options: PointerDndOptions): PointerDndControll
     }
   };
 
+  let touchScrollBlockerAttached = false;
+
+  const onTouchMovePreventScroll = (e: TouchEvent): void => {
+    if (isDragging && e.cancelable) {
+      e.preventDefault();
+    }
+  };
+
+  const attachTouchScrollBlocker = (): void => {
+    if (touchScrollBlockerAttached) return;
+    touchScrollBlockerAttached = true;
+    container.addEventListener('touchmove', onTouchMovePreventScroll, { passive: false });
+  };
+
+  const detachTouchScrollBlocker = (): void => {
+    if (!touchScrollBlockerAttached) return;
+    touchScrollBlockerAttached = false;
+    container.removeEventListener('touchmove', onTouchMovePreventScroll);
+  };
+
   const cleanup = (clearTouches = false): void => {
+    detachTouchScrollBlocker();
     stopAutoScroll();
     clearTimers();
     if (clearTouches) activeTouchPointers.clear();
@@ -184,6 +205,7 @@ export function attachPointerDnd(options: PointerDndOptions): PointerDndControll
       holdTimer = null;
       if (!isEditMode() || !candidateEl) return;
       isDragging = true;
+      attachTouchScrollBlocker();
       draggedEl = candidateEl;
       draggedEl.classList.add('is-dragging');
       draggedEl.style.transform = 'translate3d(0, 0, 0) scale(1.06)';
@@ -226,7 +248,6 @@ export function attachPointerDnd(options: PointerDndOptions): PointerDndControll
     }
 
     if (draggedEl) {
-      if (e.cancelable) e.preventDefault();
       lastClientX = e.clientX;
       lastClientY = e.clientY;
       draggedEl.style.transform = `translate3d(${dx}px, ${dy}px, 0) scale(1.06)`;
@@ -270,12 +291,6 @@ export function attachPointerDnd(options: PointerDndOptions): PointerDndControll
     }
   };
 
-  const onTouchMovePreventScroll = (e: TouchEvent): void => {
-    if (isDragging && e.cancelable) {
-      e.preventDefault();
-    }
-  };
-
   const onContextMenu = (): void => {
     if (isDragging) cleanup();
   };
@@ -285,10 +300,9 @@ export function attachPointerDnd(options: PointerDndOptions): PointerDndControll
   };
 
   container.addEventListener('pointerdown', onPointerDown);
-  window.addEventListener('pointermove', onPointerMove, { passive: false });
+  window.addEventListener('pointermove', onPointerMove, { passive: true });
   window.addEventListener('pointerup', onPointerUp);
   window.addEventListener('pointercancel', onPointerCancel);
-  container.addEventListener('touchmove', onTouchMovePreventScroll, { passive: false });
   window.addEventListener('blur', onWindowBlur);
   window.addEventListener('contextmenu', onContextMenu);
 
@@ -300,7 +314,7 @@ export function attachPointerDnd(options: PointerDndOptions): PointerDndControll
       window.removeEventListener('pointermove', onPointerMove);
       window.removeEventListener('pointerup', onPointerUp);
       window.removeEventListener('pointercancel', onPointerCancel);
-      container.removeEventListener('touchmove', onTouchMovePreventScroll);
+      detachTouchScrollBlocker();
       window.removeEventListener('blur', onWindowBlur);
       window.removeEventListener('contextmenu', onContextMenu);
     }

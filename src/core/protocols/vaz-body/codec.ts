@@ -10,8 +10,10 @@ import {
   normalizeFtbHex
 } from '../../dtc-catalog';
 import type { DtcCode } from '../../types';
+import { extractCanNegativeResponse, extractCanPayload } from '../can-codec';
 import {
   bytesToAscii as _bytesToAscii,
+  bytesToHex as _bytesToHex,
   cleanElmHex as _cleanHex,
   formatDtc2Bytes as _formatDtc2Bytes,
   hexToBytes as _hexToBytes,
@@ -21,16 +23,15 @@ import {
   s16beAt as _s16be,
   s16leAt as _s16le,
   u16beAt as _u16be,
-  u16leAt as _u16le,
-  extractUdsNrcFromText
+  u16leAt as _u16le
 } from '../hex-utils';
 import { looksLikeKwpHeaderedFrame, parseKwpFrame, stripDataErrorTail } from '../kwp-frame';
-import { IsoTpParser } from '../obd2';
 
 // ---------- Низкоуровневые бинарные утилиты ----------
 
 export {
   _bytesToAscii,
+  _bytesToHex,
   _cleanHex,
   _formatDtc2Bytes,
   _hexToBytes,
@@ -152,14 +153,6 @@ export function _isCanBusFatalError(rawResp: string | null | undefined): boolean
   );
 }
 
-export function _bytesToHex(bytes: Uint8Array): string {
-  let out = '';
-  for (let i = 0; i < bytes.length; i++) {
-    out += bytes[i].toString(16).toUpperCase().padStart(2, '0');
-  }
-  return out;
-}
-
 export function _extractCanPayload(
   rawResp: string | null | undefined,
   reqSidHex: string,
@@ -168,49 +161,18 @@ export function _extractCanPayload(
   expectedSub2?: number,
   preferredRxId?: string
 ): Uint8Array | null {
-  if (!rawResp || IsoTpParser.isNegativeOrEmpty(rawResp)) return null;
-  const parsed = IsoTpParser.parse(rawResp, 'CAN_11BIT', reqSidHex);
-  const preferredKeys: string[] = [];
-  if (preferredRxId) preferredKeys.push(preferredRxId.toUpperCase());
-  preferredKeys.push('DEFAULT');
-
-  const ordered: Uint8Array[] = [];
-  for (const key of preferredKeys) {
-    const val = parsed.get(key);
-    if (val) ordered.push(val);
-  }
-  for (const [key, val] of parsed.entries()) {
-    if (!preferredKeys.includes(key)) ordered.push(val);
-  }
-
-  for (const bytes of ordered) {
-    if (!bytes || bytes.length < 1) continue;
-    if (bytes[0] !== expectedRespSid) continue;
-    if (expectedSub1 !== undefined && (bytes.length < 2 || bytes[1] !== expectedSub1)) continue;
-    if (expectedSub2 !== undefined && (bytes.length < 3 || bytes[2] !== expectedSub2)) continue;
-    return bytes;
-  }
-  return null;
+  return extractCanPayload(rawResp, reqSidHex, expectedRespSid, {
+    sub1: expectedSub1,
+    sub2: expectedSub2,
+    preferredRxId
+  });
 }
 
 export function _extractCanNegativeResponse(
   rawResp: string | null | undefined,
   reqSidHex: string
 ): { sid: number; nrc: number; rawHex: string } | null {
-  if (!rawResp || IsoTpParser.isNegativeOrEmpty(rawResp)) return null;
-  const reqSidUpper = reqSidHex.slice(0, 2).toUpperCase();
-  const reqSidNum = Number.parseInt(reqSidUpper, 16);
-  const parsed = IsoTpParser.parse(rawResp, 'CAN_11BIT', reqSidUpper);
-  for (const bytes of parsed.values()) {
-    if (bytes.length >= 3 && bytes[0] === 0x7f && bytes[1] === reqSidNum && bytes[2] !== 0x78) {
-      return {
-        sid: bytes[1],
-        nrc: bytes[2],
-        rawHex: _bytesToHex(bytes.subarray(0, 3))
-      };
-    }
-  }
-  return extractUdsNrcFromText(rawResp, reqSidUpper);
+  return extractCanNegativeResponse(rawResp, reqSidHex);
 }
 
 export function _decodeCanIdent(payload: Uint8Array, cmdHex: string): string {

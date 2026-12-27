@@ -136,6 +136,7 @@ export async function resumeFromNativeBackground(ctx: SessionInternalContext): P
     const parseState: { lastParsed: import('./types').TelemetryData | null } = { lastParsed: null };
     let lastImportedTs = 0;
     let checkpointSavedOk = true;
+    let allPagesLoaded = true;
     let hasUnimportedTripFrames = false;
     let hitMaxRecords = false;
     let skippedOlderTripFrames = 0;
@@ -247,18 +248,33 @@ export async function resumeFromNativeBackground(ctx: SessionInternalContext): P
             limit: BG_LOG_PAGE_SIZE
           })) as NativeBgStopResult | null;
         } catch {
+          allPagesLoaded = false;
           checkpointSavedOk = false;
           break;
         }
         const pageFrames = Array.isArray(page?.frames) ? page.frames : [];
-        if (pageFrames.length === 0) break;
+        if (pageFrames.length === 0) {
+          if (page?.hasMore) {
+            allPagesLoaded = false;
+          } else {
+            hasMore = false;
+          }
+          break;
+        }
         await processBatch(pageFrames);
         const reportedNext =
           typeof page?.nextOffset === 'number' && page.nextOffset > nextOffset
             ? page.nextOffset
             : nextOffset + pageFrames.length;
+        if (page?.hasMore && reportedNext <= nextOffset) {
+          allPagesLoaded = false;
+          break;
+        }
         hasMore = Boolean(page?.hasMore) && reportedNext > nextOffset;
         nextOffset = reportedNext;
+      }
+      if (hasMore) {
+        allPagesLoaded = false;
       }
 
       const finalParsed = parseState.lastParsed;
@@ -302,6 +318,14 @@ export async function resumeFromNativeBackground(ctx: SessionInternalContext): P
       }
     }
 
+    if (!allPagesLoaded) {
+      checkpointSavedOk = false;
+      ctx.logSys(
+        'warn',
+        `NATIVE_BG_PRESERVED_INCOMPLETE_PAGES file=${res.sessionFile || ''} frames=${totalProcessedFrames}`
+      );
+    }
+
     if (hasUnimportedTripFrames) {
       checkpointSavedOk = false;
       ctx.logSys(
@@ -320,7 +344,7 @@ export async function resumeFromNativeBackground(ctx: SessionInternalContext): P
       );
     }
 
-    if (res.sessionFile && checkpointSavedOk) {
+    if (res.sessionFile && checkpointSavedOk && allPagesLoaded) {
       await ctx.nativeBridge.clearPendingBackgroundLog(res.sessionFile);
     }
     if (importedCount > 0) {

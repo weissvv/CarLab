@@ -75,7 +75,7 @@ export function parseBcmPriora(raw2101: string): VazBodyParamItem[] {
   return [
     {
       id: 'bcm_volt',
-      label: 'Напряжение бортсети',
+      label: 'Напряжение сети',
       value: `${volt.toFixed(1)} В`,
       numericValue: volt,
       unit: 'В',
@@ -83,7 +83,7 @@ export function parseBcmPriora(raw2101: string): VazBodyParamItem[] {
     },
     {
       id: 'bcm_ign',
-      label: 'Зажигание (Кл. 15)',
+      label: 'Зажигание',
       value: _onOff(ign),
       numericValue: ign ? 1 : 0,
       status: ign ? 'ok' : 'neutral'
@@ -131,7 +131,7 @@ export function parseBcmPriora(raw2101: string): VazBodyParamItem[] {
     },
     {
       id: 'win_buttons',
-      label: 'Кнопки ЭСП (ПЛ / ПП / ЗЛ / ЗП)',
+      label: 'Кнопки стеклоподъёмников',
       value: `${winFlMdv} / ${winFr} / ${winRl} / ${winRr}`,
       numericValue: mdvWinActive ? 1 : 0
     },
@@ -142,7 +142,7 @@ export function parseBcmPriora(raw2101: string): VazBodyParamItem[] {
     },
     {
       id: 'bcm_power',
-      label: 'Питание выходов (ЭСП / замки)',
+      label: 'Питание стёкол и замков',
       value: powerOutputsActive ? 'Активно' : 'Выкл',
       numericValue: d[6]
     }
@@ -177,7 +177,7 @@ export function parseBcmKalinaNorma(frames: Record<string, string>): VazBodyPara
       },
       {
         id: 'bcm_ign',
-        label: 'Зажигание (Кл. 15)',
+        label: 'Зажигание',
         value: _onOff(ign),
         numericValue: ign ? 1 : 0,
         status: ign ? 'ok' : 'neutral'
@@ -219,18 +219,18 @@ export function parseBcmKalinaNorma(frames: Record<string, string>): VazBodyPara
       },
       {
         id: 'lock_buttons',
-        label: 'Кнопки замков (Блок / Разблок)',
+        label: 'Кнопки замков (закрыть / открыть)',
         value: `${btnLock ? 'Нажата' : '—'} / ${btnUnlock ? 'Нажата' : '—'}`
       },
       {
         id: 'lock_driver',
-        label: 'Датчик блокировки вод. двери',
+        label: 'Датчик замка водительской двери',
         value: _onOff(drvLockSensor),
         numericValue: drvLockSensor ? 1 : 0
       },
       {
         id: 'motor_current',
-        label: 'Ток через моторедукторы',
+        label: 'Ток приводов замков',
         value: `${motorCurrent} А`,
         numericValue: motorCurrent,
         unit: 'А'
@@ -252,7 +252,7 @@ export function parseBcmKalinaNorma(frames: Record<string, string>): VazBodyPara
       },
       {
         id: 'last_motor_pwr',
-        label: 'Моторедукторы (ток / напр.)',
+        label: 'Приводы замков (ток / напряжение)',
         value: `${lastMotorCurrent.toFixed(1)} А / ${lastMotorVolt.toFixed(2)} В`
       }
     );
@@ -283,7 +283,7 @@ export function parseBcmGrantaCan(frames: Record<string, string>): VazBodyParamI
   return [
     {
       id: 'bcm_volt',
-      label: 'Напряжение бортсети',
+      label: 'Напряжение сети',
       value: `${volt.toFixed(1)} В`,
       numericValue: volt,
       unit: 'В',
@@ -291,7 +291,7 @@ export function parseBcmGrantaCan(frames: Record<string, string>): VazBodyParamI
     },
     {
       id: 'bcm_ign',
-      label: 'Зажигание (Кл. 15)',
+      label: 'Зажигание',
       value: _onOff(ign),
       numericValue: ign ? 1 : 0,
       status: ign ? 'ok' : 'neutral'
@@ -305,14 +305,14 @@ export function parseBcmGrantaCan(frames: Record<string, string>): VazBodyParamI
     },
     {
       id: 'bcm_switches',
-      label: 'Концевики кузова (биты 4..6)',
+      label: 'Концевики дверей и кузова',
       value: allClosed ? 'Все закрыты' : 'Есть открытая зона',
       numericValue: anyOpen ? 1 : 0,
       status: anyOpen ? 'warn' : 'ok'
     },
     {
       id: 'bcm_power',
-      label: 'Активность выходов ЭСП / замков',
+      label: 'Питание стёкол и замков',
       value: powerOutputsActive ? 'Активно' : 'Выкл',
       numericValue: powerOutputsActive ? 1 : 0
     }

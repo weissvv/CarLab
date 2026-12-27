@@ -48,7 +48,7 @@ export function parseEpsKemz(raw2101: string): VazBodyParamItem[] {
     },
     {
       id: 'eps_temp',
-      label: 'Температура радиатора ЭУР',
+      label: 'Температура усилителя руля',
       value: `${temp.toFixed(1)} °C`,
       numericValue: temp,
       unit: '°C',
@@ -56,7 +56,7 @@ export function parseEpsKemz(raw2101: string): VazBodyParamItem[] {
     },
     {
       id: 'eps_volt',
-      label: 'Напряжение бортсети',
+      label: 'Напряжение сети',
       value: `${volt.toFixed(1)} В`,
       numericValue: volt,
       unit: 'В',
@@ -67,7 +67,7 @@ export function parseEpsKemz(raw2101: string): VazBodyParamItem[] {
     const modeByte = b[27];
     const modeText =
       modeByte & 0x10
-        ? 'Авария (реле откл.)'
+        ? 'Авария (усилитель отключён)'
         : modeByte & 0x02
           ? 'Компенсация'
           : modeByte & 0x01
@@ -75,7 +75,7 @@ export function parseEpsKemz(raw2101: string): VazBodyParamItem[] {
             : 'Ожидание';
     out.push({
       id: 'eps_mode',
-      label: 'Режим работы ЭУР',
+      label: 'Режим усилителя руля',
       value: modeText,
       status: modeByte & 0x10 ? 'warn' : 'ok'
     });
@@ -124,7 +124,7 @@ export function parseEpsAvtel(raw2101: string): VazBodyParamItem[] {
     },
     {
       id: 'eps_temp',
-      label: 'Температура радиатора ЭУР',
+      label: 'Температура усилителя руля',
       value: `${temp.toFixed(1)} °C`,
       numericValue: temp,
       unit: '°C',
@@ -132,7 +132,7 @@ export function parseEpsAvtel(raw2101: string): VazBodyParamItem[] {
     },
     {
       id: 'eps_volt',
-      label: 'Напряжение бортсети',
+      label: 'Напряжение сети',
       value: `${volt.toFixed(1)} В`,
       numericValue: volt,
       unit: 'В',
@@ -182,7 +182,7 @@ export function parseEpsSever(raw2101: string): VazBodyParamItem[] {
     },
     {
       id: 'eps_temp',
-      label: 'Температура радиатора ЭУР',
+      label: 'Температура усилителя руля',
       value: `${temp} °C`,
       numericValue: temp,
       unit: '°C',
@@ -190,7 +190,7 @@ export function parseEpsSever(raw2101: string): VazBodyParamItem[] {
     },
     {
       id: 'eps_volt',
-      label: 'Напряжение бортсети',
+      label: 'Напряжение сети',
       value: `${volt.toFixed(1)} В`,
       numericValue: volt,
       unit: 'В',
@@ -240,7 +240,7 @@ export function parseEpsAviaagr(raw2101: string): VazBodyParamItem[] {
     },
     {
       id: 'eps_temp',
-      label: 'Температура ЭУР',
+      label: 'Температура усилителя руля',
       value: `${temp} °C`,
       numericValue: temp,
       unit: '°C',
@@ -248,7 +248,7 @@ export function parseEpsAviaagr(raw2101: string): VazBodyParamItem[] {
     },
     {
       id: 'eps_volt',
-      label: 'Напряжение бортсети',
+      label: 'Напряжение сети',
       value: `${volt.toFixed(1)} В`,
       numericValue: volt,
       unit: 'В',
@@ -305,7 +305,7 @@ export function parseEpsMando(raw21C2: string): VazBodyParamItem[] {
     },
     {
       id: 'eps_volt',
-      label: 'Напряжение бортсети',
+      label: 'Напряжение сети',
       value: `${volt.toFixed(1)} В`,
       numericValue: volt,
       unit: 'В',
@@ -325,8 +325,8 @@ export function parseEpsVestaCan(frames: Record<string, string>): VazBodyParamIt
   if (pMode && pMode.length >= 4) {
     const modeCode = pMode[3] & 0x07;
     const modeMap: Record<number, string> = {
-      1: 'Останов ДВС',
-      2: 'Повыш. мощн. (ожидание усил.)',
+      1: 'Двигатель заглушён',
+      2: 'Готовность к усилению',
       3: 'Нормальный режим усиления',
       4: 'Неизвестный режим',
       5: 'Пониженное усиление',
@@ -335,7 +335,7 @@ export function parseEpsVestaCan(frames: Record<string, string>): VazBodyParamIt
     };
     out.push({
       id: 'eps_mode',
-      label: 'Режим работы ЭУР',
+      label: 'Режим усилителя руля',
       value: modeMap[modeCode] || `Код ${modeCode}`,
       numericValue: modeCode,
       status: modeCode === 3 || modeCode === 2 ? 'ok' : 'info'
@@ -353,7 +353,7 @@ export function parseEpsVestaCan(frames: Record<string, string>): VazBodyParamIt
     };
     out.push({
       id: 'eps_fault_state',
-      label: 'Статус неисправности ЭУР',
+      label: 'Состояние усилителя руля',
       value: faultMap[faultCode] || `Код ${faultCode}`,
       numericValue: faultCode,
       status: faultCode === 0 ? 'ok' : faultCode === 3 ? 'neutral' : 'warn'
@@ -389,7 +389,7 @@ export function parseEpsVestaCan(frames: Record<string, string>): VazBodyParamIt
     };
     out.push({
       id: 'eps_engine_state',
-      label: 'Состояние ДВС (по CAN)',
+      label: 'Состояние двигателя',
       value: engMap[engCode] || `Код ${engCode}`,
       numericValue: engCode,
       status: engCode === 2 || engCode === 3 ? 'ok' : 'neutral'
@@ -403,11 +403,11 @@ export function parseEpsVestaCan(frames: Record<string, string>): VazBodyParamIt
       0: 'Нет ошибок',
       1: 'Ошибка идентификатора ключа',
       2: 'Ошибка счётчика ключа',
-      3: 'Нет связи электромотора с ЭБУ'
+      3: 'Нет связи электромотора с блоком управления'
     };
     out.push({
       id: 'eps_auth_state',
-      label: 'Связь / аутентификация ЭУР',
+      label: 'Связь усилителя руля',
       value: commMap[commCode] || `Код ${commCode}`,
       numericValue: commCode,
       status: commCode === 0 ? 'ok' : 'warn'

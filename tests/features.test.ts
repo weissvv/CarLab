@@ -128,7 +128,7 @@ describe('src/features/terminal', () => {
     setActiveTab('tab-terminal');
     syncTerminalFromLogger(logger);
     expect(terminalEntries.value.length).toBe(1);
-    expect(terminalStatsText.value).toContain('TX:1');
+    expect(terminalStatsText.value).toContain('Отпр.: 1');
 
     for (let i = 0; i < TERMINAL_VIEW_LIMIT + 20; i++) {
       appendTerminalEntry(logger, 'rx', `6101_${i}`, 'tab-terminal');
@@ -165,7 +165,7 @@ describe('src/features/terminal', () => {
         reason: 'disconnect',
         updatedAt: 1
       })
-    ).toBe('42 зап. • ERR:2 • TO:1 • vLinker');
+    ).toBe('42 зап. • ошибок: 2 • нет ответа: 1 • vLinker');
   });
 });
 
@@ -182,7 +182,7 @@ describe('src/features/dtc', () => {
     expect(dtcClearMuted.value).toBe(true);
 
     setConnectionState('connected');
-    expect(dtcIdleMessage.value).toContain('Считать ошибки');
+    expect(dtcIdleMessage.value).toContain('Считать');
 
     setActiveProfile(
       { id: 'obd2_auto', name: 'OBD-II Auto', shortBadge: 'OBD-II', protocolType: 'obd2' },
@@ -246,11 +246,11 @@ describe('src/features/dtc', () => {
 
     await clearDtcAction(host);
     expect(dtcViewMode.value).toBe('clean');
-    expect(dtcCleanTitle.value).toBe('Ошибки ЭБУ успешно сброшены');
+    expect(dtcCleanTitle.value).toBe('Ошибки успешно сброшены');
     expect(dtcCleanSubtitle.value).toContain('12.5 ч');
     expect(dtcClearMuted.value).toBe(true);
     expect(badgeCount).toBe(0);
-    expect(logs).toContain('Ошибки ЭБУ успешно сброшены');
+    expect(logs).toContain('Ошибки успешно сброшены');
   });
 });
 
@@ -488,7 +488,7 @@ describe('src/features/actuators', () => {
     alerts.length = 0;
     currentSafety = { speed: 0, rpm: 850, throttle: 0, flags: { idle: false } };
     await testActuatorAction(host, 'inj3_test');
-    expect(alerts.some((a) => /холостого хода/i.test(a))).toBe(true);
+    expect(alerts.some((a) => /холостом ходу|холостого хода/i.test(a))).toBe(true);
     expect(cylinderBalanceResults.value.inj3_test).toBeUndefined();
 
     clearCylinderBalanceResultsAction();
@@ -646,6 +646,12 @@ describe('src/features/passport (recorder 21 05 / 22 00 05)', () => {
     const sections = buildEcuInfoSections({
       protocol: 'Итэлма М73 (K-Line)',
       bus: 'K-Line',
+      hardwareId: '21126-1411020-11',
+      passport1A80: {
+        hardwareId: '21126-1411020-11',
+        softwareVersion: 'I373DA02',
+        supplierCode: '0102030405'
+      },
       recorder: {
         vin: 'XTA217030A0000001',
         engineCode: '21126',
@@ -654,7 +660,7 @@ describe('src/features/passport (recorder 21 05 / 22 00 05)', () => {
         totalMileageKm: 123456.7,
         totalFuelLiters: 9876.5,
         totalEngineTimeMin: 54321,
-        overheatTimeMin: 4,
+        overheatTimeSec: 3665,
         knockTimeMin: 12,
         overRevCount: 3,
         engineStartsCount: 4200,
@@ -672,14 +678,18 @@ describe('src/features/passport (recorder 21 05 / 22 00 05)', () => {
         timestamp: 1700000000000
       }
     });
-    const recSection = sections.find((s) => s.title.includes('Регистратор'));
+    const recSection = sections.find((s) => /регистратор/i.test(s.title));
     expect(recSection).toBeDefined();
     const rowMap = new Map(recSection?.rows);
-    expect(rowMap.get('Время с неисправным ДК')).toBe('7 мин');
+    expect(rowMap.get('Время с перегревом')).toBe('1 ч 1 мин 5 с');
+    expect(rowMap.get('Время с неисправным датчиком кислорода')).toBe('7 мин');
     expect(rowMap.get('Время с прочими ошибками')).toBe('11 мин');
     expect(rowMap.get('Время на высоких оборотах')).toBe('18 мин');
     expect(rowMap.get('Время на полной нагрузке')).toBe('25 мин');
     expect(rowMap.get('Критический перегрев')).toBe('1 мин');
     expect(rowMap.get('Критические пропуски')).toBe('0 мин');
+    const identSection = sections.find((s) => /1A 80/i.test(s.title));
+    expect(identSection).toBeDefined();
+    expect(new Map(identSection?.rows).get('Каталожный номер ЭБУ')).toBe('21126-1411020-11');
   });
 });

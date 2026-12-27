@@ -178,7 +178,7 @@ export const VAZ_CHASSIS_BODY_MODULES: VazBodyModule[] = [
     paramCmds: [],
     parserKind: 'eps_none',
     paramsNote:
-      'Для ЭУР XRay CAN подтверждены идентификация (21 80), чтение (17 FF 00 / 19 02) и сброс DTC.',
+      'Для электроусилителя руля XRay поддерживаются паспорт блока, чтение и сброс ошибок.',
     actuators: []
   },
 
@@ -327,7 +327,7 @@ export const VAZ_CHASSIS_BODY_MODULES: VazBodyModule[] = [
     paramCmds: [],
     parserKind: 'srs_none',
     paramsNote:
-      'Для блока SRS поддерживаются идентификация, чтение и сброс DTC (ИМ заблокированы ради безопасности).',
+      'Для блока подушек безопасности доступны только паспорт, чтение и сброс ошибок (проверка механизмов отключена ради безопасности).',
     scanRepresentative: true,
     actuators: []
   },
@@ -349,7 +349,7 @@ export const VAZ_CHASSIS_BODY_MODULES: VazBodyModule[] = [
     paramCmds: [],
     parserKind: 'srs_none',
     paramsNote:
-      'Для блока SRS поддерживаются идентификация, чтение и сброс DTC (ИМ заблокированы ради безопасности).',
+      'Для блока подушек безопасности доступны только паспорт, чтение и сброс ошибок (проверка механизмов отключена ради безопасности).',
     actuators: []
   },
   {
@@ -373,7 +373,7 @@ export const VAZ_CHASSIS_BODY_MODULES: VazBodyModule[] = [
     paramCmds: [],
     parserKind: 'srs_none',
     paramsNote:
-      'Для SRS Takata CAN поддерживаются только идентификация, чтение и сброс DTC. ИМ строго отключены по безопасности.',
+      'Для блока подушек безопасности Takata доступны только паспорт, чтение и сброс ошибок (проверка механизмов отключена ради безопасности).',
     scanRepresentative: true,
     actuators: []
   },
@@ -399,7 +399,7 @@ export const VAZ_CHASSIS_BODY_MODULES: VazBodyModule[] = [
     paramCmds: [],
     parserKind: 'srs_none',
     paramsNote:
-      'Для SRS Vesta / XRay / Largus 2 CAN поддерживаются только идентификация, чтение и сброс DTC. ИМ строго отключены по безопасности.',
+      'Для блока подушек безопасности Vesta / XRay / Largus 2 доступны только паспорт, чтение и сброс ошибок (проверка механизмов отключена ради безопасности).',
     scanRepresentative: true,
     actuators: []
   },

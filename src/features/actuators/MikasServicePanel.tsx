@@ -84,7 +84,7 @@ export function MikasServicePanel({
         <div class="glass-card mb-3" id="mikasCalibrationsCard">
           <div class="panel-header">
             <div>
-              <h2 class="panel-heading">Калибровки и коррекции ЭБУ</h2>
+              <h2 class="panel-heading">Калибровки и коррекции двигателя</h2>
               <p class="panel-sub">
                 {`${familyLabel} • строгий контроль диапазонов, запись с подтверждением при 0 км/ч`}
               </p>
@@ -127,7 +127,7 @@ export function MikasServicePanel({
                       </div>
                     </div>
                     <span class="badge-health badge-health-neutral">
-                      {isBusy ? 'Обмен...' : spec.isPersistent ? 'EEPROM' : 'ОЗУ'}
+                      {isBusy ? 'Обмен...' : spec.isPersistent ? 'Постоянно' : 'Временно'}
                     </span>
                   </div>
 
@@ -197,7 +197,7 @@ export function MikasServicePanel({
                           void writeMikasCalibrationAction(host, familyId, spec.key);
                         }}
                       >
-                        {spec.isPersistent ? 'Сохранить в ЭБУ' : 'Применить'}
+                        {spec.isPersistent ? 'Сохранить в блок' : 'Применить'}
                       </button>
                       <button
                         class="glass-btn btn-glass-secondary reg-action-btn"
@@ -248,7 +248,7 @@ export function MikasServicePanel({
               {/* Шаг 1: проверка условий */}
               <div class="trans-service-step">
                 <div class="trans-step-label">
-                  Шаг 1. Проверка зажигания, нулевых оборотов (0 об/мин) и АКБ
+                  Шаг 1. Проверка зажигания, заглушенного двигателя и аккумулятора
                 </div>
                 <div class="trans-step-actions">
                   <button
@@ -302,11 +302,9 @@ export function MikasServicePanel({
                 ) : null}
               </div>
 
-              {/* Шаг 2: запуск routine шага 1 */}
+              {/* Шаг 2: запуск шага 1 */}
               <div class="trans-service-step">
-                <div class="trans-step-label">
-                  {`Шаг 2. Обучение нулевого упора (команда ${throttleProc.commandHex})`}
-                </div>
+                <div class="trans-step-label">Шаг 2. Обучение начального положения дросселя</div>
                 <div class="trans-step-actions">
                   <button
                     type="button"
@@ -322,16 +320,14 @@ export function MikasServicePanel({
                   >
                     {serviceBusy && wizard.phase === 'running_step1'
                       ? 'Выполняется шаг 1...'
-                      : `Запустить шаг 1 (${throttleProc.commandHex})`}
+                      : 'Запустить шаг 1'}
                   </button>
                 </div>
               </div>
 
-              {/* Шаг 3: ход педали и завершение routine шага 2 */}
+              {/* Шаг 3: ход педали и завершение */}
               <div class="trans-service-step">
-                <div class="trans-step-label">
-                  {`Шаг 3. Полный ход педали газа и завершение (${throttleProc.step2CommandHex || '3111'})`}
-                </div>
+                <div class="trans-step-label">Шаг 3. Полный ход педали газа и завершение</div>
                 <label class="trans-confirm-checkbox">
                   <input
                     type="checkbox"
@@ -363,8 +359,8 @@ export function MikasServicePanel({
                     }}
                   >
                     {serviceBusy && wizard.phase === 'running_step2'
-                      ? 'Завершение и чтение статуса...'
-                      : `Завершить калибровку (${throttleProc.step2CommandHex || '3111'})`}
+                      ? 'Завершение и проверка...'
+                      : 'Завершить калибровку'}
                   </button>
                 </div>
               </div>
@@ -395,7 +391,7 @@ export function MikasServicePanel({
                     </div>
                   ) : null}
                   {wizard.nrcHex ? (
-                    <div class="trans-status-nrc">{`Код ответа ЭБУ: NRC 0x${wizard.nrcHex}`}</div>
+                    <div class="trans-status-nrc">{`Код отказа блока: ${wizard.nrcHex}`}</div>
                   ) : null}
                 </div>
               ) : null}
@@ -495,7 +491,7 @@ export function MikasServicePanel({
             >
               <div class="trans-status-msg">{lastServiceRes.message}</div>
               {lastServiceRes.nrcHex ? (
-                <div class="trans-status-nrc">{`Код ответа ЭБУ: NRC 0x${lastServiceRes.nrcHex}`}</div>
+                <div class="trans-status-nrc">{`Код отказа блока: ${lastServiceRes.nrcHex}`}</div>
               ) : null}
             </div>
           ) : null}

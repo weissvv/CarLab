@@ -6,7 +6,7 @@
  */
 
 import type { AdcProfileKind } from '../adc-evaluator';
-import { lookupDtc as lookupCatalogDtc, VAZ_BODY_DTC_DICT } from '../dtc-catalog';
+import { lookupDtc as lookupCatalogDtc } from '../dtc-catalog';
 import { logElmCloneWarningIfNeeded } from '../elm-bus-tracker';
 import {
   type ElmConnectionOptions,
@@ -31,6 +31,21 @@ import type {
   VehicleProfile
 } from '../types';
 import { BaseProtocol } from './base';
+import {
+  bytesToAscii as _bytesToAscii,
+  cleanElmHex as _cleanHex,
+  formatDtc2Bytes as _formatDtc2Bytes,
+  hexToBytes as _hexToBytes,
+  isAtOk as _isAtOk,
+  round1 as _round1,
+  round2 as _round2,
+  round3 as _round3,
+  s8 as _s8,
+  s16beBytes as _s16be,
+  stripLeadingPending78 as _stripLeadingPending78,
+  u16beBytes as _u16be,
+  u16leBytes as _u16le
+} from './hex-utils';
 import {
   isBusInitErrorResponse,
   isLegacyElmV13,
@@ -57,25 +72,7 @@ import {
 } from './m73';
 import { type EngineParamsInput, IsoTpParser } from './obd2';
 import {
-  VAZ_BODY_GROUPS,
-  VAZ_BODY_MODULES,
-  type VazBodyActuatorAction,
-  type VazBodyActuatorRunOptions,
-  type VazBodyActuatorRunResult,
-  type VazBodyBrand,
-  type VazBodyBus,
-  type VazBodyBusFilter,
-  type VazBodyDtcProtocol,
-  VazBodyFrameParsers,
-  type VazBodyGroup,
-  type VazBodyLiveData,
-  type VazBodyModule,
-  type VazBodyParamItem,
-  type VazBodyParserKind,
-  VazBodyScanner,
-  type VazBodyScanResult
-} from './vaz-body-modules';
-import {
+  VAZ_CAN_220001_CUSTOM_PIDS,
   VAZ_CAN_220002_CUSTOM_PIDS,
   VAZ_CAN_220007_CUSTOM_PIDS,
   VazCanFrameParsers,
@@ -122,7 +119,7 @@ import {
   VazLegacyKlineProtocol,
   VazLegacyParsers
 } from './vaz-legacy-kline';
-import { parseRecorder2105Frame, readKlineRecorder2105 } from './vaz-recorder';
+import { readKlineRecorder2105 } from './vaz-recorder';
 
 export type {
   DetectedVazBus,
@@ -138,19 +135,6 @@ export type {
   FirmwareIdentification,
   IdentificationConfidence,
   IdentifyFirmwareInput,
-  VazBodyActuatorAction,
-  VazBodyActuatorRunOptions,
-  VazBodyActuatorRunResult,
-  VazBodyBrand,
-  VazBodyBus,
-  VazBodyBusFilter,
-  VazBodyDtcProtocol,
-  VazBodyGroup,
-  VazBodyLiveData,
-  VazBodyModule,
-  VazBodyParamItem,
-  VazBodyParserKind,
-  VazBodyScanResult,
   VazBusKind,
   VazEcuFamily
 };
@@ -163,12 +147,7 @@ export {
   FIRMWARE_IDENT_RULES,
   HARDWARE_IDENT_RULES,
   identifyEcuFirmware,
-  VAZ_BODY_DTC_DICT,
-  VAZ_BODY_GROUPS,
-  VAZ_BODY_MODULES,
   VAZ_ECU_FAMILIES,
-  VazBodyFrameParsers,
-  VazBodyScanner,
   VazCanFrameParsers,
   VazCanUdsProtocol,
   VazEms31xxProtocol,
@@ -179,75 +158,11 @@ export {
 interface VazIdentResult {
   bus: DetectedVazBus;
   firmware: string;
+  hardwareId?: string;
   raw: string;
   radr?: string;
-}
-
-function _round1(v: number): number {
-  return Math.round(v * 10) / 10;
-}
-function _round2(v: number): number {
-  return Math.round(v * 100) / 100;
-}
-function _round3(v: number): number {
-  return Math.round(v * 1000) / 1000;
-}
-
-function _s8(b: number): number {
-  return b > 127 ? b - 256 : b;
-}
-function _u16le(lo: number, hi: number): number {
-  return ((hi & 0xff) << 8) | (lo & 0xff);
-}
-function _u16be(hi: number, lo: number): number {
-  return ((hi & 0xff) << 8) | (lo & 0xff);
-}
-function _s16be(hi: number, lo: number): number {
-  const v = _u16be(hi, lo);
-  return v > 32767 ? v - 65536 : v;
-}
-
-function _isAtOk(resp: string | null | undefined): boolean {
-  const clean = String(resp || '')
-    .replace(/[\s\r\n>]/g, '')
-    .toUpperCase();
-  return clean.includes('OK') && !/ERROR|\?/.test(clean);
-}
-
-function _stripLeadingPending78(hex: string, reqSidHex: string): string {
-  if (!hex) return '';
-  const sid = reqSidHex.slice(0, 2).toUpperCase();
-  return hex.replace(new RegExp(`^(?:7F${sid}78)+`), '');
-}
-
-function _cleanHex(raw: string | null | undefined): string {
-  return String(raw || '')
-    .replace(/SEARCHING\.*/gi, '')
-    .replace(
-      /(?:ELM327[^\r\n]*|BUS\s*INIT\s*:?[^\r\n]*|UNABLE\s*TO\s*CONNECT|BUFFER\s*FULL|LV\s*RESET|NO\s*DATA|BUS\s*ERROR|BUS\s*BUSY|CAN\s*ERROR|FB\s*ERROR|DATA\s*ERROR|STOPPED|\bERROR\b|\bOK\b|\?|>)/gi,
-      ''
-    )
-    .replace(/[^0-9A-Fa-f]/g, '')
-    .toUpperCase();
-}
-
-function _hexToBytes(hex: string | null | undefined): Uint8Array {
-  const clean = _cleanHex(hex);
-  const len = clean.length >> 1;
-  const out = new Uint8Array(len);
-  for (let i = 0; i < len; i++) {
-    out[i] = Number.parseInt(clean.slice(i * 2, i * 2 + 2), 16);
-  }
-  return out;
-}
-
-function _bytesToAscii(bytes: Uint8Array, start = 0, end = bytes.length): string {
-  let s = '';
-  for (let i = start; i < Math.min(bytes.length, end); i++) {
-    const b = bytes[i];
-    if (b >= 0x20 && b <= 0x7e) s += String.fromCharCode(b);
-  }
-  return s.trim();
+  canBusConfigured?: boolean;
+  cachedCanResponses?: Record<string, string>;
 }
 
 function _checkKwpNegativeNrc(
@@ -269,15 +184,6 @@ function _checkKwpNegativeNrc(
 function _hasKwpResponsePending78(rawResp: string | null | undefined, reqSidHex: string): boolean {
   const clean = _cleanHex(stripDataErrorTail(rawResp).text);
   return clean.includes(`7F${reqSidHex.toUpperCase()}78`);
-}
-
-function _formatDtc2Bytes(b1: number, b2: number): string {
-  const prefix = ['P', 'C', 'B', 'U'][(b1 >> 6) & 0x03];
-  const d1 = (b1 >> 4) & 0x03;
-  const d2 = (b1 & 0x0f).toString(16);
-  const d3 = ((b2 >> 4) & 0x0f).toString(16);
-  const d4 = (b2 & 0x0f).toString(16);
-  return `${prefix}${d1}${d2}${d3}${d4}`.toUpperCase();
 }
 
 function _extractKwpPayload(
@@ -442,10 +348,11 @@ export const VazFrameParsers = {
   },
 
   parseM74KlineFrame2101(rawResp: string, target?: TelemetryData | null): TelemetryData | null {
-    // Итэлма М74 / М75 K-Line 21 01 (ответ 61 01, Big-Endian)
+    // Итэлма М74 / М74K / М75 и ВАЗ Bosch ME17.9.7(1) K-Line 21 01 (`kl.java` G1, ответ 61 01, Big-Endian)
     const b = _extractKwpPayload(rawResp, 0x61);
     if (!b || b.length < 35 || b[1] !== 0x01) return null;
     const d = target || BaseProtocol.createEmptyData();
+    if (!d.customSensors) d.customSensors = {};
     d.dtcCount = b[2] || 0;
     d.voltage = _round2(b[3] / 10);
     d.temp = _round1(_u16be(b[4], b[5]) * 0.75 - 48);
@@ -454,15 +361,24 @@ export const VazFrameParsers = {
     d.spark = _round1(_s8(b[9]) * 0.75);
     d.injTime = _round2(_u16be(b[10], b[11]) * 0.00634);
     d.throttle = _round1((_u16be(b[12], b[13]) * 100) / 4096);
+    d.customSensors.pedalPos = _round1((_u16be(b[14], b[15]) * 100) / 65536);
     d.frlLoad = _round2((_u16be(b[16], b[17]) * 75) / 3200);
+    d.cycleAir = _round1(_u16be(b[18], b[19]) / 10);
     d.lambdaCorr = _round3(b[20] / 256 + 0.5);
     d.o2Volt = _round3(b[21] / 200);
+    d.o2Period = _round2(b[22] / 100);
     d.o2Volt2 = _round3(b[23] / 200);
     d.multAdapt = _round3(_u16be(b[24], b[25]) / 32768);
     d.altitudeFactor = _round3(b[26] / 64);
+    d.addAdapt = _round3((_s16be(b[27], b[28]) * 4) / 10000);
     d.targetLambda = _round3(_u16be(b[29], b[30]) / 32768);
+    d.unbalanceRpm = _round3(_s8(b[31]) / 4096);
+    d.knockVolt = _round3(b[32] / 256);
     d.fuelRate = _round2(_u16be(b[33], b[34]) * 0.00215);
     if (b.length > 35) d.intakeTemp = _round1(b[35] * 0.75 - 48);
+    if (b.length > 37) d.purgeRate = _round1((_u16be(b[36], b[37]) * 100) / 65536);
+    // В OpenDiag (`kl.java` L2091) `u16be(b[38..39]) / 16384` (0..2.0); в UI CarLab `calcLoad` в % (`× 100`)
+    if (b.length > 39) d.calcLoad = _round1((_u16be(b[38], b[39]) * 100) / 16384);
     if (b.length > 40) d.sparkRetard = _round1(_s8(b[40]) * 0.75);
     if (b.length > 41) d.idleTarget = b[41] * 10;
     if (b.length > 43) d.idleAdapt = _round2((_s16be(b[42], b[43]) * 100) / 32768);
@@ -494,6 +410,13 @@ export const VazFrameParsers = {
       d.flags.o2Ready = (f2 & 0x20) !== 0;
       d.flags.baseAdapt = (f2 & 0x40) !== 0;
       d.flags.purgeActive = (f2 & 0x80) !== 0;
+      if (b.length > 60) {
+        const f60 = b[60];
+        d.flags.misfirePaused = (f60 & 0x01) !== 0;
+        d.flags.roughRoadFlag = (f60 & 0x02) !== 0;
+        d.flags.o2_2_loop = (f60 & 0x04) !== 0;
+        d.flags.o2_2_ready = (f60 & 0x08) !== 0;
+      }
     }
     if (b.length > 57) {
       const w56 = _u16be(b[56], b[57]);
@@ -504,12 +427,13 @@ export const VazFrameParsers = {
       d.ecuChecksum = _u16be(b[58], b[59]);
     }
     if (d.rpm > 100 && d.maf > 0) {
-      d.cycleAir = _round1((d.maf * 8333.33) / d.rpm);
+      if (!d.cycleAir) {
+        d.cycleAir = _round1((d.maf * 8333.33) / d.rpm);
+      }
       d.enginePower = _round2(d.maf / 3.49);
       d.engineTorque = d.rpm > 200 ? _round2((d.enginePower * 7016) / d.rpm) : 0;
       d.dutyCycle = _round1((d.injTime * d.rpm) / 1200);
     } else {
-      d.cycleAir = 0;
       d.enginePower = 0;
       d.engineTorque = 0;
       d.dutyCycle = 0;
@@ -518,11 +442,31 @@ export const VazFrameParsers = {
     return d;
   },
 
-  parseMe1797KlineFrame2101(rawResp: string, target?: TelemetryData | null): TelemetryData | null {
-    // Bosch ME17.9.7 K-Line 21 01 (ответ 61 01, Big-Endian)
+  parseMe1797KlineFrame2101(
+    rawResp: string,
+    target?: TelemetryData | null,
+    opts?: { v1?: number; hardwareId?: string } | null
+  ): TelemetryData | null {
+    // УАЗ Bosch ME17.9.7 / ME17.9.71 K-Line 21 01 (`hf.java` / `lg.java` / `ah.java`, ответ 61 01, Big-Endian).
+    // Для УАЗ ME17.9.71 MAP (ID 38, `ah.java` v1 = 2) смещения начиная с байта 46 сдвинуты на +2.
     const b = _extractKwpPayload(rawResp, 0x61);
     if (!b || b.length < 50 || b[1] !== 0x01) return null;
     const d = target || BaseProtocol.createEmptyData();
+    if (!d.customSensors) d.customSensors = {};
+
+    const v1 =
+      opts?.v1 === 2
+        ? 2
+        : opts?.v1 === 0
+          ? 0
+          : (opts?.hardwareId &&
+                /\b(?:3163-3763014-30|3163-3763015|316300-3763015|220695-3763014-30|315195-3763014-30)\b/i.test(
+                  opts.hardwareId
+                )) ||
+              b.length >= 133
+            ? 2
+            : 0;
+
     d.rpm = Math.round(_u16be(b[2], b[3]) * 0.25);
     d.idleTarget = Math.round(_u16be(b[4], b[5]) * 0.25);
     d.temp = _round1(_u16be(b[8], b[9]) * 0.75 - 48);
@@ -531,6 +475,7 @@ export const VazFrameParsers = {
     d.altitudeFactor = _round3(b[12] / 64);
     d.spark = _round1(_s8(b[13]) * 0.75);
     d.maf = _round1(_u16be(b[19], b[20]) / 10);
+    d.customSensors.pedalPos = Math.floor((_u16be(b[23], b[24]) * 100) / 65536);
     d.throttle = _round2((_u16be(b[25], b[26]) * 100) / 4096);
     d.injTime = _round2(_u16be(b[27], b[28]) * 0.0064);
     d.frlLoad = _round2((_u16be(b[29], b[30]) * 3) / 128);
@@ -541,37 +486,71 @@ export const VazFrameParsers = {
     d.o2Volt2 = _round3(b[40] / 100);
     d.lambdaCorr = _round3(b[41] / 256 + 0.5);
     d.multAdapt = _round3(_u16be(b[42], b[43]) / 32768);
-    d.airTargetIdle = _round2(_u16be(b[46], b[47]) / 640);
-    d.voltage = _round2(b[49] / 10);
-    if (b.length >= 74) {
-      // Пропуски воспламенения Bosch ME17.9.7 K-Line (байты 66..77)
-      const cyl1 = _u16be(b[66], b[67]);
-      const cyl2 = _u16be(b[68], b[69]);
-      const cyl3 = _u16be(b[70], b[71]);
-      const cyl4 = _u16be(b[72], b[73]);
+
+    if (b.length > v1 + 47) d.airTargetIdle = _round2(_u16be(b[v1 + 46], b[v1 + 47]) / 640);
+    if (b.length > v1 + 49) {
+      d.voltage = _round2(b[v1 + 49] / 10);
+      d.adc.volt = d.voltage;
+    }
+
+    // Встроенный АЦП УАЗ ME17.9.7 / ME17.9.71 K-Line (байты v1+49..v1+64, `hf.java`/`lg.java`/`ah.java` J1)
+    if (v1 === 0 && b.length > 51) {
+      d.adc.maf = _round3((_u16be(b[50], b[51]) * 1.25) / 256);
+    }
+    if (b.length > v1 + 53) {
+      const tps1V = _round3(_u16be(b[v1 + 52], b[v1 + 53]) * 0.003227);
+      d.adc.tps = tps1V;
+      d.customSensors.adcTps1 = tps1V;
+    }
+    if (b.length > v1 + 55) {
+      d.customSensors.adcTps2 = _round3(_u16be(b[v1 + 54], b[v1 + 55]) * 0.003227);
+    }
+    if (b.length > v1 + 57) {
+      d.customSensors.adcPedal1 = _round3(_u16be(b[v1 + 56], b[v1 + 57]) * 0.003227);
+    }
+    if (b.length > v1 + 59) {
+      d.customSensors.adcPedal2 = _round3(_u16be(b[v1 + 58], b[v1 + 59]) * 0.003227);
+    }
+    if (b.length > v1 + 60) d.adc.o2 = _round3(b[v1 + 60] * 0.005);
+    if (b.length > v1 + 61) d.adc.o2_2 = _round3(b[v1 + 61] * 0.005);
+    if (b.length > v1 + 62) d.customSensors.adcKnockBg = _round3(b[v1 + 62] / 256);
+    if (b.length > v1 + 63) d.customSensors.adcHumidityV = _round3(b[v1 + 63] / 100);
+
+    if (b.length >= v1 + 74) {
+      // Пропуски воспламенения УАЗ Bosch ME17.9.7 / ME17.9.71 K-Line (байты v1+66..v1+77)
+      const cyl1 = _u16be(b[v1 + 66], b[v1 + 67]);
+      const cyl2 = _u16be(b[v1 + 68], b[v1 + 69]);
+      const cyl3 = _u16be(b[v1 + 70], b[v1 + 71]);
+      const cyl4 = _u16be(b[v1 + 72], b[v1 + 73]);
       d.misfires.cyl1 = cyl1;
       d.misfires.cyl2 = cyl2;
       d.misfires.cyl3 = cyl3;
       d.misfires.cyl4 = cyl4;
       d.misfires.cylSum = cyl1 + cyl2 + cyl3 + cyl4;
       d.misfires.total = d.misfires.cylSum;
-      if (b.length >= 78) {
-        d.misfires.cycle = b[74] + b[75] + b[76] + b[77];
+      if (b.length >= v1 + 78) {
+        d.misfires.cycle = b[v1 + 74] + b[v1 + 75] + b[v1 + 76] + b[v1 + 77];
       }
     }
-    if (b.length > 89) {
+    if (b.length > v1 + 89) {
       d.sparkRetard = _round1(
-        Math.max(0, -_s8(b[86]) * 0.75, -_s8(b[87]) * 0.75, -_s8(b[88]) * 0.75, -_s8(b[89]) * 0.75)
+        Math.max(
+          0,
+          -_s8(b[v1 + 86]) * 0.75,
+          -_s8(b[v1 + 87]) * 0.75,
+          -_s8(b[v1 + 88]) * 0.75,
+          -_s8(b[v1 + 89]) * 0.75
+        )
       );
     }
-    if (b.length > 106) d.dtcCount = b[106];
-    if (b.length > 109) d.speed = Math.round(_u16be(b[108], b[109]) / 128);
-    if (b.length > 111) d.fuelRate = _round2(_u16be(b[110], b[111]) * 0.00215);
+    if (b.length > v1 + 106) d.dtcCount = b[v1 + 106];
+    if (b.length > v1 + 109) d.speed = Math.round(_u16be(b[v1 + 108], b[v1 + 109]) / 128);
+    if (b.length > v1 + 111) d.fuelRate = _round2(_u16be(b[v1 + 110], b[v1 + 111]) * 0.00215);
     if (d.flags) {
-      const f48 = b[48] || 0;
-      const f107 = b.length > 107 ? b[107] : 0;
-      const f116 = b.length > 116 ? b[116] : 0;
-      d.flags.idle = b.length > 107 ? (f107 & 0x08) !== 0 : (f48 & 0x01) !== 0;
+      const f48 = b.length > v1 + 48 ? b[v1 + 48] : 0;
+      const f107 = b.length > v1 + 107 ? b[v1 + 107] : 0;
+      const f116 = b.length > v1 + 116 ? b[v1 + 116] : 0;
+      d.flags.idle = b.length > v1 + 107 ? (f107 & 0x08) !== 0 : (f48 & 0x01) !== 0;
       d.flags.fuelCut = (f107 & 0x10) !== 0;
       d.flags.fullLoad = (f107 & 0x20) !== 0;
       d.flags.lambda = (f48 & 0x01) !== 0;
@@ -601,7 +580,7 @@ export const VazFrameParsers = {
     target?: TelemetryData | null,
     opts?: { isMap?: boolean; familyId?: string } | null
   ): TelemetryData | null {
-    // Итэлма М74 / М74K / М75 / Bosch ME17.9.7 K-Line 21 03 (ответ 61 03, формат аналогичен UDS 62 00 03)
+    // Итэлма М74 / М74K / М75 / ВАЗ Bosch ME17.9.7(1) K-Line 21 03 (`kl.java` I1, E1 = false)
     const b = _extractKwpPayload(rawResp, 0x61);
     if (!b || b.length < 16 || b[1] !== 0x03) return null;
     const d = target || BaseProtocol.createEmptyData();
@@ -611,8 +590,11 @@ export const VazFrameParsers = {
     d.adc.temp = _round3((b[3] * 5) / 256);
     d.adc.airTemp = _round3((b[4] * 5) / 256);
 
+    // `kl.java` I1 L3028: для чётных ID (М74K = 12, ВАЗ ME17.9.7 = 14) — `u16be * 5 / 1023` (В);
+    // для нечётных ID (М74 = 11, М75 = 13) — `u16be / 10.0` (частотный ДМРВ).
     const rawAirAdc = _u16be(b[5], b[6]);
-    const useVoltsScale = Boolean(opts?.isMap) || rawAirAdc <= 1023;
+    const useVoltsScale =
+      Boolean(opts?.isMap) || opts?.familyId === 'vaz_me1797' || opts?.familyId === 'vaz_m74k';
     d.adc.maf = useVoltsScale ? _round3((rawAirAdc * 5) / 1023) : _round3(rawAirAdc / 10);
 
     d.adc.o2 = _round3((_u16be(b[7], b[8]) * 1.25) / 1024);
@@ -628,7 +610,8 @@ export const VazFrameParsers = {
     d.adc.o2Resist1 = b.length > 17 ? _u16be(b[16], b[17]) * 2 : null;
     if (b.length > 18) d.customSensors.adcPedal2 = _round3(b[18] * 0.025);
     d.adc.o2Resist2 = b.length > 20 ? _u16be(b[19], b[20]) * 2 : null;
-    d.adc.roughRoad = b.length > 22 ? _round3(_u16be(b[21], b[22]) / 13107) : null;
+    // `kl.java` I1 L3196-3204: для K-Line (`!E1`) ДНД — 1 байт `(b[21] * 5) / 256`
+    d.adc.roughRoad = b.length > 21 ? _round3((b[21] * 5) / 256) : null;
     d.adc.roughRoadG = d.adc.roughRoad !== null ? _round2((d.adc.roughRoad - 2.5) / 0.3) : null;
     d.adc.valvePurge = b.length > 23 ? _round3(b[23] * 0.0942) : null;
 
@@ -752,18 +735,19 @@ export const VazFrameParsers = {
 
   parseJ72Frame2104(rawResp: string, target?: TelemetryData | null): TelemetryData | null {
     return parseJ72Frame2104(rawResp, { target });
-  },
-
-  parseRecorder2105(rawResp: string): Recorder2105Data | null {
-    return parseRecorder2105Frame(rawResp);
   }
 };
 
-/** Стандартные поля из K-Line кадра `21 01` М74 / М75 сверх базовой группы `vaz_kline`. */
+/** Стандартные поля из K-Line кадра `21 01` М74 / М75 / ВАЗ ME17.9.7 сверх базовой группы `vaz_kline`. */
 export const VAZ_M74_KLINE_EXTRA_SENSOR_IDS: readonly string[] = Object.freeze([
   'o2Volt2',
+  'o2Period',
   'knockVolt',
+  'unbalanceRpm',
   'frlLoad',
+  'calcLoad',
+  'purgeRate',
+  'addAdapt',
   'multAdapt',
   'targetLambda',
   'altitudeFactor',
@@ -775,15 +759,19 @@ export const VAZ_M74_KLINE_EXTRA_SENSOR_IDS: readonly string[] = Object.freeze([
   'timeSinceResetHours'
 ]);
 
-/** Флаги состояния K-Line М74 / М75 сверх базовой группы `vaz_kline`. */
+/** Флаги состояния K-Line М74 / М75 / ВАЗ ME17.9.7 сверх базовой группы `vaz_kline`. */
 export const VAZ_M74_KLINE_EXTRA_FLAG_KEYS: readonly EcuFlagKey[] = Object.freeze([
   'ac',
   'o2Ready',
   'purgeActive',
-  'baseAdapt'
+  'baseAdapt',
+  'misfirePaused',
+  'roughRoadFlag',
+  'o2_2_loop',
+  'o2_2_ready'
 ]);
 
-/** Стандартные поля из K-Line кадра `21 01` Bosch ME17.9.7 сверх базовой группы `vaz_kline`. */
+/** Стандартные поля из K-Line кадра `21 01` УАЗ Bosch ME17.9.7 / ME17.9.71 сверх базовой группы `vaz_kline`. */
 export const VAZ_ME1797_KLINE_EXTRA_SENSOR_IDS: readonly string[] = Object.freeze([
   'misfires',
   'o2Volt2',
@@ -797,15 +785,20 @@ export const VAZ_ME1797_KLINE_EXTRA_SENSOR_IDS: readonly string[] = Object.freez
   'tempAtStart'
 ]);
 
-/** Флаги состояния K-Line Bosch ME17.9.7 сверх базовой группы `vaz_kline`. */
+/** Флаги состояния K-Line УАЗ Bosch ME17.9.7 / ME17.9.71 сверх базовой группы `vaz_kline`. */
 export const VAZ_ME1797_KLINE_EXTRA_FLAG_KEYS: readonly EcuFlagKey[] = Object.freeze(['o2Ready']);
 
-/** Неравномерность вращения по цилиндрам K-Line М74 / М75 (кадр `21 02`). */
+/** Пользовательские параметры из основного кадра `21 01` (педаль газа). */
+export const VAZ_M74_KLINE_2101_CUSTOM_PIDS: readonly CustomPidDef[] = Object.freeze(
+  VAZ_CAN_220001_CUSTOM_PIDS.map((p) => Object.freeze({ ...p, cmd: '2101' }))
+);
+
+/** Неравномерность вращения по цилиндрам K-Line М74 / М75 / ВАЗ ME17.9.7 (кадр `21 02`). */
 export const VAZ_M74_KLINE_2102_CUSTOM_PIDS: readonly CustomPidDef[] = Object.freeze(
   VAZ_CAN_220002_CUSTOM_PIDS.map((p) => Object.freeze({ ...p, cmd: '2102' }))
 );
 
-/** Параметры детонации и отскоков УОЗ K-Line М74 / М75 (кадр `21 07`). */
+/** Параметры детонации и отскоков УОЗ K-Line М74 / М75 / ВАЗ ME17.9.7 (кадр `21 07`). */
 export const VAZ_M74_KLINE_2107_CUSTOM_PIDS: readonly CustomPidDef[] = Object.freeze(
   VAZ_CAN_220007_CUSTOM_PIDS.map((p) => Object.freeze({ ...p, cmd: '2107' }))
 );
@@ -819,7 +812,6 @@ const ALLOWED_ON_RUNNING_KLINE_ACTUATORS = new Set<string>(['fan1_on', 'fan2_on'
 
 export class VazExtendedProtocol extends BaseProtocol {
   static VAZ_ECU_FAMILIES = VAZ_ECU_FAMILIES;
-  static VAZ_BODY_MODULES = VAZ_BODY_MODULES;
   static detectVazFamilyByFirmware = detectVazFamilyByFirmware;
   static identifyEcuFirmware = identifyEcuFirmware;
   static VazFrameParsers = VazFrameParsers;
@@ -831,6 +823,8 @@ export class VazExtendedProtocol extends BaseProtocol {
   detectedFirmware = '';
   detectedHardwareId = '';
   detectedBus: DetectedVazBus = 'KLINE';
+  private _canBusConfiguredInIdent = false;
+  private _canIdentCache: Record<string, string> = {};
   _canDelegate: VazCanUdsProtocol | null = null;
   _ems31xxDelegate: VazEms31xxProtocol | null = null;
   _legacyDelegate: VazLegacyKlineProtocol | null = null;
@@ -883,7 +877,10 @@ export class VazExtendedProtocol extends BaseProtocol {
     const isCan = fam?.bus === 'CAN';
     const isM73Family = ecuFamily === 'vaz_m73' || ecuFamily === 'vaz_b797';
     const isM74KlineReadiness =
-      ecuFamily === 'vaz_m74' || ecuFamily === 'vaz_m74k' || ecuFamily === 'vaz_m75';
+      ecuFamily === 'vaz_m74' ||
+      ecuFamily === 'vaz_m74k' ||
+      ecuFamily === 'vaz_m75' ||
+      ecuFamily === 'vaz_me1797';
     const hasRecorder = !isLegacy && (isCan || isM73Family);
     return BaseProtocol.createDefaultCapabilities({
       adc: true,
@@ -1083,6 +1080,8 @@ export class VazExtendedProtocol extends BaseProtocol {
       }
       initResp = fallbackKwp.raw;
     }
+    let id91 = '';
+    let id91Raw = '';
     for (const q of ['1A91', '1A9A', '1A80', '2180']) {
       const resp = await this.elm.send(q, 1200).catch(() => '');
       // При BUS INIT: ERROR на текущем (BUS, RADR, TADR)
@@ -1103,9 +1102,51 @@ export class VazExtendedProtocol extends BaseProtocol {
       if (b.length > 4 && (b[0] === 0x5a || b[0] === 0x61)) {
         const ascii = _bytesToAscii(b, 2);
         if (ascii.length >= 3) {
+          if (q === '1A91') {
+            // 1A91 часто содержит каталожный номер (hardwareId), поэтому дочитываем 1A9A для кода ПО
+            id91 = ascii;
+            id91Raw = resp;
+            continue;
+          }
+          if (q === '1A9A') {
+            return {
+              bus: 'KLINE',
+              firmware: ascii,
+              hardwareId: id91 || undefined,
+              raw: resp,
+              radr: targetAddr
+            };
+          }
+          if (id91) {
+            return {
+              bus: 'KLINE',
+              firmware: id91,
+              hardwareId: /\d{4,5}-1411020-\d{2}/i.test(id91) ? id91 : undefined,
+              raw: id91Raw,
+              radr: targetAddr
+            };
+          }
           return { bus: 'KLINE', firmware: ascii, raw: resp, radr: targetAddr };
         }
       }
+      if (q === '1A9A' && id91) {
+        return {
+          bus: 'KLINE',
+          firmware: id91,
+          hardwareId: /\d{4,5}-1411020-\d{2}/i.test(id91) ? id91 : undefined,
+          raw: id91Raw,
+          radr: targetAddr
+        };
+      }
+    }
+    if (id91) {
+      return {
+        bus: 'KLINE',
+        firmware: id91,
+        hardwareId: /\d{4,5}-1411020-\d{2}/i.test(id91) ? id91 : undefined,
+        raw: id91Raw,
+        radr: targetAddr
+      };
     }
     return { bus: 'KLINE', firmware: '', raw: initResp, radr: targetAddr };
   }
@@ -1130,20 +1171,31 @@ export class VazExtendedProtocol extends BaseProtocol {
     ]) {
       await this.elm.send(cmd, 500).catch(() => '');
     }
+    this._canBusConfiguredInIdent = true;
+    const cachedCanResponses: Record<string, string> = {};
     for (const q of ['220091', '22009A', '0904', '22F194', '22F187', '22F191', '2180']) {
       const resp = await this.elm.send(q, 1400).catch(() => '');
       if (!resp) continue;
       // При CAN ERROR мгновенно пропускаем оставшиеся CAN-запросы
       if (this._isCanBusFatalError(resp)) {
+        this._canBusConfiguredInIdent = false;
         return null;
       }
       if (/NO\s*DATA|ERROR|UNABLE|\?/i.test(resp)) continue;
+      cachedCanResponses[q] = resp;
       if (q === '2180') {
         const parsed2180 = Ems31xxFrameParsers.parseIdent2180(resp, 'CAN');
         const fw =
           parsed2180?.asciiIdent || parsed2180?.softwareNumber || parsed2180?.partNumber || '';
         if (fw.length >= 3) {
-          return { bus: 'CAN', firmware: fw, raw: resp };
+          this._canIdentCache = cachedCanResponses;
+          return {
+            bus: 'CAN',
+            firmware: fw,
+            raw: resp,
+            canBusConfigured: true,
+            cachedCanResponses
+          };
         }
         continue;
       }
@@ -1152,11 +1204,19 @@ export class VazExtendedProtocol extends BaseProtocol {
         if (bytes.length > 4 && (bytes[0] === 0x62 || bytes[0] === 0x49)) {
           const ascii = _bytesToAscii(bytes, 3);
           if (ascii.length >= 3) {
-            return { bus: 'CAN', firmware: ascii, raw: resp };
+            this._canIdentCache = cachedCanResponses;
+            return {
+              bus: 'CAN',
+              firmware: ascii,
+              raw: resp,
+              canBusConfigured: true,
+              cachedCanResponses
+            };
           }
         }
       }
     }
+    this._canIdentCache = cachedCanResponses;
     return null;
   }
 
@@ -1170,6 +1230,8 @@ export class VazExtendedProtocol extends BaseProtocol {
     this.detectedMatch = null;
     this.detectedFirmware = '';
     this.detectedHardwareId = '';
+    this._canBusConfiguredInIdent = false;
+    this._canIdentCache = {};
     this._headersFallbackActive = false;
     this._desyncResponseCount = 0;
     this._regulatorBusActive = false;
@@ -1253,8 +1315,12 @@ export class VazExtendedProtocol extends BaseProtocol {
       this.detectedFamily = requested;
       this.detectedBus = 'KLINE';
       this.detectedFirmware = klId.firmware || '';
+      if (klId.hardwareId) {
+        this.detectedHardwareId = klId.hardwareId;
+      }
       this.detectedMatch = identifyEcuFirmware({
         softwareId: this.detectedFirmware,
+        hardwareId: this.detectedHardwareId,
         busHint: 'KLINE'
       }) || {
         familyId: requested.id,
@@ -1308,6 +1374,9 @@ export class VazExtendedProtocol extends BaseProtocol {
       }
       this.detectedBus = ident.bus;
       this.detectedFirmware = ident.firmware || '';
+      if (ident.hardwareId) {
+        this.detectedHardwareId = ident.hardwareId;
+      }
       const registryMatch = identifyEcuFirmware({
         softwareId: ident.firmware,
         hardwareId: this.detectedHardwareId,
@@ -1366,11 +1435,14 @@ export class VazExtendedProtocol extends BaseProtocol {
       ems.delay = this.delay.bind(this);
       await ems.initEcu({
         skipAtZ: true,
-        skipBusInit: this.detectedBus === 'KLINE',
+        skipBusInit:
+          this.detectedBus === 'KLINE' ||
+          (this.detectedBus === 'CAN' && this._canBusConfiguredInIdent),
         initialBus: this.detectedBus,
         initialFirmware: this.detectedFirmware,
         initialHardwareId: this.detectedHardwareId,
-        initialHeadersFallback: this._headersFallbackActive
+        initialHeadersFallback: this._headersFallbackActive,
+        cachedCanResponses: this.detectedBus === 'CAN' ? this._canIdentCache : undefined
       });
       this._ems31xxDelegate = ems;
       this.detectedBus = ems.detectedBus;
@@ -1400,7 +1472,10 @@ export class VazExtendedProtocol extends BaseProtocol {
         customPids: this.profile.customPids || []
       });
       this._canDelegate.delay = this.delay.bind(this);
-      await this._canDelegate.initEcu();
+      await this._canDelegate.initEcu({
+        skipBusConfig: this._canBusConfiguredInIdent,
+        cachedIdentDids: this._canIdentCache
+      });
       if (
         this._canDelegate.isMapVariant &&
         this.detectedFamily.id === 'vaz_m74_can' &&
@@ -1468,7 +1543,11 @@ export class VazExtendedProtocol extends BaseProtocol {
       // K-Line ЭБУ семейства М74 / М74K / М75 (K-Line) / Bosch ME17.9.7 (K-Line):
       // поддерживают 21 01, АЦП 21 03, регистратор 21 05 (с откатом при 7F 21), тесты ИМ и регуляторы IOControl 0x30, а также сброс 11 01 / 11 90
       const famId = this.detectedFamily.id;
-      const hasKlineReadiness = famId === 'vaz_m74' || famId === 'vaz_m74k' || famId === 'vaz_m75';
+      const hasKlineReadiness =
+        famId === 'vaz_m74' ||
+        famId === 'vaz_m74k' ||
+        famId === 'vaz_m75' ||
+        famId === 'vaz_me1797';
       this.capabilities = BaseProtocol.createDefaultCapabilities({
         adc: true,
         actuators: true,
@@ -1533,11 +1612,13 @@ export class VazExtendedProtocol extends BaseProtocol {
   }
 
   private _isM74KlineFamily(famId: string): boolean {
-    return famId === 'vaz_m74' || famId === 'vaz_m74k' || famId === 'vaz_m75';
+    return (
+      famId === 'vaz_m74' || famId === 'vaz_m74k' || famId === 'vaz_m75' || famId === 'vaz_me1797'
+    );
   }
 
   private _isMe1797KlineFamily(famId: string): boolean {
-    return famId === 'vaz_me1797' || famId === 'uaz_me1797';
+    return famId === 'uaz_me1797';
   }
 
   override getExtraSupportedSensorIds(): readonly string[] {
@@ -1586,12 +1667,15 @@ export class VazExtendedProtocol extends BaseProtocol {
     const famId = this._getDirectKlineFamilyId();
     const builtIn: CustomPidDef[] = [];
     if (this._isM74KlineFamily(famId)) {
+      builtIn.push(...VAZ_M74_KLINE_2101_CUSTOM_PIDS);
       if (this._supportsMisfireFrame !== false) {
         builtIn.push(...VAZ_M74_KLINE_2102_CUSTOM_PIDS);
       }
       if (this._supportsKnockFrame2107 !== false) {
         builtIn.push(...VAZ_M74_KLINE_2107_CUSTOM_PIDS);
       }
+    } else if (this._isMe1797KlineFamily(famId)) {
+      builtIn.push(...VAZ_M74_KLINE_2101_CUSTOM_PIDS);
     } else if (isLegacyVazFamily(famId)) {
       builtIn.push(...getLegacyVazBuiltInCustomPids(famId));
     }
@@ -1628,6 +1712,7 @@ export class VazExtendedProtocol extends BaseProtocol {
 
   resetPollScheduler(): void {
     this._ems31xxDelegate?.resetPollScheduler();
+    this._canDelegate?.resetPollScheduler();
   }
 
   getPollPresets(): readonly Ems312xPollPreset[] {
@@ -1766,8 +1851,10 @@ export class VazExtendedProtocol extends BaseProtocol {
     let parsed: TelemetryData | null = null;
     if (famId === 'vaz_b797') {
       parsed = VazFrameParsers.parseBosch797Frame2101(frameInput, this.latestData);
-    } else if (famId === 'vaz_me1797' || famId === 'uaz_me1797') {
-      parsed = VazFrameParsers.parseMe1797KlineFrame2101(frameInput, this.latestData);
+    } else if (famId === 'uaz_me1797') {
+      parsed = VazFrameParsers.parseMe1797KlineFrame2101(frameInput, this.latestData, {
+        hardwareId: this.detectedHardwareId
+      });
     } else if (famId === 'vaz_m73') {
       parsed = ItelmaM73Protocol.parseSharedFrame2101(frameInput, this.latestData);
     } else {
@@ -1777,11 +1864,7 @@ export class VazExtendedProtocol extends BaseProtocol {
       this._lastFrame2101At = Date.now();
       this._pollTick += 1;
 
-      const isM74Kline =
-        famId !== 'vaz_b797' &&
-        famId !== 'vaz_m73' &&
-        famId !== 'vaz_me1797' &&
-        famId !== 'uaz_me1797';
+      const isM74Kline = famId !== 'vaz_b797' && famId !== 'vaz_m73' && famId !== 'uaz_me1797';
 
       // Периодическое чтение пропусков по цилиндрам раз в 4 цикла (без просадки FPS, с автоотключением при 7F 21)
       if (isM74Kline && this._supportsMisfireFrame !== false && this._pollTick % 4 === 0) {
@@ -2200,7 +2283,15 @@ export class VazExtendedProtocol extends BaseProtocol {
       return d;
     }
 
-    // K-Line М74 / М74K / М75 / Bosch ME17.9.7: периодическая подсинхронизация 21 01 + кадр АЦП 21 03
+    // УАЗ Bosch ME17.9.7 / ME17.9.71 K-Line не поддерживает 21 03: АЦП встроен в 21 01 (v1+49..v1+64)
+    const famId = this.detectedFamily?.id || this.ecuFamily;
+    if (famId === 'uaz_me1797') {
+      const polled = await this.pollCycle();
+      if (polled) this._adcTick += 1;
+      return polled;
+    }
+
+    // K-Line М74 / М74K / М75 / ВАЗ Bosch ME17.9.7(1): периодическая подсинхронизация 21 01 + кадр АЦП 21 03
     if (this._regulatorBusActive) {
       await this.restoreBusConfig();
     }
@@ -2238,7 +2329,6 @@ export class VazExtendedProtocol extends BaseProtocol {
       }
     }
 
-    const famId = this.detectedFamily?.id || this.ecuFamily;
     const parsed = VazFrameParsers.parseM74KlineFrame2103(frameInput, this.latestData, {
       familyId: famId
     });
@@ -2309,11 +2399,12 @@ export class VazExtendedProtocol extends BaseProtocol {
       return this._m73Delegate.runActuatorTest(testType, options);
     }
 
-    // K-Line М74 / М74K / М75 / Bosch ME17.9.7 (ВАЗ и УАЗ): KWP2000 IOControl 0x30
+    // K-Line М74 / М74K / М75 / ВАЗ Bosch ME17.9.7(1) (`m74_im_menu.xml`, 1-2-3-4 с `0E`)
+    // и УАЗ Bosch ME17.9.7 / ME17.9.71 (`b18_im_menu.xml`, 1-2-3-4 без `0E`): KWP2000 IOControl 0x30
     const famId = this.detectedFamily?.id || this.ecuFamily;
     const map =
-      famId === 'vaz_me1797' || famId === 'uaz_me1797'
-        ? VazCanUdsProtocol.ME1797_ACTUATOR_MAP
+      famId === 'uaz_me1797'
+        ? VazCanUdsProtocol.UAZ_ME1797_KLINE_ACTUATOR_MAP
         : VazCanUdsProtocol.M74_ACTUATOR_MAP;
     const target = map[testType];
     if (!target) {
@@ -2438,6 +2529,16 @@ export class VazExtendedProtocol extends BaseProtocol {
     }
   }
 
+  async readActuatorSetpoint(idHex: string): Promise<number | null> {
+    if (this._legacyDelegate) {
+      return this._legacyDelegate.readActuatorSetpoint(idHex);
+    }
+    if (this._m73Delegate) {
+      return this._m73Delegate.readActuatorSetpoint(idHex);
+    }
+    return null;
+  }
+
   async setActuatorSetpoint(
     idHex: string,
     rawByte: number,
@@ -2556,6 +2657,20 @@ export class VazExtendedProtocol extends BaseProtocol {
     allowFallbackTo01 = false
   ): Promise<VazCanResetResult> {
     if (!this.elm?.isConnected) return 'failed';
+    let speed = Number(this.latestData?.speed || 0);
+    let rpm = Number(this.latestData?.rpm || 0);
+    if (speed > 0 || rpm > 0) {
+      const fresh = await this.pollCycle().catch(() => null);
+      if (fresh) {
+        speed = Number(fresh.speed || 0);
+        rpm = Number(fresh.rpm || 0);
+      }
+    }
+    if (speed > 0 || rpm > 0) {
+      throw new Error(
+        `Сброс ЭБУ заблокирован: разрешено строго на стоянке при заглушенном двигателе (текущие: ${speed} км/ч, ${rpm} об/мин).`
+      );
+    }
     const wasInitialized = this.isInitialized;
     let dispatched = false;
     try {
@@ -2620,17 +2735,23 @@ export class VazExtendedProtocol extends BaseProtocol {
       return this._ems31xxDelegate.resetController();
     }
     if (this._legacyDelegate) {
-      return this._legacyDelegate.resetWithInit();
+      return this._legacyDelegate.resetController();
     }
     if (this._m73Delegate) {
-      return this._m73Delegate.resetWithInit();
+      return this._m73Delegate.resetController();
     }
     return this._executeKlineReset('01', false);
   }
 
   resetWithInit(): Promise<M73ResetResult> {
-    if (this._canDelegate?.nativeUdsActive) {
-      return this._canDelegate.resetWithInit();
+    if (this._canDelegate) {
+      if (this._canDelegate.nativeUdsActive) {
+        return this._canDelegate.resetWithInit();
+      }
+      return Promise.resolve('failed');
+    }
+    if (this._ems31xxDelegate) {
+      return Promise.resolve('failed');
     }
     if (this._legacyDelegate) {
       return this._legacyDelegate.resetWithInit();

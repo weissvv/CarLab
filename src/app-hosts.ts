@@ -6,44 +6,33 @@ import { UnitConverter } from './core/formula-engine';
 import type { SessionController } from './core/session-controller';
 import type { SessionBannerLevel, SessionTabId } from './core/session-types';
 import type { AdapterDiagnosticsSummary, ElmTransportLike, UnitPreferences } from './core/types';
-import type { ActuatorsHost, ActuatorsProtocolLike } from './features/actuators/index';
-import { type AdcHost, initEuro2Mode } from './features/adc/index';
+import type { ActuatorsHost, ActuatorsProtocolLike } from './features/actuators/shared';
+import { type AdcHost, initEuro2Mode } from './features/adc/store';
 import {
   type ConnectionHost,
   initElmConnectionOptions,
   setDockDtcBadgeCount
-} from './features/connection/index';
+} from './features/connection/store';
+import { reloadAllSensorsPrefsFromStorage } from './features/dashboard/all-sensors-store';
+import { reloadFlagsLayoutFromStorage } from './features/dashboard/flags-store';
 import {
   type DashboardLoggerHost,
-  isEditMode,
   nativeBgAudioEnabled,
-  openAllSensorsModal,
-  oscEngine,
+  reloadLoggerPrefsFromStorage
+} from './features/dashboard/logger-store';
+import { type OscProtocolHint, oscEngine } from './features/dashboard/osc-engine';
+import {
+  isEditMode,
   refreshDashboardUnits,
-  reloadAllSensorsPrefsFromStorage,
-  reloadFlagsLayoutFromStorage,
-  reloadLoggerPrefsFromStorage,
   reloadRemovedCustomIdsFromStorage,
   toggleEditMode
-} from './features/dashboard/index';
-import type { DtcHost, DtcProtocolLike } from './features/dtc/index';
-import {
-  openEcuPassportModalAction,
-  type PassportHost,
-  type PassportProtocolLike
-} from './features/passport/index';
-import {
-  loadEngineParams,
-  openVehicleProfileModal,
-  type ProfilesHost
-} from './features/profiles/index';
-import {
-  openSpeedTestModal,
-  speedTestEngine,
-  speedTestSnapshot
-} from './features/speed-test/index';
-import type { TerminalHost, TerminalProtocolLike } from './features/terminal/index';
-import { openAlert, openConfirm, showToast } from './state/modals';
+} from './features/dashboard/store';
+import type { DtcHost, DtcProtocolLike } from './features/dtc/shared';
+import type { PassportHost, PassportProtocolLike } from './features/passport/store';
+import type { ProfilesHost } from './features/profiles/store';
+import type { TerminalHost, TerminalProtocolLike } from './features/terminal/store';
+import { getLazyFeatureHooks } from './state/feature-hooks';
+import { openAlert, openConfirm, openModal, showToast } from './state/modals';
 import { dtcCount, setPeakRpm } from './state/telemetry';
 
 export interface CarLabHosts {
@@ -78,7 +67,15 @@ export function createCarLabHosts(session: SessionController): CarLabHosts {
   };
 
   const openPassport = (): void => {
-    openEcuPassportModalAction(passport);
+    void import('./features/passport/store').then((m) => {
+      m.openEcuPassportModalAction(passport);
+    });
+  };
+
+  const openProfileModal = (): void => {
+    const hook = getLazyFeatureHooks().openVehicleProfileModal;
+    if (hook) hook();
+    else openModal('vehicleProfile');
   };
 
   const connection: ConnectionHost = {
@@ -111,9 +108,12 @@ export function createCarLabHosts(session: SessionController): CarLabHosts {
     getM73SuffixSupported: () => session.m73.singleFrameSuffixSupported,
     toggleConnection: () => session.toggleConnection(),
     switchTab: (tabId) => session.switchTab(tabId as SessionTabId),
-    openVehicleProfileModal: () => openVehicleProfileModal(),
-    openSpeedTestModal: () => openSpeedTestModal(),
-    openAllSensorsModal: () => openAllSensorsModal(),
+    openVehicleProfileModal: openProfileModal,
+    openSpeedTestModal: () => {
+      const hook = getLazyFeatureHooks().openSpeedTestModal;
+      if (hook) hook();
+      else openModal('speedTest');
+    },
     toggleDashboardEditMode: () => toggleEditMode(),
     isDashboardEditMode: () => isEditMode.value
   };
@@ -198,7 +198,7 @@ export function createCarLabHosts(session: SessionController): CarLabHosts {
     },
     isCanAdcBus: isActiveCanUdsBus,
     openEcuPassportModal: openPassport,
-    openVehicleProfileModal: () => openVehicleProfileModal()
+    openVehicleProfileModal: openProfileModal
   };
 
   const actuators: ActuatorsHost = {
@@ -305,7 +305,7 @@ export function createCarLabHosts(session: SessionController): CarLabHosts {
     showConfirm: showConfirmBool,
     showAlert: (msg, opts) => openAlert(msg, opts),
     openEcuPassportModal: openPassport,
-    openVehicleProfileModal: () => openVehicleProfileModal()
+    openVehicleProfileModal: openProfileModal
   };
 
   const terminal: TerminalHost = {
@@ -377,7 +377,7 @@ export function createCarLabHosts(session: SessionController): CarLabHosts {
       refreshDashboardUnits(prefs);
       oscEngine.syncChannelsForProfile(
         session.activeProfile,
-        session.getActiveProtocol() as unknown as import('./features/dashboard/index').OscProtocolHint
+        session.getActiveProtocol() as unknown as OscProtocolHint
       );
     },
     onEngineParamsChanged: (params) => {
@@ -387,16 +387,14 @@ export function createCarLabHosts(session: SessionController): CarLabHosts {
       initElmConnectionOptions();
       const prefs = UnitConverter.getPreferences();
       refreshDashboardUnits(prefs);
-      const eng = loadEngineParams();
-      session.setEngineParams(eng);
+      session.reloadEngineParamsFromStorage();
       reloadFlagsLayoutFromStorage();
       reloadLoggerPrefsFromStorage();
       session.setNativeBgAudioEnabled(nativeBgAudioEnabled.value);
       reloadRemovedCustomIdsFromStorage();
       reloadAllSensorsPrefsFromStorage();
       initEuro2Mode();
-      speedTestEngine.reloadFromStorage();
-      speedTestSnapshot.value = speedTestEngine.getSnapshot();
+      getLazyFeatureHooks().reloadSpeedTestFromStorage?.();
       oscEngine.reloadFromStorage();
       if (session.profileManager) {
         const restoredProfile = session.profileManager.reloadFromStorage();
@@ -404,7 +402,7 @@ export function createCarLabHosts(session: SessionController): CarLabHosts {
       }
       oscEngine.syncChannelsForProfile(
         session.activeProfile,
-        session.getActiveProtocol() as unknown as import('./features/dashboard/index').OscProtocolHint
+        session.getActiveProtocol() as unknown as OscProtocolHint
       );
     },
     showToast: (msg, durationMs) => showToast(msg, durationMs),

@@ -64,10 +64,10 @@ export async function handlePollLoopError(
   markRecoveredIfNeeded: (via?: string) => void
 ): Promise<'continue' | 'break'> {
   if (err?.isSecurityAccessDenied) {
-    const msg = err.message || 'ЭБУ требует закрытый SecurityAccess (7F xx 33)';
+    const msg = err.message || 'Блок управления защищён от чтения';
     ctx.logSys('warn', `SECURITY_ACCESS_DENIED: ${msg}`);
     ctx.setLinkHealth('ecu_silent');
-    ctx.setConnectionStatus('ЭБУ защищён SecurityAccess (7F xx 33)', 'warn');
+    ctx.setConnectionStatus('Блок управления защищён от чтения', 'warn');
     ctx.isPolling = false;
     return 'break';
   }
@@ -105,7 +105,7 @@ export async function handlePollLoopError(
       ? ctx.getConnectedStatusText()
       : ctx.isObd2Mode()
         ? `Подключено (${ctx.activeProfile.shortBadge || 'OBD-II'})`
-        : 'Подключено к ЭБУ';
+        : 'Подключено';
 
   if (ctx._resumeBgRecoveryPending && state.failures === 0) {
     ctx._resumeBgRecoveryPending = false;
@@ -323,10 +323,10 @@ export async function handlePollLoopError(
   if (state.failures === 3 || (watchdogTripped && state.failures < 3)) {
     if (zeroRx >= 2 || isTransportTimeout) {
       ctx.setLinkHealth('adapter_silent');
-      ctx.setConnectionStatus('Адаптер ELM не отвечает (таймаут связи)', 'danger');
+      ctx.setConnectionStatus('Адаптер ELM327 не отвечает (проверьте подключение)', 'danger');
     } else {
       ctx.setLinkHealth('ecu_silent');
-      ctx.setConnectionStatus('Нет ответа ЭБУ (проверьте зажигание / ATST)', 'warn');
+      ctx.setConnectionStatus('Нет ответа от автомобиля (проверьте зажигание)', 'warn');
     }
     ctx.callbacks.onPollHz?.(0);
     if (typeof ctx.logger?.resetCadence === 'function') ctx.logger.resetCadence();
@@ -337,7 +337,7 @@ export async function handlePollLoopError(
       }
     );
   } else if (zeroRx >= 2 || (isTransportTimeout && state.failures >= 2)) {
-    ctx.setConnectionStatus('Адаптер ELM не отвечает (таймаут связи)', 'danger');
+    ctx.setConnectionStatus('Адаптер ELM327 не отвечает (проверьте подключение)', 'danger');
   }
 
   if (

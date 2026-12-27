@@ -23,8 +23,11 @@ import type {
 import { closeModal, isModalOpen, openModal } from '../../state/modals';
 import {
   type AllSensorsProtocolHint,
+  allSensorsSearchQuery,
   getAllSensorsActivePollIds,
-  resetAllSensorsState
+  resetAllSensorsState,
+  setAllSensorsVisibleIds,
+  setWidgetGalleryTab
 } from './all-sensors-store';
 import {
   collectActiveObdSensorIds,
@@ -408,13 +411,17 @@ export function resetDashboardLayout(): void {
   vibrateSafe(25);
 }
 
-export function openWidgetGallery(): void {
+export function openWidgetGallery(initialTab: 'widgets' | 'sensors' = 'widgets'): void {
   gallerySearchQuery.value = '';
+  allSensorsSearchQuery.value = '';
+  setAllSensorsVisibleIds([]);
+  setWidgetGalleryTab(initialTab);
   openModal('widgetGallery');
 }
 
 export function closeWidgetGallery(): void {
   closeModal('widgetGallery');
+  setAllSensorsVisibleIds([]);
 }
 
 export function refreshDashboardUnits(nextPrefs?: UnitPreferences): void {

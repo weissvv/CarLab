@@ -18,7 +18,6 @@ export {
   type VazBodyGroup,
   type VazBodyLiveData,
   type VazBodyModule,
-  type VazBodyParamGroup,
   type VazBodyParamItem,
   type VazBodyParserKind,
   type VazBodyScanResult

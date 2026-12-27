@@ -1364,7 +1364,7 @@ export const HARDWARE_IDENT_RULES: HardwareRule[] = [
     bus: 'CAN',
     euroClass: 'E5',
     throttleType: 'electronic',
-    patterns: [/\b(?:236021-?3763015|330300-3763010|316300-3763015)(?:-\d{2})?\b/i]
+    patterns: [/\b(?:236021-?3763015|330300-3763010)(?:-\d{2})?\b/i]
   },
   {
     familyId: 'uaz_me1797',
@@ -1373,7 +1373,7 @@ export const HARDWARE_IDENT_RULES: HardwareRule[] = [
     bus: 'CAN_OR_KLINE',
     euroClass: 'E4/E5',
     throttleType: 'electronic',
-    patterns: [/\b(?:3163(?:-00)?|220695|315195)-376301[345](?:-\d{2})?\b/i]
+    patterns: [/\b(?:3163(?:-00|00)?|220695|315195)-376301[345](?:-\d{2})?\b/i]
   },
   {
     familyId: 'mikas_7_raw',

@@ -34,6 +34,7 @@ import {
   applyRegulatorAction,
   resetActuatorsFeatureState
 } from '../src/features/actuators/store.ts';
+import { buildEcuInfoSections } from '../src/features/passport/sections.ts';
 import { getProfileCategory } from '../src/features/profiles/store.ts';
 import { buildM73Frame2105, MockElm327Adapter } from '../src/transports/mock-elm.ts';
 import { makeFakeElm } from './helpers/test-env.js';
@@ -64,40 +65,44 @@ function writeS16BE(buf: Uint8Array, offset: number, val: number): void {
 
 describe('Этап 5: Ранние ВАЗ K-Line (Январь 5.1 / VS5.1 / M1.5.4 / Bosch MP7.0)', () => {
   test('Январь 5.1 / VS5.1 / M1.5.4: парсинг 61 01 (E2 и R83) и АЦП 61 03', () => {
-    // --- E2 (36 байт: с ДК1 и флагами ДК) ---
-    const e2 = new Uint8Array(36);
+    // --- E2 (38 байт: с ДК1, флагами ДК, ТВВ и счётчиком ошибок) ---
+    const e2 = new Uint8Array(38);
     e2[0] = 0x61;
     e2[1] = 0x01;
     e2[4] = 0x12; // idle (0x02) + lambda (0x10)
-    e2[5] = 0x0b; // fuelPump (0x01) + fan1 (0x02) + mil (0x08)
+    e2[5] = 0x2b; // биты режимов + knock detected (0x20); не должны трактоваться как fuelPump/fan1/mil!
     e2[10] = 132; // temp = 92°C
     e2[11] = 128; // targetLambda = (128+128)/256 = 1.000
     e2[12] = 0; // throttle = 0%
     e2[13] = 21; // rpm = 840
     e2[14] = 84; // idleRpm = 840
-    e2[15] = 44; // iacSteps = 44
-    e2[16] = 45; // desired IAC
+    e2[15] = 44; // желаемое положение РХХ (OpenDiag yj.java case 15)
+    e2[16] = 45; // текущее положение РХХ (OpenDiag yj.java case 16)
     e2[17] = 128; // lambdaCorr = (128+128)/256 = 1.000
     e2[18] = 28; // spark = 14.0°
     e2[19] = 0; // speed = 0
     e2[20] = 172; // voltage = 5.2 + 172*0.05 = 13.80V
     e2[21] = 84; // idleTarget = 840
     e2[22] = 102; // o2Volt = 102*1.25/256 ≈ 0.498V
-    e2[23] = 0x03; // o2Ready + lambda loop
+    e2[23] = 0x03; // o2Ready (0x01) + o2HeaterEnabled (0x02)
     writeU16LE(e2, 24, 375); // injTime = 3.00 ms
     writeU16LE(e2, 26, 95); // maf = 9.5 kg/h
     writeU16LE(e2, 28, 540); // cycleAir = 90.0 mg/stroke
     writeU16LE(e2, 30, 42); // fuelRate = 0.84 l/h
     writeU16LE(e2, 32, 0xffff); // fuelInst100 -> 0 (стоянка)
     writeU16BE(e2, 34, 0xa5c3); // checksum
+    e2[36] = 65; // intakeTemp = 25°C
+    e2[37] = 2; // dtcCount = 2
 
     const dE2 = VazLegacyParsers.parseJanvar5Frame2101(toHex(e2));
     assert.ok(dE2);
     assert.strictEqual(dE2.temp, 92);
+    assert.strictEqual(dE2.intakeTemp, 25);
+    assert.strictEqual(dE2.dtcCount, 2);
     assert.strictEqual(dE2.targetLambda, 1);
     assert.strictEqual(dE2.rpm, 840);
     assert.strictEqual(dE2.idleRpm, 840);
-    assert.strictEqual(dE2.iacSteps, 44);
+    assert.strictEqual(dE2.iacSteps, 45);
     assert.strictEqual(dE2.lambdaCorr, 1);
     assert.strictEqual(dE2.spark, 14);
     assert.strictEqual(dE2.voltage, 13.8);
@@ -111,10 +116,19 @@ describe('Этап 5: Ранние ВАЗ K-Line (Январь 5.1 / VS5.1 / M1.
     assert.strictEqual(dE2.ecuChecksum, 0xa5c3);
     assert.strictEqual(dE2.flags.idle, true);
     assert.strictEqual(dE2.flags.lambda, true);
-    assert.strictEqual(dE2.flags.fuelPump, true);
-    assert.strictEqual(dE2.flags.fan1, true);
-    assert.strictEqual(dE2.flags.mil, true);
+    assert.strictEqual(dE2.flags.knock, true);
+    assert.strictEqual(dE2.flags.fuelPump, false);
+    assert.strictEqual(dE2.flags.fan1, false);
+    assert.strictEqual(dE2.flags.mil, false);
     assert.strictEqual(dE2.flags.o2Ready, true);
+
+    // При f1 без бита 0x10, но с включённым нагревом ДК (b[23] & 0x02), флаг lambda должен быть false
+    const e2Warmup = new Uint8Array(e2);
+    e2Warmup[4] = 0x02; // только idle, без lambda
+    e2Warmup[23] = 0x02; // нагрев ДК разрешён, но ДК не готов
+    const dWarmup = VazLegacyParsers.parseJanvar5Frame2101(toHex(e2Warmup));
+    assert.strictEqual(dWarmup?.flags.lambda, false);
+    assert.strictEqual(dWarmup?.flags.o2Ready, false);
 
     // --- R83 (34 байта: без 2 байт ДК, b[11] = знаковая коррекция CO) ---
     const r83 = new Uint8Array(34);
@@ -524,6 +538,9 @@ describe('Этап 5: ГАЗ / УАЗ / ЗАЗ Микас KWP2000 (7.6, 10.3/11.
     // 2-байтный BE регулятор ХХ: 900 об/мин (rawByte=90 -> 900 = 0x0384)
     assert.strictEqual(await proto.setActuatorSetpoint('42', 90), true);
     assert.ok(sent.includes('3042070384'));
+    // Сброс ЭБУ выполняется на заглушенном двигателе (RPM = 0, скорость = 0)
+    proto.latestData.rpm = 0;
+    proto.latestData.speed = 0;
     assert.strictEqual(await proto.resetWithInit(), 'ok');
   });
 
@@ -655,7 +672,7 @@ describe('Этап 5: ГАЗ / УАЗ / ЗАЗ Микас KWP2000 (7.6, 10.3/11.
     );
   });
 
-  test('Профили, маршрутизация протоколов, группы датчиков и каталоги ИМ', () => {
+  test('Профили, маршрутизация протоколов, группы датчиков и каталоги ИМ', async () => {
     const mgr = new VehicleProfileManager({ storage: null });
     const ids = BUILTIN_PROFILES.map((p) => p.id);
 
@@ -678,14 +695,14 @@ describe('Этап 5: ГАЗ / УАЗ / ЗАЗ Микас KWP2000 (7.6, 10.3/11.
     assert.ok(mikasProf);
     assert.strictEqual(getProfileCategory(mikasProf), 'gaz');
     assert.strictEqual(resolveProfileGroup(mikasProf), 'vaz_kline');
-    const mikasInst = mgr.createProtocolInstance(elm, mikasProf);
+    const mikasInst = await mgr.createProtocolInstance(elm, mikasProf);
     assert.ok(mikasInst instanceof MikasKwpProtocol);
 
     const mp70Prof = mgr.getProfileById('vaz_mp70');
     assert.ok(mp70Prof);
     assert.strictEqual(getProfileCategory(mp70Prof), 'vaz');
     assert.strictEqual(resolveProfileGroup(mp70Prof), 'vaz_kline');
-    const mp70Inst = mgr.createProtocolInstance(elm, mp70Prof);
+    const mp70Inst = await mgr.createProtocolInstance(elm, mp70Prof);
     assert.ok(mp70Inst instanceof VazExtendedProtocol);
 
     // Проверяем каталоги ИМ/регуляторов
@@ -714,18 +731,19 @@ describe('Этап 5: ГАЗ / УАЗ / ЗАЗ Микас KWP2000 (7.6, 10.3/11.
     j72Frame01[20] = 172; // 13.8V
     const j72Frame01Hex = toHex(j72Frame01);
 
-    // Кадр 61 04 для Январь 7.2 (26 байт, Little-Endian)
+    // Кадр 61 04 для Январь 7.2 (26 байт, Little-Endian, OpenDiag yj.java):
+    // b[18..19]=цил.2(3), b[20..21]=цил.4, b[22..23]=цил.3(2), b[24..25]=цил.1
     const j72Frame04 = new Uint8Array(26);
     j72Frame04[0] = 0x61;
     j72Frame04[1] = 0x04;
-    writeU16LE(j72Frame04, 10, 8192); // roughCyl1 = 0.25
-    writeU16LE(j72Frame04, 12, 16384); // roughCyl2 = 0.5
-    writeU16LE(j72Frame04, 14, 4096); // roughCyl3 = 0.125
-    writeU16LE(j72Frame04, 16, 0); // roughCyl4 = 0
-    writeU16LE(j72Frame04, 18, 6); // cyl1
-    writeU16LE(j72Frame04, 20, 2); // cyl2
-    writeU16LE(j72Frame04, 22, 0); // cyl3
-    writeU16LE(j72Frame04, 24, 9); // cyl4
+    writeU16LE(j72Frame04, 10, 8192); // адаптация диап. 1 = 0.25
+    writeU16LE(j72Frame04, 12, 16384); // адаптация диап. 2 = 0.5
+    writeU16LE(j72Frame04, 14, 4096); // адаптация диап. 3 = 0.125
+    writeU16LE(j72Frame04, 16, 0); // адаптация диап. 4 = 0
+    writeU16LE(j72Frame04, 18, 2); // cyl2 (b[18..19])
+    writeU16LE(j72Frame04, 20, 9); // cyl4 (b[20..21])
+    writeU16LE(j72Frame04, 22, 0); // cyl3 (b[22..23])
+    writeU16LE(j72Frame04, 24, 6); // cyl1 (b[24..25])
     const j72Frame04Hex = toHex(j72Frame04);
 
     // Прямой парсинг 61 04
@@ -751,7 +769,7 @@ describe('Этап 5: ГАЗ / УАЗ / ЗАЗ Микас KWP2000 (7.6, 10.3/11.
       totalMileageKm: 152340.5,
       totalFuelLiters: 12345.67,
       totalEngineTimeMin: 6100,
-      overheatTimeMin: 9,
+      overheatTimeSec: 9,
       knockTimeMin: 22,
       overRevCount: 3,
       engineStartsCount: 4100,
@@ -842,6 +860,182 @@ describe('Этап 5: ГАЗ / УАЗ / ЗАЗ Микас KWP2000 (7.6, 10.3/11.
       }
     );
     assert.strictEqual(j5.capabilities.recorder2105, false);
+  });
+
+  test('Январь 7.2 (эталон OpenDiag yj.java): АЦП 21 03, схема 21 05, DTC статусы, ИМ 0F/0D, уставки 30 xx 01, сбросы 11 01/11 90 и паспорт 1A 9x', async () => {
+    // 1) АЦП 21 03 Январь 7.2: ДК1 в шкале 1.25В (b[6]*1.25/256), бортсеть b[5]*0.09084302, ДТВ b[12]*5/256
+    const j72Adc = new Uint8Array(13);
+    j72Adc[0] = 0x61;
+    j72Adc[1] = 0x03;
+    j72Adc[2] = 10; // knock ≈ 0.195V
+    j72Adc[3] = 36; // temp ≈ 0.703V
+    j72Adc[4] = 51; // maf ≈ 0.996V
+    j72Adc[5] = 152; // volt = 152 * 0.09084302 ≈ 13.808V
+    j72Adc[6] = 92; // o2 = 92 * 1.25 / 256 ≈ 0.449V (НЕ 1.797V!)
+    j72Adc[7] = 24; // tps ≈ 0.469V
+    j72Adc[12] = 128; // airTemp = 128 * 5 / 256 = 2.500V
+
+    // 2) Кадр 21 05 по схеме OpenDiag yj.java (82 байта)
+    const j72Rec = new Uint8Array(82);
+    j72Rec[0] = 0x61;
+    j72Rec[1] = 0x05;
+    j72Rec.set(Buffer.from('XTA21144074412345'), 2); // VIN (2..18)
+    j72Rec.set(Buffer.from('2007-04-12'), 19); // Дата изготовления (19..28)
+    j72Rec.set(Buffer.from('2111432'), 29); // Код запчастей (29..35)
+    j72Rec.set(Buffer.from('4567890'), 36); // Серийный номер ДВС (36..42)
+    // Пробег 12345.6 км -> 123456 (0x0001E240 LE)
+    j72Rec[43] = 0x40;
+    j72Rec[44] = 0xe2;
+    j72Rec[45] = 0x01;
+    j72Rec[46] = 0x00;
+    // Расход 987.65 л -> 98765 (0x000181CD LE)
+    j72Rec[47] = 0xcd;
+    j72Rec[48] = 0x81;
+    j72Rec[49] = 0x01;
+    j72Rec[50] = 0x00;
+    // Время работы 5000 мин -> 0x1388 LE
+    writeU16LE(j72Rec, 51, 5000);
+    writeU16LE(j72Rec, 55, 120); // перегрев 120 с
+    writeU16LE(j72Rec, 57, 15); // заниженные УОЗ 15 мин
+    writeU16LE(j72Rec, 59, 4300); // попыток пуска
+    writeU16LE(j72Rec, 61, 4250); // удачных пусков
+    writeU16LE(j72Rec, 63, 7); // превышение макс. оборотов, мин
+    writeU16LE(j72Rec, 65, 3); // обкатка 1, мин
+    writeU16LE(j72Rec, 67, 1); // обкатка 2, мин
+    writeU16LE(j72Rec, 69, 25); // без датчика скорости, мин
+    writeU16LE(j72Rec, 71, 14); // отключения клеммы 30
+    writeU16LE(j72Rec, 73, 4); // пропуски зажигания, мин
+    writeU16LE(j72Rec, 75, 9); // без ДД, мин
+    writeU16LE(j72Rec, 77, 11); // без ДК, мин
+    writeU16LE(j72Rec, 79, 42); // лампа MIL, мин
+    j72Rec[81] = 1; // изменение сервисных записей
+
+    const sent: string[] = [];
+    let reset90ShouldFail = false;
+    const elm = makeFakeElm((cmd) => {
+      const up = cmd.replace(/\s+/g, '').toUpperCase();
+      sent.push(up);
+      if (up === 'ATFI') return 'BUS INIT: OK';
+      if (up === '1A91')
+        return `5A91${Buffer.from('21114-1411020-32').toString('hex').toUpperCase()}`;
+      if (up === '1A9A') return `5A9A${Buffer.from('I204DO57').toString('hex').toUpperCase()}`;
+      if (up === '1A92') return `5A92${Buffer.from('ITELMA').toString('hex').toUpperCase()}`;
+      if (up === '1A94') return `5A94${Buffer.from('I204DO57').toString('hex').toUpperCase()}`;
+      if (up === '1A97') return `5A97${Buffer.from('21114 1.6L 8V').toString('hex').toUpperCase()}`;
+      if (up === '1A99') return `5A99${Buffer.from('2006-05-11').toString('hex').toUpperCase()}`;
+      if (up === '1A9C') return `5A9C${Buffer.from('DO57').toString('hex').toUpperCase()}`;
+      if (up === '2103') return toHex(j72Adc);
+      if (up === '2105') return toHex(j72Rec);
+      // 3 ошибки: P0134 (0x40 текущая), P0300 (0x20 сохранённая), P0171 (0x60 текущая+сохранённая)
+      if (up === '1800FF00') return '5803013440030020017160';
+      if (up === '304101') return '7041012E'; // РХХ = 46 (байт 3)
+      if (up === '304201') return '70420100000054'; // ХХ = 84*10 = 840 (байт 6 по j72e2_im_menu.xml!)
+      if (up === '306101') return '706101E0'; // RCO = -32/256 = -0.125
+      if (up.startsWith('30')) return `70${up.slice(2, 6)}`;
+      if (up === '1101') return '5101';
+      if (up === '1190') return reset90ShouldFail ? '7F1112' : '5190';
+      return 'OK';
+    });
+
+    const proto = new VazExtendedProtocol(elm, {
+      id: 'vaz_j72',
+      name: 'Январь 7.2',
+      ecuFamily: 'vaz_j72'
+    });
+    proto.delay = async () => {};
+    await proto.initEcu();
+    assert.strictEqual(proto.detectedFamily?.id, 'vaz_j72');
+    assert.strictEqual(proto.detectedHardwareId, '21114-1411020-32');
+    assert.strictEqual(proto.detectedFirmware, 'I204DO57');
+
+    // АЦП 21 03
+    const adc = await proto.pollAdcCycle();
+    assert.ok(adc);
+    assert.strictEqual(adc.adc.o2, 0.449);
+    assert.strictEqual(adc.adc.volt, 13.808);
+    assert.strictEqual(adc.adc.airTemp, 2.5);
+
+    // Паспорт + регистратор 21 05 (схема j72)
+    const info = await proto.readEcuInfo();
+    assert.strictEqual(info.hardwareId, '21114-1411020-32');
+    assert.strictEqual(info.calibrationId, 'I204DO57');
+    assert.strictEqual(info.passport1A80?.supplierCode, 'ITELMA');
+    assert.strictEqual(info.passport1A80?.engineType, '21114 1.6L 8V');
+    assert.strictEqual(info.recorder?.schema, 'j72');
+    assert.strictEqual(info.recorder?.manufactureDate, '2007-04-12');
+    assert.strictEqual(info.recorder?.sparePartCode, '2111432');
+    assert.strictEqual(info.recorder?.engineSerial, '4567890');
+    assert.strictEqual(info.recorder?.startAttemptsCount, 4300);
+    assert.strictEqual(info.recorder?.engineStartsCount, 4250);
+    assert.strictEqual(info.recorder?.overRevTimeMin, 7);
+    assert.strictEqual(info.recorder?.breakInOverspeed1Min, 3);
+    assert.strictEqual(info.recorder?.breakInOverspeed2Min, 1);
+    assert.strictEqual(info.recorder?.noSpeedSensorMin, 25);
+    assert.strictEqual(info.recorder?.misfireTimeMin, 4);
+    assert.strictEqual(info.recorder?.noKnockSensorMin, 9);
+    assert.strictEqual(info.recorder?.o2FaultTimeMin, 11);
+    assert.strictEqual(info.recorder?.milTimeMin, 42);
+
+    const sections = buildEcuInfoSections(info);
+    const recSec = sections.find((s) => s.title === 'Бортовой регистратор Январь 7.2');
+    assert.ok(recSec, 'Ожидалась секция паспорта «Бортовой регистратор Январь 7.2»');
+    assert.ok(recSec.rows.some(([k, v]) => k === 'Попыток пуска двигателя' && v === 4300));
+    assert.ok(
+      recSec.rows.some(([k, v]) => k === 'Время с лампой Check Engine (MIL)' && v === '42 мин')
+    );
+
+    // DTC статус-байт (OpenDiag I1=0x40 текущая, H1=0x20 сохранённая)
+    const dtcs = await proto.readDtcCodes();
+    assert.strictEqual(dtcs.length, 3);
+    assert.strictEqual(dtcs[0].code, 'P0134');
+    assert.strictEqual(dtcs[0].isActive, true);
+    assert.strictEqual(dtcs[1].code, 'P0300');
+    assert.strictEqual(
+      dtcs[1].isActive,
+      false,
+      'Бит 0x20 должен трактоваться как сохранённая ошибка'
+    );
+    assert.strictEqual(dtcs[2].code, 'P0171');
+    assert.strictEqual(dtcs[2].isActive, true);
+    assert.match(dtcs[2].statusText || '', /Текущая \/ Сохранённая/);
+
+    // ИМ каталог и тесты fan2_on (0F) + purge_valve_on (0D)
+    const cat = getActuatorCatalogForFamily('vaz_j72');
+    assert.strictEqual(cat.hasSeparateControllerReset, true);
+    assert.ok(cat.relays.some((r) => r.id === 'fan2_on'));
+    assert.ok(cat.relays.some((r) => r.id === 'purge_valve_on'));
+
+    assert.strictEqual(await proto.runActuatorTest('fan2_on'), true);
+    assert.ok(sent.includes('300F0601'));
+    assert.ok(sent.includes('300F0600'));
+    assert.ok(sent.includes('300F00'));
+
+    assert.strictEqual(await proto.runActuatorTest('purge_valve_on'), true);
+    assert.ok(sent.includes('300D0601'));
+    assert.ok(sent.includes('300D0600'));
+    assert.ok(sent.includes('300D00'));
+
+    // Чтение уставок регуляторов через VazExtendedProtocol -> _legacyDelegate
+    assert.strictEqual(await proto.readActuatorSetpoint('41'), 0x2e);
+    assert.strictEqual(await proto.readActuatorSetpoint('42'), 0x54);
+    assert.strictEqual(await proto.readActuatorSetpoint('61'), 0xe0);
+
+    // Раздельные сбросы: resetController -> 1101, resetWithInit -> 1190 (и откат на 1101 при 7F 11 12)
+    sent.length = 0;
+    assert.strictEqual(await proto.resetController(), 'ok');
+    assert.ok(sent.includes('1101'));
+    assert.ok(!sent.includes('1190'));
+
+    sent.length = 0;
+    assert.strictEqual(await proto.resetWithInit(), 'ok');
+    assert.ok(sent.includes('1190'));
+    assert.ok(!sent.includes('1101'));
+
+    sent.length = 0;
+    reset90ShouldFail = true;
+    assert.strictEqual(await proto.resetWithInit(), 'ok');
+    assert.ok(sent.includes('1190'));
+    assert.ok(sent.includes('1101'), 'При 7F 11 12 на 11 90 должен сработать откат на 11 01');
   });
 
   test('Микас 12 (УМЗ-421647 / EvoTech A274 / битопливный CNG/LPG): автоопределение, 61 07 / 61 09 / 61 03 / 61 04 / 61 05, ИМ и safety', async () => {
@@ -1318,7 +1512,7 @@ describe('Этап 5: ГАЗ / УАЗ / ЗАЗ Микас KWP2000 (7.6, 10.3/11.
     assert.ok(sent.includes('ATSH811085'));
   });
 
-  test('Профили, каталоги ИМ и уточнённый реестр прошивок Микас 12 / 12.3 / 12.48 / ВАЗ', () => {
+  test('Профили, каталоги ИМ и уточнённый реестр прошивок Микас 12 / 12.3 / 12.48 / ВАЗ', async () => {
     const mgr = new VehicleProfileManager({ storage: null });
     const ids = BUILTIN_PROFILES.map((p) => p.id);
     for (const id of ['mikas_12', 'mikas_12_3', 'mikas_12_48']) {
@@ -1328,10 +1522,10 @@ describe('Этап 5: ГАЗ / УАЗ / ЗАЗ Микас KWP2000 (7.6, 10.3/11.
       assert.strictEqual(getProfileCategory(prof), 'gaz');
       assert.strictEqual(resolveProfileGroup(prof), 'vaz_kline');
       assert.ok(
-        mgr.createProtocolInstance(
+        (await mgr.createProtocolInstance(
           makeFakeElm(() => 'OK'),
           prof
-        ) instanceof MikasKwpProtocol
+        )) instanceof MikasKwpProtocol
       );
     }
 
@@ -1652,7 +1846,7 @@ describe('Этап 5: ГАЗ / УАЗ / ЗАЗ Микас KWP2000 (7.6, 10.3/11.
         r83.customPids.map((p) => p.id),
         VAZ_LEGACY_R83_CUSTOM_PIDS.map((p) => p.id)
       );
-      assert.strictEqual(r83.customPids[0].title, 'Коррекция СО');
+      assert.strictEqual(r83.customPids[0].title, 'Коррекция смеси (CO)');
       assert.strictEqual(r83.customPids[0].unit, 'коэфф.');
     }
 

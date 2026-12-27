@@ -52,6 +52,11 @@ let _bodyLivePollIntervalMs = BODY_LIVE_POLL_INTERVAL_MS;
 let _bodyLivePollInFlight: Promise<boolean> | null = null;
 let _bodyLivePollWatchDispose: (() => void) | null = null;
 let _bodyLivePollConsecutiveErrors = 0;
+let _bodyLiveOpSeq = 0;
+
+export function invalidateBodyLiveRequests(): void {
+  _bodyLiveOpSeq += 1;
+}
 
 function clearBodyLivePollTimer(): void {
   if (_bodyLivePollTimer !== null) {
@@ -140,6 +145,7 @@ async function runBodyLivePollTick(token: number): Promise<void> {
     bodyRunningActuatorId.value ||
     bodyScanBusy.value ||
     transServiceBusy.value ||
+    bcmConfigBusy.value ||
     host.isActuatorBusy() ||
     !host.isEcuChannelReady()
   ) {
@@ -201,7 +207,7 @@ export function startBodyModuleLivePollAction(
     return false;
   }
   if (!host.isEcuChannelReady()) {
-    host.showToast('Идёт инициализация или переподключение ЭБУ, подождите');
+    host.showToast('Идёт подключение к автомобилю, подождите');
     return false;
   }
   const mod = VazBodyScanner.getModuleById(moduleId);
@@ -355,11 +361,11 @@ export async function scanBodyModulesAction(
     return;
   }
   if (!host.isEcuChannelReady()) {
-    host.showToast('Идёт инициализация или переподключение ЭБУ, подождите');
+    host.showToast('Идёт подключение к автомобилю, подождите');
     return;
   }
   if (host.isActuatorBusy() || bodyScanBusy.value) {
-    host.showToast('Шина занята другой операцией, подождите');
+    host.showToast('Адаптер занят другой операцией, подождите');
     return;
   }
 
@@ -369,14 +375,14 @@ export async function scanBodyModulesAction(
       ? bodySelectedBus.value
       : (detectActiveEngineBus(host) ?? bodySelectedBus.value));
   const busLabel =
-    effectiveBus === 'CAN' ? 'CAN 11-bit' : effectiveBus === 'KLINE' ? 'K-Line' : 'K-Line + CAN';
+    effectiveBus === 'CAN' ? 'CAN' : effectiveBus === 'KLINE' ? 'K-Line' : 'K-Line + CAN';
 
   stopBodyModuleLivePollAction();
   host.beginBusyOperation();
   bodyScanBusy.value = true;
   bodyScanStatus.value = group
-    ? `Сканирование группы «${group}» (${busLabel})...`
-    : `Сканирование блоков (${busLabel})...`;
+    ? `Поиск блоков в группе «${group}» (${busLabel})...`
+    : `Поиск блоков (${busLabel})...`;
   host.logSys('sys', `ACTION scanBodyModules(group=${group || 'ALL'}, bus=${effectiveBus})`);
   const prevPolling = host.isPollingOrShouldBeConnected();
   await host.stopPolling();
@@ -392,7 +398,7 @@ export async function scanBodyModulesAction(
       bodyScanStatus.value =
         results.length > 0
           ? `Найдено блоков (${busLabel}): ${results.length}`
-          : `Блоки на выбранных адресах (${busLabel}) не ответили`;
+          : `Блоки (${busLabel}) не ответили`;
     });
   } catch (err) {
     const msg = err instanceof Error ? err.message : String(err);
@@ -415,11 +421,11 @@ export async function connectSingleBodyModuleAction(
     return null;
   }
   if (!host.isEcuChannelReady()) {
-    host.showToast('Идёт инициализация или переподключение ЭБУ, подождите');
+    host.showToast('Идёт подключение к автомобилю, подождите');
     return null;
   }
   if (host.isActuatorBusy() || bodyScanBusy.value) {
-    host.showToast('Шина занята другой операцией, подождите');
+    host.showToast('Адаптер занят другой операцией, подождите');
     return null;
   }
 
@@ -429,11 +435,10 @@ export async function connectSingleBodyModuleAction(
     return null;
   }
 
-  const addrLabel = VazBodyScanner.getModuleAddressLabel(mod);
   stopBodyModuleLivePollAction();
   host.beginBusyOperation();
   bodyScanBusy.value = true;
-  bodyScanStatus.value = `Подключение к «${mod.shortName}» (${addrLabel})...`;
+  bodyScanStatus.value = `Подключение к «${mod.shortName}»...`;
   host.logSys('sys', `ACTION connectSingleBodyModule(${moduleId})`);
   const prevPolling = host.isPollingOrShouldBeConnected();
   await host.stopPolling();
@@ -442,15 +447,15 @@ export async function connectSingleBodyModuleAction(
     await ensureDtcCatalogLoaded();
     const res = await VazBodyScanner.readBodyModuleDtc(elm, moduleId);
     if (!res.online) {
-      bodyScanStatus.value = `Блок «${mod.shortName}» (${addrLabel}) не ответил`;
-      host.showToast(`Блок «${mod.shortName}» не ответил (${addrLabel})`);
+      bodyScanStatus.value = `Блок «${mod.shortName}» не ответил`;
+      host.showToast(`Блок «${mod.shortName}» не ответил`);
       return res;
     }
 
     const prev = bodyScanResults.value.filter((item) => item.module.id !== moduleId);
     batch(() => {
       bodyScanResults.value = [res, ...prev];
-      bodyScanStatus.value = `Подключено: ${mod.shortName} (${addrLabel}, DTC: ${res.dtcs.length})`;
+      bodyScanStatus.value = `Подключено: ${mod.shortName} (ошибок: ${res.dtcs.length})`;
     });
     return res;
   } catch (err) {
@@ -471,8 +476,8 @@ export async function clearBodyModuleDtcAction(host: DtcHost, moduleId: string):
   const mod = VazBodyScanner.getModuleById(moduleId);
   if (!mod) return;
 
-  const confirmed = await host.showConfirm(`Сбросить коды неисправностей в блоке «${mod.name}»?`, {
-    title: 'Сброс DTC кузовного блока',
+  const confirmed = await host.showConfirm(`Сбросить ошибки в блоке «${mod.name}»?`, {
+    title: 'Сброс ошибок блока',
     confirmText: 'Сбросить',
     danger: true
   });
@@ -501,7 +506,7 @@ export async function clearBodyModuleDtcAction(host: DtcHost, moduleId: string):
     }
   } catch (err) {
     const msg = err instanceof Error ? err.message : String(err);
-    host.showToast(`Ошибка сброса DTC: ${msg}`);
+    host.showToast(`Ошибка сброса ошибок: ${msg}`);
   } finally {
     bodyScanBusy.value = false;
     const restored = await restoreEngineChannelAfterBodyOp(host);
@@ -521,7 +526,7 @@ export async function readBodyModuleParamsAction(
     return false;
   }
   if (!host.isEcuChannelReady()) {
-    if (!fromLivePoll) host.showToast('Идёт инициализация или переподключение ЭБУ, подождите');
+    if (!fromLivePoll) host.showToast('Идёт подключение к автомобилю, подождите');
     return false;
   }
   if (
@@ -530,7 +535,7 @@ export async function readBodyModuleParamsAction(
     transServiceBusy.value ||
     bcmConfigBusy.value
   ) {
-    if (!fromLivePoll) host.showToast('Шина занята другой операцией, подождите');
+    if (!fromLivePoll) host.showToast('Адаптер занят другой операцией, подождите');
     return false;
   }
 
@@ -546,6 +551,7 @@ export async function readBodyModuleParamsAction(
         : mod.defaultParamGroupId || mod.paramGroups[0].id
       : undefined;
 
+  const myOpSeq = ++_bodyLiveOpSeq;
   host.beginBusyOperation();
   batch(() => {
     bodyActiveModuleId.value = moduleId;
@@ -570,12 +576,18 @@ export async function readBodyModuleParamsAction(
     const live = await VazBodyScanner.readBodyModuleParams(elm, moduleId, {
       ...(effectiveGroupId ? { paramGroupId: effectiveGroupId } : {})
     });
+    if (myOpSeq !== _bodyLiveOpSeq || bodyActiveModuleId.value !== moduleId) {
+      return false;
+    }
     batch(() => {
       bodyLiveData.value = live;
       bodyLiveError.value = '';
     });
     return true;
   } catch (err) {
+    if (myOpSeq !== _bodyLiveOpSeq || bodyActiveModuleId.value !== moduleId) {
+      return false;
+    }
     const msg = err instanceof Error ? err.message : String(err);
     bodyLiveError.value = msg;
     if (!fromLivePoll) {
@@ -583,7 +595,9 @@ export async function readBodyModuleParamsAction(
     }
     return false;
   } finally {
-    bodyLiveBusy.value = false;
+    if (myOpSeq === _bodyLiveOpSeq) {
+      bodyLiveBusy.value = false;
+    }
     const restored = await restoreEngineChannelAfterBodyOp(host);
     await host.finishBusy(prevPolling, { forceRestartPolling: !restored });
   }
@@ -633,11 +647,11 @@ export async function runBodyModuleActuatorAction(
     return false;
   }
   if (!host.isEcuChannelReady()) {
-    host.showToast('Идёт инициализация или переподключение ЭБУ, подождите');
+    host.showToast('Идёт подключение к автомобилю, подождите');
     return false;
   }
   if (bodyRunningActuatorId.value || (host.isActuatorBusy() && !_bodyLivePollInFlight)) {
-    host.showToast('Шина занята выполнением другой команды, подождите');
+    host.showToast('Адаптер занят выполнением другой команды, подождите');
     return false;
   }
 
@@ -658,9 +672,9 @@ export async function runBodyModuleActuatorAction(
   try {
     if (action.requiresDoubleParkingWarning) {
       const firstConfirm = await host.showConfirm(
-        `ВНИМАНИЕ (предупреждение 1/2)! Тест «${action.label}» управляет гидравликой/насосом АБС.\n\nВыполнять СТРОГО на стоянке (0 км/ч) на ровной площадке с затянутым стояночным тормозом! Продолжить?`,
+        `ВНИМАНИЕ (шаг 1 из 2)! Проверка «${action.label}» управляет гидравликой и насосом АБС.\n\nВыполнять СТРОГО на стоянке (0 км/ч) на ровной площадке с затянутым ручником! Продолжить?`,
         {
-          title: 'Опасный ИМ АБС — проверка стоянки (1/2)',
+          title: 'Опасный тест АБС — проверка стоянки (1/2)',
           confirmText: 'Авто стоит (0 км/ч)',
           danger: true
         }
@@ -668,9 +682,9 @@ export async function runBodyModuleActuatorAction(
       if (!firstConfirm) return false;
 
       const secondConfirm = await host.showConfirm(
-        `Подтверждение (2/2): вы подтверждаете, что автомобиль полностью неподвижен (0 км/ч), дорога свободна, и готовы активировать «${action.label}»?`,
+        `Подтверждение (2 из 2): автомобиль полностью неподвижен (0 км/ч), дорога свободна, запустить «${action.label}»?`,
         {
-          title: 'Повторное подтверждение ИМ АБС (2/2)',
+          title: 'Повторное подтверждение теста АБС (2/2)',
           confirmText: 'Запустить тест АБС',
           danger: true
         }
@@ -679,9 +693,9 @@ export async function runBodyModuleActuatorAction(
       confirmed = true;
     } else {
       const okConfirm = await host.showConfirm(
-        `Выполнить тест ИМ «${action.label}» (${mod.shortName})?\n\nВыполнять строго на стоянке автомобиля (скорость 0 км/ч).`,
+        `Выполнить проверку «${action.label}» (${mod.shortName})?\n\nВыполнять строго на стоянке автомобиля (скорость 0 км/ч).`,
         {
-          title: `ИМ блока: ${mod.shortName}`,
+          title: `Проверка механизма: ${mod.shortName}`,
           confirmText: 'Запустить',
           danger: false
         }
@@ -707,18 +721,18 @@ export async function runBodyModuleActuatorAction(
     try {
       if (typeof host.readFresh2101ForSafety !== 'function') {
         pendingAlert =
-          'Невозможно проверить текущую скорость автомобиля. Исполнительные механизмы кузовных блоков заблокированы в целях безопасности.';
+          'Невозможно проверить текущую скорость автомобиля. Проверка механизмов заблокирована в целях безопасности.';
         return false;
       }
       const fresh = await host.readFresh2101ForSafety({ checkRegCancel: false });
       if (!fresh || !Number.isFinite(fresh.speed)) {
         pendingAlert =
-          'Не удалось проверить текущую скорость автомобиля (нет ответа от ЭБУ). Исполнительные механизмы кузовных блоков заблокированы в целях безопасности.';
+          'Не удалось проверить текущую скорость автомобиля (нет ответа от блока двигателя). Проверка механизмов заблокирована в целях безопасности.';
         return false;
       }
       if (fresh.speed !== 0) {
         pendingAlert =
-          'Исполнительные механизмы кузовных блоков заблокированы: автомобиль в движении (скорость > 0 км/ч)!';
+          'Проверка механизмов заблокирована: автомобиль в движении (скорость > 0 км/ч)!';
         return false;
       }
 
@@ -728,20 +742,20 @@ export async function runBodyModuleActuatorAction(
       ok = res.ok;
       host.showToast(
         res.ok
-          ? `ИМ «${action.label}» выполнен`
-          : `Команда ИМ «${action.label}» отправлена (без явного подтверждения)`
+          ? `Проверка «${action.label}» выполнена`
+          : `Команда проверки «${action.label}» отправлена (без явного подтверждения)`
       );
       return ok;
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
-      pendingAlert = `Ошибка ИМ «${action.label}»: ${msg}`;
+      pendingAlert = `Ошибка проверки «${action.label}»: ${msg}`;
       return false;
     } finally {
       bodyRunningActuatorId.value = null;
       const restored = await restoreEngineChannelAfterBodyOp(host);
       await host.finishBusy(prevPolling, { forceRestartPolling: !restored });
       if (pendingAlert) {
-        host.showAlert(pendingAlert, { title: `ИМ блока: ${mod.shortName}` });
+        host.showAlert(pendingAlert, { title: `Проверка механизма: ${mod.shortName}` });
       }
     }
   } finally {

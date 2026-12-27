@@ -22,6 +22,14 @@ import type {
   VehicleProfile
 } from '../types';
 import { BaseProtocol } from './base';
+import {
+  bytesToAscii as _bytesToAscii,
+  bytesToHex as _bytesToHex,
+  formatDtc2Bytes as _formatDtc2Bytes,
+  round1 as _round1,
+  round2 as _round2,
+  round3 as _round3
+} from './hex-utils';
 import { sendFinalAtReset } from './kline-helpers';
 import { OBD2_DTC_DICTIONARY } from './obd2';
 
@@ -52,16 +60,6 @@ export interface VagChannelInfo {
   blockSize: number;
 }
 
-function _round1(v: number): number {
-  return Math.round(v * 10) / 10;
-}
-function _round2(v: number): number {
-  return Math.round(v * 100) / 100;
-}
-function _round3(v: number): number {
-  return Math.round(v * 1000) / 1000;
-}
-
 function _hexToBytes(hex: string): Uint8Array {
   const clean = String(hex || '').replace(/[^0-9A-Fa-f]/g, '');
   const len = clean.length >> 1;
@@ -70,32 +68,6 @@ function _hexToBytes(hex: string): Uint8Array {
     out[i] = Number.parseInt(clean.slice(i * 2, i * 2 + 2), 16);
   }
   return out;
-}
-
-function _bytesToHex(bytes: Uint8Array): string {
-  let s = '';
-  for (let i = 0; i < bytes.length; i++) {
-    s += (bytes[i] & 0xff).toString(16).toUpperCase().padStart(2, '0');
-  }
-  return s;
-}
-
-function _bytesToAscii(bytes: Uint8Array, start = 0, end = bytes.length): string {
-  let s = '';
-  for (let i = start; i < Math.min(bytes.length, end); i++) {
-    const b = bytes[i];
-    if (b >= 0x20 && b <= 0x7e) s += String.fromCharCode(b);
-  }
-  return s.trim();
-}
-
-function _formatDtc2Bytes(b1: number, b2: number): string {
-  const prefix = ['P', 'C', 'B', 'U'][(b1 >> 6) & 0x03];
-  const d1 = (b1 >> 4) & 0x03;
-  const d2 = (b1 & 0x0f).toString(16);
-  const d3 = ((b2 >> 4) & 0x0f).toString(16);
-  const d4 = (b2 & 0x0f).toString(16);
-  return `${prefix}${d1}${d2}${d3}${d4}`.toUpperCase();
 }
 
 // Стандартные логические адреса блоков VAG TP 2.0
@@ -309,10 +281,17 @@ export class VagTp20Protocol extends BaseProtocol {
 
     const b = respFrame.bytes;
     // В ответе 00 D0 rxLo rxHi txLo txHi 01:
+    // Бит 0x10 в старшем байте означает невалидный CAN ID (VAG TP 2.0 spec);
+    // валидный 11-bit CAN ID использует только 3 младших бита старшего байта (& 0x07).
+    if ((b[3] & 0x10) !== 0 || (b[5] & 0x10) !== 0) {
+      throw new Error(
+        `Блок VAG 0x${destHex} вернул невалидный CAN ID в TP 2.0 Channel Setup (0xD0)`
+      );
+    }
     // rxId = CAN ID, с которого отвечает ЭБУ (мы слушаем AT CRA rxId)
     // txId = CAN ID, на который шлёт тестер (мы ставим AT SH txId)
-    const ecuTxId = ((b[3] & 0x0f) << 8) | b[2];
-    const ecuRxId = ((b[5] & 0x0f) << 8) | b[4];
+    const ecuTxId = ((b[3] & 0x07) << 8) | b[2];
+    const ecuRxId = ((b[5] & 0x07) << 8) | b[4];
     this.rxCanId = ecuTxId.toString(16).toUpperCase().padStart(3, '0');
     this.txCanId = ecuRxId.toString(16).toUpperCase().padStart(3, '0');
 
@@ -401,6 +380,7 @@ export class VagTp20Protocol extends BaseProtocol {
     const assembled: number[] = [];
     let expectedKwpLen = -1;
     let firstDataSeen = false;
+    let expectedRxSeq: number | null = null;
     let pendingGuard = 0;
     let ackOnlyRetries = 0;
     let currentRaw = rawResp;
@@ -437,7 +417,6 @@ export class VagTp20Protocol extends BaseProtocol {
         // Пакеты данных TP 2.0: 0x00, 0x10, 0x20, 0x30
         if (pciType === 0x00 || pciType === 0x10 || pciType === 0x20 || pciType === 0x30) {
           sawDataInRound = true;
-          this.rxSeq = seq;
           if (finished && assembled.length >= 3 && assembled[0] === 0x7f && assembled[2] === 0x78) {
             // Предыдущий пакет в том же окне был 7F <SID> 78 — сбрасываем буфер под финальный ответ
             assembled.length = 0;
@@ -446,6 +425,15 @@ export class VagTp20Protocol extends BaseProtocol {
             finished = false;
             needAckSeq = -1;
           }
+          // Защита от ретрансмиссии/дубликата кадра с устаревшим seq
+          if (expectedRxSeq !== null && seq !== expectedRxSeq) {
+            if (pciType === 0x00 || pciType === 0x10) {
+              needAckSeq = expectedRxSeq;
+            }
+            continue;
+          }
+          this.rxSeq = seq;
+          expectedRxSeq = (seq + 1) & 0x0f;
           if (!firstDataSeen && b.length >= 3) {
             expectedKwpLen = ((b[1] & 0x0f) << 8) | b[2];
             for (let i = 3; i < b.length; i++) assembled.push(b[i]);

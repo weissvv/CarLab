@@ -40,6 +40,7 @@ export interface CylinderBalanceResult {
 export interface ActuatorsProtocolLike {
   capabilities?: Partial<ProtocolCapabilities> | null;
   _abortActuatorTest?: boolean;
+  readActuatorSetpoint?(idHex: string): Promise<number | null>;
   setActuatorSetpoint?(
     idHex: string,
     rawByte: number,
@@ -127,6 +128,7 @@ export const activeRegulatorKey = signal<RegulatorKey | null>(null);
 export function resolveActuatorProto(
   host: ActuatorsHost,
   methodName:
+    | 'readActuatorSetpoint'
     | 'setActuatorSetpoint'
     | 'releaseActuatorControl'
     | 'runActuatorTest'

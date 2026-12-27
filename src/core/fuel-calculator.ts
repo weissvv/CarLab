@@ -103,19 +103,19 @@ export const DEFAULT_VE_MAP: readonly number[] = Object.freeze([85, 85, 85, 85, 
 export const FUEL_TYPE_LABELS: Readonly<Record<FuelType, string>> = Object.freeze({
   gasoline: 'Бензин (АИ-92/95/98)',
   diesel: 'Дизель',
-  lpg: 'Пропан-бутан (LPG)',
-  cng: 'Метан (CNG)',
+  lpg: 'Газ (пропан-бутан)',
+  cng: 'Газ (метан)',
   e85: 'Этанол (E85)',
-  auto: 'Авто (по PID 51)'
+  auto: 'Авто (по данным авто)'
 });
 
 export const FUEL_METHOD_LABELS: Readonly<Record<FuelCalcMethod, string>> = Object.freeze({
-  fuel_rate_5e: '1. Прямой PID 5E (ЭБУ)',
-  cycle_fuel: '2. Цикловая подача (PID A2)',
-  maf_lambda: '3. ДМРВ (MAF) + Лямбда',
-  map_sd: '4. MAP Speed-Density (карта VE)',
-  load_abs: '5. Абсолютная нагрузка (LOAD_ABS)',
-  injector: '6. Длительность впрыска + ПХХ',
+  fuel_rate_5e: '1. Прямой расход от блока двигателя',
+  cycle_fuel: '2. По подаче топлива за такт',
+  maf_lambda: '3. По датчику расхода воздуха',
+  map_sd: '4. По давлению во впуске',
+  load_abs: '5. По нагрузке двигателя',
+  injector: '6. По времени открытия форсунок',
   none: 'Не определён (нет данных)'
 });
 

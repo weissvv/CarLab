@@ -267,7 +267,12 @@ class BackgroundPoller(
         }
 
         val persistTrip = cfg.tripId > 0L
-        M73ForegroundService.start(context, persistTrip, boundTransportKind)
+        M73ForegroundService.start(
+            context,
+            persistTrip,
+            boundTransportKind,
+            allowBackgroundStart = (reason != "app_background")
+        )
 
         if (!job.start() && job.isCancelled) {
             var shouldStopFgs = false
@@ -435,14 +440,17 @@ class BackgroundPoller(
 
     private fun isCurrentToken(token: Long): Boolean = synchronized(stateLock) { token == sessionToken }
 
+    private suspend fun canContinue(token: Long, transport: ElmTransport): Boolean =
+        currentCoroutineContext().isActive && !shouldStop() && isCurrentToken(token) && transport.isConnected
+
     private suspend fun runLoop(transport: ElmTransport, initialCfg: BackgroundConfig, token: Long) {
         val regId = initialCfg.activeRegulatorId
         if (!regId.isNullOrEmpty() || initialCfg.releaseCommands.isNotEmpty()) {
-            releaseRegulatorInBackground(transport, initialCfg, regId)
+            releaseRegulatorInBackground(transport, initialCfg, regId, token)
         } else {
             val dirty = synchronized(stateLock) { busDirty }
             if (dirty) {
-                restoreStandardBus(transport, currentConfig())
+                restoreStandardBus(transport, currentConfig(), token)
             }
         }
 
@@ -492,7 +500,8 @@ class BackgroundPoller(
                             recoveryAttempts,
                             nextRecoveryAtMs,
                             backoffScheduleMs,
-                            persistTrip = initialCfg.tripId > 0L
+                            persistTrip = initialCfg.tripId > 0L,
+                            token = token
                         )
                         failures = resState.failures
                         recoveryAttempts = resState.recoveryAttempts
@@ -515,7 +524,8 @@ class BackgroundPoller(
                         recoveryAttempts,
                         nextRecoveryAtMs,
                         backoffScheduleMs,
-                        persistTrip = initialCfg.tripId > 0L
+                        persistTrip = initialCfg.tripId > 0L,
+                        token = token
                     )
                     failures = resState.failures
                     recoveryAttempts = resState.recoveryAttempts
@@ -537,16 +547,17 @@ class BackgroundPoller(
         recoveryAttempts: Int,
         nextRecoveryAtMs: Long,
         backoffScheduleMs: LongArray,
-        persistTrip: Boolean
+        persistTrip: Boolean,
+        token: Long
     ): FailureState {
         var f = failures
         var attempts = recoveryAttempts
         var nextAt = nextRecoveryAtMs
         val now = SystemClock.elapsedRealtime()
 
-        if (f >= 3 && now >= nextAt && currentCoroutineContext().isActive && !shouldStop() && transport.isConnected) {
+        if (f >= 3 && now >= nextAt && canContinue(token, transport)) {
             val backoffMs = backoffScheduleMs[minOf(attempts, backoffScheduleMs.size - 1)]
-            val recovered = tryFastKlineReinit(transport, attempts + 1, persistTrip)
+            val recovered = tryFastKlineReinit(transport, attempts + 1, persistTrip, token)
             if (recovered) {
                 recordEvent("sys", "NATIVE_BG_KLINE_REINIT_OK attempt=${attempts + 1}")
                 return FailureState(0, 0, 0L)
@@ -561,20 +572,21 @@ class BackgroundPoller(
         return FailureState(f, attempts, nextAt)
     }
 
-    private fun releaseRegulatorInBackground(
+    private suspend fun releaseRegulatorInBackground(
         transport: ElmTransport,
         cfg: BackgroundConfig,
-        idHex: String?
+        idHex: String?,
+        token: Long
     ) {
         synchronized(stateLock) { busDirty = true }
 
         val idUpper = idHex?.trim()?.uppercase(Locale.US).orEmpty()
         var confirmedReleased = false
 
-        fun try4ByteReleaseFallback(): Boolean {
-            if (idUpper.isEmpty() || shouldStop() || !transport.isConnected) return false
+        suspend fun try4ByteReleaseFallback(): Boolean {
+            if (idUpper.isEmpty() || !canContinue(token, transport)) return false
             val hdrRes = transport.sendSync(BackgroundConfig.defaultReleaseFallbackHeaderCommand(), 800, true)
-            if (!isAtOk(hdrRes) || shouldStop() || !transport.isConnected) return false
+            if (!isAtOk(hdrRes) || !canContinue(token, transport)) return false
             val res4 = transport.sendSync(BackgroundConfig.defaultReleaseFallbackCommand(idUpper), 1200, true)
             val val4 = res4.getOrNull() ?: return false
             val stripped4 = stripPending78(cleanHex(val4.response), "30")
@@ -585,16 +597,16 @@ class BackgroundPoller(
             var sawEcuCmd = false
             var allAtOk = true
             for (rawCmd in cfg.releaseCommands) {
-                if (shouldStop() || !transport.isConnected) return
+                if (!canContinue(token, transport)) return
                 val cmd = if (idUpper.isNotEmpty()) rawCmd.replace("{id}", idUpper) else rawCmd
                 val isAt = isAtCommand(cmd)
-                val upperCmd = cmd.trim().uppercase(Locale.US)
+                val compactCmd = cmd.filterNot { it.isWhitespace() }.uppercase(Locale.US)
                 val timeoutMs = if (isAt) 800 else 1200
                 val res = transport.sendSync(cmd, timeoutMs, true)
                 if (isAt) {
                     if (!isAtOk(res)) {
                         allAtOk = false
-                        if (upperCmd.startsWith("AT SH")) {
+                        if (compactCmd.startsWith("ATSH")) {
                             break
                         }
                     }
@@ -619,8 +631,8 @@ class BackgroundPoller(
         } else if (idUpper.isNotEmpty()) {
             var headerReady = true
             for (preCmd in BackgroundConfig.defaultReleasePreCommands()) {
-                if (shouldStop() || !transport.isConnected) return
-                val isHeader = preCmd.uppercase(Locale.US).startsWith("AT SH")
+                if (!canContinue(token, transport)) return
+                val isHeader = preCmd.filterNot { it.isWhitespace() }.uppercase(Locale.US).startsWith("ATSH")
                 val preTimeout = if (isHeader) 800 else 500
                 val preRes = transport.sendSync(preCmd, preTimeout, true)
                 if (isHeader && !isAtOk(preRes)) {
@@ -628,7 +640,7 @@ class BackgroundPoller(
                     break
                 }
             }
-            if (shouldStop() || !transport.isConnected) return
+            if (!canContinue(token, transport)) return
 
             if (headerReady) {
                 val primaryCmd = BackgroundConfig.defaultReleasePrimaryCommand(idUpper)
@@ -655,10 +667,10 @@ class BackgroundPoller(
         } else {
             recordEvent("warn", "NATIVE_BG_REG_RELEASE_UNCONFIRMED id=$logId")
         }
-        restoreStandardBus(transport, currentConfig())
+        restoreStandardBus(transport, currentConfig(), token)
     }
 
-    private fun restoreStandardBus(transport: ElmTransport, cfg: BackgroundConfig) {
+    private suspend fun restoreStandardBus(transport: ElmTransport, cfg: BackgroundConfig, token: Long) {
         val cmds = cfg.resolvedRestoreBusCommands()
         if (cmds.isEmpty()) {
             synchronized(stateLock) { busDirty = false }
@@ -666,9 +678,10 @@ class BackgroundPoller(
         }
         var allOk = true
         for (cmd in cmds) {
-            if (shouldStop() || !transport.isConnected) return
+            if (!canContinue(token, transport)) return
             val isAt = isAtCommand(cmd)
-            val timeoutMs = if (cmd.trim().uppercase(Locale.US).startsWith("AT SH")) 800 else if (isAt) 500 else 1200
+            val compactCmd = cmd.filterNot { it.isWhitespace() }.uppercase(Locale.US)
+            val timeoutMs = if (compactCmd.startsWith("ATSH")) 800 else if (isAt) 500 else 1200
             val res = transport.sendSync(cmd, timeoutMs, true)
             val ok = if (isAt) isAtOk(res) else res.isSuccess
             if (!ok) {
@@ -683,7 +696,8 @@ class BackgroundPoller(
     private suspend fun tryFastKlineReinit(
         transport: ElmTransport,
         attemptNumber: Int,
-        persistTrip: Boolean
+        persistTrip: Boolean,
+        token: Long
     ): Boolean {
         if (transport.consecutiveZeroRxTimeouts >= 3) {
             recordEvent("warn", "NATIVE_BG_SKIP_REINIT_BLE_SILENT zeroRx=${transport.consecutiveZeroRxTimeouts}")
@@ -693,11 +707,11 @@ class BackgroundPoller(
 
         val cfg = currentConfig()
         val reinitOk = if (cfg.reinitCommands.isNotEmpty()) {
-            runCustomReinitSequence(transport, attemptNumber, cfg.reinitCommands)
+            runCustomReinitSequence(transport, attemptNumber, cfg.reinitCommands, token)
         } else {
-            runDefaultM73ReinitSequence(transport, attemptNumber, cfg)
+            runDefaultM73ReinitSequence(transport, attemptNumber, cfg, token)
         }
-        if (!reinitOk || shouldStop() || !transport.isConnected) {
+        if (!reinitOk || !canContinue(token, transport)) {
             return false
         }
 
@@ -706,7 +720,7 @@ class BackgroundPoller(
         val verifyHeader = verifyCfg.resolvedExpectedHeader()
         val verifyMinHexLen = verifyCfg.resolvedMinHexLen()
         val verifyRes = transport.sendSync(verifyCmd, 1200, true)
-        if (shouldStop()) return false
+        if (!canContinue(token, transport)) return false
         return verifyRes.fold(
             onSuccess = { valOk ->
                 val cleanFrame = extractCleanFrameHex(
@@ -738,15 +752,16 @@ class BackgroundPoller(
         )
     }
 
-    private fun runCustomReinitSequence(
+    private suspend fun runCustomReinitSequence(
         transport: ElmTransport,
         attemptNumber: Int,
-        commands: List<String>
+        commands: List<String>,
+        token: Long
     ): Boolean {
         recordEvent("info", "NATIVE_BG_REINIT attempt=$attemptNumber cmds=${commands.size}")
         var allOk = true
         for (cmd in commands) {
-            if (shouldStop() || !transport.isConnected || transport.consecutiveZeroRxTimeouts >= 3) {
+            if (!canContinue(token, transport) || transport.consecutiveZeroRxTimeouts >= 3) {
                 return false
             }
             val compact = cmd.filterNot { it.isWhitespace() }.uppercase(Locale.US)
@@ -762,7 +777,7 @@ class BackgroundPoller(
             when {
                 isFastInit -> {
                     if (!r.isSuccess || !isFastInitOk(r.getOrNull()?.response ?: "")) {
-                        restoreStandardBus(transport, currentConfig())
+                        restoreStandardBus(transport, currentConfig(), token)
                         return false
                     }
                 }
@@ -792,12 +807,13 @@ class BackgroundPoller(
     private suspend fun runDefaultM73ReinitSequence(
         transport: ElmTransport,
         attemptNumber: Int,
-        cfg: BackgroundConfig
+        cfg: BackgroundConfig,
+        token: Long
     ): Boolean {
         recordEvent("info", "NATIVE_BG_ATFI attempt=$attemptNumber")
 
         for (cmd in BackgroundConfig.defaultReinitPreCommands()) {
-            if (!currentCoroutineContext().isActive || shouldStop() || !transport.isConnected || transport.consecutiveZeroRxTimeouts >= 3) return false
+            if (!canContinue(token, transport) || transport.consecutiveZeroRxTimeouts >= 3) return false
             transport.sendSync(cmd, 500, true)
             if (transport.consecutiveZeroRxTimeouts >= 3) return false
         }
@@ -805,15 +821,15 @@ class BackgroundPoller(
 
         var fiOk = false
         for (fiTry in 1..2) {
-            if (!currentCoroutineContext().isActive || shouldStop() || !transport.isConnected || transport.consecutiveZeroRxTimeouts >= 3) break
+            if (!canContinue(token, transport) || transport.consecutiveZeroRxTimeouts >= 3) break
             val resp = transport.sendSync(BackgroundConfig.DEFAULT_REINIT_FAST_INIT_CMD, 2200, true)
             if (resp.isSuccess && isFastInitOk(resp.getOrNull()?.response ?: "")) {
                 fiOk = true
                 break
             }
-            if (fiTry == 1 && currentCoroutineContext().isActive && !shouldStop() && transport.isConnected && transport.consecutiveZeroRxTimeouts < 3) {
+            if (fiTry == 1 && canContinue(token, transport) && transport.consecutiveZeroRxTimeouts < 3) {
                 for (retryCmd in BackgroundConfig.defaultReinitRetryCommands()) {
-                    if (!currentCoroutineContext().isActive || shouldStop() || !transport.isConnected || transport.consecutiveZeroRxTimeouts >= 3) break
+                    if (!canContinue(token, transport) || transport.consecutiveZeroRxTimeouts >= 3) break
                     transport.sendSync(retryCmd, 500, true)
                 }
                 delayInterruptible(transport, 300L)
@@ -821,14 +837,14 @@ class BackgroundPoller(
         }
 
         if (!fiOk) {
-            restoreStandardBus(transport, currentConfig())
+            restoreStandardBus(transport, currentConfig(), token)
             return false
         }
 
         val coreCmds = BackgroundConfig.defaultReinitPostCommands(cfg.useStableSuffixTiming)
         var allOk = true
         for (cmd in coreCmds) {
-            if (shouldStop() || !transport.isConnected || transport.consecutiveZeroRxTimeouts >= 3) return false
+            if (!canContinue(token, transport) || transport.consecutiveZeroRxTimeouts >= 3) return false
             val r = transport.sendSync(cmd, 800, true)
             if (!isAtOk(r)) {
                 allOk = false

@@ -155,9 +155,10 @@ public final class BackgroundLogStore {
 
             var existingFrames = 0
             var existingEvents = 0
-            if !isNew, let existing = readSessionLocked(url: url) {
-                existingFrames = existing.frames.count
-                existingEvents = existing.events.count
+            if !isNew {
+                let counts = countExistingLinesLocked(url: url)
+                existingFrames = counts.frames
+                existingEvents = counts.events
             }
             guard let handle = try? FileHandle(forUpdating: url) else {
                 return nil
@@ -208,8 +209,14 @@ public final class BackgroundLogStore {
                 let db = (try? b.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate) ?? .distantPast
                 return da > db
             }
+        let keepSize: UInt64 = {
+            if let keepURL = resolveSessionFileURL(fileName: keepFileName, in: dir) {
+                return UInt64((try? keepURL.resourceValues(forKeys: [.fileSizeKey]).fileSize) ?? 0)
+            }
+            return 0
+        }()
         var keptCount = 1
-        var totalBytes: UInt64 = 0
+        var totalBytes: UInt64 = keepSize
         for url in candidates {
             let size = UInt64((try? url.resourceValues(forKeys: [.fileSizeKey]).fileSize) ?? 0)
             if keptCount >= Self.maxStoredSessionFiles || totalBytes + size > Self.maxTotalSessionBytes {
@@ -302,27 +309,17 @@ public final class BackgroundLogStore {
 
     public func readSessionPage(fileName: String, offset: Int, limit: Int) -> BackgroundSessionPayload? {
         return ioQueue.sync {
-            guard let full = readSessionLocked(fileName: fileName) else { return nil }
-            let safeOffset = max(0, min(offset, full.frames.count))
-            let safeLimit = limit > 0 ? limit : full.frames.count
-            let end = min(full.frames.count, safeOffset + safeLimit)
-            let pageFrames = safeOffset < end ? Array(full.frames[safeOffset..<end]) : []
-            let pageEvents = safeOffset == 0 ? full.events : []
-            return BackgroundSessionPayload(
-                sessionFile: full.sessionFile,
-                tripId: full.tripId,
-                tripStartedAt: full.tripStartedAt,
-                pollCmd: full.pollCmd,
-                frames: pageFrames,
-                events: pageEvents,
-                totalFrames: full.frames.count,
-                hasMore: end < full.frames.count,
-                nextOffset: end
-            )
+            let safeOffset = max(0, offset)
+            let effectiveLimit: Int? = limit > 0 ? limit : nil
+            return readSessionLocked(fileName: fileName, offset: safeOffset, limit: effectiveLimit)
         }
     }
 
-    private func readSessionLocked(fileName: String) -> BackgroundSessionPayload? {
+    private func readSessionLocked(
+        fileName: String,
+        offset: Int = 0,
+        limit: Int? = nil
+    ) -> BackgroundSessionPayload? {
         var targetURL: URL?
         if let dir = sessionsDirectory,
            let url = resolveSessionFileURL(fileName: fileName, in: dir),
@@ -334,19 +331,56 @@ public final class BackgroundLogStore {
             targetURL = url
         }
         guard let url = targetURL else { return nil }
-        return readSessionLocked(url: url)
+        return readSessionLocked(url: url, offset: offset, limit: limit)
     }
 
-    private func readSessionLocked(url: URL) -> BackgroundSessionPayload? {
+    private static let frameTypeMarker = Data("\"type\":\"frame\"".utf8)
+    private static let eventTypeMarker = Data("\"type\":\"event\"".utf8)
+    private static let headerTypeMarker = Data("\"type\":\"header\"".utf8)
+
+    private func countExistingLinesLocked(url: URL) -> (frames: Int, events: Int) {
+        guard let fileData = try? Data(contentsOf: url, options: [.mappedIfSafe]) else {
+            return (0, 0)
+        }
+        var frames = 0
+        var events = 0
+        let count = fileData.count
+        var lineStart = 0
+        while lineStart < count {
+            var lineEnd = lineStart
+            while lineEnd < count && fileData[lineEnd] != 0x0A {
+                lineEnd += 1
+            }
+            if lineEnd > lineStart {
+                let slice = fileData[lineStart..<lineEnd]
+                if slice.range(of: Self.frameTypeMarker) != nil {
+                    frames += 1
+                } else if slice.range(of: Self.eventTypeMarker) != nil {
+                    events += 1
+                }
+            }
+            lineStart = lineEnd + 1
+        }
+        return (min(frames, Self.maxFramesPerSession), min(events, Self.maxEventsPerSession))
+    }
+
+    private func readSessionLocked(
+        url: URL,
+        offset: Int = 0,
+        limit: Int? = nil
+    ) -> BackgroundSessionPayload? {
         guard let fileData = try? Data(contentsOf: url, options: [.mappedIfSafe]) else {
             return nil
         }
 
+        let safeOffset = max(0, offset)
+        let pageEnd = limit.map { safeOffset + max(0, $0) }
         var tripId: Int64 = 0
         var tripStartedAt: Int64 = 0
         var pollCmd = "21011"
         var frames: [BackgroundFrameRecord] = []
         var events: [BackgroundEventRecord] = []
+        var totalFramesSeen = 0
 
         // Делим по байту LF (0x0A) без декодирования всего файла в String, чтобы битая последняя UTF-8 строка не потеряла поездку
         let count = fileData.count
@@ -357,8 +391,35 @@ public final class BackgroundLogStore {
                 lineEnd += 1
             }
             if lineEnd > lineStart {
-                let slice = fileData.subdata(in: lineStart..<lineEnd)
-                if let json = try? JSONSerialization.jsonObject(with: slice) as? [String: Any],
+                let slice = fileData[lineStart..<lineEnd]
+                // Быстрый пропуск JSONSerialization для кадров вне запрошенного окна [safeOffset, pageEnd)
+                if slice.range(of: Self.frameTypeMarker) != nil {
+                    if totalFramesSeen < Self.maxFramesPerSession {
+                        let inWindow = totalFramesSeen >= safeOffset && (pageEnd == nil || totalFramesSeen < pageEnd!)
+                        if inWindow {
+                            if let json = try? JSONSerialization.jsonObject(with: Data(slice)) as? [String: Any],
+                               let type = json["type"] as? String,
+                               type == "frame" {
+                                let t = (json["t"] as? NSNumber)?.int64Value ?? 0
+                                let rtt = (json["rtt"] as? NSNumber)?.intValue ?? 0
+                                let hex = (json["hex"] as? String) ?? ""
+                                if t > 0 && !hex.isEmpty {
+                                    frames.append(BackgroundFrameRecord(timestampMs: t, rttMs: rtt, hex: hex))
+                                    totalFramesSeen += 1
+                                }
+                            }
+                        } else {
+                            totalFramesSeen += 1
+                        }
+                    }
+                    lineStart = lineEnd + 1
+                    continue
+                }
+                if safeOffset > 0 && slice.range(of: Self.eventTypeMarker) != nil {
+                    lineStart = lineEnd + 1
+                    continue
+                }
+                if let json = try? JSONSerialization.jsonObject(with: Data(slice)) as? [String: Any],
                    let type = json["type"] as? String {
                     if type == "header" {
                         tripId = (json["tripId"] as? NSNumber)?.int64Value ?? 0
@@ -370,10 +431,13 @@ public final class BackgroundLogStore {
                         let t = (json["t"] as? NSNumber)?.int64Value ?? 0
                         let rtt = (json["rtt"] as? NSNumber)?.intValue ?? 0
                         let hex = (json["hex"] as? String) ?? ""
-                        if t > 0 && !hex.isEmpty && frames.count < Self.maxFramesPerSession {
-                            frames.append(BackgroundFrameRecord(timestampMs: t, rttMs: rtt, hex: hex))
+                        if t > 0 && !hex.isEmpty && totalFramesSeen < Self.maxFramesPerSession {
+                            if totalFramesSeen >= safeOffset && (pageEnd == nil || totalFramesSeen < pageEnd!) {
+                                frames.append(BackgroundFrameRecord(timestampMs: t, rttMs: rtt, hex: hex))
+                            }
+                            totalFramesSeen += 1
                         }
-                    } else if type == "event" {
+                    } else if type == "event" && safeOffset == 0 {
                         let t = (json["t"] as? NSNumber)?.int64Value ?? 0
                         let lvl = (json["lvl"] as? String) ?? "info"
                         let msg = (json["msg"] as? String) ?? ""
@@ -386,13 +450,18 @@ public final class BackgroundLogStore {
             lineStart = lineEnd + 1
         }
 
+        let clampedStart = min(safeOffset, totalFramesSeen)
+        let nextOffset = min(totalFramesSeen, clampedStart + frames.count)
         return BackgroundSessionPayload(
             sessionFile: url.lastPathComponent,
             tripId: tripId,
             tripStartedAt: tripStartedAt,
             pollCmd: pollCmd,
             frames: frames,
-            events: events
+            events: events,
+            totalFrames: totalFramesSeen,
+            hasMore: nextOffset < totalFramesSeen,
+            nextOffset: nextOffset
         )
     }
 

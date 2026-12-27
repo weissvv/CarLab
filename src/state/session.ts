@@ -155,15 +155,7 @@ export function setActiveProfile(
 ): void {
   batch(() => {
     if (profile) {
-      const prev = activeProfile.value;
-      if (
-        prev.id !== profile.id ||
-        prev.name !== profile.name ||
-        prev.shortBadge !== profile.shortBadge ||
-        prev.protocolType !== profile.protocolType
-      ) {
-        activeProfile.value = { ...profile };
-      }
+      activeProfile.value = { ...profile };
     }
     if (caps !== undefined) {
       setCapabilities(caps);

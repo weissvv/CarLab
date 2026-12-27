@@ -133,14 +133,14 @@ export interface BcmConfigEncodeResult {
 
 const BCM_PRIORA_SCHEMA: BcmConfigSchema = {
   moduleId: 'bcm_41',
-  title: 'Конфигурация ЦБКЭ Приора (K-Line 0x41)',
+  title: 'Настройки электропакета Приора',
   bus: 'KLINE',
   notice:
-    'Кадр 21 01 возвращает 6 флагов охраны и ЦЗ, но не передаёт бит комплектации «Норма / Люкс». Перед записью убедитесь, что выбран тип комплектации вашего автомобиля.',
+    'Блок сообщает текущие настройки охраны и замков, но не подсказывает вашу комплектацию («Норма» или «Люкс»). Перед сохранением проверьте, что выбрана правильная комплектация.',
   params: [
     {
       id: 'auto_arm',
-      label: 'Автопостановка в режим охраны',
+      label: 'Автопостановка на охрану',
       description: 'Автоматический возврат в охрану при случайном снятии без открытия дверей',
       section: 'Охрана и сирена',
       kind: 'boolean',
@@ -155,8 +155,8 @@ const BCM_PRIORA_SCHEMA: BcmConfigSchema = {
     },
     {
       id: 'auto_unlock_ign_off',
-      label: 'Авторазблокировка при выкл. зажигания',
-      description: 'Открытие центрального замка после выключения зажигания (Кл. 15)',
+      label: 'Автоотпирание при выключении зажигания',
+      description: 'Открытие центрального замка после выключения зажигания',
       section: 'Центральный замок',
       kind: 'boolean',
       readSlot: 'frame_2101',
@@ -171,7 +171,7 @@ const BCM_PRIORA_SCHEMA: BcmConfigSchema = {
     {
       id: 'siren_enabled',
       label: 'Работа сирены в режиме охраны',
-      description: 'Разрешение звукового оповещения штатной сирены при срабатывании тревоги',
+      description: 'Звуковой сигнал штатной сирены при срабатывании тревоги',
       section: 'Охрана и сирена',
       kind: 'boolean',
       readSlot: 'frame_2101',
@@ -185,8 +185,8 @@ const BCM_PRIORA_SCHEMA: BcmConfigSchema = {
     },
     {
       id: 'alarm_disabled',
-      label: 'Запрет штатной охранной системы',
-      description: 'Отключение функций штатной охранной сигнализации (только ЦЗ)',
+      label: 'Отключить штатную сигнализацию',
+      description: 'Выключить охранные функции блока, оставив только центральный замок',
       section: 'Охрана и сирена',
       kind: 'boolean',
       readSlot: 'frame_2101',
@@ -215,8 +215,8 @@ const BCM_PRIORA_SCHEMA: BcmConfigSchema = {
     },
     {
       id: 'step_unlock',
-      label: 'Раздельная (ступенчатая) разблокировка',
-      description: 'Первое нажатие ПДУ открывает дверь водителя, второе — остальные двери',
+      label: 'Раздельное отпирание дверей',
+      description: 'Первое нажатие на пульте открывает дверь водителя, второе — остальные двери',
       section: 'Центральный замок',
       kind: 'boolean',
       readSlot: 'frame_2101',
@@ -231,7 +231,7 @@ const BCM_PRIORA_SCHEMA: BcmConfigSchema = {
     {
       id: 'trim_level',
       label: 'Комплектация электропакета',
-      description: 'Выбор аппаратной конфигурации блока: «Норма» (бит 6) или «Люкс» (бит 7)',
+      description: 'Выбор версии электропакета вашего автомобиля: «Норма» или «Люкс»',
       section: 'Комплектация',
       kind: 'enum',
       readSlot: 'write_cfg',
@@ -252,13 +252,13 @@ const BCM_PRIORA_SCHEMA: BcmConfigSchema = {
 
 const BCM_KALINA_NORMA_SCHEMA: BcmConfigSchema = {
   moduleId: 'bcm_kalina_norma',
-  title: 'Конфигурация ЦБКЭ Калина НОРМА (АПС-6.1, K-Line 0x41)',
+  title: 'Настройки электропакета Калина НОРМА (АПС-6.1)',
   bus: 'KLINE',
   params: [
     {
       id: 'siren_enabled',
-      label: 'Автономная охранная сирена',
-      description: 'Разрешение звукового сигнала охранной сигнализации (3B 31 0F / F0)',
+      label: 'Охранная сирена',
+      description: 'Включить звуковой сигнал штатной охранной сигнализации',
       section: 'Охрана и сирена',
       kind: 'boolean',
       readSlot: 'frame_2130',
@@ -274,8 +274,8 @@ const BCM_KALINA_NORMA_SCHEMA: BcmConfigSchema = {
     },
     {
       id: 'step_unlock',
-      label: 'Режим разблокировки дверей',
-      description: 'Переключение режима разблокировки центрального замка (3B 36 0F / F0)',
+      label: 'Раздельное отпирание дверей',
+      description: 'Переключение режима отпирания центрального замка',
       section: 'Центральный замок',
       kind: 'boolean',
       readSlot: 'frame_2130',
@@ -291,9 +291,9 @@ const BCM_KALINA_NORMA_SCHEMA: BcmConfigSchema = {
     },
     {
       id: 'auto_relock',
-      label: 'Возврат в заблокированное состояние',
+      label: 'Автовозврат блокировки дверей',
       description:
-        'Автоматическая перепостановка замков при отсутствии открытия дверей (3B 37 0F / F0)',
+        'Автоматическое запирание замков, если после снятия с охраны двери не открывались',
       section: 'Центральный замок',
       kind: 'boolean',
       readSlot: 'frame_2130',
@@ -312,13 +312,13 @@ const BCM_KALINA_NORMA_SCHEMA: BcmConfigSchema = {
 
 const BCM_GRANTA_CAN_SCHEMA: BcmConfigSchema = {
   moduleId: 'bcm_granta_can',
-  title: 'Конфигурация ЦБКЭ Granta / Priora 2 (CAN 7E7/7EF)',
+  title: 'Настройки электропакета Granta / Priora 2',
   bus: 'CAN',
   params: [
     {
       id: 'wiper_washer_delay',
       label: 'Задержка стеклоочистителей после омывателя',
-      description: 'Пауза между подачей омывающей жидкости и первым взмахом щёток (0.00–2.55 с)',
+      description: 'Пауза между подачей воды и первым взмахом щёток (0.00–2.55 с)',
       section: 'Таймеры и комфорт',
       kind: 'number',
       readSlot: 'r01',
@@ -337,7 +337,7 @@ const BCM_GRANTA_CAN_SCHEMA: BcmConfigSchema = {
     {
       id: 'dome_light_ign_off',
       label: 'Плафон после выключения зажигания',
-      description: 'Автоматическое включение плафона освещения салона при выключении Кл. 15',
+      description: 'Автоматическое включение света в салоне после выключения зажигания',
       section: 'Освещение салона',
       kind: 'boolean',
       readSlot: 'r02',
@@ -352,7 +352,7 @@ const BCM_GRANTA_CAN_SCHEMA: BcmConfigSchema = {
     {
       id: 'dome_light_off_delay',
       label: 'Задержка выключения плафона салона',
-      description: 'Время плавного гашения плафона освещения после закрытия дверей (0–60 с)',
+      description: 'Время плавного гашения света в салоне после закрытия дверей (0–60 с)',
       section: 'Освещение салона',
       kind: 'number',
       readSlot: 'r03',
@@ -372,7 +372,7 @@ const BCM_GRANTA_CAN_SCHEMA: BcmConfigSchema = {
       id: 'power_save_delay',
       label: 'Задержка режима энергосбережения',
       description:
-        'Время до автоматического отключения потребителей салона после выключения зажигания (0–10 мин)',
+        'Время до автоматического отключения электроприборов салона после выключения зажигания (0–10 мин)',
       section: 'Таймеры и комфорт',
       kind: 'number',
       readSlot: 'r04',
@@ -390,9 +390,9 @@ const BCM_GRANTA_CAN_SCHEMA: BcmConfigSchema = {
     },
     {
       id: 'step_unlock',
-      label: 'Ступенчатая разблокировка дверей',
-      description: 'Раздельное отпирание: сначала дверь водителя, вторым нажатием — все двери',
-      section: 'Центральный замок и ЭСП',
+      label: 'Раздельное отпирание дверей',
+      description: 'Сначала открывается дверь водителя, вторым нажатием — все остальные двери',
+      section: 'Центральный замок и стёкла',
       kind: 'boolean',
       readSlot: 'r05',
       readByteOffset: 0,
@@ -405,9 +405,9 @@ const BCM_GRANTA_CAN_SCHEMA: BcmConfigSchema = {
     },
     {
       id: 'auto_unlock_ign_off',
-      label: 'Авторазблокировка дверей при выкл. Кл. 15',
+      label: 'Автоотпирание дверей при выключении зажигания',
       description: 'Автоматическое отпирание замков дверей после выключения зажигания',
-      section: 'Центральный замок и ЭСП',
+      section: 'Центральный замок и стёкла',
       kind: 'boolean',
       readSlot: 'r06',
       readByteOffset: 0,
@@ -421,8 +421,8 @@ const BCM_GRANTA_CAN_SCHEMA: BcmConfigSchema = {
     {
       id: 'auto_windows',
       label: 'Автоматический подъём и опускание стёкол',
-      description: 'Режим однократного нажатия («в одно касание») для электростеклоподъёмников',
-      section: 'Центральный замок и ЭСП',
+      description: 'Управление стеклоподъёмниками «в одно касание»',
+      section: 'Центральный замок и стёкла',
       kind: 'boolean',
       readSlot: 'r07',
       readByteOffset: 0,
@@ -442,12 +442,6 @@ export const BCM_CONFIG_SCHEMAS: Readonly<Record<BcmConfigModuleId, BcmConfigSch
     bcm_kalina_norma: BCM_KALINA_NORMA_SCHEMA,
     bcm_granta_can: BCM_GRANTA_CAN_SCHEMA
   });
-
-export const BCM_CONFIG_MODULE_IDS: readonly BcmConfigModuleId[] = [
-  'bcm_41',
-  'bcm_kalina_norma',
-  'bcm_granta_can'
-];
 
 export function isBcmConfigSupported(
   moduleId: string | null | undefined

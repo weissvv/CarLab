@@ -15,6 +15,7 @@ import type {
   VehicleProfile
 } from '../../core/types';
 import type { VehicleProfileManager } from '../../core/vehicle-profiles';
+import { registerLazyFeatureHooks } from '../../state/feature-hooks';
 import { type AlertOptions, type ConfirmOptions, closeModal, openModal } from '../../state/modals';
 import { activeProfile } from '../../state/session';
 import {
@@ -110,7 +111,6 @@ export function getProfileUiTab(prof?: Partial<VehicleProfile> | null): ProfileU
   return 'foreign';
 }
 
-export const selectedProfileCategory = signal<ProfileCategory>('vaz');
 export const selectedProfileTab = signal<ProfileUiTab>('domestic');
 export const selectedForeignBrand = signal<string>('all');
 export const profileSearchQuery = signal<string>('');
@@ -123,7 +123,6 @@ export const profileImportText = signal<string>('');
 
 export function openVehicleProfileModal(): void {
   batch(() => {
-    selectedProfileCategory.value = getProfileCategory(activeProfile.value);
     selectedProfileTab.value = getProfileUiTab(activeProfile.value);
     selectedForeignBrand.value = 'all';
     profileSearchQuery.value = '';
@@ -136,24 +135,12 @@ export function closeVehicleProfileModal(): void {
   closeModal('vehicleProfile');
 }
 
-export function setSelectedProfileCategory(cat: ProfileCategory): void {
-  batch(() => {
-    selectedProfileCategory.value = cat;
-    selectedProfileTab.value = cat === 'vaz' || cat === 'gaz' ? 'domestic' : 'foreign';
-  });
-}
+registerLazyFeatureHooks({
+  openVehicleProfileModal
+});
 
 export function setSelectedProfileTab(tab: ProfileUiTab): void {
-  batch(() => {
-    selectedProfileTab.value = tab;
-    if (tab === 'domestic') {
-      if (selectedProfileCategory.value !== 'vaz' && selectedProfileCategory.value !== 'gaz') {
-        selectedProfileCategory.value = 'vaz';
-      }
-    } else if (tab === 'foreign') {
-      selectedProfileCategory.value = 'foreign';
-    }
-  });
+  selectedProfileTab.value = tab;
 }
 
 export function setSelectedForeignBrand(brand: string): void {
@@ -205,7 +192,7 @@ export function importVehicleProfileAction(
   if (!mgr) return;
   const trimmed = String(rawText || '').trim();
   if (!trimmed) {
-    host.showToast('Вставьте OBDb JSON или Torque CSV для импорта');
+    host.showToast('Вставьте данные файла OBDb или Torque для импорта');
     return;
   }
   try {
@@ -291,8 +278,8 @@ export async function exportSettingsBackupAction(host: ProfilesHost): Promise<vo
     const res = await downloadSettingsBackupFile(backup);
     host.showToast(
       res.publicPath
-        ? `Бэкап (${count} разделов) сохранён: ${res.publicPath}`
-        : `Бэкап настроек экспортирован (${count} разделов)`,
+        ? `Резервная копия (${count} разделов) сохранена: ${res.publicPath}`
+        : `Резервная копия настроек сохранена (${count} разделов)`,
       3500
     );
   } catch (err) {
@@ -358,7 +345,6 @@ export async function importSettingsBackupAction(
 
 export function resetProfilesFeatureState(): void {
   batch(() => {
-    selectedProfileCategory.value = 'vaz';
     selectedProfileTab.value = 'domestic';
     selectedForeignBrand.value = 'all';
     profileSearchQuery.value = '';

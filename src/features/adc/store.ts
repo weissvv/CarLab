@@ -175,17 +175,3 @@ export function resetAdcFeatureState(): void {
     adcHealth.value = null;
   });
 }
-
-export const adcStore = {
-  adcPendingAwaitingFrame,
-  supportsAdc,
-  isAdcReferenceModalOpen,
-  resetAdcWindowState,
-  initEuro2Mode,
-  evaluateAndStoreAdcHealth,
-  toggleEuro2Mode,
-  resetAdcPending,
-  openAdcReferenceModal,
-  closeAdcReferenceModal,
-  resetAdcFeatureState
-};

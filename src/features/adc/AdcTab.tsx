@@ -14,6 +14,7 @@ import {
   adcO2Resist1,
   adcO2Resist2,
   adcRoughRoad,
+  adcRoughRoadG,
   adcTemp,
   adcTps,
   adcValvePurge,
@@ -82,11 +83,11 @@ interface AdcChannelRowProps {
 
 function getEffectiveChannelTitle(meta: AdcChannelMeta, adcProfile: AdcProfileKind): string {
   if (adcProfile === 'vaz_can_map') {
-    if (meta.key === 'maf') return 'ДАД (MAP)';
-    if (meta.key === 'tps') return 'Дроссель (E-Gas)';
+    if (meta.key === 'maf') return 'Давление во впуске';
+    if (meta.key === 'tps') return 'Электронный дроссель';
   } else if (adcProfile === 'vaz_can_uds') {
-    if (meta.key === 'maf') return 'ДМРВ / Воздух';
-    if (meta.key === 'tps') return 'Дроссель (E-Gas)';
+    if (meta.key === 'maf') return 'Датчик расхода воздуха';
+    if (meta.key === 'tps') return 'Электронный дроссель';
   }
   return meta.title;
 }
@@ -95,6 +96,7 @@ function AdcChannelRow({ meta, adcProfile, hasFrame, awaitingFrame, euro2 }: Adc
   const health = adcHealth.value;
   const ch = hasFrame && health ? health.channels[meta.key] : null;
   const rawValue = getChannelSignalValue(meta.key);
+  const roughRoadGVal = meta.key === 'roughRoad' ? adcRoughRoadG.value : null;
   const mutedByEuro2 = Boolean(meta.euro2Muted && euro2);
 
   let displayValue: string;
@@ -125,6 +127,16 @@ function AdcChannelRow({ meta, adcProfile, hasFrame, awaitingFrame, euro2 }: Adc
   } else if (mutedByEuro2) {
     badgeText = 'Откл. (Евро-2)';
     descText = 'Исключён из оценки (режим Евро-2 без катализатора)';
+  }
+
+  if (
+    meta.key === 'roughRoad' &&
+    hasFrame &&
+    roughRoadGVal !== null &&
+    Number.isFinite(roughRoadGVal)
+  ) {
+    const sign = roughRoadGVal > 0 ? '+' : '';
+    descText = `${descText} • ускорение: ${sign}${roughRoadGVal.toFixed(2)}\u00A0g`;
   }
 
   const rowClasses = [
@@ -177,7 +189,7 @@ function ExtendedAdcRow({ meta, value }: { meta: ExtendedAdcChannelMeta; value: 
       : 0
     : Math.max(0, Math.min(1, value / Math.max(meta.maxScale, 0.001)));
   const badgeStatus = isFlag ? (value !== 0 ? 'ok' : 'neutral') : 'info';
-  const badgeText = isFlag ? (value !== 0 ? 'Активен' : 'Неактивен') : 'Канал АЦП';
+  const badgeText = isFlag ? (value !== 0 ? 'Активен' : 'Неактивен') : 'Сигнал';
 
   return (
     <div class="adc-row-glass" id={`rowExtAdc_${meta.key}`}>
@@ -212,14 +224,9 @@ function AdcTabContent({ host }: AdcTabProps) {
   const health = adcHealth.value;
   const extraSensors = customSensors.value;
   // Подписка на профиль и фазу подключения обновляет заголовки каналов АЦП после автоопределения ЭБУ
-  const profile = activeProfile.value;
+  void activeProfile.value;
   void connectionState.value;
   const adcProfile: AdcProfileKind = host.getAdcProfile?.() || 'm73_hfm5';
-  const isCanAdc =
-    typeof host.isCanAdcBus === 'function'
-      ? host.isCanAdcBus()
-      : profile.protocolCode === '6' &&
-        (adcProfile === 'vaz_can_uds' || adcProfile === 'vaz_can_map');
 
   const activeExtendedChannels = hasFrame
     ? EXTENDED_ADC_CHANNELS.filter((ch) => Number.isFinite(extraSensors[ch.key]))
@@ -233,10 +240,8 @@ function AdcTabContent({ host }: AdcTabProps) {
       <div id="obdAdcNotice" class="glass-card obd-mode-notice">
         <h2 class="panel-heading">Проверка напряжений недоступна для этого авто</h2>
         <p class="panel-sub">
-          Прямая проверка напряжений датчиков (АЦП) работает на поддерживаемых ЭБУ ВАЗ / LADA
-          (Январь 5.1 / 7.2, VS5.1, M1.5.4, MP7.0, М73, Bosch 7.9.7+, М74 / М74 CAN / М75 / М86 /
-          ME17.9.7) и ГАЗ / УАЗ / ЗАЗ (Микас 7.6 / 10.3 / 11). Для остальных авто доступны паспорт
-          (VIN), стоп-кадр ошибки и сканер блоков.
+          Прямая проверка напряжений датчиков поддерживается на автомобилях ВАЗ / LADA, ГАЗ, УАЗ и
+          ЗАЗ. Для остальных автомобилей доступны паспорт (VIN), стоп-кадр ошибки и поиск блоков.
         </p>
         <div class="obd-notice-actions">
           <button
@@ -264,9 +269,7 @@ function AdcTabContent({ host }: AdcTabProps) {
     hasFrame && health
       ? health.summary.text
       : awaitingFrame
-        ? isCanAdc
-          ? 'Ожидание кадра АЦП (UDS\u00A022\u00A000\u00A003)...'
-          : 'Ожидание кадра АЦП (Кадр\u00A021\u00A003)...'
+        ? 'Ожидание показаний датчиков...'
         : 'Ожидание подключения к автомобилю';
   const countOk = hasFrame && health ? health.summary.countOk : 0;
   const countWarn = hasFrame && health ? health.summary.countWarn : 0;
@@ -281,7 +284,7 @@ function AdcTabContent({ host }: AdcTabProps) {
               <div class={summaryOrbClass} id="adcSummaryOrb" />
               <div>
                 <h2 class="panel-heading" style={{ marginBottom: '2px' }}>
-                  Напряжения датчиков (АЦП)
+                  Напряжения датчиков
                 </h2>
                 <div class="adc-summary-subtitle" id="adcSummaryText">
                   {summaryText}
@@ -341,7 +344,7 @@ function AdcTabContent({ host }: AdcTabProps) {
                 }}
               />
               <span class="switch-slider" />
-              <span class="auto-rec-text">Режим Евро-2 (не учитывать ДК2 и его нагреватель)</span>
+              <span class="auto-rec-text">Режим Евро-2 (не проверять второй датчик кислорода)</span>
             </label>
           </div>
         </div>
@@ -365,11 +368,11 @@ function AdcTabContent({ host }: AdcTabProps) {
           <div class="adc-stack-wrap" id="adcExtendedSection" style={{ marginTop: '12px' }}>
             <div class="glass-card" style={{ marginBottom: '8px', padding: '10px 14px' }}>
               <h3 class="panel-heading" style={{ fontSize: '0.95rem', marginBottom: '2px' }}>
-                Расширенные каналы АЦП ({ADC_CHANNELS.length + activeExtendedChannels.length} из{' '}
+                Дополнительные датчики ({ADC_CHANNELS.length + activeExtendedChannels.length} из{' '}
                 {ADC_CHANNELS.length + EXTENDED_ADC_CHANNELS.length})
               </h3>
               <div class="adc-summary-subtitle">
-                E-Gas (ДПДЗ / педаль), фоновый шум ДД, кондиционер и концевики
+                Электронная педаль газа, датчик детонации, кондиционер и концевики педалей
               </div>
             </div>
             <div class="adc-stack">
@@ -384,11 +387,10 @@ function AdcTabContent({ host }: AdcTabProps) {
           <div class="adc-stack-wrap" id="adcCngSection" style={{ marginTop: '12px' }}>
             <div class="glass-card" style={{ marginBottom: '8px', padding: '10px 14px' }}>
               <h3 class="panel-heading" style={{ fontSize: '0.95rem', marginBottom: '2px' }}>
-                АЦП заводского ГБО (CNG)
+                Датчики заводского ГБО
               </h3>
               <div class="adc-summary-subtitle">
-                Датчики высокого/низкого давления газа, температуры и уровня (кадр{' '}
-                {isCanAdc ? '22\u00A000\u00A004' : '21\u00A009'})
+                Датчики давления газа, температуры, уровня топлива и лючка заправки
               </div>
             </div>
             <div class="adc-stack">

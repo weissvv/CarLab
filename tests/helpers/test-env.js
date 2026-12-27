@@ -19,7 +19,8 @@ import {
   PollBatchScheduler
 } from '../../src/core/protocols/obd2.ts';
 import { VagTp20Protocol } from '../../src/core/protocols/vag-tp20.ts';
-import { VazBodyScanner, VazExtendedProtocol } from '../../src/core/protocols/vaz.ts';
+import { VazExtendedProtocol } from '../../src/core/protocols/vaz.ts';
+import { VazBodyScanner } from '../../src/core/protocols/vaz-body-modules.ts';
 import {
   getObdExtraCsvSchema,
   OSC_CHANNELS,
@@ -744,7 +745,7 @@ function buildSample6101Hex() {
   payload[3] = Math.round((24 + 48) / 0.75);  // intakeTemp = 24.0°C (96)
   payload[4] = Math.round(14.0 / 0.073765);   // voltage ≈ 14.02V (190)
   payload[5] = 48;                            // speed = 60 km/h (48 * 1.25)
-  payload[6] = 51;                            // throttle = 20.0% (51 * 100 / 255)
+  payload[6] = 51;                            // throttle = 19.92% (51 * 100 / 256)
   payload[7] = 21;                            // rpm = 840 (21 * 40)
   payload[8] = 0x00; payload[9] = 0x64;       // maf = 10.0 kg/h (100 / 10)
   payload[10] = 16;                           // spark = 12.0° (16 * 0.75)

@@ -31,8 +31,7 @@ export function parseFrame22000B(
   const d = target || null;
   if (d && !d.customSensors) d.customSensors = {};
 
-  const isMe17 =
-    (opts?.familyId === 'vaz_me1797' || opts?.familyId === 'uaz_me1797') && p.length < 22;
+  const isMe17 = opts?.familyId === 'uaz_me1797' && p.length < 22;
 
   if (isMe17) {
     const me17StatusFlags = p[2];
@@ -167,23 +166,30 @@ export function parseFrame220006Me17(
 }
 
 /**
- * Разбирает кадр Bosch ME17.9.7 / ME17.9.71 CAN `22 00 04` -> `62 00 04 ...`.
+ * Разбирает сервисный / регистраторный кадр УАЗ Bosch ME17.9.71 CAN `22 00 04` -> `62 00 04 ...` (`wf.java` L1).
+ * Поля: `p[2..5]` (`u32be`), `p[6..7] * 6`, `p[8]`, 12 слов `p[9..32]` (`u16be`), `p[33]` (`u8`).
  */
 export function parseFrame220004Me17(
   rawOrBytes: string | Uint8Array,
   target?: TelemetryData | null
 ): TelemetryData | null {
   const raw = _extractUdsPayload(rawOrBytes, '22', 0x62, 0x00, 0x04);
-  if (!raw || raw.length < 12) return null;
+  if (!raw || raw.length < 10) return null;
   const p = raw.subarray(1);
   const d = target || BaseProtocol.createEmptyData();
   if (!d.customSensors) d.customSensors = {};
 
+  if (p.length > 5) {
+    d.customSensors.me17Frame04Total = p[2] * 0x1000000 + ((p[3] << 16) | (p[4] << 8) | p[5]);
+  }
+  if (p.length > 7) d.customSensors.me17Frame04Time = _u16be(p[6], p[7]) * 6;
   if (p.length > 8) d.customSensors.me17Frame04Flag = p[8];
-  if (p.length > 10) d.customSensors.me17Counter1 = _u16be(p[9], p[10]);
-  if (p.length > 12) d.customSensors.me17Counter2 = _u16be(p[11], p[12]);
-  if (p.length > 14) d.customSensors.me17Counter3 = _u16be(p[13], p[14]);
-  if (p.length > 16) d.customSensors.me17Counter4 = _u16be(p[15], p[16]);
+  for (let idx = 0; idx < 12; idx++) {
+    const off = 9 + idx * 2;
+    if (p.length > off + 1) {
+      d.customSensors[`me17Counter${idx + 1}`] = _u16be(p[off], p[off + 1]);
+    }
+  }
   if (p.length > 33) d.customSensors.me17Frame04Tail = p[33];
   d.timestamp = Date.now();
   return d;

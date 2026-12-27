@@ -27,28 +27,28 @@ export function parseAbsB80(frames: Record<string, string>): VazBodyParamItem[] 
     out.push(
       {
         id: 'wheel_fl',
-        label: 'Скорость ПЛ колеса',
+        label: 'Переднее левое колесо',
         value: `${fl.toFixed(2)} км/ч`,
         numericValue: fl,
         unit: 'км/ч'
       },
       {
         id: 'wheel_fr',
-        label: 'Скорость ПП колеса',
+        label: 'Переднее правое колесо',
         value: `${fr.toFixed(2)} км/ч`,
         numericValue: fr,
         unit: 'км/ч'
       },
       {
         id: 'wheel_rl',
-        label: 'Скорость ЗЛ колеса',
+        label: 'Заднее левое колесо',
         value: `${rl.toFixed(2)} км/ч`,
         numericValue: rl,
         unit: 'км/ч'
       },
       {
         id: 'wheel_rr',
-        label: 'Скорость ЗП колеса',
+        label: 'Заднее правое колесо',
         value: `${rr.toFixed(2)} км/ч`,
         numericValue: rr,
         unit: 'км/ч'
@@ -102,28 +102,28 @@ export function parseAbsB81(frames: Record<string, string>): VazBodyParamItem[] 
     out.push(
       {
         id: 'wheel_fl',
-        label: 'Скорость ПЛ колеса',
+        label: 'Переднее левое колесо',
         value: `${fl.toFixed(2)} км/ч`,
         numericValue: fl,
         unit: 'км/ч'
       },
       {
         id: 'wheel_fr',
-        label: 'Скорость ПП колеса',
+        label: 'Переднее правое колесо',
         value: `${fr.toFixed(2)} км/ч`,
         numericValue: fr,
         unit: 'км/ч'
       },
       {
         id: 'wheel_rl',
-        label: 'Скорость ЗЛ колеса',
+        label: 'Заднее левое колесо',
         value: `${rl.toFixed(2)} км/ч`,
         numericValue: rl,
         unit: 'км/ч'
       },
       {
         id: 'wheel_rr',
-        label: 'Скорость ЗП колеса',
+        label: 'Заднее правое колесо',
         value: `${rr.toFixed(2)} км/ч`,
         numericValue: rr,
         unit: 'км/ч'
@@ -202,28 +202,28 @@ export function parseAbsB90(frames: Record<string, string>): VazBodyParamItem[] 
     out.push(
       {
         id: 'wheel_fl',
-        label: 'Скорость ПЛ колеса',
+        label: 'Переднее левое колесо',
         value: `${fl.toFixed(1)} км/ч`,
         numericValue: fl,
         unit: 'км/ч'
       },
       {
         id: 'wheel_fr',
-        label: 'Скорость ПП колеса',
+        label: 'Переднее правое колесо',
         value: `${fr.toFixed(1)} км/ч`,
         numericValue: fr,
         unit: 'км/ч'
       },
       {
         id: 'wheel_rl',
-        label: 'Скорость ЗЛ колеса',
+        label: 'Заднее левое колесо',
         value: `${rl.toFixed(1)} км/ч`,
         numericValue: rl,
         unit: 'км/ч'
       },
       {
         id: 'wheel_rr',
-        label: 'Скорость ЗП колеса',
+        label: 'Заднее правое колесо',
         value: `${rr.toFixed(1)} км/ч`,
         numericValue: rr,
         unit: 'км/ч'
@@ -295,7 +295,12 @@ export function parseAbsB90(frames: Record<string, string>): VazBodyParamItem[] 
         numericValue: brake ? 1 : 0,
         status: brake ? 'info' : 'neutral'
       },
-      { id: 'ebd_status', label: 'Статус EBD', value: _yesNo(ebd), numericValue: ebd ? 1 : 0 }
+      {
+        id: 'ebd_status',
+        label: 'Распределение тормозов (EBD)',
+        value: _yesNo(ebd),
+        numericValue: ebd ? 1 : 0
+      }
     );
   }
   return out;
@@ -321,28 +326,28 @@ export function parseAbsB90Can(frames: Record<string, string>): VazBodyParamItem
     out.push(
       {
         id: 'wheel_fl',
-        label: 'Скорость ПЛ колеса',
+        label: 'Переднее левое колесо',
         value: `${fl.toFixed(1)} км/ч`,
         numericValue: fl,
         unit: 'км/ч'
       },
       {
         id: 'wheel_fr',
-        label: 'Скорость ПП колеса',
+        label: 'Переднее правое колесо',
         value: `${fr.toFixed(1)} км/ч`,
         numericValue: fr,
         unit: 'км/ч'
       },
       {
         id: 'wheel_rl',
-        label: 'Скорость ЗЛ колеса',
+        label: 'Заднее левое колесо',
         value: `${rl.toFixed(1)} км/ч`,
         numericValue: rl,
         unit: 'км/ч'
       },
       {
         id: 'wheel_rr',
-        label: 'Скорость ЗП колеса',
+        label: 'Заднее правое колесо',
         value: `${rr.toFixed(1)} км/ч`,
         numericValue: rr,
         unit: 'км/ч'
@@ -383,10 +388,10 @@ export function parseAbsB90Can(frames: Record<string, string>): VazBodyParamItem
 export function parseAbsEspVestaCan(frames: Record<string, string>): VazBodyParamItem[] {
   const out: VazBodyParamItem[] = [];
   const wheelDefs: Array<{ cmd: string; lo: number; id: string; label: string }> = [
-    { cmd: '224B00', lo: 0x00, id: 'wheel_fl', label: 'Скорость ПЛ колеса' },
-    { cmd: '224B01', lo: 0x01, id: 'wheel_fr', label: 'Скорость ПП колеса' },
-    { cmd: '224B02', lo: 0x02, id: 'wheel_rl', label: 'Скорость ЗЛ колеса' },
-    { cmd: '224B03', lo: 0x03, id: 'wheel_rr', label: 'Скорость ЗП колеса' },
+    { cmd: '224B00', lo: 0x00, id: 'wheel_fl', label: 'Переднее левое колесо' },
+    { cmd: '224B01', lo: 0x01, id: 'wheel_fr', label: 'Переднее правое колесо' },
+    { cmd: '224B02', lo: 0x02, id: 'wheel_rl', label: 'Заднее левое колесо' },
+    { cmd: '224B03', lo: 0x03, id: 'wheel_rr', label: 'Заднее правое колесо' },
     { cmd: '224B04', lo: 0x04, id: 'veh_speed', label: 'Скорость автомобиля' }
   ];
   for (const def of wheelDefs) {

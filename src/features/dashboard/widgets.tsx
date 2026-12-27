@@ -2,7 +2,7 @@
  * Диспетчер виджетов приборной панели (стандартные, дополнительные и custom:* PID).
  */
 
-import type { Signal } from '@preact/signals';
+import { type Signal, useComputed } from '@preact/signals';
 import { resolveValueMapLabel, UnitConverter } from '../../core/formula-engine';
 import {
   addAdapt,
@@ -122,15 +122,19 @@ const GRANULAR_TELEMETRY_SIGNALS: Readonly<Record<string, Signal<number>>> = Obj
 function ExtraOrCustomWidget({ meta }: { meta: DashboardWidgetMeta }) {
   const prefs = unitPrefs.value;
   const readsCustomSensor = Boolean(meta.isCustom || meta.isExtendedObd);
-  let rawVal: unknown;
-  if (readsCustomSensor) {
-    rawVal = meta.customId ? customSensors.value[meta.customId] : undefined;
-  } else if (meta.field) {
-    const granularSig = GRANULAR_TELEMETRY_SIGNALS[meta.field];
-    rawVal = granularSig
-      ? granularSig.value
-      : (telemetryData.value as unknown as Record<string, unknown>)[meta.field];
-  }
+  const rawValSignal = useComputed<unknown>(() => {
+    if (readsCustomSensor) {
+      return meta.customId ? customSensors.value[meta.customId] : undefined;
+    }
+    if (meta.field) {
+      const granularSig = GRANULAR_TELEMETRY_SIGNALS[meta.field];
+      return granularSig
+        ? granularSig.value
+        : (telemetryData.value as unknown as Record<string, unknown>)[meta.field];
+    }
+    return undefined;
+  });
+  const rawVal = rawValSignal.value;
 
   const baseUnit = meta.unit || '';
   const baseDec = Number.isFinite(meta.decimals) ? Number(meta.decimals) : 2;
@@ -190,7 +194,7 @@ export function DashboardWidgetContent({ widgetId, loggerHost }: DashboardWidget
     case 'cycle-air':
       return (
         <SimpleTile
-          label="Цикловой воздух"
+          label="Воздух за такт"
           id="valCycleAir"
           value={cycleAir.value.toFixed(1)}
           unit="мг/такт"
@@ -242,7 +246,7 @@ export function DashboardWidgetContent({ widgetId, loggerHost }: DashboardWidget
       );
     case 'iac':
       return (
-        <SimpleTile label="Регулятор ХХ" id="valIac" value={String(iacSteps.value)} unit="шагов" />
+        <SimpleTile label="Холостой ход" id="valIac" value={String(iacSteps.value)} unit="шагов" />
       );
     case 'frl-load':
       return (
@@ -272,7 +276,7 @@ export function DashboardWidgetContent({ widgetId, loggerHost }: DashboardWidget
           label="Коррекция смеси"
           id="valLambdaCorr"
           value={lambdaCorr.value.toFixed(3)}
-          unit="коэфф."
+          unit="множитель"
         />
       );
     case 'target-lambda':
@@ -287,7 +291,7 @@ export function DashboardWidgetContent({ widgetId, loggerHost }: DashboardWidget
     case 'purge-rate':
       return (
         <SimpleTile
-          label="Продувка адсорбера"
+          label="Продувка бака"
           id="valPurgeRate"
           value={purgeRate.value.toFixed(1)}
           unit="%"
@@ -299,7 +303,7 @@ export function DashboardWidgetContent({ widgetId, loggerHost }: DashboardWidget
           label="Поправка по высоте"
           id="valAltitude"
           value={altitudeFactor.value.toFixed(3)}
-          unit="коэфф."
+          unit="множитель"
         />
       );
     case 'ecu-flags':

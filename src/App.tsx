@@ -6,30 +6,50 @@
 import { Component, type ComponentChildren } from 'preact';
 import { useEffect } from 'preact/hooks';
 import type { CarLabRuntime } from './app-runtime';
-import { ActuatorsTab } from './features/actuators/index';
-import { AdcTab } from './features/adc/index';
-import {
-  AdapterPickerModal,
-  GlobalDialogs,
-  LiquidDock,
-  NavbarHeader
-} from './features/connection/index';
-import {
-  AllSensorsModal,
-  DashboardTab,
-  FlagsEditorModal,
-  isEditMode,
-  OscilloscopeModal,
-  TripHistoryModal,
-  TripViewerModal,
-  WidgetGalleryModal
-} from './features/dashboard/index';
-import { DtcTab } from './features/dtc/index';
-import { EcuPassportModal } from './features/passport/index';
-import { VehicleProfileModal } from './features/profiles/index';
-import { SpeedTestModal } from './features/speed-test/index';
-import { TerminalTab } from './features/terminal/index';
+import { GlobalDialogs } from './features/connection/GlobalDialogs';
+import { LiquidDock } from './features/connection/LiquidDock';
+import { NavbarHeader } from './features/connection/NavbarHeader';
+import { DashboardTab } from './features/dashboard/DashboardTab';
+import { isEditMode } from './features/dashboard/store';
+import { createLazyComponent } from './lazy-component';
+import { isModalOpen } from './state/modals';
 import { activeTab } from './state/session';
+
+const LazyDtcTab = createLazyComponent(() => import('./features/dtc/DtcTab').then((m) => m.DtcTab));
+const LazyAdcTab = createLazyComponent(() => import('./features/adc/AdcTab').then((m) => m.AdcTab));
+const LazyActuatorsTab = createLazyComponent(() =>
+  import('./features/actuators/ActuatorsTab').then((m) => m.ActuatorsTab)
+);
+const LazyTerminalTab = createLazyComponent(() =>
+  import('./features/terminal/TerminalTab').then((m) => m.TerminalTab)
+);
+const LazyTripHistoryModal = createLazyComponent(() =>
+  import('./features/dashboard/TripHistoryModal').then((m) => m.TripHistoryModal)
+);
+const LazyTripViewerModal = createLazyComponent(() =>
+  import('./features/dashboard/TripViewerModal').then((m) => m.TripViewerModal)
+);
+const LazyWidgetGalleryModal = createLazyComponent(() =>
+  import('./features/dashboard/WidgetGalleryModal').then((m) => m.WidgetGalleryModal)
+);
+const LazyOscilloscopeModal = createLazyComponent(() =>
+  import('./features/dashboard/OscilloscopeModal').then((m) => m.OscilloscopeModal)
+);
+const LazyFlagsEditorModal = createLazyComponent(() =>
+  import('./features/dashboard/FlagsEditorModal').then((m) => m.FlagsEditorModal)
+);
+const LazyAdapterPickerModal = createLazyComponent(() =>
+  import('./features/connection/AdapterPickerModal').then((m) => m.AdapterPickerModal)
+);
+const LazyVehicleProfileModal = createLazyComponent(() =>
+  import('./features/profiles/VehicleProfileModal').then((m) => m.VehicleProfileModal)
+);
+const LazySpeedTestModal = createLazyComponent(() =>
+  import('./features/speed-test/SpeedTestModal').then((m) => m.SpeedTestModal)
+);
+const LazyEcuPassportModal = createLazyComponent(() =>
+  import('./features/passport/EcuPassportModal').then((m) => m.EcuPassportModal)
+);
 
 export interface AppProps {
   runtime: CarLabRuntime;
@@ -120,42 +140,41 @@ function AppContent({ runtime }: AppProps) {
           <DashboardTab loggerHost={hosts.logger} />
 
           <section id="tab-dtc" class={currentTab === 'tab-dtc' ? 'tab-pane active' : 'tab-pane'}>
-            <DtcTab host={hosts.dtc} />
+            {currentTab === 'tab-dtc' ? <LazyDtcTab host={hosts.dtc} /> : null}
           </section>
 
           <section id="tab-adc" class={currentTab === 'tab-adc' ? 'tab-pane active' : 'tab-pane'}>
-            <AdcTab host={hosts.adc} />
+            {currentTab === 'tab-adc' ? <LazyAdcTab host={hosts.adc} /> : null}
           </section>
 
           <section
             id="tab-actuators"
             class={currentTab === 'tab-actuators' ? 'tab-pane active' : 'tab-pane'}
           >
-            <ActuatorsTab host={hosts.actuators} />
+            {currentTab === 'tab-actuators' ? <LazyActuatorsTab host={hosts.actuators} /> : null}
           </section>
 
           <section
             id="tab-terminal"
             class={currentTab === 'tab-terminal' ? 'tab-pane active' : 'tab-pane'}
           >
-            <TerminalTab host={hosts.terminal} />
+            {currentTab === 'tab-terminal' ? <LazyTerminalTab host={hosts.terminal} /> : null}
           </section>
         </main>
 
         <LiquidDock host={hosts.connection} />
       </div>
 
-      <TripHistoryModal host={hosts.logger} />
-      <TripViewerModal host={hosts.logger} />
-      <WidgetGalleryModal />
-      <AllSensorsModal />
-      <OscilloscopeModal />
-      <FlagsEditorModal />
+      {isModalOpen('history') ? <LazyTripHistoryModal host={hosts.logger} /> : null}
+      {isModalOpen('tripViewer') ? <LazyTripViewerModal host={hosts.logger} /> : null}
+      {isModalOpen('widgetGallery') ? <LazyWidgetGalleryModal /> : null}
+      {isModalOpen('oscilloscope') ? <LazyOscilloscopeModal /> : null}
+      {isModalOpen('flagsEditor') ? <LazyFlagsEditorModal /> : null}
       <GlobalDialogs />
-      <AdapterPickerModal />
-      <VehicleProfileModal host={hosts.profiles} />
-      <SpeedTestModal />
-      <EcuPassportModal host={hosts.passport} />
+      {isModalOpen('bleDevice') ? <LazyAdapterPickerModal /> : null}
+      {isModalOpen('vehicleProfile') ? <LazyVehicleProfileModal host={hosts.profiles} /> : null}
+      {isModalOpen('speedTest') ? <LazySpeedTestModal /> : null}
+      {isModalOpen('ecuPassport') ? <LazyEcuPassportModal host={hosts.passport} /> : null}
     </>
   );
 }

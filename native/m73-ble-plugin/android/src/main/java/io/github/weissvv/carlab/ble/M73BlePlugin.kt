@@ -661,6 +661,9 @@ class M73BlePlugin : Plugin() {
                 }
             }
             if (sessionOpGen.get() != myGen) {
+                if (res.isSuccess) {
+                    transport.disconnect(null)
+                }
                 call.reject("Подключение BLE отменено")
                 return@launchSession
             }
@@ -779,6 +782,9 @@ class M73BlePlugin : Plugin() {
                 }
             }
             if (sessionOpGen.get() != myGen) {
+                if (res.isSuccess) {
+                    sppTransport.disconnect(null)
+                }
                 call.reject("Подключение BT Classic SPP отменено")
                 return@launchSession
             }
@@ -842,6 +848,9 @@ class M73BlePlugin : Plugin() {
                 }
             }
             if (sessionOpGen.get() != myGen) {
+                if (res.isSuccess) {
+                    wifiTransport.disconnect(null)
+                }
                 call.reject("Подключение Wi-Fi ELM327 отменено")
                 return@launchSession
             }

@@ -238,7 +238,15 @@ public enum FileShareHelper {
         viewControllerProvider: (() -> UIViewController?)? = nil,
         completion: @escaping (Result<String, Error>) -> Void
     ) {
-        DispatchQueue.global(qos: .userInitiated).async {
+        ioQueue.async {
+            guard !hasPathTraversal(fileName) else {
+                completion(.failure(NSError(
+                    domain: "CarLabFileShare",
+                    code: 3,
+                    userInfo: [NSLocalizedDescriptionKey: "Недопустимое имя файла для экспорта"]
+                )))
+                return
+            }
             guard let rawData = Data(base64Encoded: base64Data, options: [.ignoreUnknownCharacters]) else {
                 completion(.failure(NSError(
                     domain: "CarLabFileShare",

@@ -30,7 +30,7 @@ describe('evaluateAdcHealth', () => {
     expect(res?.summary.status).toBe('neutral');
     expect(res?.summary.orbClass).toBe('adc-status-orb status-orb-neutral');
     expect(res?.summary.countMissing).toBe(11);
-    expect(res?.summary.text).toBe('Нет данных по электрическим цепям (11 кан.)');
+    expect(res?.summary.text).toBe('Нет данных по датчикам (11 каналов)');
   });
 
   test('reports all OK summary when all 11 channels are healthy', () => {
@@ -46,16 +46,16 @@ describe('evaluateAdcHealth', () => {
     expect(res?.summary.countWarn).toBe(0);
     expect(res?.summary.countDanger).toBe(0);
     expect(res?.summary.countMissing).toBe(0);
-    expect(res?.summary.text).toBe('Все электрические цепи датчиков соответствуют норме М73');
+    expect(res?.summary.text).toBe('Все проверенные цепи датчиков в норме');
   });
 
   test('evaluates MAF thresholds at rest and while running', () => {
     const idleCases: Array<[number, string, string]> = [
-      [0.995, 'danger', 'Ниже допуска'],
+      [0.995, 'danger', 'Ниже нормы'],
       [1.01, 'ok', 'Идеал'],
       [1.028, 'ok', 'Норма'],
       [1.045, 'warn', 'Износ'],
-      [1.06, 'danger', 'Выше допуска']
+      [1.06, 'danger', 'Выше нормы']
     ];
     for (const [maf, status, badge] of idleCases) {
       const res = evaluateAdcHealth({
@@ -115,21 +115,25 @@ describe('evaluateAdcHealth', () => {
     expect(open?.channels.tps.status).toBe('info');
     expect(open?.channels.tps.badgeText).toBe('Открыта (~50%)');
 
-    expect(evaluateAdcHealth({ adc: { tps: 0.2 } })?.channels.tps.badgeText).toBe('КЗ на массу');
+    expect(evaluateAdcHealth({ adc: { tps: 0.2 } })?.channels.tps.badgeText).toBe(
+      'Замыкание на массу'
+    );
     expect(evaluateAdcHealth({ adc: { tps: 4.8 } })?.channels.tps.badgeText).toBe('Обрыв цепи');
   });
 
   test('evaluates battery/alternator voltage and temperature sensors', () => {
-    expect(evaluateAdcHealth({ adc: { volt: 12.6 } })?.channels.volt.badgeText).toBe('АКБ заряжен');
+    expect(evaluateAdcHealth({ adc: { volt: 12.6 } })?.channels.volt.badgeText).toBe(
+      'Аккумулятор заряжен'
+    );
     expect(evaluateAdcHealth({ adc: { volt: 12.1 } })?.channels.volt.badgeText).toBe(
-      'Разряжен АКБ'
+      'Аккумулятор разряжен'
     );
     expect(evaluateAdcHealth({ adc: { volt: 11.5 } })?.channels.volt.badgeText).toBe(
       'Глубокий разряд'
     );
 
     const runCases: Array<[number, string, string]> = [
-      [14.2, 'ok', 'Зарядка ОК'],
+      [14.2, 'ok', 'Зарядка в норме'],
       [13.5, 'warn', 'Под нагрузкой'],
       [12.8, 'danger', 'Недозаряд'],
       [15.1, 'danger', 'Перезаряд']
@@ -146,11 +150,9 @@ describe('evaluateAdcHealth', () => {
     }
 
     expect(evaluateAdcHealth({ adc: { temp: 0.1 } })?.channels.temp.badgeText).toBe(
-      'КЗ на массу (0В)'
+      'Замыкание на массу'
     );
-    expect(evaluateAdcHealth({ adc: { temp: 4.9 } })?.channels.temp.badgeText).toBe(
-      'Обрыв цепи (5В)'
-    );
+    expect(evaluateAdcHealth({ adc: { temp: 4.9 } })?.channels.temp.badgeText).toBe('Обрыв цепи');
     expect(evaluateAdcHealth({ adc: { airTemp: 2.2 } })?.channels.airTemp.badgeText).toBe(
       'Цепь исправна'
     );
@@ -217,9 +219,9 @@ describe('evaluateAdcHealth', () => {
       options: { nowMs: 1200 }
     });
     expect(pxx?.channels.o2.status).toBe('info');
-    expect(pxx?.channels.o2.badgeText).toBe('Отсечка (ПХХ)');
+    expect(pxx?.channels.o2.badgeText).toBe('Отсечка топлива');
     expect(pxx?.channels.o2_2.status).toBe('info');
-    expect(pxx?.channels.o2_2.badgeText).toBe('Отсечка (ПХХ)');
+    expect(pxx?.channels.o2_2.badgeText).toBe('Отсечка топлива');
 
     // Out-of-range O2 transitions from warn to danger after 3500ms
     const peak = evaluateAdcHealth({
@@ -256,7 +258,7 @@ describe('evaluateAdcHealth', () => {
     expect(res?.channels.o2Resist2.status).toBe('neutral');
     expect(res?.channels.o2Resist2.badgeText).toBe('Откл. (Евро-2)');
     expect(res?.summary.countMissing).toBe(0);
-    expect(res?.summary.text).toBe('Все электрические цепи датчиков соответствуют норме М73');
+    expect(res?.summary.text).toBe('Все проверенные цепи датчиков в норме');
   });
 
   test('evaluates heater resistance, rough road sensor, and purge valve', () => {
@@ -264,13 +266,13 @@ describe('evaluateAdcHealth', () => {
       'Норма'
     );
     expect(evaluateAdcHealth({ adc: { o2Resist1: 45 } })?.channels.o2Resist1.badgeText).toBe(
-      'Высокое сопр.'
+      'Высокое сопротивление'
     );
     expect(evaluateAdcHealth({ adc: { o2Resist1: 70 } })?.channels.o2Resist1.badgeText).toBe(
       'Обрыв цепи'
     );
     expect(evaluateAdcHealth({ adc: { o2Resist1: 2 } })?.channels.o2Resist1.badgeText).toBe(
-      'КЗ цепи'
+      'Короткое замыкание'
     );
     expect(
       evaluateAdcHealth({
@@ -279,7 +281,7 @@ describe('evaluateAdcHealth', () => {
         lastFrame2101At: 1000,
         options: { nowMs: 1200 }
       })?.channels.o2Resist1.badgeText
-    ).toBe('Выкл (ДВС заглушен)');
+    ).toBe('Выкл (двигатель заглушен)');
     expect(
       evaluateAdcHealth({
         adc: { o2Resist1: 0, volt: 14.2 },
@@ -287,7 +289,7 @@ describe('evaluateAdcHealth', () => {
         lastFrame2101At: 1000,
         options: { nowMs: 1200 }
       })?.channels.o2Resist1.badgeText
-    ).toBe('0 Ом / выкл');
+    ).toBe('Выключен (0 Ом)');
 
     expect(evaluateAdcHealth({ adc: { roughRoad: 2.5 } })?.channels.roughRoad.badgeText).toBe(
       'Покой (~2.5 В)'
@@ -296,7 +298,7 @@ describe('evaluateAdcHealth', () => {
       'Динамика дороги'
     );
     expect(evaluateAdcHealth({ adc: { roughRoad: 4.9 } })?.channels.roughRoad.badgeText).toBe(
-      'Ошибка ДНД'
+      'Неисправность'
     );
 
     expect(evaluateAdcHealth({ adc: { valvePurge: 15.0 } })?.channels.valvePurge.badgeText).toBe(

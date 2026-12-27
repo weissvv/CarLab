@@ -169,20 +169,35 @@ function loadUpdateOnlyVisiblePref(): boolean {
   return true;
 }
 
+export type WidgetGalleryTab = 'widgets' | 'sensors';
+
 export const allSensorsSearchQuery = signal<string>('');
 export const allSensorsUpdateOnlyVisible = signal<boolean>(loadUpdateOnlyVisiblePref());
 export const allSensorsVisibleIds = signal<string[]>([]);
 export const allSensorsFilteredIds = signal<string[]>([]);
+export const widgetGalleryTab = signal<WidgetGalleryTab>('widgets');
+
+export function setWidgetGalleryTab(tab: WidgetGalleryTab): void {
+  if (widgetGalleryTab.value === tab) return;
+  batch(() => {
+    widgetGalleryTab.value = tab;
+    if (tab !== 'sensors') {
+      allSensorsVisibleIds.value = [];
+    }
+  });
+}
 
 export function openAllSensorsModal(): void {
   batch(() => {
     allSensorsSearchQuery.value = '';
     allSensorsVisibleIds.value = [];
+    widgetGalleryTab.value = 'sensors';
   });
-  openModal('allSensors');
+  openModal('widgetGallery');
 }
 
 export function closeAllSensorsModal(): void {
+  closeModal('widgetGallery');
   closeModal('allSensors');
   allSensorsVisibleIds.value = [];
 }
@@ -252,8 +267,11 @@ export function resolveAllSensorsPollIds(params: {
 }
 
 export function getAllSensorsActivePollIds(): string[] | null | undefined {
+  const isSensorsViewOpen =
+    isModalOpen('allSensors') ||
+    (isModalOpen('widgetGallery') && widgetGalleryTab.value === 'sensors');
   return resolveAllSensorsPollIds({
-    isOpen: isModalOpen('allSensors'),
+    isOpen: isSensorsViewOpen,
     updateOnlyVisible: allSensorsUpdateOnlyVisible.value,
     visibleSensorIds: allSensorsVisibleIds.value,
     filteredSensorIds: allSensorsFilteredIds.value,
@@ -320,7 +338,7 @@ const OBD_DERIVED_SPECS: readonly DerivedSensorSpec[] = [
   {
     id: 'boostKpa',
     targetField: 'boostKpa',
-    title: 'Давление наддува (MAP − BARO)',
+    title: 'Давление наддува',
     unit: 'кПа',
     decimals: 1,
     category: 'air',
@@ -329,7 +347,7 @@ const OBD_DERIVED_SPECS: readonly DerivedSensorSpec[] = [
   {
     id: 'maf',
     targetField: 'maf',
-    title: 'Расход воздуха (расчётный Speed-Density)',
+    title: 'Расход воздуха (расчётный)',
     unit: 'кг/ч',
     decimals: 1,
     category: 'air',
@@ -388,7 +406,7 @@ const OBD_DERIVED_SPECS: readonly DerivedSensorSpec[] = [
   {
     id: 'cycleAir',
     targetField: 'cycleAir',
-    title: 'Цикловой расход воздуха',
+    title: 'Воздух за такт',
     unit: 'мг/такт',
     decimals: 1,
     category: 'air',
@@ -397,7 +415,7 @@ const OBD_DERIVED_SPECS: readonly DerivedSensorSpec[] = [
   {
     id: 'enginePower',
     targetField: 'enginePower',
-    title: 'Расчётная мощность ДВС',
+    title: 'Расчётная мощность двигателя',
     unit: 'л.с.',
     decimals: 1,
     category: 'dynamics',
@@ -463,8 +481,8 @@ export function buildAllSensorsRows(params: {
         .toUpperCase();
       const codeBadge =
         group === 'vag' && /^21[0-9A-F]{2}$/.test(cmdClean)
-          ? `TP2 ${String(Number.parseInt(cmdClean.slice(2), 16)).padStart(3, '0')}`
-          : 'UDS';
+          ? `Группа ${String(Number.parseInt(cmdClean.slice(2), 16)).padStart(3, '0')}`
+          : 'Профиль';
       rows.push({
         id: cp.id,
         pollId: cp.id,
@@ -532,7 +550,7 @@ export function buildAllSensorsRows(params: {
         pollId: drv.id,
         widgetId: getSensorById(drv.id)?.widgetId ?? null,
         title: drv.title,
-        codeBadge: 'CALC',
+        codeBadge: 'Расчёт',
         unit: drv.unit,
         decimals: drv.decimals,
         category: drv.category,
@@ -555,7 +573,7 @@ export function buildAllSensorsRows(params: {
           pollId: def.id,
           widgetId: def.widgetId ?? null,
           title: def.title,
-          codeBadge: def.obdPid ? `01 ${def.obdPid}` : 'ЭБУ',
+          codeBadge: def.obdPid ? `01 ${def.obdPid}` : 'Авто',
           unit: def.unit,
           decimals: def.decimals,
           category: def.category,
@@ -587,7 +605,7 @@ export function buildAllSensorsRows(params: {
       pollId: def.id,
       widgetId: def.widgetId ?? null,
       title: def.title,
-      codeBadge: def.obdPid ? `01 ${def.obdPid}` : 'ЭБУ',
+      codeBadge: def.obdPid ? `01 ${def.obdPid}` : 'Авто',
       unit: def.unit,
       decimals: def.decimals,
       category: def.category,
@@ -734,5 +752,6 @@ export function resetAllSensorsState(): void {
     allSensorsUpdateOnlyVisible.value = loadUpdateOnlyVisiblePref();
     allSensorsVisibleIds.value = [];
     allSensorsFilteredIds.value = [];
+    widgetGalleryTab.value = 'widgets';
   });
 }

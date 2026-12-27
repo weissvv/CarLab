@@ -7,7 +7,7 @@
  * - настройка единиц измерения (`UnitConverter`) и параметров ДВС.
  */
 
-import { useRef } from 'preact/hooks';
+import { useEffect, useRef } from 'preact/hooks';
 import {
   buildUniformVeMap,
   FUEL_METHOD_LABELS,
@@ -34,6 +34,7 @@ import {
   engineParamsSignal,
   exportSettingsBackupAction,
   getProfileCategory,
+  getProfileUiTab,
   importSettingsBackupAction,
   importVehicleProfileAction,
   loadingCatalogProfileId,
@@ -107,8 +108,14 @@ function buildProfilePreviewFromCatalog(entry: ProfileCatalogIndexEntry): Profil
   };
 }
 
-export function VehicleProfileModal({ host }: VehicleProfileModalProps) {
-  const isOpen = isModalOpen('vehicleProfile');
+function VehicleProfileModalContent({ host }: VehicleProfileModalProps) {
+  useEffect(() => {
+    setSelectedProfileTab(getProfileUiTab(activeProfile.peek()));
+    setSelectedForeignBrand('all');
+    profileSearchQuery.value = '';
+    profilesVersion.value += 1;
+  }, []);
+
   const activeProf = activeProfile.value;
   const connected = isConnected.value;
   const activeTab = selectedProfileTab.value;
@@ -163,11 +170,11 @@ export function VehicleProfileModal({ host }: VehicleProfileModalProps) {
 
   const tabs: readonly { id: ProfileUiTab; title: string; sub: string }[] = [
     { id: 'domestic', title: 'Отечественные', sub: `ВАЗ, ГАЗ, УАЗ (${domesticTotal})` },
-    { id: 'foreign', title: 'Иномарки', sub: `Топ-15 марок + OBD (${foreignTotal})` },
+    { id: 'foreign', title: 'Иномарки', sub: `15 марок (${foreignTotal})` },
     {
       id: 'custom',
-      title: 'Пользовательские',
-      sub: customProfiles.length > 0 ? `Загружено: ${customProfiles.length}` : 'OBDb / Torque'
+      title: 'Свои',
+      sub: customProfiles.length > 0 ? `Загружено: ${customProfiles.length}` : 'Из файла'
     }
   ];
 
@@ -175,7 +182,7 @@ export function VehicleProfileModal({ host }: VehicleProfileModalProps) {
     const st = host.getAdapterSummary();
     if (connected && st) {
       const chip = st.vlinkerVersion || st.stnVersion || st.elmVersion || 'ELM327';
-      return `Подключён адаптер: ${chip}. При смене автомобиля связь аккуратно переподключится.`;
+      return `Подключён адаптер: ${chip}. При смене автомобиля связь переподключится автоматически.`;
     }
     return 'Выберите марку автомобиля или воспользуйтесь поиском. Профили иномарок загружаются по требованию.';
   })();
@@ -239,10 +246,12 @@ export function VehicleProfileModal({ host }: VehicleProfileModalProps) {
                 {preview.busLabel && <span class="profile-meta-pill">{preview.busLabel}</span>}
                 {preview.years && <span class="profile-meta-pill">{preview.years}</span>}
                 {preview.ecuCount > 0 && (
-                  <span class="profile-meta-pill profile-meta-ecu">{preview.ecuCount} ECU</span>
+                  <span class="profile-meta-pill profile-meta-ecu">Блоков: {preview.ecuCount}</span>
                 )}
                 {preview.pidCount > 0 && (
-                  <span class="profile-meta-pill profile-meta-pid">{preview.pidCount} PID</span>
+                  <span class="profile-meta-pill profile-meta-pid">
+                    Датчиков: {preview.pidCount}
+                  </span>
                 )}
               </div>
               {preview.ecuPreview.length > 0 && (
@@ -339,8 +348,7 @@ export function VehicleProfileModal({ host }: VehicleProfileModalProps) {
   const renderImportCard = () => (
     <div class="profile-import-card">
       <p class="profile-import-hint">
-        Поддерживаются файлы датчиков <strong>OBDb</strong> (JSON) и таблицы{' '}
-        <strong>Torque Pro</strong> (CSV).
+        Поддерживаются файлы датчиков <strong>OBDb</strong> и таблицы <strong>Torque Pro</strong>.
       </p>
       <input
         type="text"
@@ -357,7 +365,7 @@ export function VehicleProfileModal({ host }: VehicleProfileModalProps) {
         id="profileImportInput"
         class="glass-input profile-import-textarea"
         rows={3}
-        placeholder="Вставьте текст JSON / CSV или загрузите файл ниже…"
+        placeholder="Вставьте содержимое файла или загрузите его ниже…"
         value={importText}
         onInput={(e) => {
           profileImportText.value = e.currentTarget.value;
@@ -384,6 +392,9 @@ export function VehicleProfileModal({ host }: VehicleProfileModalProps) {
             const suggested =
               profileImportName.value.trim() || file.name.replace(/\.(json|csv|txt)$/i, '');
             importVehicleProfileAction(host, text, suggested);
+          };
+          reader.onerror = () => {
+            host.showToast('Не удалось прочитать выбранный файл профиля');
           };
           reader.readAsText(file, 'utf-8');
           input.value = '';
@@ -417,6 +428,538 @@ export function VehicleProfileModal({ host }: VehicleProfileModalProps) {
   );
 
   return (
+    <div class="glass-modal gallery-modal-sheet">
+      <div class="modal-header">
+        <div class="modal-title" id="vehicleProfileModalTitle">
+          Выбор автомобиля
+        </div>
+        <button
+          id="btnCloseVehicleProfile"
+          class="modal-close-btn"
+          type="button"
+          aria-label="Закрыть"
+          onClick={() => closeVehicleProfileModal()}
+        >
+          &times;
+        </button>
+      </div>
+
+      <div class="modal-body gallery-modal-body">
+        <div id="profileAdapterSummary" class="profile-adapter-box">
+          {adapterSummary}
+        </div>
+
+        <div class="profile-search-row">
+          <input
+            type="search"
+            id="profileSearchInput"
+            class="glass-input profile-search-input"
+            placeholder="Поиск по марке, модели или коробке (Solaris, вариатор, DSG, Приора…)"
+            autoComplete="off"
+            value={searchRaw}
+            onInput={(e) => setProfileSearchQuery(e.currentTarget.value)}
+          />
+          {searchRaw && (
+            <button
+              type="button"
+              class="glass-btn btn-glass-secondary btn-compact profile-search-clear"
+              aria-label="Очистить поиск"
+              onClick={() => setProfileSearchQuery('')}
+            >
+              &times;
+            </button>
+          )}
+        </div>
+
+        <div id="vehicleProfileList" class="profile-list">
+          {searchResults ? (
+            <>
+              <div class="profile-section-label">Найдено профилей: {searchResults.total}</div>
+              {searchResults.total === 0 ? (
+                <div class="profile-empty-box">
+                  Ничего не найдено по запросу «{searchTrimmed}». Попробуйте ввести марку (Toyota,
+                  Kia, Chery, Volkswagen) или тип коробки (АКПП, вариатор, DSG).
+                </div>
+              ) : (
+                <>
+                  {searchResults.catalog.length > 0 && (
+                    <>
+                      <div class="profile-section-label">Иномарки (расширенные профили)</div>
+                      <div class="profile-cat-list">
+                        {searchResults.catalog.map((entry) => renderCatalogCard(entry, '-search'))}
+                      </div>
+                    </>
+                  )}
+                  {searchResults.domestic.length > 0 && (
+                    <>
+                      <div class="profile-section-label">Отечественные</div>
+                      <div class="profile-cat-list">
+                        {searchResults.domestic.map((prof) => renderVehicleCard(prof, '-search'))}
+                      </div>
+                    </>
+                  )}
+                  {searchResults.universal.length > 0 && (
+                    <>
+                      <div class="profile-section-label">Универсальные профили</div>
+                      <div class="profile-cat-list">
+                        {searchResults.universal.map((prof) => renderVehicleCard(prof, '-search'))}
+                      </div>
+                    </>
+                  )}
+                  {searchResults.custom.length > 0 && (
+                    <>
+                      <div class="profile-section-label">Пользовательские</div>
+                      <div class="profile-cat-list">
+                        {searchResults.custom.map((prof) => renderVehicleCard(prof, '-search'))}
+                      </div>
+                    </>
+                  )}
+                </>
+              )}
+            </>
+          ) : (
+            <>
+              <div class="profile-cat-tabs profile-cat-tabs-3">
+                {tabs.map((tab) => (
+                  <button
+                    key={tab.id}
+                    type="button"
+                    class={activeTab === tab.id ? 'profile-cat-tab active' : 'profile-cat-tab'}
+                    onClick={() => setSelectedProfileTab(tab.id)}
+                  >
+                    <span class="profile-cat-title">{tab.title}</span>
+                    <span class="profile-cat-sub">{tab.sub}</span>
+                  </button>
+                ))}
+              </div>
+
+              {activeTab === 'domestic' && (
+                <>
+                  <div class="profile-section-label">ВАЗ / LADA</div>
+                  <div class="profile-cat-list">
+                    {vazProfiles.map((prof) => renderVehicleCard(prof))}
+                  </div>
+
+                  {legacyVazProfiles.length > 0 && (
+                    <>
+                      <div class="profile-section-label">Классические ВАЗ (1997–2005)</div>
+                      <div class="profile-cat-list">
+                        {legacyVazProfiles.map((prof) => renderVehicleCard(prof))}
+                      </div>
+                    </>
+                  )}
+
+                  {gazProfiles.length > 0 && (
+                    <>
+                      <div class="profile-section-label">ГАЗ / УАЗ / ЗАЗ (Микас)</div>
+                      <div class="profile-cat-list">
+                        {gazProfiles.map((prof) => renderVehicleCard(prof))}
+                      </div>
+                    </>
+                  )}
+                </>
+              )}
+
+              {activeTab === 'foreign' && (
+                <>
+                  <div class="profile-brand-chips" role="tablist" aria-label="Фильтр по маркам">
+                    <button
+                      type="button"
+                      class={
+                        activeBrand === 'all' ? 'profile-brand-chip active' : 'profile-brand-chip'
+                      }
+                      onClick={() => setSelectedForeignBrand('all')}
+                    >
+                      Все марки
+                    </button>
+                    <button
+                      type="button"
+                      class={
+                        activeBrand === UNIVERSAL_BRAND_KEY
+                          ? 'profile-brand-chip active'
+                          : 'profile-brand-chip'
+                      }
+                      onClick={() => setSelectedForeignBrand(UNIVERSAL_BRAND_KEY)}
+                    >
+                      Универсальные (OBD-II)
+                    </button>
+                    {catalogBrands.map((brand) => (
+                      <button
+                        key={brand}
+                        type="button"
+                        class={
+                          activeBrand === brand ? 'profile-brand-chip active' : 'profile-brand-chip'
+                        }
+                        onClick={() => setSelectedForeignBrand(brand)}
+                      >
+                        {brand}
+                      </button>
+                    ))}
+                  </div>
+
+                  {(activeBrand === 'all' || activeBrand === UNIVERSAL_BRAND_KEY) && (
+                    <>
+                      <div class="profile-section-label">Универсальные профили (OBD-II)</div>
+                      <div class="profile-cat-list">
+                        {universalForeignProfiles.map((prof) => renderVehicleCard(prof))}
+                      </div>
+                    </>
+                  )}
+
+                  {catalogBrands
+                    .filter((brand) => activeBrand === 'all' || activeBrand === brand)
+                    .map((brand) => {
+                      const entries = catalogIndex.filter((e) => e.brand === brand);
+                      const isVagBrand = brand.startsWith('VAG');
+                      return (
+                        <div key={brand} class="profile-brand-group">
+                          <div class="profile-section-label">{brand}</div>
+                          <div class="profile-cat-list">
+                            {entries.map((entry) => renderCatalogCard(entry))}
+                            {isVagBrand &&
+                              baseVagTp20Profile &&
+                              renderVehicleCard(baseVagTp20Profile)}
+                          </div>
+                        </div>
+                      );
+                    })}
+                </>
+              )}
+
+              {activeTab === 'custom' && (
+                <>
+                  {customProfiles.length > 0 ? (
+                    <>
+                      <div class="profile-section-label">
+                        Мои загруженные профили ({customProfiles.length})
+                      </div>
+                      <div class="profile-cat-list">
+                        {customProfiles.map((prof) => renderVehicleCard(prof))}
+                      </div>
+                    </>
+                  ) : (
+                    <div class="profile-empty-box">
+                      Пользовательских профилей пока нет. Загрузите свой файл датчиков{' '}
+                      <strong>OBDb</strong> или таблицу <strong>Torque Pro</strong> ниже.
+                    </div>
+                  )}
+
+                  <div class="profile-section-label">Загрузка файла датчиков</div>
+                  {renderImportCard()}
+                </>
+              )}
+            </>
+          )}
+        </div>
+
+        {activeTab !== 'custom' && (
+          <details class="profile-advanced-details">
+            <summary class="profile-advanced-summary">
+              Загрузить свой файл датчиков (OBDb / Torque)
+            </summary>
+            {renderImportCard()}
+          </details>
+        )}
+
+        <div class="profile-units-card">
+          <div class="profile-import-title">Единицы измерения и расчёт расхода топлива</div>
+          <div class="fuel-method-status-pill" id="activeFuelCalcMethodBadge">
+            <span class="fuel-method-label">Активный метод расхода:</span>
+            <strong class="fuel-method-val">
+              {activeFuelMethod !== 'none'
+                ? FUEL_METHOD_LABELS[activeFuelMethod]
+                : 'Автоматический выбор (ожидание данных)'}
+            </strong>
+          </div>
+          <div class="units-grid">
+            <label class="unit-field">
+              <span>Давление</span>
+              <select
+                id="unitPressureSelect"
+                class="glass-input unit-select"
+                value={units.pressure}
+                onChange={(e) =>
+                  setUnitPreferencesAction(host, {
+                    pressure: e.currentTarget.value as PressureUnitPref
+                  })
+                }
+              >
+                <option value="kPa">кПа</option>
+                <option value="bar">бар</option>
+                <option value="psi">psi</option>
+              </select>
+            </label>
+            <label class="unit-field">
+              <span>Расход воздуха</span>
+              <select
+                id="unitMafSelect"
+                class="glass-input unit-select"
+                value={units.maf}
+                onChange={(e) =>
+                  setUnitPreferencesAction(host, {
+                    maf: e.currentTarget.value as MafUnitPref
+                  })
+                }
+              >
+                <option value="kg/h">кг/ч</option>
+                <option value="g/s">г/с</option>
+              </select>
+            </label>
+            <label class="unit-field">
+              <span>Температура</span>
+              <select
+                id="unitTempSelect"
+                class="glass-input unit-select"
+                value={units.temp}
+                onChange={(e) =>
+                  setUnitPreferencesAction(host, {
+                    temp: e.currentTarget.value as TempUnitPref
+                  })
+                }
+              >
+                <option value="C">°C</option>
+                <option value="F">°F</option>
+              </select>
+            </label>
+          </div>
+          <div class="units-grid units-grid-2">
+            <label class="unit-field">
+              <span>Объём двигателя (л)</span>
+              <input
+                type="number"
+                id="engineDisplacementInput"
+                class="glass-input unit-select"
+                step="0.1"
+                min="0.5"
+                max="10.0"
+                value={String(eng.displacementL)}
+                onChange={(e) => {
+                  const disp = Number.parseFloat(e.currentTarget.value);
+                  setEngineParamsAction(host, {
+                    displacementL: Number.isFinite(disp) ? disp : 1.6
+                  });
+                }}
+              />
+            </label>
+            <label class="unit-field">
+              <span>Наполнение цилиндров (%)</span>
+              <input
+                type="number"
+                id="engineVeInput"
+                class="glass-input unit-select"
+                step="1"
+                min="40"
+                max="130"
+                value={String(Math.round(eng.volumetricEfficiency * 100))}
+                onChange={(e) => {
+                  const vePct = Number.parseFloat(e.currentTarget.value);
+                  setEngineParamsAction(host, {
+                    volumetricEfficiency: Number.isFinite(vePct) ? vePct / 100 : 0.85
+                  });
+                }}
+              />
+            </label>
+          </div>
+          <div class="units-grid units-grid-2">
+            <label class="unit-field">
+              <span>Топливо</span>
+              <select
+                id="engineFuelTypeSelect"
+                class="glass-input unit-select"
+                value={eng.fuelType || 'gasoline'}
+                onChange={(e) =>
+                  setEngineParamsAction(host, {
+                    fuelType: e.currentTarget.value as FuelType
+                  })
+                }
+              >
+                {(Object.keys(FUEL_TYPE_LABELS) as FuelType[]).map((ft) => (
+                  <option key={ft} value={ft}>
+                    {FUEL_TYPE_LABELS[ft]}
+                  </option>
+                ))}
+              </select>
+            </label>
+            <label class="unit-field">
+              <span>Метод расчёта</span>
+              <select
+                id="engineFuelSchemeSelect"
+                class="glass-input unit-select"
+                value={eng.fuelCalcScheme || 'auto'}
+                onChange={(e) =>
+                  setEngineParamsAction(host, {
+                    fuelCalcScheme: e.currentTarget.value as FuelCalcSchemeSetting
+                  })
+                }
+              >
+                <option value="auto">Авто (лучший доступный способ)</option>
+                <option value="fuel_rate_5e">{FUEL_METHOD_LABELS.fuel_rate_5e}</option>
+                <option value="cycle_fuel">{FUEL_METHOD_LABELS.cycle_fuel}</option>
+                <option value="maf_lambda">{FUEL_METHOD_LABELS.maf_lambda}</option>
+                <option value="map_sd">{FUEL_METHOD_LABELS.map_sd}</option>
+                <option value="load_abs">{FUEL_METHOD_LABELS.load_abs}</option>
+                <option value="injector">{FUEL_METHOD_LABELS.injector}</option>
+              </select>
+            </label>
+          </div>
+          <details class="profile-advanced-details ve-map-details">
+            <summary class="profile-advanced-summary">
+              Точная настройка наполнения (по оборотам) и форсунок
+            </summary>
+            <div class="ve-map-body">
+              <div class="ve-map-grid">
+                {VE_RPM_NODES.map((rpmNode, idx) => (
+                  <label key={rpmNode} class="unit-field ve-cell">
+                    <span>{rpmNode}</span>
+                    <input
+                      type="number"
+                      class="glass-input unit-select ve-cell-input"
+                      min="30"
+                      max="150"
+                      step="1"
+                      aria-label={`Наполнение при ${rpmNode} об/мин (%)`}
+                      value={String(activeVeMap[idx])}
+                      onChange={(e) => {
+                        const val = Number.parseFloat(e.currentTarget.value);
+                        const nextMap = [...activeVeMap];
+                        nextMap[idx] = Number.isFinite(val)
+                          ? Math.max(30, Math.min(150, Math.round(val)))
+                          : activeVeMap[idx];
+                        setEngineParamsAction(host, { veMap: nextMap });
+                      }}
+                    />
+                  </label>
+                ))}
+              </div>
+              <div class="units-grid units-grid-2" style={{ marginTop: '8px' }}>
+                <label class="unit-field">
+                  <span>Цилиндров</span>
+                  <input
+                    type="number"
+                    id="engineCylindersInput"
+                    class="glass-input unit-select"
+                    min="1"
+                    max="16"
+                    step="1"
+                    value={String(eng.cylinders ?? 4)}
+                    onChange={(e) => {
+                      const c = Number.parseInt(e.currentTarget.value, 10);
+                      setEngineParamsAction(host, {
+                        cylinders: Number.isFinite(c) ? c : 4
+                      });
+                    }}
+                  />
+                </label>
+                <label class="unit-field">
+                  <span>Форсунка (см³/мин)</span>
+                  <input
+                    type="number"
+                    id="engineInjectorFlowInput"
+                    class="glass-input unit-select"
+                    min="20"
+                    max="2000"
+                    step="5"
+                    value={String(eng.injectorFlowCcMin ?? 150)}
+                    onChange={(e) => {
+                      const f = Number.parseFloat(e.currentTarget.value);
+                      setEngineParamsAction(host, {
+                        injectorFlowCcMin: Number.isFinite(f) ? f : 150
+                      });
+                    }}
+                  />
+                </label>
+              </div>
+              <div class="ve-map-footer">
+                <label class="ve-toggle-label">
+                  <input
+                    type="checkbox"
+                    checked={eng.detectFuelCut !== false}
+                    onChange={(e) =>
+                      setEngineParamsAction(host, {
+                        detectFuelCut: e.currentTarget.checked
+                      })
+                    }
+                  />
+                  <span>Учитывать отсечку топлива при торможении двигателем</span>
+                </label>
+                <button
+                  type="button"
+                  class="glass-btn btn-glass-secondary btn-compact"
+                  onClick={() =>
+                    setEngineParamsAction(host, {
+                      veMap: buildUniformVeMap(eng.volumetricEfficiency)
+                    })
+                  }
+                >
+                  Сбросить таблицу
+                </button>
+              </div>
+            </div>
+          </details>
+        </div>
+
+        <div class="profile-units-card profile-backup-card">
+          <div class="profile-import-title">Резервная копия и перенос настроек</div>
+          <p class="profile-import-hint">
+            Сохраняет все раскладки панели, индикаторы, загруженные профили, настройки адаптера,
+            единицы измерения и историю замеров в один файл.
+          </p>
+          <input
+            ref={backupFileInputRef}
+            type="file"
+            id="settingsBackupFileInput"
+            accept=".json"
+            style={{ display: 'none' }}
+            onChange={(e) => {
+              const input = e.currentTarget;
+              const file = input.files?.[0];
+              if (!file) return;
+              if (file.size > 5 * 1024 * 1024) {
+                host.showToast('Файл резервной копии слишком большой (максимум 5 МБ)');
+                input.value = '';
+                return;
+              }
+              const reader = new FileReader();
+              reader.onload = () => {
+                const text = String(reader.result || '');
+                void importSettingsBackupAction(host, text);
+              };
+              reader.onerror = () => {
+                host.showToast('Не удалось прочитать выбранный файл резервной копии');
+              };
+              reader.readAsText(file, 'utf-8');
+              input.value = '';
+            }}
+          />
+          <div class="profile-import-actions profile-backup-actions">
+            <button
+              id="btnExportSettingsBackup"
+              class="glass-btn btn-primary-glass btn-compact"
+              type="button"
+              onClick={() => {
+                void exportSettingsBackupAction(host);
+              }}
+            >
+              Сохранить копию
+            </button>
+            <button
+              id="btnImportSettingsBackup"
+              class="glass-btn btn-glass-secondary btn-compact"
+              type="button"
+              onClick={() => backupFileInputRef.current?.click()}
+            >
+              Восстановить из файла
+            </button>
+          </div>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+export function VehicleProfileModal({ host }: VehicleProfileModalProps) {
+  const isOpen = isModalOpen('vehicleProfile');
+  return (
     // biome-ignore lint/a11y/useKeyWithClickEvents: Escape обрабатывается централизованно в GlobalDialogs
     <div
       id="vehicleProfileModal"
@@ -428,535 +971,7 @@ export function VehicleProfileModal({ host }: VehicleProfileModalProps) {
         if (e.target === e.currentTarget) closeVehicleProfileModal();
       }}
     >
-      <div class="glass-modal gallery-modal-sheet">
-        <div class="modal-header">
-          <div class="modal-title" id="vehicleProfileModalTitle">
-            Выбор автомобиля
-          </div>
-          <button
-            id="btnCloseVehicleProfile"
-            class="modal-close-btn"
-            type="button"
-            aria-label="Закрыть"
-            onClick={() => closeVehicleProfileModal()}
-          >
-            &times;
-          </button>
-        </div>
-
-        <div class="modal-body gallery-modal-body">
-          <div id="profileAdapterSummary" class="profile-adapter-box">
-            {adapterSummary}
-          </div>
-
-          <div class="profile-search-row">
-            <input
-              type="search"
-              id="profileSearchInput"
-              class="glass-input profile-search-input"
-              placeholder="Поиск по марке, модели или системе (Solaris, CVT, DSG, М73…)"
-              autoComplete="off"
-              value={searchRaw}
-              onInput={(e) => setProfileSearchQuery(e.currentTarget.value)}
-            />
-            {searchRaw && (
-              <button
-                type="button"
-                class="glass-btn btn-glass-secondary btn-compact profile-search-clear"
-                aria-label="Очистить поиск"
-                onClick={() => setProfileSearchQuery('')}
-              >
-                &times;
-              </button>
-            )}
-          </div>
-
-          <div id="vehicleProfileList" class="profile-list">
-            {searchResults ? (
-              <>
-                <div class="profile-section-label">Найдено профилей: {searchResults.total}</div>
-                {searchResults.total === 0 ? (
-                  <div class="profile-empty-box">
-                    Ничего не найдено по запросу «{searchTrimmed}». Попробуйте марку (Toyota, Kia,
-                    Chery, VAG) или тип коробки (CVT, DSG, АКПП).
-                  </div>
-                ) : (
-                  <>
-                    {searchResults.catalog.length > 0 && (
-                      <>
-                        <div class="profile-section-label">Иномарки (расширенные профили)</div>
-                        <div class="profile-cat-list">
-                          {searchResults.catalog.map((entry) =>
-                            renderCatalogCard(entry, '-search')
-                          )}
-                        </div>
-                      </>
-                    )}
-                    {searchResults.domestic.length > 0 && (
-                      <>
-                        <div class="profile-section-label">Отечественные</div>
-                        <div class="profile-cat-list">
-                          {searchResults.domestic.map((prof) => renderVehicleCard(prof, '-search'))}
-                        </div>
-                      </>
-                    )}
-                    {searchResults.universal.length > 0 && (
-                      <>
-                        <div class="profile-section-label">Универсальные OBD-II / VAG</div>
-                        <div class="profile-cat-list">
-                          {searchResults.universal.map((prof) =>
-                            renderVehicleCard(prof, '-search')
-                          )}
-                        </div>
-                      </>
-                    )}
-                    {searchResults.custom.length > 0 && (
-                      <>
-                        <div class="profile-section-label">Пользовательские</div>
-                        <div class="profile-cat-list">
-                          {searchResults.custom.map((prof) => renderVehicleCard(prof, '-search'))}
-                        </div>
-                      </>
-                    )}
-                  </>
-                )}
-              </>
-            ) : (
-              <>
-                <div class="profile-cat-tabs profile-cat-tabs-3">
-                  {tabs.map((tab) => (
-                    <button
-                      key={tab.id}
-                      type="button"
-                      class={activeTab === tab.id ? 'profile-cat-tab active' : 'profile-cat-tab'}
-                      onClick={() => setSelectedProfileTab(tab.id)}
-                    >
-                      <span class="profile-cat-title">{tab.title}</span>
-                      <span class="profile-cat-sub">{tab.sub}</span>
-                    </button>
-                  ))}
-                </div>
-
-                {activeTab === 'domestic' && (
-                  <>
-                    <div class="profile-section-label">ВАЗ / LADA</div>
-                    <div class="profile-cat-list">
-                      {vazProfiles.map((prof) => renderVehicleCard(prof))}
-                    </div>
-
-                    {legacyVazProfiles.length > 0 && (
-                      <>
-                        <div class="profile-section-label">Ранние ЭБУ ВАЗ (K-Line 1997–2005)</div>
-                        <div class="profile-cat-list">
-                          {legacyVazProfiles.map((prof) => renderVehicleCard(prof))}
-                        </div>
-                      </>
-                    )}
-
-                    {gazProfiles.length > 0 && (
-                      <>
-                        <div class="profile-section-label">ГАЗ / УАЗ / ЗАЗ (Микас)</div>
-                        <div class="profile-cat-list">
-                          {gazProfiles.map((prof) => renderVehicleCard(prof))}
-                        </div>
-                      </>
-                    )}
-                  </>
-                )}
-
-                {activeTab === 'foreign' && (
-                  <>
-                    <div class="profile-brand-chips" role="tablist" aria-label="Фильтр по маркам">
-                      <button
-                        type="button"
-                        class={
-                          activeBrand === 'all' ? 'profile-brand-chip active' : 'profile-brand-chip'
-                        }
-                        onClick={() => setSelectedForeignBrand('all')}
-                      >
-                        Все марки
-                      </button>
-                      <button
-                        type="button"
-                        class={
-                          activeBrand === UNIVERSAL_BRAND_KEY
-                            ? 'profile-brand-chip active'
-                            : 'profile-brand-chip'
-                        }
-                        onClick={() => setSelectedForeignBrand(UNIVERSAL_BRAND_KEY)}
-                      >
-                        Универсальные OBD-II
-                      </button>
-                      {catalogBrands.map((brand) => (
-                        <button
-                          key={brand}
-                          type="button"
-                          class={
-                            activeBrand === brand
-                              ? 'profile-brand-chip active'
-                              : 'profile-brand-chip'
-                          }
-                          onClick={() => setSelectedForeignBrand(brand)}
-                        >
-                          {brand}
-                        </button>
-                      ))}
-                    </div>
-
-                    {(activeBrand === 'all' || activeBrand === UNIVERSAL_BRAND_KEY) && (
-                      <>
-                        <div class="profile-section-label">Универсальные OBD-II</div>
-                        <div class="profile-cat-list">
-                          {universalForeignProfiles.map((prof) => renderVehicleCard(prof))}
-                        </div>
-                      </>
-                    )}
-
-                    {catalogBrands
-                      .filter((brand) => activeBrand === 'all' || activeBrand === brand)
-                      .map((brand) => {
-                        const entries = catalogIndex.filter((e) => e.brand === brand);
-                        const isVagBrand = brand.startsWith('VAG');
-                        return (
-                          <div key={brand} class="profile-brand-group">
-                            <div class="profile-section-label">{brand}</div>
-                            <div class="profile-cat-list">
-                              {entries.map((entry) => renderCatalogCard(entry))}
-                              {isVagBrand &&
-                                baseVagTp20Profile &&
-                                renderVehicleCard(baseVagTp20Profile)}
-                            </div>
-                          </div>
-                        );
-                      })}
-                  </>
-                )}
-
-                {activeTab === 'custom' && (
-                  <>
-                    {customProfiles.length > 0 ? (
-                      <>
-                        <div class="profile-section-label">
-                          Мои загруженные профили ({customProfiles.length})
-                        </div>
-                        <div class="profile-cat-list">
-                          {customProfiles.map((prof) => renderVehicleCard(prof))}
-                        </div>
-                      </>
-                    ) : (
-                      <div class="profile-empty-box">
-                        Пользовательских профилей пока нет. Загрузите открытый файл датчиков{' '}
-                        <strong>OBDb JSON</strong> или таблицу <strong>Torque Pro CSV</strong> ниже.
-                      </div>
-                    )}
-
-                    <div class="profile-section-label">Импорт OBDb JSON / Torque Pro CSV</div>
-                    {renderImportCard()}
-                  </>
-                )}
-              </>
-            )}
-          </div>
-
-          {activeTab !== 'custom' && (
-            <details class="profile-advanced-details">
-              <summary class="profile-advanced-summary">
-                Загрузить свой файл датчиков (OBDb JSON / Torque CSV)
-              </summary>
-              {renderImportCard()}
-            </details>
-          )}
-
-          <div class="profile-units-card">
-            <div class="profile-import-title">Единицы измерения и расчёт расхода топлива</div>
-            <div class="fuel-method-status-pill" id="activeFuelCalcMethodBadge">
-              <span class="fuel-method-label">Активный метод расхода:</span>
-              <strong class="fuel-method-val">
-                {activeFuelMethod !== 'none'
-                  ? FUEL_METHOD_LABELS[activeFuelMethod]
-                  : 'Авто-каскад (ожидание данных)'}
-              </strong>
-            </div>
-            <div class="units-grid">
-              <label class="unit-field">
-                <span>Давление</span>
-                <select
-                  id="unitPressureSelect"
-                  class="glass-input unit-select"
-                  value={units.pressure}
-                  onChange={(e) =>
-                    setUnitPreferencesAction(host, {
-                      pressure: e.currentTarget.value as PressureUnitPref
-                    })
-                  }
-                >
-                  <option value="kPa">кПа</option>
-                  <option value="bar">бар</option>
-                  <option value="psi">psi</option>
-                </select>
-              </label>
-              <label class="unit-field">
-                <span>Расход воздуха</span>
-                <select
-                  id="unitMafSelect"
-                  class="glass-input unit-select"
-                  value={units.maf}
-                  onChange={(e) =>
-                    setUnitPreferencesAction(host, {
-                      maf: e.currentTarget.value as MafUnitPref
-                    })
-                  }
-                >
-                  <option value="kg/h">кг/ч</option>
-                  <option value="g/s">г/с</option>
-                </select>
-              </label>
-              <label class="unit-field">
-                <span>Температура</span>
-                <select
-                  id="unitTempSelect"
-                  class="glass-input unit-select"
-                  value={units.temp}
-                  onChange={(e) =>
-                    setUnitPreferencesAction(host, {
-                      temp: e.currentTarget.value as TempUnitPref
-                    })
-                  }
-                >
-                  <option value="C">°C</option>
-                  <option value="F">°F</option>
-                </select>
-              </label>
-            </div>
-            <div class="units-grid units-grid-2">
-              <label class="unit-field">
-                <span>Объём двигателя (л)</span>
-                <input
-                  type="number"
-                  id="engineDisplacementInput"
-                  class="glass-input unit-select"
-                  step="0.1"
-                  min="0.5"
-                  max="10.0"
-                  value={String(eng.displacementL)}
-                  onChange={(e) => {
-                    const disp = Number.parseFloat(e.currentTarget.value);
-                    setEngineParamsAction(host, {
-                      displacementL: Number.isFinite(disp) ? disp : 1.6
-                    });
-                  }}
-                />
-              </label>
-              <label class="unit-field">
-                <span>Наполнение VE (%)</span>
-                <input
-                  type="number"
-                  id="engineVeInput"
-                  class="glass-input unit-select"
-                  step="1"
-                  min="40"
-                  max="130"
-                  value={String(Math.round(eng.volumetricEfficiency * 100))}
-                  onChange={(e) => {
-                    const vePct = Number.parseFloat(e.currentTarget.value);
-                    setEngineParamsAction(host, {
-                      volumetricEfficiency: Number.isFinite(vePct) ? vePct / 100 : 0.85
-                    });
-                  }}
-                />
-              </label>
-            </div>
-            <div class="units-grid units-grid-2">
-              <label class="unit-field">
-                <span>Топливо</span>
-                <select
-                  id="engineFuelTypeSelect"
-                  class="glass-input unit-select"
-                  value={eng.fuelType || 'gasoline'}
-                  onChange={(e) =>
-                    setEngineParamsAction(host, {
-                      fuelType: e.currentTarget.value as FuelType
-                    })
-                  }
-                >
-                  {(Object.keys(FUEL_TYPE_LABELS) as FuelType[]).map((ft) => (
-                    <option key={ft} value={ft}>
-                      {FUEL_TYPE_LABELS[ft]}
-                    </option>
-                  ))}
-                </select>
-              </label>
-              <label class="unit-field">
-                <span>Метод расчёта</span>
-                <select
-                  id="engineFuelSchemeSelect"
-                  class="glass-input unit-select"
-                  value={eng.fuelCalcScheme || 'auto'}
-                  onChange={(e) =>
-                    setEngineParamsAction(host, {
-                      fuelCalcScheme: e.currentTarget.value as FuelCalcSchemeSetting
-                    })
-                  }
-                >
-                  <option value="auto">Авто (6-уровневый каскад)</option>
-                  <option value="fuel_rate_5e">{FUEL_METHOD_LABELS.fuel_rate_5e}</option>
-                  <option value="cycle_fuel">{FUEL_METHOD_LABELS.cycle_fuel}</option>
-                  <option value="maf_lambda">{FUEL_METHOD_LABELS.maf_lambda}</option>
-                  <option value="map_sd">{FUEL_METHOD_LABELS.map_sd}</option>
-                  <option value="load_abs">{FUEL_METHOD_LABELS.load_abs}</option>
-                  <option value="injector">{FUEL_METHOD_LABELS.injector}</option>
-                </select>
-              </label>
-            </div>
-            <details class="profile-advanced-details ve-map-details">
-              <summary class="profile-advanced-summary">
-                8-точечная карта VE (1000–8000 об/мин) и форсунки
-              </summary>
-              <div class="ve-map-body">
-                <div class="ve-map-grid">
-                  {VE_RPM_NODES.map((rpmNode, idx) => (
-                    <label key={rpmNode} class="unit-field ve-cell">
-                      <span>{rpmNode}</span>
-                      <input
-                        type="number"
-                        class="glass-input unit-select ve-cell-input"
-                        min="30"
-                        max="150"
-                        step="1"
-                        aria-label={`VE при ${rpmNode} об/мин (%)`}
-                        value={String(activeVeMap[idx])}
-                        onChange={(e) => {
-                          const val = Number.parseFloat(e.currentTarget.value);
-                          const nextMap = [...activeVeMap];
-                          nextMap[idx] = Number.isFinite(val)
-                            ? Math.max(30, Math.min(150, Math.round(val)))
-                            : activeVeMap[idx];
-                          setEngineParamsAction(host, { veMap: nextMap });
-                        }}
-                      />
-                    </label>
-                  ))}
-                </div>
-                <div class="units-grid units-grid-2" style={{ marginTop: '8px' }}>
-                  <label class="unit-field">
-                    <span>Цилиндров</span>
-                    <input
-                      type="number"
-                      id="engineCylindersInput"
-                      class="glass-input unit-select"
-                      min="1"
-                      max="16"
-                      step="1"
-                      value={String(eng.cylinders ?? 4)}
-                      onChange={(e) => {
-                        const c = Number.parseInt(e.currentTarget.value, 10);
-                        setEngineParamsAction(host, {
-                          cylinders: Number.isFinite(c) ? c : 4
-                        });
-                      }}
-                    />
-                  </label>
-                  <label class="unit-field">
-                    <span>Форсунка (см³/мин)</span>
-                    <input
-                      type="number"
-                      id="engineInjectorFlowInput"
-                      class="glass-input unit-select"
-                      min="20"
-                      max="2000"
-                      step="5"
-                      value={String(eng.injectorFlowCcMin ?? 150)}
-                      onChange={(e) => {
-                        const f = Number.parseFloat(e.currentTarget.value);
-                        setEngineParamsAction(host, {
-                          injectorFlowCcMin: Number.isFinite(f) ? f : 150
-                        });
-                      }}
-                    />
-                  </label>
-                </div>
-                <div class="ve-map-footer">
-                  <label class="ve-toggle-label">
-                    <input
-                      type="checkbox"
-                      checked={eng.detectFuelCut !== false}
-                      onChange={(e) =>
-                        setEngineParamsAction(host, {
-                          detectFuelCut: e.currentTarget.checked
-                        })
-                      }
-                    />
-                    <span>Учитывать отсечку ПХХ</span>
-                  </label>
-                  <button
-                    type="button"
-                    class="glass-btn btn-glass-secondary btn-compact"
-                    onClick={() =>
-                      setEngineParamsAction(host, {
-                        veMap: buildUniformVeMap(eng.volumetricEfficiency)
-                      })
-                    }
-                  >
-                    Сброс VE
-                  </button>
-                </div>
-              </div>
-            </details>
-          </div>
-
-          <div class="profile-units-card profile-backup-card">
-            <div class="profile-import-title">Резервная копия и перенос настроек</div>
-            <p class="profile-import-hint">
-              Сохраняет все раскладки панели, флаги, загруженные профили, опции ELM327, единицы
-              измерения и историю замеров в один JSON-файл.
-            </p>
-            <input
-              ref={backupFileInputRef}
-              type="file"
-              id="settingsBackupFileInput"
-              accept=".json"
-              style={{ display: 'none' }}
-              onChange={(e) => {
-                const input = e.currentTarget;
-                const file = input.files?.[0];
-                if (!file) return;
-                if (file.size > 5 * 1024 * 1024) {
-                  host.showToast('Файл бэкапа слишком большой (максимум 5 МБ)');
-                  input.value = '';
-                  return;
-                }
-                const reader = new FileReader();
-                reader.onload = () => {
-                  const text = String(reader.result || '');
-                  void importSettingsBackupAction(host, text);
-                };
-                reader.readAsText(file, 'utf-8');
-                input.value = '';
-              }}
-            />
-            <div class="profile-import-actions profile-backup-actions">
-              <button
-                id="btnExportSettingsBackup"
-                class="glass-btn btn-primary-glass btn-compact"
-                type="button"
-                onClick={() => {
-                  void exportSettingsBackupAction(host);
-                }}
-              >
-                Экспорт JSON
-              </button>
-              <button
-                id="btnImportSettingsBackup"
-                class="glass-btn btn-glass-secondary btn-compact"
-                type="button"
-                onClick={() => backupFileInputRef.current?.click()}
-              >
-                Восстановить из файла
-              </button>
-            </div>
-          </div>
-        </div>
-      </div>
+      {isOpen ? <VehicleProfileModalContent host={host} /> : null}
     </div>
   );
 }

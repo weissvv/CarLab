@@ -40,12 +40,14 @@ export const bcmConfigOriginalRaw = signal<Record<string, Uint8Array> | null>(nu
 export const bcmConfigCurrentValues = signal<BcmConfigValues | null>(null);
 export const bcmConfigDraftValues = signal<BcmConfigValues | null>(null);
 export const bcmConfigBackup = signal<BcmConfigBackupSnapshot | null>(null);
-export const bcmConfigReadAt = signal<number | null>(null);
 export const bcmConfigError = signal<string>('');
 export const bcmConfigStatus = signal<string>('');
 export const bcmConfigLastVerified = signal<boolean | null>(null);
 
+let _bcmConfigOpSeq = 0;
+
 export function resetBcmConfigState(): void {
+  _bcmConfigOpSeq += 1;
   batch(() => {
     bcmConfigBusy.value = false;
     bcmConfigWriting.value = false;
@@ -54,7 +56,6 @@ export function resetBcmConfigState(): void {
     bcmConfigCurrentValues.value = null;
     bcmConfigDraftValues.value = null;
     bcmConfigBackup.value = null;
-    bcmConfigReadAt.value = null;
     bcmConfigError.value = '';
     bcmConfigStatus.value = '';
     bcmConfigLastVerified.value = null;
@@ -92,7 +93,7 @@ export async function readBcmConfigAction(
     return false;
   }
   if (!host.isEcuChannelReady()) {
-    host.showToast('Идёт инициализация или переподключение ЭБУ, подождите');
+    host.showToast('Идёт подключение к автомобилю, подождите');
     return false;
   }
   if (
@@ -101,13 +102,14 @@ export async function readBcmConfigAction(
     transServiceBusy.value ||
     bcmConfigBusy.value
   ) {
-    host.showToast('Шина занята другой операцией, подождите');
+    host.showToast('Адаптер занят другой операцией, подождите');
     return false;
   }
 
   const mod = VazBodyScanner.getModuleById(moduleId);
   if (!mod) return false;
 
+  const myOpSeq = ++_bcmConfigOpSeq;
   stopBodyModuleLivePollAction();
   host.beginBusyOperation();
   batch(() => {
@@ -129,6 +131,9 @@ export async function readBcmConfigAction(
       ...(options?.delayFn ? { delayFn: options.delayFn } : {}),
       ...(prevWriteByte !== undefined ? { prevPrioraWriteByte: prevWriteByte } : {})
     });
+    if (myOpSeq !== _bcmConfigOpSeq) {
+      return false;
+    }
     const backup = getBcmConfigBackup(moduleId);
     batch(() => {
       bcmConfigModuleId.value = moduleId;
@@ -136,13 +141,15 @@ export async function readBcmConfigAction(
       bcmConfigCurrentValues.value = { ...res.values };
       bcmConfigDraftValues.value = { ...res.values };
       bcmConfigBackup.value = backup;
-      bcmConfigReadAt.value = res.readAt;
       bcmConfigError.value = '';
       bcmConfigStatus.value = `Конфигурация «${mod.shortName}» считана`;
       bcmConfigLastVerified.value = null;
     });
     return true;
   } catch (err) {
+    if (myOpSeq !== _bcmConfigOpSeq) {
+      return false;
+    }
     const msg = err instanceof Error ? err.message : String(err);
     batch(() => {
       bcmConfigError.value = msg;
@@ -151,7 +158,9 @@ export async function readBcmConfigAction(
     host.showToast(`Ошибка чтения конфигурации: ${msg}`);
     return false;
   } finally {
-    bcmConfigBusy.value = false;
+    if (myOpSeq === _bcmConfigOpSeq) {
+      bcmConfigBusy.value = false;
+    }
     const restored = await restoreEngineChannelAfterBodyOp(host);
     await host.finishBusy(prevPolling, { forceRestartPolling: !restored });
   }
@@ -166,7 +175,7 @@ async function verifyZeroSpeedForBcmConfig(
   }
   const fresh = await host.readFresh2101ForSafety({ checkRegCancel: false }).catch(() => null);
   if (!fresh || !Number.isFinite(fresh.speed)) {
-    return `Не удалось проверить текущую скорость автомобиля (нет ответа от ЭБУ). ${actionLabel} заблокирована в целях безопасности.`;
+    return `Не удалось проверить текущую скорость автомобиля (нет ответа от блока двигателя). ${actionLabel} заблокирована в целях безопасности.`;
   }
   if (fresh.speed !== 0) {
     return `${actionLabel} заблокирована: автомобиль в движении (${fresh.speed} км/ч)!`;
@@ -186,7 +195,7 @@ export async function writeBcmConfigAction(
     return null;
   }
   if (!host.isEcuChannelReady()) {
-    host.showToast('Идёт инициализация или переподключение ЭБУ, подождите');
+    host.showToast('Идёт подключение к автомобилю, подождите');
     return null;
   }
   if (
@@ -195,7 +204,7 @@ export async function writeBcmConfigAction(
     transServiceBusy.value ||
     bcmConfigBusy.value
   ) {
-    host.showToast('Шина занята другой операцией, подождите');
+    host.showToast('Адаптер занят другой операцией, подождите');
     return null;
   }
 
@@ -276,7 +285,7 @@ export async function writeBcmConfigAction(
     bcmConfigBusy.value = true;
     bcmConfigWriting.value = true;
     bcmConfigError.value = '';
-    bcmConfigStatus.value = `Запись и верификация конфигурации «${mod.shortName}»...`;
+    bcmConfigStatus.value = `Запись и проверка настроек «${mod.shortName}»...`;
   });
   host.logSys(
     'sys',
@@ -287,7 +296,10 @@ export async function writeBcmConfigAction(
 
   let pendingAlert: string | null = null;
   try {
-    const safetyBlockReason = await verifyZeroSpeedForBcmConfig(host, 'Запись конфигурации ЦБКЭ');
+    const safetyBlockReason = await verifyZeroSpeedForBcmConfig(
+      host,
+      'Запись настроек блока комфорта'
+    );
     if (safetyBlockReason) {
       batch(() => {
         bcmConfigError.value = safetyBlockReason;
@@ -306,24 +318,23 @@ export async function writeBcmConfigAction(
         bcmConfigCurrentValues.value = { ...res.verifiedValues };
         bcmConfigDraftValues.value = { ...res.verifiedValues };
       }
-      bcmConfigReadAt.value = Date.now();
       bcmConfigLastVerified.value = res.verified;
       if (res.verified) {
         bcmConfigError.value = '';
-        bcmConfigStatus.value = `Конфигурация «${mod.shortName}» записана и верифицирована`;
+        bcmConfigStatus.value = `Настройки «${mod.shortName}» записаны и проверены`;
       } else {
         const details = res.mismatches
           .map((m) => `• ${m.label}: ожидалось «${m.expected}», считано «${m.actual}»`)
           .join('\n');
-        bcmConfigError.value = res.error || 'Верификация выявила расхождения';
-        bcmConfigStatus.value = 'Требуется проверка конфигурации после записи';
+        bcmConfigError.value = res.error || 'Проверка после записи выявила расхождения';
+        bcmConfigStatus.value = 'Требуется проверка настроек после записи';
         pendingAlert = `Команда записи выполнена, но повторное чтение выявило расхождения:\n\n${details}`;
       }
     });
     host.showToast(
       res.verified
-        ? `Конфигурация «${mod.shortName}» записана и подтверждена`
-        : `Внимание: верификация «${mod.shortName}» выявила расхождения`
+        ? `Настройки «${mod.shortName}» записаны и подтверждены`
+        : `Внимание: проверка «${mod.shortName}» выявила расхождения`
     );
     return res;
   } catch (err) {
@@ -333,7 +344,7 @@ export async function writeBcmConfigAction(
       bcmConfigStatus.value = '';
       bcmConfigLastVerified.value = false;
     });
-    pendingAlert = `Не удалось записать конфигурацию «${mod.shortName}»:\n\n${msg}`;
+    pendingAlert = `Не удалось записать настройки «${mod.shortName}»:\n\n${msg}`;
     return null;
   } finally {
     batch(() => {
@@ -343,7 +354,7 @@ export async function writeBcmConfigAction(
     const restored = await restoreEngineChannelAfterBodyOp(host);
     await host.finishBusy(prevPolling, { forceRestartPolling: !restored });
     if (pendingAlert) {
-      host.showAlert(pendingAlert, { title: `Конфигурация ЦБКЭ: ${mod.shortName}` });
+      host.showAlert(pendingAlert, { title: `Настройки блока: ${mod.shortName}` });
     }
   }
 }
@@ -360,7 +371,7 @@ export async function restoreBcmConfigBackupAction(
     return null;
   }
   if (!host.isEcuChannelReady()) {
-    host.showToast('Идёт инициализация или переподключение ЭБУ, подождите');
+    host.showToast('Идёт подключение к автомобилю, подождите');
     return null;
   }
   if (
@@ -369,7 +380,7 @@ export async function restoreBcmConfigBackupAction(
     transServiceBusy.value ||
     bcmConfigBusy.value
   ) {
-    host.showToast('Шина занята другой операцией, подождите');
+    host.showToast('Адаптер занят другой операцией, подождите');
     return null;
   }
 
@@ -454,7 +465,7 @@ export async function restoreBcmConfigBackupAction(
   try {
     const safetyBlockReason = await verifyZeroSpeedForBcmConfig(
       host,
-      'Восстановление конфигурации ЦБКЭ'
+      'Восстановление настроек блока комфорта'
     );
     if (safetyBlockReason) {
       batch(() => {
@@ -476,24 +487,23 @@ export async function restoreBcmConfigBackupAction(
         bcmConfigDraftValues.value = { ...res.verifiedValues };
       }
       bcmConfigBackup.value = backup;
-      bcmConfigReadAt.value = Date.now();
       bcmConfigLastVerified.value = res.verified;
       if (res.verified) {
         bcmConfigError.value = '';
-        bcmConfigStatus.value = `Исходная конфигурация «${mod.shortName}» восстановлена и верифицирована`;
+        bcmConfigStatus.value = `Исходные настройки «${mod.shortName}» восстановлены и проверены`;
       } else {
         const details = res.mismatches
           .map((m) => `• ${m.label}: ожидалось «${m.expected}», считано «${m.actual}»`)
           .join('\n');
-        bcmConfigError.value = res.error || 'Верификация отката выявила расхождения';
-        bcmConfigStatus.value = 'Требуется проверка конфигурации после отката';
-        pendingAlert = `Откат выполнен, но верификация выявила расхождения:\n\n${details}`;
+        bcmConfigError.value = res.error || 'Проверка после восстановления выявила расхождения';
+        bcmConfigStatus.value = 'Требуется проверка настроек после восстановления';
+        pendingAlert = `Восстановление выполнено, но проверка выявила расхождения:\n\n${details}`;
       }
     });
     host.showToast(
       res.verified
-        ? `Исходная конфигурация «${mod.shortName}» восстановлена`
-        : `Внимание: верификация отката «${mod.shortName}» выявила расхождения`
+        ? `Исходные настройки «${mod.shortName}» восстановлены`
+        : `Внимание: проверка восстановления «${mod.shortName}» выявила расхождения`
     );
     return res;
   } catch (err) {
@@ -503,7 +513,7 @@ export async function restoreBcmConfigBackupAction(
       bcmConfigStatus.value = '';
       bcmConfigLastVerified.value = false;
     });
-    pendingAlert = `Ошибка восстановления конфигурации «${mod.shortName}»:\n\n${msg}`;
+    pendingAlert = `Ошибка восстановления настроек «${mod.shortName}»:\n\n${msg}`;
     return null;
   } finally {
     batch(() => {
@@ -513,7 +523,7 @@ export async function restoreBcmConfigBackupAction(
     const restored = await restoreEngineChannelAfterBodyOp(host);
     await host.finishBusy(prevPolling, { forceRestartPolling: !restored });
     if (pendingAlert) {
-      host.showAlert(pendingAlert, { title: `Откат ЦБКЭ: ${mod.shortName}` });
+      host.showAlert(pendingAlert, { title: `Восстановление настроек: ${mod.shortName}` });
     }
   }
 }

@@ -687,6 +687,10 @@ export class NativeElm327BLE implements ElmTransport {
     });
   }
 
+  ensureListeners(): void {
+    this._ensurePluginListeners();
+  }
+
   destroyListeners(): void {
     this._listenerGen += 1;
     const handles = this._listenerHandles.slice();
@@ -924,7 +928,7 @@ export class NativeElm327BLE implements ElmTransport {
           if (!waitSettled && this.isConnected && sendGen === this._connGen) {
             notifyPending();
           }
-        }, 0);
+        }, 80);
         try {
           res = await plugin.waitResponse({ timeoutMs: RESPONSE_PENDING_TIMEOUT_MS });
           waitSettled = true;

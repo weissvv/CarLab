@@ -87,7 +87,9 @@ export interface ElmBusTrackerLike {
   shouldSkipAtFi?(): boolean;
   recordTruncatedMultiFrame?(count?: number): void;
   inspectRawFrame?(rawResp: string): void;
-  isOpenCanMask?(): boolean;
+  isOpenCanMask?(is29Bit?: boolean): boolean;
+  hasDiagnosticCanMask?(rxFilter?: string | null, is29Bit?: boolean): boolean;
+  setTxHeader?(elm: ElmTransportLike, headerHex: string, timeoutMs?: number): Promise<string>;
   hasFlowControlPair?(txHeader: string, rxHeader: string): boolean;
   configureCanSegmentation?(
     elm: ElmTransportLike,
@@ -404,17 +406,38 @@ export interface VehicleProfile {
 }
 
 export interface Recorder2105Data {
+  /** Схема раскладки полей кадра 61 05: по умолчанию `'m73'`, для Январь 7.2 — `'j72'`. */
+  schema?: 'm73' | 'j72';
   vin: string;
   engineCode: string;
   firmwareId: string;
   programDate: string;
+  /** Январь 7.2 (байты 19..28): дата изготовления автомобиля. */
+  manufactureDate?: string;
+  /** Январь 7.2 (байты 29..35): код для запасных частей. */
+  sparePartCode?: string;
+  /** Январь 7.2 (байты 36..42): серийный номер двигателя. */
+  engineSerial?: string;
   totalMileageKm: number | null;
   totalFuelLiters: number | null;
   totalEngineTimeMin: number | null;
-  overheatTimeMin: number | null;
+  /** Время работы двигателя с перегревом, в СЕКУНДАХ (байты 55-56 LE кадра 61 05, см. OpenDiag W0). */
+  overheatTimeSec: number | null;
   knockTimeMin: number | null;
   overRevCount: number | null;
+  /** Январь 7.2 (байты 59..60 LE): количество попыток пусков двигателя. */
+  startAttemptsCount?: number | null;
   engineStartsCount: number | null;
+  /** Январь 7.2 (байты 63..64 LE): суммарное время превышения макс. оборотов, мин. */
+  overRevTimeMin?: number | null;
+  /** Январь 7.2 (байты 65..66 LE): время превышения скорости при обкатке 1, мин. */
+  breakInOverspeed1Min?: number | null;
+  /** Январь 7.2 (байты 67..68 LE): время превышения скорости при обкатке 2, мин. */
+  breakInOverspeed2Min?: number | null;
+  /** Январь 7.2 (байты 69..70 LE): время работы без датчика скорости, мин. */
+  noSpeedSensorMin?: number | null;
+  /** Январь 7.2 (байты 75..76 LE): время работы без датчика детонации, мин. */
+  noKnockSensorMin?: number | null;
   milTimeMin: number | null;
   misfireTimeMin: number | null;
   o2FaultTimeMin: number | null;
@@ -455,6 +478,16 @@ export interface CatalystWearInfo {
   me17StatusFlags?: number | null;
 }
 
+export interface Kwp1A80Passport {
+  hardwareId?: string;
+  supplierCode?: string;
+  softwareCode?: string;
+  softwareVersion?: string;
+  engineType?: string;
+  diagDataId?: string;
+  approvalNumber?: string;
+}
+
 export interface EcuInfo {
   protocol: string;
   bus?: string;
@@ -466,6 +499,7 @@ export interface EcuInfo {
   ecuMeta?: EcuDetectedMeta;
   engineCode?: string;
   programDate?: string;
+  passport1A80?: Kwp1A80Passport;
   recorder?: Recorder2105Data;
   catalystWear?: CatalystWearInfo;
   m86ExtraDids?: Record<string, string | number | boolean>;

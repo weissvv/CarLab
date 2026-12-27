@@ -79,10 +79,6 @@ export function getLastAutoSavedTrip(host?: DashboardLoggerHost): TripMeta | nul
   return lastAutoSavedTrip ?? host?.getLastAutoSavedTrip?.() ?? null;
 }
 
-export function setLastAutoSavedTrip(trip: TripMeta | null): void {
-  lastAutoSavedTrip = trip;
-}
-
 export function setAutoRecordEnabled(enabled: boolean): void {
   const next = Boolean(enabled);
   autoRecordEnabled.value = next;
@@ -115,8 +111,8 @@ export async function setNativeBgAudioEnabled(
     await host.setNativeAudioKeepAlive(next);
     host.showToast(
       next
-        ? 'Фоновый аудио-режим включён (для длительных пауз K-Line)'
-        : 'Фоновый аудио-режим отключён (звук BT-магнитолы свободен)'
+        ? 'Удержание связи в фоне включено (для записи с выключенным экраном)'
+        : 'Удержание связи в фоне отключено (звук Bluetooth-магнитолы свободен)'
     );
   }
 }
@@ -156,8 +152,8 @@ export function showTripUnsavedBanner(count: number, errMsg = ''): void {
   tripBanner.value = {
     visible: true,
     unsaved: true,
-    title: 'Не сохранено в память (данные в ОЗУ)',
-    details: `${count} точек — скачайте CSV или повторите сохранение${reason}`
+    title: 'Поездка не сохранена на устройство',
+    details: `${count} точек — сохраните в файл или повторите попытку${reason}`
   };
 }
 
@@ -228,8 +224,8 @@ export async function toggleLoggingAction(host: DashboardLoggerHost): Promise<vo
     }
     if (logger.records && logger.records.length > 0) {
       const unsavedWarn = logger.hasUnsavedTrip
-        ? `ВНИМАНИЕ! Предыдущая поездка (${logger.records.length} точек) НЕ сохранена в память устройства и хранится только в ОЗУ.\n\nЕсли начать новую запись сейчас, старые данные будут безвозвратно удалены. Продолжить?`
-        : `Предыдущая сессия содержит ${logger.records.length} точек. Начать новую запись? Предыдущий буфер будет очищен.`;
+        ? `ВНИМАНИЕ! Предыдущая поездка (${logger.records.length} точек) ещё НЕ сохранена в память устройства.\n\nЕсли начать новую запись сейчас, старые данные будут безвозвратно удалены. Продолжить?`
+        : `Предыдущая запись содержит ${logger.records.length} точек. Начать новую запись? Временные данные будут очищены.`;
       const ok = await host.showConfirm(unsavedWarn, {
         title: logger.hasUnsavedTrip ? 'Несохранённая поездка' : 'Новая запись поездки',
         confirmText: logger.hasUnsavedTrip ? 'Удалить и начать' : 'Начать заново',
@@ -261,7 +257,7 @@ export async function retrySaveUnsavedTripAction(host: DashboardLoggerHost): Pro
   } catch (err) {
     const msg = err instanceof Error ? err.message : String(err);
     host.showAlert(
-      `Повторное сохранение не удалось: ${msg}\n\nВы можете выгрузить поездку из ОЗУ кнопкой CSV.`,
+      `Повторное сохранение не удалось: ${msg}\n\nВы можете выгрузить поездку кнопкой «Файл».`,
       { title: 'Ошибка памяти' }
     );
   } finally {
@@ -274,7 +270,7 @@ export async function exportCurrentCsvAction(host: DashboardLoggerHost): Promise
     await host.getLogger().exportToCsv();
   } catch (err) {
     const msg = err instanceof Error ? err.message : String(err);
-    host.showAlert(`Ошибка экспорта поездки: ${msg}`, { title: 'Экспорт лога' });
+    host.showAlert(`Ошибка сохранения поездки: ${msg}`, { title: 'Сохранение поездки' });
   }
 }
 
@@ -296,7 +292,7 @@ export async function exportLastAutoSavedTripAction(host: DashboardLoggerHost): 
         if (!trip?.records || trip.records.length === 0) {
           host.showAlert(
             'Поездка не найдена в памяти устройства (возможно, была удалена из истории).',
-            { title: 'Экспорт лога' }
+            { title: 'Сохранение поездки' }
           );
           return;
         }
@@ -307,7 +303,7 @@ export async function exportLastAutoSavedTripAction(host: DashboardLoggerHost): 
     await logger.exportToCsv();
   } catch (err) {
     const msg = err instanceof Error ? err.message : String(err);
-    host.showAlert(`Ошибка экспорта поездки: ${msg}`, { title: 'Экспорт лога' });
+    host.showAlert(`Ошибка сохранения поездки: ${msg}`, { title: 'Сохранение поездки' });
   }
 }
 

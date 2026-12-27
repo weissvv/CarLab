@@ -12,32 +12,9 @@
 
 import type { CustomPidDef, PidValueMap, TelemetryData } from '../types';
 import { BaseProtocol } from './base';
+import { extractCanPayload } from './can-codec';
+import { cleanElmHex as cleanHex, round1, round2, round3, u16beBytes as u16be } from './hex-utils';
 import { looksLikeKwpHeaderedFrame, parseKwpFrame, stripDataErrorTail } from './kwp-frame';
-import { IsoTpParser } from './obd2';
-
-function round1(v: number): number {
-  return Math.round(v * 10) / 10;
-}
-function round2(v: number): number {
-  return Math.round(v * 100) / 100;
-}
-function round3(v: number): number {
-  return Math.round(v * 1000) / 1000;
-}
-function u16be(hi: number, lo: number): number {
-  return ((hi & 0xff) << 8) | (lo & 0xff);
-}
-
-function cleanHex(raw: string | null | undefined): string {
-  return String(raw || '')
-    .replace(/SEARCHING\.*/gi, '')
-    .replace(
-      /(?:ELM327[^\r\n]*|BUS\s*INIT\s*:?[^\r\n]*|UNABLE\s*TO\s*CONNECT|BUFFER\s*FULL|LV\s*RESET|NO\s*DATA|BUS\s*ERROR|BUS\s*BUSY|CAN\s*ERROR|FB\s*ERROR|DATA\s*ERROR|STOPPED|\bERROR\b|\bOK\b|\?|>)/gi,
-      ''
-    )
-    .replace(/[^0-9A-Fa-f]/g, '')
-    .toUpperCase();
-}
 
 function hexToBytes(hex: string): Uint8Array {
   const len = hex.length >> 1;
@@ -104,27 +81,10 @@ function extractKlineBlock(
 function extractCan62Payload(
   rawOrBytes: string | Uint8Array | null | undefined
 ): Uint8Array | null {
-  if (!rawOrBytes) return null;
-  if (rawOrBytes instanceof Uint8Array) {
-    return rawOrBytes.length >= 4 && rawOrBytes[0] === 0x62 ? rawOrBytes : null;
-  }
-  if (IsoTpParser.isNegativeOrEmpty(rawOrBytes)) return null;
-  const parsed = IsoTpParser.parse(rawOrBytes, 'CAN_11BIT', '22');
-  const preferredKeys = ['7E8', 'DEFAULT'];
-  const ordered: Uint8Array[] = [];
-  for (const k of preferredKeys) {
-    const v = parsed.get(k);
-    if (v) ordered.push(v);
-  }
-  for (const [k, v] of parsed.entries()) {
-    if (!preferredKeys.includes(k)) ordered.push(v);
-  }
-  for (const bytes of ordered) {
-    if (bytes && bytes.length >= 4 && bytes[0] === 0x62) {
-      return bytes;
-    }
-  }
-  return null;
+  return extractCanPayload(rawOrBytes, '22', 0x62, {
+    minLen: 4,
+    preferredRxId: '7E8'
+  });
 }
 
 // ============================================================================
@@ -155,39 +115,49 @@ export const EMS3132_KWP_BLOCKS: readonly Ems3132KwpBlockDef[] = Object.freeze([
   {
     blockHex: 'A9',
     cmd: '21A9',
-    label: 'ДАД, ДТОЖ, ДПДЗ, скорость, детонация',
+    label: 'Давление, температура, дроссель, скорость, детонация',
     skipCyclesTarget: 0,
     critical: true
   },
   {
     blockHex: 'A4',
     cmd: '21A4',
-    label: 'Впрыск, УОЗ, исполнительные реле',
+    label: 'Впрыск, зажигание, реле',
     skipCyclesTarget: 0,
     critical: true
   },
   {
     blockHex: 'A2',
     cmd: '21A2',
-    label: 'ДК1, ДТВ, АКБ, момент, флаги состояния',
+    label: 'Датчик кислорода 1, воздух, аккумулятор, момент, статусы',
     skipCyclesTarget: 0,
     critical: true
   },
-  { blockHex: 'A6', cmd: '21A6', label: 'ДК2 и продувка адсорбера', skipCyclesTarget: 2 },
-  { blockHex: 'A7', cmd: '21A7', label: 'РХХ и желаемые обороты ХХ', skipCyclesTarget: 2 },
-  { blockHex: 'AA', cmd: '21AA', label: 'Топливные коррекции STFT / LTFT', skipCyclesTarget: 2 },
-  { blockHex: 'AB', cmd: '21AB', label: 'Адаптация и коррекция ХХ', skipCyclesTarget: 5 },
+  { blockHex: 'A6', cmd: '21A6', label: 'Датчик кислорода 2 и продувка бака', skipCyclesTarget: 2 },
+  {
+    blockHex: 'A7',
+    cmd: '21A7',
+    label: 'Регулятор и целевые обороты холостого хода',
+    skipCyclesTarget: 2
+  },
+  { blockHex: 'AA', cmd: '21AA', label: 'Топливные коррекции', skipCyclesTarget: 2 },
+  {
+    blockHex: 'AB',
+    cmd: '21AB',
+    label: 'Адаптация и коррекция холостого хода',
+    skipCyclesTarget: 5
+  },
   {
     blockHex: 'AD',
     cmd: '21AD',
-    label: 'Пропуски воспламенения и сопротивления ДК',
+    label: 'Пропуски зажигания и подогрев датчиков кислорода',
     skipCyclesTarget: 5
   },
   { blockHex: 'A3', cmd: '21A3', label: 'Кондиционер (мощность и давление)', skipCyclesTarget: 5 },
   {
     blockHex: 'AE',
     cmd: '21AE',
-    label: 'Флаги комплектации ЭБУ (17 позиций)',
+    label: 'Комплектация автомобиля (17 пунктов)',
     skipCyclesTarget: 999,
     initOnly: true
   }
@@ -262,7 +232,7 @@ export function formatEms3132ConfigFlags(cfg: Ems3132ConfigFlags): Ems3132Config
     { key: 'vvtEnabled', label: 'Регулирование фаз газораспределения', value: yn(cfg.vvtEnabled) },
     { key: 'o2Sensor2Present', label: 'Датчик кислорода 2', value: yn(cfg.o2Sensor2Present) },
     { key: 'gearboxType', label: 'Тип коробки передач', value: cfg.gearboxType },
-    { key: 'milLampEnabled', label: 'Лампа неисправности (MIL)', value: yn(cfg.milLampEnabled) },
+    { key: 'milLampEnabled', label: 'Лампа Check Engine', value: yn(cfg.milLampEnabled) },
     {
       key: 'fanSpeedControl',
       label: 'Управление скоростью вентилятора',
@@ -286,7 +256,7 @@ export function formatEms3132ConfigFlags(cfg: Ems3132ConfigFlags): Ems3132Config
     },
     {
       key: 'acInfoToEcu',
-      label: 'Информация о кондиционере в ЭБУ',
+      label: 'Связь кондиционера с блоком двигателя',
       value: yn(cfg.acInfoToEcu)
     },
     { key: 'alternatorDfPin', label: 'Вывод DF генератора', value: yn(cfg.alternatorDfPin) },
@@ -554,16 +524,16 @@ const EMS3132_THROTTLE_STATE_VALUE_MAP: Readonly<PidValueMap> = Object.freeze({
 export const EMS3132_CUSTOM_SENSOR_DEFS: readonly CustomPidDef[] = Object.freeze([
   {
     id: 'ems3132_tps_angle',
-    title: 'Положение дросселя (сырое)',
-    shortTitle: 'ДПДЗ (уг.)',
+    title: 'Угол дросселя (датчик)',
+    shortTitle: 'Дроссель °',
     cmd: '21A9',
     unit: '°',
     decimals: 0
   },
   {
     id: 'ems3132_tps_idle_learned',
-    title: 'Обученный угол ДЗ на ХХ',
-    shortTitle: 'ДЗ ХХ обуч.',
+    title: 'Обученный угол дросселя на холостых',
+    shortTitle: 'Угол хол.',
     cmd: '21A9',
     unit: '°',
     decimals: 0
@@ -571,38 +541,38 @@ export const EMS3132_CUSTOM_SENSOR_DEFS: readonly CustomPidDef[] = Object.freeze
   {
     id: 'ems3132_iac_pct',
     title: 'Регулятор холостого хода',
-    shortTitle: 'РХХ (%)',
+    shortTitle: 'Холост. ход',
     cmd: '21A7',
     unit: '%',
     decimals: 1
   },
   {
     id: 'ems3132_idle_adapt_pct',
-    title: 'Адаптация регулятора ХХ',
-    shortTitle: 'Адапт. ХХ',
+    title: 'Адаптация холостого хода',
+    shortTitle: 'Адапт. хол.',
     cmd: '21AB',
     unit: '%',
     decimals: 1
   },
   {
     id: 'ems3132_idle_corr_calc',
-    title: 'Расчётная коррекция ХХ',
-    shortTitle: 'Корр. ХХ',
+    title: 'Расчётная коррекция холостого хода',
+    shortTitle: 'Корр. хол.',
     cmd: '21AB',
     unit: '%',
     decimals: 0
   },
   {
     id: 'ems3132_knock_avg',
-    title: 'Усреднённый сигнал ДД',
-    shortTitle: 'Сигнал ДД',
+    title: 'Средний сигнал детонации',
+    shortTitle: 'Детонация',
     cmd: '21A9',
     unit: 'у.е.',
     decimals: 0
   },
   {
     id: 'ems3132_misfire_rate_pct',
-    title: 'Частота пропусков воспламенения',
+    title: 'Частота пропусков зажигания',
     shortTitle: 'Пропуски %',
     cmd: '21AD',
     unit: '%',
@@ -610,24 +580,24 @@ export const EMS3132_CUSTOM_SENSOR_DEFS: readonly CustomPidDef[] = Object.freeze
   },
   {
     id: 'ems3132_o2_1_heater_ohm',
-    title: 'Сопротивление нагревателя ДК1',
-    shortTitle: 'Нагр. ДК1',
+    title: 'Сопротивление подогрева датчика кислорода 1',
+    shortTitle: 'Подогр. 1',
     cmd: '21AD',
     unit: 'Ом',
     decimals: 0
   },
   {
     id: 'ems3132_o2_2_heater_ohm',
-    title: 'Сопротивление нагревателя ДК2',
-    shortTitle: 'Нагр. ДК2',
+    title: 'Сопротивление подогрева датчика кислорода 2',
+    shortTitle: 'Подогр. 2',
     cmd: '21AD',
     unit: 'Ом',
     decimals: 0
   },
   {
     id: 'ems3132_o2_1_reg_raw',
-    title: 'Регулировка смеси по ДК1 (код)',
-    shortTitle: 'Рег. ДК1',
+    title: 'Регулировка смеси по датчику 1 (код)',
+    shortTitle: 'Смесь 1',
     cmd: '21A4',
     unit: '',
     decimals: 0
@@ -635,7 +605,7 @@ export const EMS3132_CUSTOM_SENSOR_DEFS: readonly CustomPidDef[] = Object.freeze
   {
     id: 'ems3132_stft_raw',
     title: 'Краткосрочная коррекция (код)',
-    shortTitle: 'STFT код',
+    shortTitle: 'Корр. кратк.',
     cmd: '21AA',
     unit: '',
     decimals: 0
@@ -643,30 +613,30 @@ export const EMS3132_CUSTOM_SENSOR_DEFS: readonly CustomPidDef[] = Object.freeze
   {
     id: 'ems3132_ltft_raw',
     title: 'Долгосрочная коррекция (код)',
-    shortTitle: 'LTFT код',
+    shortTitle: 'Корр. долг.',
     cmd: '21AA',
     unit: '',
     decimals: 0
   },
   {
     id: 'ems3132_ac_power_w',
-    title: 'Потребляемая мощность А/С',
-    shortTitle: 'Мощн. А/С',
+    title: 'Мощность кондиционера',
+    shortTitle: 'Мощн. конд.',
     cmd: '21A3',
     unit: 'Вт',
     decimals: 0
   },
   {
     id: 'ems3132_ac_pressure_kpa',
-    title: 'Давление хладагента А/С',
-    shortTitle: 'Давл. А/С',
+    title: 'Давление в кондиционере',
+    shortTitle: 'Давл. конд.',
     cmd: '21A3',
     unit: 'кПа',
     decimals: 0
   },
   {
     id: 'ems3132_main_relay',
-    title: 'Главное реле ЭБУ',
+    title: 'Главное реле двигателя',
     shortTitle: 'Глав. реле',
     cmd: '21A4',
     unit: '',
@@ -682,16 +652,16 @@ export const EMS3132_CUSTOM_SENSOR_DEFS: readonly CustomPidDef[] = Object.freeze
   },
   {
     id: 'ems3132_o2_1_heater',
-    title: 'Подогрев ДК1 (статус)',
-    shortTitle: 'Под. ДК1',
+    title: 'Подогрев датчика кислорода 1',
+    shortTitle: 'Подогр. 1',
     cmd: '21A4',
     unit: '',
     decimals: 0
   },
   {
     id: 'ems3132_o2_2_heater',
-    title: 'Подогрев ДК2 (статус)',
-    shortTitle: 'Под. ДК2',
+    title: 'Подогрев датчика кислорода 2',
+    shortTitle: 'Подогр. 2',
     cmd: '21A4',
     unit: '',
     decimals: 0
@@ -732,7 +702,7 @@ export const EMS3132_CUSTOM_SENSOR_DEFS: readonly CustomPidDef[] = Object.freeze
   {
     id: 'ems3132_throttle_state',
     title: 'Режим дроссельной заслонки',
-    shortTitle: 'Режим ДЗ',
+    shortTitle: 'Дроссель',
     cmd: '21A2',
     unit: '',
     decimals: 0,
@@ -749,8 +719,8 @@ export const EMS3132_CUSTOM_SENSOR_DEFS: readonly CustomPidDef[] = Object.freeze
   },
   {
     id: 'ems3132_ac_idle_up',
-    title: 'Повышение ХХ для А/С',
-    shortTitle: 'ХХ А/С',
+    title: 'Повышение холостых для кондиционера',
+    shortTitle: 'Хол. конд.',
     cmd: '21A2',
     unit: '',
     decimals: 0,
@@ -776,8 +746,8 @@ export const EMS3132_CUSTOM_SENSOR_DEFS: readonly CustomPidDef[] = Object.freeze
   },
   {
     id: 'ems3132_at_mil_req',
-    title: 'Запрос MIL от АКПП',
-    shortTitle: 'MIL АКПП',
+    title: 'Запрос Check Engine от АКПП',
+    shortTitle: 'Ошибка АКПП',
     cmd: '21A2',
     unit: '',
     decimals: 0,
@@ -785,8 +755,8 @@ export const EMS3132_CUSTOM_SENSOR_DEFS: readonly CustomPidDef[] = Object.freeze
   },
   {
     id: 'ems3132_idle_reg_active',
-    title: 'Регулирование ХХ активно',
-    shortTitle: 'Рег. ХХ',
+    title: 'Регулировка холостого хода активна',
+    shortTitle: 'Рег. хол.',
     cmd: '21A2',
     unit: '',
     decimals: 0,
@@ -795,7 +765,7 @@ export const EMS3132_CUSTOM_SENSOR_DEFS: readonly CustomPidDef[] = Object.freeze
   {
     id: 'ems3132_cyl1_sync',
     title: 'Синхронизация 1-го цилиндра',
-    shortTitle: 'Синхр. Ц1',
+    shortTitle: 'Синхр. 1ц',
     cmd: '21A2',
     unit: '',
     decimals: 0,
@@ -803,8 +773,8 @@ export const EMS3132_CUSTOM_SENSOR_DEFS: readonly CustomPidDef[] = Object.freeze
   },
   {
     id: 'ems3132_crank_signal',
-    title: 'Сигнал датчика коленвала (ДПКВ)',
-    shortTitle: 'Сигн. ДПКВ',
+    title: 'Сигнал датчика коленвала',
+    shortTitle: 'Коленвал',
     cmd: '21A2',
     unit: '',
     decimals: 0,
@@ -840,7 +810,7 @@ export const EMS3132_CUSTOM_SENSOR_DEFS: readonly CustomPidDef[] = Object.freeze
   {
     id: 'ems3132_has_ac',
     title: 'Комплектация: кондиционер',
-    shortTitle: 'Компл. А/С',
+    shortTitle: 'Компл. конд.',
     cmd: '21A2',
     unit: '',
     decimals: 0,
@@ -946,8 +916,8 @@ const EMS312X_DID_LIST: readonly Ems312xDidDef[] = [
   {
     did: '2001',
     byteLength: 2,
-    title: 'Температура охлаждающей жидкости',
-    shortTitle: 'ДТОЖ',
+    title: 'Температура двигателя',
+    shortTitle: 'Температура',
     unit: '°C',
     decimals: 1,
     group: 'core',
@@ -963,8 +933,8 @@ const EMS312X_DID_LIST: readonly Ems312xDidDef[] = [
   {
     did: '2005',
     byteLength: 2,
-    title: 'Напряжение питания ЭБУ',
-    shortTitle: 'Бортсеть',
+    title: 'Напряжение сети',
+    shortTitle: 'Напряжение',
     unit: 'В',
     decimals: 2,
     group: 'core',
@@ -996,8 +966,8 @@ const EMS312X_DID_LIST: readonly Ems312xDidDef[] = [
   {
     did: '243F',
     byteLength: 2,
-    title: 'Температура забираемого воздуха',
-    shortTitle: 'ДТВ',
+    title: 'Температура воздуха на впуске',
+    shortTitle: 'Темп. впуска',
     unit: '°C',
     decimals: 1,
     group: 'core',
@@ -1013,8 +983,8 @@ const EMS312X_DID_LIST: readonly Ems312xDidDef[] = [
   {
     did: '240B',
     byteLength: 2,
-    title: 'Давление во впускном коллекторе (ДАД)',
-    shortTitle: 'ДАД',
+    title: 'Давление во впуске',
+    shortTitle: 'Давл. впуска',
     unit: 'кПа',
     decimals: 1,
     group: 'core',
@@ -1046,7 +1016,7 @@ const EMS312X_DID_LIST: readonly Ems312xDidDef[] = [
   {
     did: '202E',
     byteLength: 2,
-    title: 'Положение педали акселератора',
+    title: 'Положение педали газа',
     shortTitle: 'Педаль газа',
     unit: '%',
     decimals: 1,
@@ -1081,7 +1051,7 @@ const EMS312X_DID_LIST: readonly Ems312xDidDef[] = [
     did: '2807',
     byteLength: 1,
     title: 'Угол опережения зажигания',
-    shortTitle: 'УОЗ',
+    shortTitle: 'Зажигание',
     unit: '°',
     decimals: 1,
     group: 'core',
@@ -1116,7 +1086,7 @@ const EMS312X_DID_LIST: readonly Ems312xDidDef[] = [
     did: '2004',
     byteLength: 2,
     title: 'Крутящий момент двигателя',
-    shortTitle: 'Момент ДВС',
+    shortTitle: 'Момент',
     unit: 'Н·м',
     decimals: 1,
     group: 'core',
@@ -1131,8 +1101,8 @@ const EMS312X_DID_LIST: readonly Ems312xDidDef[] = [
   {
     did: '2024',
     byteLength: 2,
-    title: 'Уставка оборотов холостого хода',
-    shortTitle: 'Уставка ХХ',
+    title: 'Целевые обороты холостого хода',
+    shortTitle: 'Целев. хол.',
     unit: 'об/мин',
     decimals: 0,
     group: 'core',
@@ -1209,7 +1179,7 @@ const EMS312X_DID_LIST: readonly Ems312xDidDef[] = [
     did: '284E',
     byteLength: 1,
     title: 'Режим регулировки состава смеси',
-    shortTitle: 'Реж. ДК1',
+    shortTitle: 'Реж. смеси',
     unit: '',
     decimals: 0,
     group: 'fuel_o2',
@@ -1224,8 +1194,8 @@ const EMS312X_DID_LIST: readonly Ems312xDidDef[] = [
   makeSimpleDid({
     did: '2506',
     byteLength: 1,
-    title: 'Статус подогрева ДК1',
-    shortTitle: 'Нагрев ДК1',
+    title: 'Статус подогрева датчика кислорода 1',
+    shortTitle: 'Подогр. 1',
     unit: '',
     decimals: 0,
     group: 'fuel_o2',
@@ -1239,8 +1209,8 @@ const EMS312X_DID_LIST: readonly Ems312xDidDef[] = [
   makeSimpleDid({
     did: '244B',
     byteLength: 1,
-    title: 'Скважность подогрева ДК1',
-    shortTitle: 'ШИМ ДК1',
+    title: 'Мощность подогрева датчика кислорода 1',
+    shortTitle: 'Подогр. 1 %',
     unit: '%',
     decimals: 0,
     group: 'fuel_o2',
@@ -1251,8 +1221,8 @@ const EMS312X_DID_LIST: readonly Ems312xDidDef[] = [
   makeSimpleDid({
     did: '244C',
     byteLength: 1,
-    title: 'Скважность подогрева ДК2',
-    shortTitle: 'ШИМ ДК2',
+    title: 'Мощность подогрева датчика кислорода 2',
+    shortTitle: 'Подогр. 2 %',
     unit: '%',
     decimals: 0,
     group: 'fuel_o2',
@@ -1263,8 +1233,8 @@ const EMS312X_DID_LIST: readonly Ems312xDidDef[] = [
   makeSimpleDid({
     did: '24C4',
     byteLength: 2,
-    title: 'Задержка подогрева верхнего ДК',
-    shortTitle: 'Зад. нагр. ДК1',
+    title: 'Задержка подогрева датчика кислорода 1',
+    shortTitle: 'Зад. под. 1',
     unit: '',
     decimals: 0,
     group: 'fuel_o2',
@@ -1275,8 +1245,8 @@ const EMS312X_DID_LIST: readonly Ems312xDidDef[] = [
   makeSimpleDid({
     did: '2822',
     byteLength: 2,
-    title: 'Клапан продувки адсорбера (КПА)',
-    shortTitle: 'КПА',
+    title: 'Клапан продувки бака',
+    shortTitle: 'Продувка',
     unit: '%',
     decimals: 1,
     group: 'fuel_o2',
@@ -1291,8 +1261,8 @@ const EMS312X_DID_LIST: readonly Ems312xDidDef[] = [
   makeSimpleDid({
     did: '24D7',
     byteLength: 2,
-    title: 'Линеаризованное давление в коллекторе',
-    shortTitle: 'ДАД лин.',
+    title: 'Сглаженное давление во впуске',
+    shortTitle: 'Давл. сгл.',
     unit: 'кПа',
     decimals: 1,
     group: 'fuel_o2',
@@ -1315,8 +1285,8 @@ const EMS312X_DID_LIST: readonly Ems312xDidDef[] = [
   makeSimpleDid({
     did: '281C',
     byteLength: 1,
-    title: 'Команда реле топливного насоса',
-    shortTitle: 'Реле БН',
+    title: 'Команда реле бензонасоса',
+    shortTitle: 'Бензонасос',
     unit: '',
     decimals: 0,
     group: 'fuel_o2',
@@ -1330,8 +1300,8 @@ const EMS312X_DID_LIST: readonly Ems312xDidDef[] = [
   makeSimpleDid({
     did: '2862',
     byteLength: 1,
-    title: 'Прокачка топливного насоса выполнена',
-    shortTitle: 'Прокачка БН',
+    title: 'Прокачка бензонасоса выполнена',
+    shortTitle: 'Прокачка',
     unit: '',
     decimals: 0,
     group: 'fuel_o2',
@@ -1381,8 +1351,8 @@ const EMS312X_DID_LIST: readonly Ems312xDidDef[] = [
   makeSimpleDid({
     did: '2494',
     byteLength: 1,
-    title: 'Результат теста датчиков кислорода',
-    shortTitle: 'Тест ДК',
+    title: 'Результат проверки датчиков кислорода',
+    shortTitle: 'Тест лямбды',
     unit: '',
     decimals: 0,
     group: 'fuel_o2',
@@ -1557,8 +1527,8 @@ const EMS312X_DID_LIST: readonly Ems312xDidDef[] = [
   makeSimpleDid({
     did: '2156',
     byteLength: 1,
-    title: 'Запрограммированное значение фазы ДВС',
-    shortTitle: 'Фаза ДВС',
+    title: 'Запрограммированная фаза двигателя',
+    shortTitle: 'Фаза двиг.',
     unit: '',
     decimals: 0,
     group: 'ignition_misfires',
@@ -1569,8 +1539,8 @@ const EMS312X_DID_LIST: readonly Ems312xDidDef[] = [
   makeSimpleDid({
     did: '2014',
     byteLength: 1,
-    title: 'Синхронизация ВМТ распредвала',
-    shortTitle: 'Синхр. ДПРВ',
+    title: 'Синхронизация распредвала',
+    shortTitle: 'Распредвал',
     unit: '',
     decimals: 0,
     group: 'ignition_misfires',
@@ -1581,8 +1551,8 @@ const EMS312X_DID_LIST: readonly Ems312xDidDef[] = [
   makeSimpleDid({
     did: '2016',
     byteLength: 1,
-    title: 'Синхронизация коленчатого вала',
-    shortTitle: 'Синхр. ДПКВ',
+    title: 'Синхронизация коленвала',
+    shortTitle: 'Коленвал',
     unit: '',
     decimals: 0,
     group: 'ignition_misfires',
@@ -1605,8 +1575,8 @@ const EMS312X_DID_LIST: readonly Ems312xDidDef[] = [
   makeSimpleDid({
     did: '2162',
     byteLength: 2,
-    title: 'Счётчик потерь синхронизации ДПКВ',
-    shortTitle: 'Потери ДПКВ',
+    title: 'Счётчик сбоев датчика коленвала',
+    shortTitle: 'Сбои колен.',
     unit: '',
     decimals: 0,
     group: 'ignition_misfires',
@@ -1643,8 +1613,8 @@ const EMS312X_DID_LIST: readonly Ems312xDidDef[] = [
   makeSimpleDid({
     did: '2414',
     byteLength: 2,
-    title: 'Уставка положения дросселя E-Gas',
-    shortTitle: 'Уст. дросселя',
+    title: 'Целевое положение дросселя',
+    shortTitle: 'Цель дросс.',
     unit: '%',
     decimals: 1,
     group: 'throttle_idle',
@@ -1655,8 +1625,8 @@ const EMS312X_DID_LIST: readonly Ems312xDidDef[] = [
   makeSimpleDid({
     did: '2415',
     byteLength: 2,
-    title: 'Дроссель — дорожка 1 (%)',
-    shortTitle: 'ДЗ дор.1 %',
+    title: 'Дроссель — датчик 1 (%)',
+    shortTitle: 'Дросс. 1 %',
     unit: '%',
     decimals: 1,
     group: 'throttle_idle',
@@ -1667,8 +1637,8 @@ const EMS312X_DID_LIST: readonly Ems312xDidDef[] = [
   makeSimpleDid({
     did: '2416',
     byteLength: 2,
-    title: 'Дроссель — дорожка 2 (%)',
-    shortTitle: 'ДЗ дор.2 %',
+    title: 'Дроссель — датчик 2 (%)',
+    shortTitle: 'Дросс. 2 %',
     unit: '%',
     decimals: 1,
     group: 'throttle_idle',
@@ -1679,8 +1649,8 @@ const EMS312X_DID_LIST: readonly Ems312xDidDef[] = [
   makeSimpleDid({
     did: '2418',
     byteLength: 2,
-    title: 'Дроссель — дорожка 1 (В)',
-    shortTitle: 'ДЗ дор.1 В',
+    title: 'Дроссель — датчик 1 (В)',
+    shortTitle: 'Дросс. 1 В',
     unit: 'В',
     decimals: 2,
     group: 'throttle_idle',
@@ -1691,8 +1661,8 @@ const EMS312X_DID_LIST: readonly Ems312xDidDef[] = [
   makeSimpleDid({
     did: '2419',
     byteLength: 2,
-    title: 'Дроссель — дорожка 2 (В)',
-    shortTitle: 'ДЗ дор.2 В',
+    title: 'Дроссель — датчик 2 (В)',
+    shortTitle: 'Дросс. 2 В',
     unit: 'В',
     decimals: 2,
     group: 'throttle_idle',
@@ -1703,7 +1673,7 @@ const EMS312X_DID_LIST: readonly Ems312xDidDef[] = [
   makeSimpleDid({
     did: '200B',
     byteLength: 2,
-    title: 'Педаль акселератора — тракт 1 (В)',
+    title: 'Педаль газа — датчик 1 (В)',
     shortTitle: 'Педаль 1 В',
     unit: 'В',
     decimals: 2,
@@ -1715,7 +1685,7 @@ const EMS312X_DID_LIST: readonly Ems312xDidDef[] = [
   makeSimpleDid({
     did: '200C',
     byteLength: 2,
-    title: 'Педаль акселератора — тракт 2 (В)',
+    title: 'Педаль газа — датчик 2 (В)',
     shortTitle: 'Педаль 2 В',
     unit: 'В',
     decimals: 2,
@@ -1739,8 +1709,8 @@ const EMS312X_DID_LIST: readonly Ems312xDidDef[] = [
   makeSimpleDid({
     did: '245D',
     byteLength: 1,
-    title: 'Обучение крайних положений ДЗ',
-    shortTitle: 'Обуч. ДЗ',
+    title: 'Обучение крайних положений дросселя',
+    shortTitle: 'Обуч. дросс.',
     unit: '',
     decimals: 0,
     group: 'throttle_idle',
@@ -1787,8 +1757,8 @@ const EMS312X_DID_LIST: readonly Ems312xDidDef[] = [
   makeSimpleDid({
     did: '205A',
     byteLength: 1,
-    title: 'Регулировка режима холостого хода',
-    shortTitle: 'Режим ХХ',
+    title: 'Регулировка холостого хода',
+    shortTitle: 'Реж. хол.',
     unit: '',
     decimals: 0,
     group: 'throttle_idle',
@@ -1803,7 +1773,7 @@ const EMS312X_DID_LIST: readonly Ems312xDidDef[] = [
     did: '209A',
     byteLength: 2,
     title: 'Коррекция адаптации холостого хода',
-    shortTitle: 'Адапт. ХХ Нм',
+    shortTitle: 'Адапт. хол.',
     unit: 'Н·м',
     decimals: 1,
     group: 'throttle_idle',
@@ -1817,8 +1787,8 @@ const EMS312X_DID_LIST: readonly Ems312xDidDef[] = [
   makeSimpleDid({
     did: '2246',
     byteLength: 2,
-    title: 'Общая коррекция регулировки ХХ',
-    shortTitle: 'Корр. ХХ Нм',
+    title: 'Общая коррекция холостого хода',
+    shortTitle: 'Корр. хол.',
     unit: 'Н·м',
     decimals: 1,
     group: 'throttle_idle',
@@ -1921,7 +1891,7 @@ const EMS312X_DID_LIST: readonly Ems312xDidDef[] = [
     did: '2229',
     byteLength: 1,
     title: 'Запрос включения кондиционера',
-    shortTitle: 'Запрос А/С',
+    shortTitle: 'Запрос конд.',
     unit: '',
     decimals: 0,
     group: 'climate_cooling',
@@ -1936,7 +1906,7 @@ const EMS312X_DID_LIST: readonly Ems312xDidDef[] = [
     did: '2092',
     byteLength: 1,
     title: 'Разрешение включения кондиционера',
-    shortTitle: 'Разр. А/С',
+    shortTitle: 'Разр. конд.',
     unit: '',
     decimals: 0,
     group: 'climate_cooling',
@@ -1966,7 +1936,7 @@ const EMS312X_DID_LIST: readonly Ems312xDidDef[] = [
     did: '222A',
     byteLength: 2,
     title: 'Давление хладагента кондиционера',
-    shortTitle: 'Давл. А/С',
+    shortTitle: 'Давл. конд.',
     unit: 'бар',
     decimals: 1,
     group: 'climate_cooling',
@@ -2004,7 +1974,7 @@ const EMS312X_DID_LIST: readonly Ems312xDidDef[] = [
     did: '2010',
     byteLength: 1,
     title: 'Состояние двигателя',
-    shortTitle: 'Статус ДВС',
+    shortTitle: 'Двигатель',
     unit: '',
     decimals: 0,
     group: 'statuses',
@@ -2123,7 +2093,7 @@ const EMS312X_DID_LIST: readonly Ems312xDidDef[] = [
   makeSimpleDid({
     did: '2C04',
     byteLength: 1,
-    title: 'Включённая передача КПП',
+    title: 'Включённая передача',
     shortTitle: 'Передача',
     unit: '',
     decimals: 0,
@@ -2219,8 +2189,8 @@ const EMS312X_DID_LIST: readonly Ems312xDidDef[] = [
   {
     did: '204F',
     byteLength: 1,
-    title: 'Статусы педалей, замедления и АКПП',
-    shortTitle: 'Флаги 204F',
+    title: 'Статусы педалей, торможения и АКПП',
+    shortTitle: 'Статусы пед.',
     unit: '',
     decimals: 0,
     group: 'statuses',
@@ -2270,8 +2240,8 @@ const EMS312X_DID_LIST: readonly Ems312xDidDef[] = [
   {
     did: '2079',
     byteLength: 1,
-    title: 'Статусы ручника, ESP и блокировок круиза',
-    shortTitle: 'Флаги 2079',
+    title: 'Статусы ручника, ESP и круиза',
+    shortTitle: 'Ручник / ESP',
     unit: '',
     decimals: 0,
     group: 'statuses',
@@ -2599,7 +2569,8 @@ export const EMS312X_POLL_PRESETS: readonly Ems312xPollPreset[] = Object.freeze(
     id: 'core',
     label: 'Основные',
     shortLabel: 'Основные',
-    description: 'Обороты, ДТОЖ, ДТВ, ДАД, дроссель, педаль, впрыск, УОЗ, ДК, АКБ, вентиляторы',
+    description:
+      'Обороты, температура, давление, дроссель, педаль, впрыск, зажигание, аккумулятор, вентиляторы',
     dids: [
       '2002',
       '240B',
@@ -2625,9 +2596,10 @@ export const EMS312X_POLL_PRESETS: readonly Ems312xPollPreset[] = Object.freeze(
   },
   {
     id: 'fuel_o2',
-    label: 'Топливо и ДК',
-    shortLabel: 'Топливо и ДК',
-    description: 'Впрыск, коррекции и адаптация смеси, подогрев ДК1/ДК2, КПА, ДАД, тесты кат./ДК',
+    label: 'Топливо и выхлоп',
+    shortLabel: 'Топливо',
+    description:
+      'Впрыск, коррекции смеси, подогрев датчиков кислорода, продувка бака, давление, проверка катализатора',
     dids: [
       '2002',
       '2001',
@@ -2659,7 +2631,7 @@ export const EMS312X_POLL_PRESETS: readonly Ems312xPollPreset[] = Object.freeze(
     id: 'ignition_misfires',
     label: 'Зажигание и пропуски',
     shortLabel: 'Зажигание',
-    description: 'УОЗ, пропуски по цилиндрам 1–4, детонация по цилиндрам 1–4, синхронизация и фазы',
+    description: 'Угол зажигания, пропуски и детонация по цилиндрам 1–4, синхронизация и фазы',
     dids: [
       '2002',
       '2001',
@@ -2687,10 +2659,9 @@ export const EMS312X_POLL_PRESETS: readonly Ems312xPollPreset[] = Object.freeze(
   },
   {
     id: 'throttle_idle',
-    label: 'Дроссель E-Gas и ХХ',
+    label: 'Педаль газа и холостой ход',
     shortLabel: 'Дроссель',
-    description:
-      'Дорожки дросселя и педали (% и В), адаптация ХХ (Н·м), опорное питание 5В датчиков',
+    description: 'Датчики дросселя и педали газа, адаптация холостого хода, питание датчиков',
     dids: [
       '2002',
       '2001',
@@ -2724,7 +2695,7 @@ export const EMS312X_POLL_PRESETS: readonly Ems312xPollPreset[] = Object.freeze(
     id: 'climate_cooling',
     label: 'Климат и охлаждение',
     shortLabel: 'Климат',
-    description: 'Вентиляторы, запросы и давление хладагента А/С, нагрузка и мощность генератора',
+    description: 'Вентиляторы, кондиционер и давление хладагента, нагрузка и мощность генератора',
     dids: [
       '2002',
       '2001',
@@ -2745,7 +2716,7 @@ export const EMS312X_POLL_PRESETS: readonly Ems312xPollPreset[] = Object.freeze(
     label: 'Все статусы',
     shortLabel: 'Статусы',
     description:
-      'Состояние ДВС, иммобилайзер, передача КПП, педали, ручник, круиз-контроль и флаги',
+      'Состояние двигателя, иммобилайзер, передача, педали, ручник, круиз-контроль и индикаторы',
     dids: [
       '2002',
       '2003',
@@ -2916,14 +2887,14 @@ const EMS312X_DERIVED_BIT_FLAGS: readonly Ems312xDerivedFlagGroup[] = Object.fre
       },
       {
         id: 'ems_fan_low_ecu',
-        title: 'Запрос 1 ск. вентилятора (ЭБУ)',
-        shortTitle: 'Вент.1 ЭБУ',
+        title: 'Запрос 1-й скорости вентилятора (двигатель)',
+        shortTitle: 'Вент. 1 двиг.',
         valueMap: EMS_ON_OFF_VALUE_MAP
       },
       {
         id: 'ems_fan_low_ac',
-        title: 'Запрос 1 ск. вентилятора (А/С)',
-        shortTitle: 'Вент.1 А/С',
+        title: 'Запрос 1-й скорости вентилятора (кондиционер)',
+        shortTitle: 'Вент. 1 конд.',
         valueMap: EMS_ON_OFF_VALUE_MAP
       }
     ]
@@ -2976,8 +2947,8 @@ const EMS312X_DERIVED_BIT_FLAGS: readonly Ems312xDerivedFlagGroup[] = Object.fre
       },
       {
         id: 'ems_cc_disabled_by_ecu',
-        title: 'Круиз-контроль отключён ЭБУ',
-        shortTitle: 'КК откл. ЭБУ',
+        title: 'Круиз-контроль отключён блоком',
+        shortTitle: 'КК откл.',
         valueMap: EMS_YES_NO_VALUE_MAP
       }
     ]
@@ -3018,7 +2989,7 @@ const EMS312X_DERIVED_BIT_FLAGS: readonly Ems312xDerivedFlagGroup[] = Object.fre
       },
       {
         id: 'ems_sl_disabled_by_ecu',
-        title: 'Ограничитель скорости откл. ЭБУ',
+        title: 'Ограничитель скорости отключён блоком',
         shortTitle: 'Огр. откл.',
         valueMap: EMS_YES_NO_VALUE_MAP
       },

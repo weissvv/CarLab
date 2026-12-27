@@ -17,7 +17,7 @@ import type {
 } from './types';
 import type { VehicleProfileManager } from './vehicle-profiles';
 
-export const APP_VERSION = 'v61.9';
+export const APP_VERSION = 'v70.0';
 
 export type SessionTabId =
   'tab-dashboard' | 'tab-dtc' | 'tab-adc' | 'tab-actuators' | 'tab-terminal';
@@ -133,6 +133,7 @@ export interface StreamableElmTransport extends ElmTransport {
   supportsPollingStream?(): boolean;
   startPollingStream?(config: Record<string, unknown>): Promise<boolean>;
   stopPollingStream?(): Promise<void>;
+  ensureListeners?(): void;
   destroyListeners?(): void;
 }
 
@@ -159,6 +160,7 @@ export interface SessionProtocolLike {
   _sharedM73?: ItelmaM73Protocol | null;
   _lastFrame2101At?: number;
   _abortActuatorTest?: boolean;
+  _isLazyStub?: boolean;
   nativeUdsActive?: boolean;
   resetTripFuelStats?(): void;
   initEcu(options?: unknown): Promise<unknown>;

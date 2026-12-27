@@ -6,7 +6,8 @@
  *    с логической группировкой 56 параметров по категориям.
  */
 
-import { IsoTpParser } from './obd2';
+import { extractCanPayload } from './can-codec';
+import { round1, round2, s16beAt as s16be, u16beAt as u16be, u32beAt as u32be } from './hex-utils';
 
 export interface TransmissionParamItem {
   id: string;
@@ -215,23 +216,6 @@ export const JATCO_AYK3_PARAM_GROUPS: readonly TransmissionParamGroup[] = Object
 
 // ---------- Бинарные и CAN-утилиты ----------
 
-function round1(v: number): number {
-  return Math.round(v * 10) / 10;
-}
-
-function round2(v: number): number {
-  return Math.round(v * 100) / 100;
-}
-
-function u16be(b: Uint8Array, off: number): number {
-  return ((b[off] << 8) | b[off + 1]) >>> 0;
-}
-
-function s16be(b: Uint8Array, off: number): number {
-  const v = (b[off] << 8) | b[off + 1];
-  return v >= 0x8000 ? v - 0x10000 : v;
-}
-
 function s8(b: Uint8Array, off: number): number {
   const v = b[off];
   return v >= 0x80 ? v - 0x100 : v;
@@ -239,10 +223,6 @@ function s8(b: Uint8Array, off: number): number {
 
 function u24be(b: Uint8Array, off: number): number {
   return ((b[off] << 16) | (b[off + 1] << 8) | b[off + 2]) >>> 0;
-}
-
-function u32be(b: Uint8Array, off: number): number {
-  return ((b[off] << 24) | (b[off + 1] << 16) | (b[off + 2] << 8) | b[off + 3]) >>> 0;
 }
 
 /** Смещённое 16-битное беззнаковое значение (ноль закодирован как 0x8000) */
@@ -271,25 +251,11 @@ function extractCanFrame(
   sub2?: number,
   preferredRxId = '7E9'
 ): Uint8Array | null {
-  if (!rawResp || IsoTpParser.isNegativeOrEmpty(rawResp)) return null;
-  const parsed = IsoTpParser.parse(rawResp, 'CAN_11BIT', reqSidHex);
-  const preferredKeys = [preferredRxId.toUpperCase(), 'DEFAULT'];
-  const ordered: Uint8Array[] = [];
-  for (const key of preferredKeys) {
-    const val = parsed.get(key);
-    if (val) ordered.push(val);
-  }
-  for (const [key, val] of parsed.entries()) {
-    if (!preferredKeys.includes(key)) ordered.push(val);
-  }
-  for (const bytes of ordered) {
-    if (!bytes || bytes.length < 1) continue;
-    if (bytes[0] !== expectedRespSid) continue;
-    if (sub1 !== undefined && (bytes.length < 2 || bytes[1] !== sub1)) continue;
-    if (sub2 !== undefined && (bytes.length < 3 || bytes[2] !== sub2)) continue;
-    return bytes;
-  }
-  return null;
+  return extractCanPayload(rawResp, reqSidHex, expectedRespSid, {
+    sub1,
+    sub2,
+    preferredRxId
+  });
 }
 
 /** Индекс точки касания сцепления АМТ по значению DID 22 2E0C (нормальный диапазон ~491..810) */
@@ -652,7 +618,7 @@ export function parseAmtZfCanFrames(frames: Record<string, string>): Transmissio
       const val = Math.round(s16be(d, 0) * 0.1);
       out.push({
         id: 'amt_clutch_pwm',
-        label: 'ШИМ привода сцепления',
+        label: 'Нагрузка привода сцепления',
         value: `${val} %`,
         numericValue: val,
         unit: '%',
@@ -666,7 +632,7 @@ export function parseAmtZfCanFrames(frames: Record<string, string>): Transmissio
       const val = Math.round(s16be(d, 0) * 0.1);
       out.push({
         id: 'amt_clutch_cur_pwm',
-        label: 'ШИМ тока привода сцепления',
+        label: 'Управление током сцепления',
         value: `${val} %`,
         numericValue: val,
         unit: '%',
@@ -962,7 +928,7 @@ export function parseAmtZfCanFrames(frames: Record<string, string>): Transmissio
       const val = Math.round(s16be(d, 0) * 0.1);
       out.push({
         id: 'amt_sel_pwm',
-        label: 'ШИМ привода выбора',
+        label: 'Нагрузка привода выбора',
         value: `${val} %`,
         numericValue: val,
         unit: '%',
@@ -976,7 +942,7 @@ export function parseAmtZfCanFrames(frames: Record<string, string>): Transmissio
       const val = Math.round(s16be(d, 0) * 0.1);
       out.push({
         id: 'amt_shift_pwm',
-        label: 'ШИМ привода включения',
+        label: 'Нагрузка привода включения',
         value: `${val} %`,
         numericValue: val,
         unit: '%',
@@ -1265,7 +1231,7 @@ export function parseAmtZfCanFrames(frames: Record<string, string>): Transmissio
       const v = round1(u16be(d, 0) * 0.01);
       out.push({
         id: 'amt_batt_volt',
-        label: 'Напряжение АКБ',
+        label: 'Напряжение аккумулятора',
         value: `${v.toFixed(1)} В`,
         numericValue: v,
         unit: 'В',
@@ -1295,7 +1261,7 @@ export function parseAmtZfCanFrames(frames: Record<string, string>): Transmissio
       const t = Math.round(u16be(d, 0) * 0.1 - 273);
       out.push({
         id: 'amt_ecu_temp',
-        label: 'Внутренняя температура ЭБУ',
+        label: 'Температура блока коробки',
         value: `${t} °C`,
         numericValue: t,
         unit: '°C',
@@ -1388,7 +1354,7 @@ export function parseAmtZfCanFrames(frames: Record<string, string>): Transmissio
       const rpm = Math.round(u16be(d, 0) * 0.125);
       out.push({
         id: 'amt_idle_rpm_req',
-        label: 'Требуемые обороты ХХ',
+        label: 'Желаемые обороты холостого хода',
         value: `${rpm} об/мин`,
         numericValue: rpm,
         unit: 'об/мин',
@@ -1728,7 +1694,7 @@ export function parseJatcoAyk3CanFrames(
     const slip = u16be(p, 13);
     all.push({
       id: 'jatco_tc_slip',
-      label: 'Проскальзывание ГТ',
+      label: 'Проскальзывание гидротрансформатора',
       value: `${slip} об/мин`,
       numericValue: slip,
       unit: 'об/мин',
@@ -1782,7 +1748,7 @@ export function parseJatcoAyk3CanFrames(
     const nm = Math.round(u16be(p, 48) / 10);
     all.push({
       id: 'jatco_eng_torque',
-      label: 'Крутящий момент ДВС',
+      label: 'Крутящий момент двигателя',
       value: `${nm} Н·м`,
       numericValue: nm,
       unit: 'Н·м',
@@ -1793,7 +1759,7 @@ export function parseJatcoAyk3CanFrames(
     const nm = Math.round(u16be(p, 50) / 10);
     all.push({
       id: 'jatco_eng_torque_corr',
-      label: 'Момент ДВС (после коррекции)',
+      label: 'Момент двигателя (после коррекции)',
       value: `${nm} Н·м`,
       numericValue: nm,
       unit: 'Н·м',
@@ -1838,7 +1804,7 @@ export function parseJatcoAyk3CanFrames(
     const atf = p[18] - 55;
     all.push({
       id: 'jatco_atf_temp',
-      label: 'Температура масла ATF',
+      label: 'Температура масла АКПП',
       value: `${atf} °C`,
       numericValue: atf,
       unit: '°C',
@@ -1850,7 +1816,7 @@ export function parseJatcoAyk3CanFrames(
     const atfV = round2(p[19] * 0.009803922);
     all.push({
       id: 'jatco_atf_volt',
-      label: 'Напряжение датчика ATF',
+      label: 'Сигнал датчика масла АКПП',
       value: `${atfV.toFixed(2)} В`,
       numericValue: atfV,
       unit: 'В',
@@ -1861,7 +1827,7 @@ export function parseJatcoAyk3CanFrames(
     const ecuV = round2(u16be(p, 20) * 0.078431375);
     all.push({
       id: 'jatco_ecu_volt',
-      label: 'Напряжение питания ЭБУ АКПП',
+      label: 'Напряжение питания блока АКПП',
       value: `${ecuV.toFixed(2)} В`,
       numericValue: ecuV,
       unit: 'В',
@@ -1871,7 +1837,7 @@ export function parseJatcoAyk3CanFrames(
   }
   const pressureFields: ReadonlyArray<{ off: number; id: string; label: string }> = [
     { off: 56, id: 'jatco_press_line', label: 'Желаемое линейное давление' },
-    { off: 58, id: 'jatco_press_tcc', label: 'Давление муфты ГТ (цел.)' },
+    { off: 58, id: 'jatco_press_tcc', label: 'Давление блокировки гидротрансформатора' },
     { off: 60, id: 'jatco_press_low', label: 'Давление муфты низших передач' },
     { off: 62, id: 'jatco_press_high', label: 'Давление муфты высших передач' },
     { off: 64, id: 'jatco_press_b24', label: 'Давление тормоза 2–4 передач' },
@@ -1893,8 +1859,8 @@ export function parseJatcoAyk3CanFrames(
   const solenoidFields: ReadonlyArray<{ off: number; id: string; label: string }> = [
     { off: 22, id: 'jatco_sol_line_des', label: 'Ток соленоида лин. давления (цел.)' },
     { off: 34, id: 'jatco_sol_line_meas', label: 'Ток соленоида лин. давления (факт)' },
-    { off: 24, id: 'jatco_sol_tcc_des', label: 'Ток соленоида ГТ (цел.)' },
-    { off: 36, id: 'jatco_sol_tcc_meas', label: 'Ток соленоида ГТ (факт)' },
+    { off: 24, id: 'jatco_sol_tcc_des', label: 'Ток клапана гидротрансформатора (цел.)' },
+    { off: 36, id: 'jatco_sol_tcc_meas', label: 'Ток клапана гидротрансформатора (факт)' },
     { off: 26, id: 'jatco_sol_low_des', label: 'Ток соленоида муфты Low (цел.)' },
     { off: 38, id: 'jatco_sol_low_meas', label: 'Ток соленоида муфты Low (факт)' },
     { off: 28, id: 'jatco_sol_high_des', label: 'Ток соленоида муфты High (цел.)' },
@@ -2072,7 +2038,7 @@ export function parseJatcoAyk3CanFrames(
     const coast = (p[74] & 0x20) !== 0;
     all.push({
       id: 'jatco_wot',
-      label: 'Полная нагрузка (WOT)',
+      label: 'Полный газ',
       value: onOff(wot),
       numericValue: wot ? 1 : 0,
       category: cSw

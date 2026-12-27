@@ -1,5 +1,5 @@
 /**
- * Модальное окно «Все датчики» с режимом `UpdateOnlyVisible`:
+ * Вкладка «Все датчики» внутри галереи виджетов с режимом `UpdateOnlyVisible`:
  *  - Показывает все поддержанные автомобилем / профилем датчики в реальном времени
  *  - Live-поиск по названию, ID и коду PID
  *  - Экспорт снимка всех датчиков в текст (.txt + буфер обмена)
@@ -7,9 +7,9 @@
  *    с переключателем «Опрашивать все»
  */
 
-import { useEffect, useMemo, useRef } from 'preact/hooks';
+import { effect } from '@preact/signals';
+import { useEffect, useMemo, useRef, useState } from 'preact/hooks';
 import { FUEL_METHOD_LABELS } from '../../core/fuel-calculator';
-import { isModalOpen } from '../../state/modals';
 import { activeProfile, isConnected } from '../../state/session';
 import {
   fuelCalcMethod,
@@ -23,7 +23,6 @@ import {
   allSensorsUpdateOnlyVisible,
   allSensorsVisibleIds,
   buildAllSensorsRows,
-  closeAllSensorsModal,
   exportAllSensorsSnapshotAction,
   filterAllSensorRows,
   setAllSensorsFilteredIds,
@@ -43,7 +42,19 @@ import {
   unitPrefs
 } from './store';
 
-function AllSensorsModalContent() {
+const ALL_SENSORS_RENDER_THROTTLE_MS = 220;
+
+const SENSOR_CATEGORY_LABELS: Readonly<Record<string, string>> = Object.freeze({
+  main: 'Основные',
+  air: 'Воздух и впуск',
+  fuel: 'Топливо и смесь',
+  ignition: 'Зажигание и температура',
+  dynamics: 'Динамика и поездка',
+  obd2: 'Стандартные датчики',
+  custom: 'Профиль автомобиля'
+});
+
+export function AllSensorsPanel() {
   const profile = activeProfile.value;
   const connected = isConnected.value;
   const query = allSensorsSearchQuery.value;
@@ -52,10 +63,47 @@ function AllSensorsModalContent() {
   const prefs = unitPrefs.value;
   const activeFuelMethod = fuelCalcMethod.value;
   const hasFrame = hasTelemetryFrame.value;
-  const snapshot = telemetryData.value;
 
-  // Реактивные подписки на новые кадры, смену группы/протокола и custom PID
-  void telemetryFrameSeq.value;
+  // Троттлинг обновлений телеметрии (~4.5 Гц) снижает нагрузку перерисовки длинного списка при 10–20 Гц опросе,
+  // не задерживая поиск, переключение фильтров и закрепление виджетов.
+  const [telemetryTick, setTelemetryTick] = useState<number>(() => telemetryFrameSeq.peek());
+  useEffect(() => {
+    let lastEmitAt = 0;
+    let timer: ReturnType<typeof setTimeout> | null = null;
+    let firstRun = true;
+    const flush = (): void => {
+      timer = null;
+      lastEmitAt = Date.now();
+      setTelemetryTick(telemetryFrameSeq.peek());
+    };
+    const dispose = effect(() => {
+      void telemetryFrameSeq.value;
+      if (firstRun) {
+        firstRun = false;
+        return;
+      }
+      const now = Date.now();
+      const elapsed = now - lastEmitAt;
+      if (elapsed >= ALL_SENSORS_RENDER_THROTTLE_MS) {
+        if (timer !== null) {
+          clearTimeout(timer);
+          timer = null;
+        }
+        flush();
+      } else if (timer === null) {
+        timer = setTimeout(flush, ALL_SENSORS_RENDER_THROTTLE_MS - elapsed);
+      }
+    });
+    return () => {
+      dispose();
+      if (timer !== null) {
+        clearTimeout(timer);
+        timer = null;
+      }
+    };
+  }, []);
+
+  const snapshot = telemetryData.peek();
   void activeProfileGroup.value;
   const protoSeq = protocolContextSeq.value;
   const customCatalog = customWidgetsCatalog.value;
@@ -80,7 +128,7 @@ function AllSensorsModalContent() {
         prefs,
         hasLiveFrame: hasFrame
       }),
-    [profile, protocol, protoSeq, snapshot, prefs, hasFrame]
+    [profile, protocol, protoSeq, snapshot, prefs, hasFrame, telemetryTick]
   );
 
   const filteredRows = useMemo(() => filterAllSensorRows(allRows, query), [allRows, query]);
@@ -160,17 +208,12 @@ function AllSensorsModalContent() {
   };
 
   return (
-    <div class="glass-modal all-sensors-modal-sheet">
-      <div class="modal-header">
-        <div class="all-sensors-title-wrap">
-          <div class="modal-title" id="allSensorsModalTitle">
-            Все датчики
-          </div>
+    <>
+      <div class="all-sensors-toolbar">
+        <div class="all-sensors-status-bar">
           <div class="all-sensors-subtitle" id="allSensorsCountLabel">
             {statusSummary}
           </div>
-        </div>
-        <div class="all-sensors-header-actions">
           <button
             id="btnExportAllSensors"
             class="glass-btn btn-glass-secondary btn-compact"
@@ -180,24 +223,12 @@ function AllSensorsModalContent() {
           >
             Снимок
           </button>
-          <button
-            id="btnCloseAllSensors"
-            class="modal-close-btn"
-            type="button"
-            aria-label="Закрыть"
-            onClick={() => closeAllSensorsModal()}
-          >
-            &times;
-          </button>
         </div>
-      </div>
-
-      <div class="all-sensors-toolbar">
         <input
           type="text"
           id="allSensorsSearchInput"
           class="gallery-search-input"
-          placeholder="Поиск по названию или PID (например 5C, EGR, DPF)..."
+          placeholder="Поиск по названию датчика (например: масло, нагрузка, давление)..."
           autoComplete="off"
           aria-label="Поиск датчиков"
           value={query}
@@ -228,8 +259,8 @@ function AllSensorsModalContent() {
       <div ref={listRef} class="modal-body all-sensors-list" id="allSensorsList">
         {!connected && (
           <div class="all-sensors-hint">
-            Нет активного подключения — показан доступный каталог профиля ({allRows.length}{' '}
-            датчиков). После подключения останутся только поддержанные ЭБУ параметры.
+            Нет подключения к автомобилю — показан список датчиков профиля ({allRows.length}). После
+            подключения останутся только доступные в вашем автомобиле параметры.
           </div>
         )}
         {filteredRows.length === 0 ? (
@@ -257,7 +288,9 @@ function AllSensorsModalContent() {
                   <div class="all-sensor-title">{item.title}</div>
                   <div class="all-sensor-sub">
                     <span class="all-sensor-pid-badge">{item.codeBadge}</span>
-                    <span class="all-sensor-id-text">{item.id}</span>
+                    <span class="all-sensor-id-text">
+                      {SENSOR_CATEGORY_LABELS[item.category] || 'Датчик'}
+                    </span>
                   </div>
                 </div>
                 <div class="all-sensor-right">
@@ -294,30 +327,6 @@ function AllSensorsModalContent() {
           })
         )}
       </div>
-    </div>
-  );
-}
-
-export function AllSensorsModal() {
-  const isOpen = isModalOpen('allSensors');
-  useEffect(() => {
-    if (!isOpen && allSensorsVisibleIds.peek().length > 0) {
-      setAllSensorsVisibleIds([]);
-    }
-  }, [isOpen]);
-  return (
-    // biome-ignore lint/a11y/useKeyWithClickEvents: Escape обрабатывается централизованно в GlobalDialogs
-    <div
-      id="modalAllSensors"
-      class={isOpen ? 'modal-backdrop open' : 'modal-backdrop'}
-      role="dialog"
-      aria-modal="true"
-      aria-labelledby="allSensorsModalTitle"
-      onClick={(e) => {
-        if (e.target === e.currentTarget) closeAllSensorsModal();
-      }}
-    >
-      {isOpen ? <AllSensorsModalContent /> : null}
-    </div>
+    </>
   );
 }

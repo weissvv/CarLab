@@ -154,8 +154,9 @@ const MIKAS103_CALIBRATIONS: readonly MikasCalibrationSpec[] = Object.freeze([
     coarseStep: 5,
     defaultValue: 128,
     unit: 'ед.',
-    title: 'Коррекция СО на ХХ (RCOD)',
-    subtitle: 'Топливоподача на холостом ходу (ID 61 • 0..255, сохранение в ЭБУ)',
+    title: 'Коррекция смеси на холостом ходу (CO)',
+    subtitle:
+      'Тонкая настройка подачи топлива на холостом ходу (0..255, сохраняется в памяти блока)',
     isPersistent: true
   },
   {
@@ -171,8 +172,8 @@ const MIKAS103_CALIBRATIONS: readonly MikasCalibrationSpec[] = Object.freeze([
     coarseStep: 5,
     defaultValue: 128,
     unit: 'ед.',
-    title: 'Коррекция СО под нагрузкой (RCOK)',
-    subtitle: 'Общая коррекция топливоподачи (ID 63 • 0..255, сохранение в ЭБУ)',
+    title: 'Коррекция смеси под нагрузкой (CO)',
+    subtitle: 'Общая настройка подачи топлива под нагрузкой (0..255, сохраняется в памяти блока)',
     isPersistent: true
   },
   {
@@ -187,9 +188,9 @@ const MIKAS103_CALIBRATIONS: readonly MikasCalibrationSpec[] = Object.freeze([
     step: 0.5,
     coarseStep: 1,
     defaultValue: 0,
-    unit: '°ПКВ',
-    title: 'Октан-корректор (поправка УОЗ)',
-    subtitle: 'Поправка угла зажигания под топливо (ID 6F • −10.0..+10.0 °ПКВ, в ЭБУ)',
+    unit: '°',
+    title: 'Октан-корректор (поправка зажигания)',
+    subtitle: 'Сдвиг угла зажигания под топливо (−10.0..+10.0°, сохраняется в памяти блока)',
     isPersistent: true
   }
 ]);
@@ -206,9 +207,9 @@ const MIKAS123_SPARK_CALIBRATION: Readonly<MikasCalibrationSpec> = Object.freeze
   step: 0.5,
   coarseStep: 2,
   defaultValue: 10,
-  unit: '°ПКВ',
-  title: 'Угол опережения зажигания (УОЗ)',
-  subtitle: 'Временное управление УОЗ на ХХ (ID 44 • −15.0..+45.0 °ПКВ)',
+  unit: '°',
+  title: 'Угол опережения зажигания',
+  subtitle: 'Временное управление углом зажигания на холостом ходу (−15.0..+45.0°)',
   isPersistent: false
 });
 
@@ -226,8 +227,8 @@ const MIKAS11_E3_CALIBRATIONS: readonly MikasCalibrationSpec[] = Object.freeze([
     coarseStep: 5,
     defaultValue: 0,
     unit: '%',
-    title: 'Октан-корректор (Микас 11 E3)',
-    subtitle: 'Смещение коррекции детонации/УОЗ (ID 63 • 0..100%, сохранение в ЭБУ)',
+    title: 'Октан-корректор (Микас 11 Евро-3)',
+    subtitle: 'Смещение коррекции зажигания и детонации (0..100%, сохраняется в памяти блока)',
     isPersistent: true
   }
 ]);
@@ -245,9 +246,9 @@ const MIKAS12_CALIBRATIONS: readonly MikasCalibrationSpec[] = Object.freeze([
     step: 1,
     coarseStep: 5,
     defaultValue: 10,
-    unit: '°ПКВ',
-    title: 'Угол опережения зажигания (УОЗ)',
-    subtitle: 'Временная коррекция УОЗ (ID 63 • 0..60 °ПКВ)',
+    unit: '°',
+    title: 'Угол опережения зажигания',
+    subtitle: 'Временная коррекция угла зажигания (0..60°)',
     isPersistent: false
   }
 ]);
@@ -261,16 +262,6 @@ function normalizeMikasFamily(familyId: string | null | undefined): string {
 export function isMikasFamilyId(familyId: string | null | undefined): boolean {
   const fam = normalizeMikasFamily(familyId);
   return fam === 'zaz_mikas76' || fam.startsWith('mikas_');
-}
-
-export function isMikasBifuelFamilyId(familyId: string | null | undefined): boolean {
-  const fam = normalizeMikasFamily(familyId);
-  return fam === 'mikas_12_cng' || fam === 'mikas_12_48_cng';
-}
-
-export function isMikasV8FamilyId(familyId: string | null | undefined): boolean {
-  const fam = normalizeMikasFamily(familyId);
-  return fam === 'mikas_12_3_v8' || fam.endsWith('_v8');
 }
 
 /**
@@ -316,7 +307,7 @@ export function validateMikasCalibrationValue(
   if (!spec) {
     return {
       valid: false,
-      error: `Калибровка «${key}» не поддерживается семейством ЭБУ ${familyId || 'неизвестно'}`
+      error: `Настройка «${key}» не поддерживается для этого блока управления`
     };
   }
   if (typeof value !== 'number' || !Number.isFinite(value)) {
@@ -477,8 +468,8 @@ export function getMikasServiceProceduresForFamily(
   if (throttleCmds) {
     procedures.push({
       id: 'throttle_calibration',
-      title: 'Калибровка электронного дросселя (E-Gas)',
-      subtitle: `Пошаговое обучение крайних упоров педали и заслонки (${throttleCmds.step1Cmd} → ${throttleCmds.step2Cmd})`,
+      title: 'Обучение электронной педали газа',
+      subtitle: 'Пошаговая настройка крайних положений педали и дроссельной заслонки',
       category: 'calibration',
       commandHex: throttleCmds.step1Cmd,
       step2CommandHex: throttleCmds.step2Cmd,
@@ -486,7 +477,7 @@ export function getMikasServiceProceduresForFamily(
       requiresEngineOff: true,
       danger: true,
       confirmText:
-        'Запустить пошаговую калибровку электронного дросселя? Требуется: автомобиль на стоянке (0 км/ч), зажигание ВКЛ, двигатель ЗАГЛУШЁН (0 об/мин).'
+        'Запустить пошаговое обучение дросселя? Автомобиль должен стоять (0 км/ч), зажигание включено, двигатель заглушён.'
     });
   }
 
@@ -502,8 +493,8 @@ export function getMikasServiceProceduresForFamily(
     procedures.push(
       {
         id: 'catalyst_test',
-        title: 'Тест нейтрализатора (катализатора)',
-        subtitle: 'Запуск встроенной диагностики эффективности нейтрализатора (KWP 31 48 00)',
+        title: 'Проверка катализатора',
+        subtitle: 'Запуск встроенной проверки эффективности катализатора',
         category: 'diagnostic_test',
         commandHex: '314800',
         expectedPositiveSidHex: '71',
@@ -512,12 +503,12 @@ export function getMikasServiceProceduresForFamily(
         minCoolantTempC: 75,
         danger: false,
         confirmText:
-          'Запустить диагностический тест нейтрализатора (31 48 00)? Автомобиль должен стоять на месте (0 км/ч), двигатель прогрет (ОЖ ≥ 75 °C).'
+          'Запустить проверку катализатора? Автомобиль должен стоять на месте (0 км/ч), двигатель прогрет (температура от 75 °C).'
       },
       {
         id: 'o2_aging_test',
-        title: 'Тест старения ДК (датчика кислорода)',
-        subtitle: 'Проверка скорости переключения и отклика ДК1 (KWP 31 47 00)',
+        title: 'Проверка датчика кислорода',
+        subtitle: 'Оценка скорости отклика и износа первого датчика кислорода',
         category: 'diagnostic_test',
         commandHex: '314700',
         expectedPositiveSidHex: '71',
@@ -526,7 +517,7 @@ export function getMikasServiceProceduresForFamily(
         minCoolantTempC: 75,
         danger: false,
         confirmText:
-          'Запустить тест старения датчика кислорода (31 47 00)? Автомобиль должен стоять на месте (0 км/ч), двигатель прогрет (ОЖ ≥ 75 °C).'
+          'Запустить проверку износа датчика кислорода? Автомобиль должен стоять на месте (0 км/ч), двигатель прогрет (температура от 75 °C).'
       }
     );
   }
@@ -541,27 +532,28 @@ export function getMikasServiceProceduresForFamily(
     procedures.push(
       {
         id: 'reset_adapt_info',
-        title: 'Сброс адаптаций (Л-регулятор и детонация)',
-        subtitle: 'Очистка таблиц адаптационной информации топлива и УОЗ (KWP 31 60)',
+        title: 'Сброс адаптаций топлива и зажигания',
+        subtitle: 'Очистка накопленных поправок топливоподачи и защиты от детонации',
         category: 'adaptation_reset',
         commandHex: '3160',
         expectedPositiveSidHex: '71',
         requiresEngineOff: true,
         danger: true,
         confirmText:
-          'Сбросить адаптационную информацию (Л-регулятор и поправки детонации, 31 60)? Выполнять строго при 0 км/ч и заглушенном двигателе (0 об/мин).'
+          'Сбросить накопленные поправки топлива и детонации? Выполнять только на стоянке (0 км/ч) при заглушённом двигателе.'
       },
       {
         id: 'reset_co_octane',
-        title: 'Сброс СО, октан-корректора и ХХ',
-        subtitle: 'Возврат RCOD/RCOK, октан-корректора и адаптаций ХХ к базовым (KWP 31 14)',
+        title: 'Сброс настроек CO, октан-корректора и холостого хода',
+        subtitle:
+          'Возврат коррекций смеси, октан-корректора и холостого хода к заводским значениям',
         category: 'adaptation_reset',
         commandHex: '3114',
         expectedPositiveSidHex: '71',
         requiresEngineOff: true,
         danger: true,
         confirmText:
-          'Сбросить сохранённые коррекции СО (RCOD/RCOK), октан-корректор и настройки ХХ (31 14)? Выполнять строго на стоянке (0 км/ч) при 0 об/мин.'
+          'Сбросить сохранённые коррекции смеси (CO), октан-корректор и настройки холостого хода? Выполнять на стоянке при заглушённом двигателе.'
       }
     );
   }
@@ -576,39 +568,39 @@ export function getMikasServiceProceduresForFamily(
     procedures.push(
       {
         id: 'reset_ecu_init',
-        title: 'Инициализация ЭБУ (сброс адаптаций)',
-        subtitle: 'Сброс таблиц обучения Л-регулятора, детонации и ХХ (KWP 31 14 00)',
+        title: 'Сброс всех адаптаций блока',
+        subtitle: 'Очистка обучения смеси, детонации и холостого хода',
         category: 'adaptation_reset',
         commandHex: '311400',
         expectedPositiveSidHex: '71',
         requiresEngineOff: true,
         danger: true,
         confirmText:
-          'Выполнить инициализацию ЭБУ со сбросом адаптаций (31 14 00)? Требуется: стоянка 0 км/ч, двигатель заглушён (0 об/мин), зажигание ВКЛ.'
+          'Выполнить полный сброс адаптаций блока двигателя? Автомобиль должен стоять (0 км/ч), зажигание включено, двигатель заглушён.'
       },
       {
         id: 'reset_hours',
         title: 'Сброс моточасов',
-        subtitle: 'Обнуление сервисного счётчика времени наработки двигателя (KWP 31 10)',
+        subtitle: 'Обнуление сервисного счётчика времени работы двигателя',
         category: 'adaptation_reset',
         commandHex: '3110',
         expectedPositiveSidHex: '71',
         requiresEngineOff: true,
         danger: true,
         confirmText:
-          'Сбросить счётчик моточасов в памяти ЭБУ (31 10)? Операция необратима. Выполнять при 0 км/ч и 0 об/мин.'
+          'Сбросить счётчик моточасов в памяти блока? Действие необратимо. Выполнять на стоянке при заглушённом двигателе.'
       },
       {
         id: 'reset_max_values',
         title: 'Сброс сохранённых максимумов',
-        subtitle: 'Очистка пиковых значений оборотов, температуры и нагрузки (KWP 31 41)',
+        subtitle: 'Очистка пиковых значений оборотов, температуры и нагрузки',
         category: 'adaptation_reset',
         commandHex: '3141',
         expectedPositiveSidHex: '71',
         requiresEngineOff: true,
         danger: true,
         confirmText:
-          'Сбросить зафиксированные максимумы параметров (31 41)? Выполнять строго на стоянке (0 км/ч) и заглушенном двигателе (0 об/мин).'
+          'Сбросить зафиксированные максимумы параметров? Выполнять на стоянке при заглушённом двигателе.'
       }
     );
   }
@@ -618,39 +610,39 @@ export function getMikasServiceProceduresForFamily(
     procedures.push(
       {
         id: 'reset_ecu_init',
-        title: 'Сброс с инициализацией обучения (11 90)',
-        subtitle: 'Полный сброс таблиц самообучения топлива, газа, дросселя и УОЗ (KWP 11 90)',
+        title: 'Полный сброс обучения блока',
+        subtitle: 'Очистка настроек самообучения топлива, газа, дросселя и зажигания',
         category: 'adaptation_reset',
         commandHex: '1190',
         expectedPositiveSidHex: '51',
         requiresEngineOff: true,
         danger: true,
         confirmText:
-          'Выполнить сброс с инициализацией обучения ЭБУ Микас 12 (11 90)? Все таблицы самообучения будут обнулены. Выполнять при 0 км/ч и 0 об/мин.'
+          'Выполнить полный сброс обучения блока Микас 12? Все накопленные настройки самообучения будут обнулены. Выполнять на стоянке при заглушённом двигателе.'
       },
       {
         id: 'reset_hours',
         title: 'Сброс моточасов',
-        subtitle: 'Обнуление счётчика наработки (на поддерживающих прошивках, KWP 31 10)',
+        subtitle: 'Обнуление счётчика времени работы двигателя (если поддерживается прошивкой)',
         category: 'adaptation_reset',
         commandHex: '3110',
         expectedPositiveSidHex: '71',
         requiresEngineOff: true,
         danger: true,
         confirmText:
-          'Сбросить счётчик моточасов (31 10)? Поддерживается не всеми прошивками Микас 12. Выполнять при 0 км/ч и 0 об/мин.'
+          'Сбросить счётчик моточасов? Поддерживается не на всех версиях Микас 12. Выполнять на стоянке при заглушённом двигателе.'
       },
       {
         id: 'reset_max_values',
         title: 'Сброс сохранённых максимумов',
-        subtitle: 'Очистка пиковых значений параметров (KWP 31 41)',
+        subtitle: 'Очистка пиковых значений параметров двигателя',
         category: 'adaptation_reset',
         commandHex: '3141',
         expectedPositiveSidHex: '71',
         requiresEngineOff: true,
         danger: true,
         confirmText:
-          'Сбросить сохранённые максимумы параметров (31 41)? Выполнять при 0 км/ч и 0 об/мин.'
+          'Сбросить сохранённые максимумы параметров? Выполнять на стоянке при заглушённом двигателе.'
       }
     );
   }
@@ -672,11 +664,11 @@ export function evaluateMikasThrottlePreconditions(
     return {
       canProceed: false,
       blockingReason:
-        'Нет актуального ответа телеметрии ЭБУ. Проверьте, что зажигание включено и адаптер подключён.',
+        'Нет актуальных данных от автомобиля. Проверьте, что зажигание включено и адаптер подключён.',
       checks: [
         {
           id: 'rpm',
-          label: 'Связь с ЭБУ / Зажигание',
+          label: 'Связь и зажигание',
           value: 'Нет ответа',
           status: 'fail',
           detail: 'Включите зажигание (двигатель не запускать) и повторите проверку.'
@@ -693,11 +685,11 @@ export function evaluateMikasThrottlePreconditions(
     checks.push({
       id: 'speed',
       label: 'Скорость автомобиля',
-      value: Number.isFinite(speed) ? `${speed} км/ч` : 'Н/Д',
+      value: Number.isFinite(speed) ? `${speed} км/ч` : 'Нет данных',
       status: 'fail',
       detail: 'Требуется полная остановка (0 км/ч).'
     });
-    blockingReason = `Автомобиль движется (${Number.isFinite(speed) ? speed : '?'} км/ч) — калибровка заблокирована.`;
+    blockingReason = `Автомобиль движется (${Number.isFinite(speed) ? speed : '?'} км/ч) — обучение заблокировано.`;
   } else {
     checks.push({
       id: 'speed',
@@ -712,17 +704,17 @@ export function evaluateMikasThrottlePreconditions(
     checks.push({
       id: 'rpm',
       label: 'Обороты двигателя',
-      value: Number.isFinite(rpm) ? `${Math.round(rpm)} об/мин` : 'Н/Д',
+      value: Number.isFinite(rpm) ? `${Math.round(rpm)} об/мин` : 'Нет данных',
       status: 'fail',
       detail: 'Заглушите двигатель и оставьте зажигание включённым (0 об/мин).'
     });
     if (!blockingReason) {
-      blockingReason = `Двигатель работает (${Math.round(rpm)} об/мин). Калибровка дросселя разрешена строго при 0 об/мин.`;
+      blockingReason = `Двигатель работает (${Math.round(rpm)} об/мин). Обучение дросселя разрешено только при заглушённом двигателе.`;
     }
   } else {
     checks.push({
       id: 'rpm',
-      label: 'Зажигание ВКЛ, ДВС заглушён',
+      label: 'Зажигание включено, двигатель заглушён',
       value: '0 об/мин',
       status: 'pass'
     });
@@ -732,26 +724,26 @@ export function evaluateMikasThrottlePreconditions(
     if (sample.voltage < 11.0) {
       checks.push({
         id: 'voltage',
-        label: 'Напряжение бортсети',
+        label: 'Напряжение сети',
         value: `${sample.voltage.toFixed(2)} В`,
         status: 'fail',
-        detail: 'Слишком низкое напряжение АКБ (< 11.0 В) — зарядите аккумулятор перед обучением.'
+        detail: 'Слишком низкий заряд аккумулятора (ниже 11.0 В) — зарядите его перед обучением.'
       });
       if (!blockingReason) {
-        blockingReason = `Слишком низкое напряжение АКБ (${sample.voltage.toFixed(2)} В < 11.0 В).`;
+        blockingReason = `Слишком низкий заряд аккумулятора (${sample.voltage.toFixed(2)} В, нужно не ниже 11.0 В).`;
       }
     } else if (sample.voltage < 11.5) {
       checks.push({
         id: 'voltage',
-        label: 'Напряжение бортсети',
+        label: 'Напряжение сети',
         value: `${sample.voltage.toFixed(2)} В`,
         status: 'warn',
-        detail: 'Рекомендуется ≥ 11.5 В (отключите фары, печку и обогревы).'
+        detail: 'Рекомендуется не ниже 11.5 В (отключите фары, печку и обогревы).'
       });
     } else {
       checks.push({
         id: 'voltage',
-        label: 'Напряжение бортсети',
+        label: 'Напряжение сети',
         value: `${sample.voltage.toFixed(2)} В`,
         status: 'pass'
       });
@@ -797,7 +789,7 @@ export function evaluateMikasServicePreconditions(
   if (!sample) {
     return {
       canProceed: false,
-      blockingReason: 'Нет ответа телеметрии от ЭБУ. Проверьте, включено ли зажигание.',
+      blockingReason: 'Нет данных от автомобиля. Проверьте, включено ли зажигание.',
       checks: []
     };
   }
@@ -810,9 +802,9 @@ export function evaluateMikasServicePreconditions(
       label: 'Скорость автомобиля',
       value: `${sample.speed} км/ч`,
       status: 'fail',
-      detail: 'Сервисная процедура разрешена строго на стоянке (0 км/ч).'
+      detail: 'Сервисная процедура разрешена только на стоянке (0 км/ч).'
     });
-    blockingReason = `Автомобиль в движении (${sample.speed} км/ч). Разрешено строго при 0 км/ч.`;
+    blockingReason = `Автомобиль в движении (${sample.speed} км/ч). Разрешено только на стоянке.`;
   } else {
     checks.push({ id: 'speed', label: 'Скорость', value: '0 км/ч', status: 'pass' });
   }
@@ -827,7 +819,7 @@ export function evaluateMikasServicePreconditions(
         detail: 'Заглушите двигатель (требуется 0 об/мин).'
       });
       if (!blockingReason) {
-        blockingReason = `Двигатель работает (${Math.round(sample.rpm)} об/мин). Процедура «${proc.title}» разрешена только при 0 об/мин.`;
+        blockingReason = `Двигатель работает (${Math.round(sample.rpm)} об/мин). Процедура «${proc.title}» разрешена только при заглушённом двигателе.`;
       }
     } else {
       checks.push({ id: 'rpm', label: 'Обороты', value: '0 об/мин', status: 'pass' });
@@ -843,15 +835,15 @@ export function evaluateMikasServicePreconditions(
     if (sample.temp < proc.minCoolantTempC) {
       checks.push({
         id: 'temp',
-        label: 'Температура ОЖ',
+        label: 'Температура двигателя',
         value: `${sample.temp.toFixed(1)} °C`,
         status: 'warn',
-        detail: `Рекомендуется прогреть двигатель до ≥ ${proc.minCoolantTempC} °C для корректного теста.`
+        detail: `Рекомендуется прогреть двигатель хотя бы до ${proc.minCoolantTempC} °C для точной проверки.`
       });
     } else {
       checks.push({
         id: 'temp',
-        label: 'Температура ОЖ',
+        label: 'Температура двигателя',
         value: `${sample.temp.toFixed(1)} °C`,
         status: 'pass'
       });
@@ -868,18 +860,18 @@ export function formatMikasRoutineNrc(nrcHex: string): string {
   const code = String(nrcHex || '').toUpperCase();
   switch (code) {
     case '11':
-      return 'Сервис не поддерживается данной прошивкой (NRC 0x11)';
+      return 'Эта функция не поддерживается данной прошивкой блока';
     case '12':
-      return 'Процедура не поддерживается данной версией ЭБУ (NRC 0x12)';
+      return 'Процедура не поддерживается этой версией блока управления';
     case '21':
-      return 'ЭБУ занят другой операцией — повторите попытку (NRC 0x21)';
+      return 'Блок управления занят другой операцией — попробуйте ещё раз';
     case '22':
-      return 'Условия запуска процедуры не выполнены (NRC 0x22: проверьте обороты, скорость, прогрев)';
+      return 'Не выполнены условия запуска — проверьте обороты, скорость и прогрев двигателя';
     case '31':
-      return 'Параметры запроса вне допустимого диапазона (NRC 0x31)';
+      return 'Значение выходит за допустимые пределы';
     case '33':
-      return 'Доступ запрещён (NRC 0x33 — SecurityAccessDenied): прошивка требует закрытый ключ безопасности';
+      return 'Доступ запрещён: эта прошивка защищена от изменений специальным ключом';
     default:
-      return `ЭБУ отклонил процедуру (NRC 0x${code || '??'})`;
+      return 'Блок управления отклонил выполнение процедуры';
   }
 }

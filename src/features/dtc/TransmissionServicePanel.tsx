@@ -72,11 +72,11 @@ export function TransmissionServicePanel({
         <div class="trans-service-card" data-service-id="amt_kiss_point_adaptation">
           <div class="trans-service-head">
             <div>
-              <strong class="trans-service-title">Адаптация точки касания сцепления АМТ ZF</strong>
+              <strong class="trans-service-title">Адаптация точки касания сцепления (АМТ)</strong>
               <p class="trans-service-desc">
-                Измеряет и сохраняет положение актуатора сцепления в точке начала передачи момента
-                (~15 с). Требуется: авто неподвижно (0 км/ч), ручник затянут, КПП в N, двигатель
-                работает на ХХ, педаль тормоза удерживается до окончания процедуры.
+                Определяет и запоминает момент начала схватывания сцепления (~15 с). Требуется:
+                автомобиль неподвижен (0 км/ч), ручник затянут, коробка в нейтрали (N), двигатель
+                работает на холостом ходу, педаль тормоза удерживается до окончания процедуры.
               </p>
             </div>
           </div>
@@ -103,7 +103,7 @@ export function TransmissionServicePanel({
               </button>
               {checkRes?.initialKissPoint ? (
                 <span class="trans-metric-pill">
-                  {`Текущая точка касания: ${checkRes.initialKissPoint.rawInc} inc (${checkRes.initialKissPoint.index.toFixed(2)})`}
+                  {`Текущая точка касания: ${checkRes.initialKissPoint.rawInc} шагов (${checkRes.initialKissPoint.index.toFixed(2)})`}
                 </span>
               ) : null}
             </div>
@@ -141,8 +141,8 @@ export function TransmissionServicePanel({
                 }
               />
               <span>
-                Подтверждаю: автомобиль стоит (0 км/ч), ручник затянут, КПП в нейтрали N, педаль
-                тормоза нажата и будет удерживаться до окончания адаптации.
+                Подтверждаю: автомобиль стоит (0 км/ч), ручник затянут, коробка в нейтрали (N),
+                педаль тормоза нажата и будет удерживаться до окончания адаптации.
               </span>
             </label>
             <div class="trans-step-actions">
@@ -163,7 +163,7 @@ export function TransmissionServicePanel({
               >
                 {busy && (snap?.phase === 'running' || snap?.phase === 'finishing')
                   ? 'Выполняется адаптация...'
-                  : 'Запустить адаптацию (31 19)'}
+                  : 'Запустить адаптацию'}
               </button>
               {busy &&
               snap?.procedureId === 'amt_kiss_point_adaptation' &&
@@ -174,7 +174,7 @@ export function TransmissionServicePanel({
                   class="glass-btn btn-glass-secondary btn-sm"
                   onClick={() => abortTransmissionServiceAction()}
                 >
-                  Прервать (32 19)
+                  Прервать
                 </button>
               ) : null}
             </div>
@@ -207,7 +207,7 @@ export function TransmissionServicePanel({
               <div class="trans-status-msg">{snap.message}</div>
               {snap.rawErrorHex || snap.nrcHex ? (
                 <div class="trans-status-nrc">
-                  {`Код ответа ЭБУ: ${snap.rawErrorHex || `NRC 0x${snap.nrcHex}`}`}
+                  {`Код отказа блока: ${snap.rawErrorHex || snap.nrcHex}`}
                 </div>
               ) : null}
               {snap.beforeLabel || snap.afterLabel ? (
@@ -227,12 +227,12 @@ export function TransmissionServicePanel({
           <div class="trans-service-head">
             <div>
               <strong class="trans-service-title">
-                Сброс счётчика старения масла CVT / АКПП Jatco
+                Сброс счётчика старения масла (АКПП / вариатор Jatco)
               </strong>
               <p class="trans-service-desc">
-                Чтение счётчика деградации трансмиссионной жидкости (`21 03`) до и после сброса (`3B
-                02 00 00 00 00`). Условия: автомобиль неподвижен (0 км/ч), зажигание ВКЛ, двигатель
-                ЗАГЛУШЁН. Выполнять только после замены масла.
+                Чтение и сброс счётчика износа масла в коробке передач. Условия: автомобиль
+                неподвижен (0 км/ч), зажигание включено, двигатель заглушён. Выполнять только после
+                замены масла.
               </p>
             </div>
           </div>
@@ -252,7 +252,7 @@ export function TransmissionServicePanel({
               >
                 {busy && snap?.phase === 'reading_before'
                   ? 'Чтение счётчика...'
-                  : 'Считать счётчик (21 03)'}
+                  : 'Считать счётчик'}
               </button>
               {jatcoRead?.ok && jatcoRead.counter !== null ? (
                 <span class="trans-metric-pill">{`Счётчик старения: ${jatcoRead.counter}`}</span>
@@ -274,7 +274,7 @@ export function TransmissionServicePanel({
               />
               <span>
                 Подтверждаю: автомобиль неподвижен (0 км/ч), зажигание включено, двигатель заглушён,
-                трансмиссионная жидкость заменена.
+                масло в коробке передач заменено.
               </span>
             </label>
             <div class="trans-step-actions">
@@ -289,7 +289,7 @@ export function TransmissionServicePanel({
               >
                 {busy && (snap?.phase === 'running' || snap?.phase === 'reading_after')
                   ? 'Сброс и проверка...'
-                  : 'Сбросить счётчик масла (3B 02)'}
+                  : 'Сбросить счётчик масла'}
               </button>
             </div>
           </div>
@@ -317,7 +317,7 @@ export function TransmissionServicePanel({
               <div class="trans-status-msg">{snap.message}</div>
               {snap.rawErrorHex || snap.nrcHex ? (
                 <div class="trans-status-nrc">
-                  {`Код ответа ЭБУ: ${snap.rawErrorHex || `NRC 0x${snap.nrcHex}`}`}
+                  {`Код отказа блока: ${snap.rawErrorHex || snap.nrcHex}`}
                 </div>
               ) : null}
               {snap.beforeLabel || snap.afterLabel ? (

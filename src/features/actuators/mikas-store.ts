@@ -83,12 +83,12 @@ export async function readMikasCalibrationAction(
 ): Promise<number | null> {
   const elm = host.getElm();
   if (!elm?.isConnected || !host.isEcuChannelReady() || host.isActuatorBusy()) {
-    host.showToast('ЭБУ не готов к чтению калибровки');
+    host.showToast('Блок управления не готов к чтению калибровки');
     return null;
   }
   const proto = resolveActuatorProto(host, 'readMikasCalibration');
   if (!proto?.readMikasCalibration) {
-    host.showToast('Чтение калибровок Микас не поддерживается активным протоколом');
+    host.showToast('Чтение калибровок Микас не поддерживается выбранным профилем');
     return null;
   }
 
@@ -105,7 +105,7 @@ export async function readMikasCalibrationAction(
       };
       host.showToast(`Значение калибровки считано: ${val}`);
     } else {
-      host.showToast('ЭБУ не вернул текущее значение калибровки');
+      host.showToast('Блок управления не вернул текущее значение калибровки');
     }
     return val;
   } catch (err) {
@@ -129,7 +129,7 @@ export async function writeMikasCalibrationAction(
 ): Promise<boolean> {
   const elm = host.getElm();
   if (!elm?.isConnected) {
-    host.showToast('Адаптер не подключен к ЭБУ');
+    host.showToast('Адаптер не подключен к автомобилю');
     return false;
   }
   if (!host.isEcuChannelReady() || host.isActuatorBusy() || mikasCalibrationBusy.value) {
@@ -139,7 +139,7 @@ export async function writeMikasCalibrationAction(
 
   const spec = getMikasCalibrationSpec(familyId, key);
   if (!spec) {
-    host.showToast('Выбранная калибровка не поддерживается данным ЭБУ Микас');
+    host.showToast('Выбранная калибровка не поддерживается этим блоком Микас');
     return false;
   }
   const val = mikasCalibrationValues.value[key] ?? spec.defaultValue;
@@ -153,12 +153,12 @@ export async function writeMikasCalibrationAction(
 
   const formatted = formatMikasCalibrationValue(spec, val);
   const confirmMsg = spec.isPersistent
-    ? `ВНИМАНИЕ! Значение «${spec.title}» = ${formatted} будет ЗАПИСАНО в память ЭБУ (ID ${spec.idHex}, KWP 30 ${spec.idHex} ${spec.subFunction}).\n\nВыполнять строго на стоянке (0 км/ч). Проверьте корректность диапазона (${spec.min}..${spec.max} ${spec.unit}). Сохранить в ЭБУ?`
-    : `Применить временную уставку «${spec.title}» = ${formatted} (ID ${spec.idHex}, KWP 30 ${spec.idHex} ${spec.subFunction})?\n\nВыполнять строго на стоянке (0 км/ч).`;
+    ? `ВНИМАНИЕ! Значение «${spec.title}» = ${formatted} будет ЗАПИСАНО в память блока управления.\n\nВыполнять строго на стоянке (0 км/ч). Проверьте диапазон (${spec.min}..${spec.max} ${spec.unit}). Сохранить?`
+    : `Применить временную настройку «${spec.title}» = ${formatted}?\n\nВыполнять строго на стоянке (0 км/ч).`;
 
   const confirmed = await host.showConfirm(confirmMsg, {
     title: spec.title,
-    confirmText: spec.isPersistent ? 'Сохранить в ЭБУ' : 'Применить',
+    confirmText: spec.isPersistent ? 'Сохранить в блок' : 'Применить',
     danger: spec.isPersistent
   });
   if (!confirmed) return false;
@@ -186,13 +186,13 @@ export async function writeMikasCalibrationAction(
     }
     if (freshData.speed !== 0) {
       pendingAlert =
-        'Запись калибровок ЭБУ Микас разрешена строго на стоянке (0 км/ч). В движении запись заблокирована.';
+        'Запись калибровок Микас разрешена строго на стоянке (0 км/ч). В движении запись заблокирована.';
       return false;
     }
 
     const proto = resolveActuatorProto(host, 'writeMikasCalibration');
     if (!proto?.writeMikasCalibration) {
-      throw new Error('Активный протокол не поддерживает запись калибровок Микас');
+      throw new Error('Выбранный профиль не поддерживает запись калибровок Микас');
     }
     const saved = await proto.writeMikasCalibration(key, val, { skipSafetyCheck: true });
     mikasCalibrationValues.value = {
@@ -201,7 +201,7 @@ export async function writeMikasCalibrationAction(
     };
     ok = true;
     host.showToast(
-      `${spec.title}: ${formatMikasCalibrationValue(spec, saved)} ${spec.isPersistent ? 'сохранено в ЭБУ' : 'применено'}`
+      `${spec.title}: ${formatMikasCalibrationValue(spec, saved)} ${spec.isPersistent ? 'сохранено в блок' : 'применено'}`
     );
   } catch (err) {
     pendingAlert = `Ошибка записи калибровки: ${err instanceof Error ? err.message : String(err)}`;
@@ -231,7 +231,7 @@ export async function releaseMikasCalibrationAction(
   await host.stopPolling();
   try {
     await proto.releaseMikasCalibration(key);
-    host.showToast('Управление возвращено ЭБУ');
+    host.showToast('Управление возвращено блоку двигателя');
   } catch {
     // ignore release errors
   } finally {
@@ -249,7 +249,7 @@ export async function checkMikasThrottlePreconditionsAction(
 ): Promise<MikasThrottleWizardSnapshot | null> {
   const elm = host.getElm();
   if (!elm?.isConnected) {
-    host.showToast('Адаптер не подключен к ЭБУ');
+    host.showToast('Адаптер не подключен к автомобилю');
     return null;
   }
   if (!host.isEcuChannelReady() || host.isActuatorBusy() || mikasServiceBusy.value) {
@@ -258,7 +258,7 @@ export async function checkMikasThrottlePreconditionsAction(
   }
   const proto = resolveActuatorProto(host, 'checkThrottleCalibrationPreconditions');
   if (!proto?.checkThrottleCalibrationPreconditions) {
-    host.showToast('Мастер калибровки дросселя не поддерживается активным протоколом');
+    host.showToast('Мастер калибровки дросселя не поддерживается выбранным профилем');
     return null;
   }
 
@@ -267,7 +267,7 @@ export async function checkMikasThrottlePreconditionsAction(
   mikasThrottleWizard.value = {
     phase: 'checking_preconditions',
     stepIndex: 0,
-    message: 'Проверка зажигания, нулевых оборотов, скорости и АКБ...'
+    message: 'Проверка зажигания, заглушенного двигателя, скорости и аккумулятора...'
   };
   const prevPolling = host.isPollingOrShouldBeConnected();
   await host.stopPolling();
@@ -295,11 +295,11 @@ async function verifyFreshStoppedAndEngineOffForMikasThrottle(
   stepLabel: string
 ): Promise<string | null> {
   if (typeof host.readFresh2101ForSafety !== 'function') {
-    return `${stepLabel} заблокирован: невозможно проверить скорость и обороты ЭБУ.`;
+    return `${stepLabel} заблокирован: невозможно проверить скорость и обороты двигателя.`;
   }
   const fresh = await host.readFresh2101ForSafety({ checkRegCancel: false }).catch(() => null);
   if (!fresh || !Number.isFinite(fresh.speed) || !Number.isFinite(fresh.rpm)) {
-    return `${stepLabel} заблокирован: не удалось получить свежие скорость и обороты от ЭБУ.`;
+    return `${stepLabel} заблокирован: не удалось получить скорость и обороты двигателя.`;
   }
   if (fresh.speed > 0 || fresh.rpm > 0) {
     return `${stepLabel} заблокирован: требуется 0 км/ч и 0 об/мин (текущие: ${fresh.speed} км/ч, ${fresh.rpm} об/мин).`;
@@ -317,7 +317,7 @@ export async function runMikasThrottleStep1Action(
     host.isActuatorBusy() ||
     mikasServiceBusy.value
   ) {
-    host.showToast('ЭБУ занят или не подключен');
+    host.showToast('Блок управления занят или не подключен');
     return null;
   }
   const proto = resolveActuatorProto(host, 'startThrottleCalibrationStep1');
@@ -395,7 +395,7 @@ export async function runMikasThrottleStep2Action(
     host.isActuatorBusy() ||
     mikasServiceBusy.value
   ) {
-    host.showToast('ЭБУ занят или не подключен');
+    host.showToast('Блок управления занят или не подключен');
     return null;
   }
   const proto = resolveActuatorProto(host, 'finishThrottleCalibrationStep2');
@@ -453,7 +453,7 @@ export async function runMikasServiceProcedureAction(
   if (proc.id === 'throttle_calibration') return null;
   const elm = host.getElm();
   if (!elm?.isConnected) {
-    host.showToast('Адаптер не подключен к ЭБУ');
+    host.showToast('Адаптер не подключен к автомобилю');
     return null;
   }
   if (!host.isEcuChannelReady() || host.isActuatorBusy() || mikasServiceBusy.value) {
@@ -462,7 +462,7 @@ export async function runMikasServiceProcedureAction(
   }
   const proto = resolveActuatorProto(host, 'runMikasServiceProcedure');
   if (!proto?.runMikasServiceProcedure) {
-    host.showToast('Сервисные процедуры Микас не поддерживаются активным протоколом');
+    host.showToast('Сервисные процедуры Микас не поддерживаются выбранным профилем');
     return null;
   }
 
@@ -493,7 +493,7 @@ export async function runMikasServiceProcedureAction(
     const freshData = await host.readFresh2101ForSafety({ checkRegCancel: true });
     if (host.isOperationAborted(startTab)) return null;
     if (!freshData || !Number.isFinite(freshData.speed)) {
-      pendingAlert = 'Не удалось проверить состояние двигателя (нет ответа телеметрии ЭБУ).';
+      pendingAlert = 'Не удалось проверить состояние двигателя (блок управления не ответил).';
       return null;
     }
     if (freshData.speed !== 0) {

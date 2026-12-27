@@ -63,12 +63,12 @@ export function LoggerCardWidget({ host }: LoggerCardWidgetProps) {
             class="glass-btn btn-primary-glass"
             type="button"
             disabled={!exportEnabled}
-            title="Сохранить поездку в файл CSV"
+            title="Сохранить поездку в таблицу (CSV)"
             onClick={() => {
               void exportCurrentCsvAction(host);
             }}
           >
-            CSV
+            Файл
           </button>
         </div>
       </div>
@@ -111,11 +111,11 @@ export function LoggerCardWidget({ host }: LoggerCardWidgetProps) {
             }}
           />
           <span class="switch-slider" />
-          <span class="auto-rec-text">Фоновый аудио-режим (iOS)</span>
+          <span class="auto-rec-text">Удержание связи в фоне (iOS)</span>
         </label>
         <div class="native-bg-audio-hint">
-          Удерживает связь при паузах K-Line на заблокированном экране. Отключите, если
-          перехватывает звук BT-магнитолы.
+          Не даёт iOS прерывать запись поездки при заблокированном экране. Отключите, если мешает
+          звуку Bluetooth-магнитолы.
         </div>
       </div>
 
@@ -148,12 +148,12 @@ export function LoggerCardWidget({ host }: LoggerCardWidgetProps) {
             id="btnQuickExport"
             class="glass-btn btn-primary-glass btn-compact"
             type="button"
-            title="Сохранить поездку в файл CSV"
+            title="Сохранить поездку в таблицу (CSV)"
             onClick={() => {
               void exportLastAutoSavedTripAction(host);
             }}
           >
-            CSV
+            Файл
           </button>
         </div>
       </div>

@@ -71,6 +71,7 @@ export interface RegulatorDef {
   defaultValue: number;
   unit: string;
   toRaw: (value: number) => number;
+  fromRaw?: (raw: number) => number;
   cardId: string;
   statusId: string;
   valId: string;
@@ -141,6 +142,7 @@ export const REGULATOR_DEFS: readonly RegulatorDef[] = Object.freeze([
     defaultValue: 880,
     unit: 'об/мин',
     toRaw: (v) => Math.round(v / 10),
+    fromRaw: (raw) => raw * 10,
     cardId: 'regCardIdleRpm',
     statusId: 'regStatusIdleRpm',
     valId: 'regValIdleRpm',
@@ -160,13 +162,14 @@ export const REGULATOR_DEFS: readonly RegulatorDef[] = Object.freeze([
     defaultValue: 60,
     unit: 'шагов',
     toRaw: (v) => Math.round(v),
+    fromRaw: (raw) => raw,
     cardId: 'regCardRxx',
     statusId: 'regStatusRxx',
     valId: 'regValRxx',
     title: 'Регулятор холостого хода',
     subtitle: 'Прямое перемещение штока клапана',
     iconClass: 'act-icon-rxx',
-    iconTitle: 'Шаговый клапан РХХ',
+    iconTitle: 'Клапан холостого хода',
     decLabel: '−5',
     incLabel: '+5'
   },
@@ -179,13 +182,14 @@ export const REGULATOR_DEFS: readonly RegulatorDef[] = Object.freeze([
     defaultValue: 20,
     unit: '%',
     toRaw: (v) => Math.round(v),
+    fromRaw: (raw) => raw,
     cardId: 'regCardPurge',
     statusId: 'regStatusPurge',
     valId: 'regValPurge',
-    title: 'Клапан продувки адсорбера',
-    subtitle: 'Процент открытия клапана продувки бака',
+    title: 'Клапан продувки бака',
+    subtitle: 'Процент открытия клапана вентиляции бака',
     iconClass: 'act-icon-purge',
-    iconTitle: 'Электромагнитный клапан КПА',
+    iconTitle: 'Клапан продувки бака',
     decLabel: '−10%',
     incLabel: '+10%'
   }
@@ -203,7 +207,7 @@ export const THROTTLE_REGULATOR_DEF: Readonly<RegulatorDef> = Object.freeze({
   cardId: 'regCardThrottleOpen',
   statusId: 'regStatusThrottleOpen',
   valId: 'regValThrottleOpen',
-  title: 'Открытие дросселя (E-Gas)',
+  title: 'Электронный дроссель',
   subtitle: 'Проводить на заглушенном двигателе (0 об/мин)',
   iconClass: 'act-icon-rxx',
   iconTitle: 'Электронный дроссель',
@@ -214,7 +218,7 @@ export const THROTTLE_REGULATOR_DEF: Readonly<RegulatorDef> = Object.freeze({
 export const PURGE_M7489_REGULATOR_DEF: Readonly<RegulatorDef> = Object.freeze({
   ...REGULATOR_DEFS[2],
   toRaw: (v: number) => Math.round((Math.max(0, Math.min(100, v)) * 255) / 100),
-  subtitle: 'Процент открытия КПА (M74.8 / M74.9: 2F A8 43 03)'
+  subtitle: 'Процент открытия клапана продувки бака'
 });
 
 export const GAS_REDUCER_REGULATOR_DEF: Readonly<RegulatorDef> = Object.freeze({
@@ -230,7 +234,7 @@ export const GAS_REDUCER_REGULATOR_DEF: Readonly<RegulatorDef> = Object.freeze({
   statusId: 'regStatusGasReducerValve',
   valId: 'regValGasReducerValve',
   title: 'Клапан газового редуктора (ГБО)',
-  subtitle: 'Скважность управления редуктором CNG/LPG (ID 82 • строго 0 об/мин)',
+  subtitle: 'Степень открытия клапана редуктора (только при заглушенном двигателе)',
   iconClass: 'act-icon-purge',
   iconTitle: 'Клапан редуктора ГБО',
   decLabel: '−5%',
@@ -294,23 +298,23 @@ export const M7489_EXTRA_RELAY_TESTS: readonly RelayActuatorDef[] = Object.freez
   {
     id: 'intake_valve_on',
     title: 'Клапан впускного коллектора',
-    subtitle: 'Проверка привода геометрии впуска (ID 0F • 3\u00A0сек)',
+    subtitle: 'Проверка привода впускного коллектора (3\u00A0сек)',
     iconClass: 'act-icon-purge',
     iconTitle: 'Клапан впускного коллектора'
   },
   {
     id: 'lever_lock_on',
-    title: 'Соленоид блокировки рычага КПП',
-    subtitle: 'Проверка соленоида блокировки (ID 10 • 2.5\u00A0сек)',
+    title: 'Блокировка рычага коробки передач',
+    subtitle: 'Проверка привода блокировки рычага (2.5\u00A0сек)',
     iconClass: 'act-icon-starter',
-    iconTitle: 'Соленоид блокировки рычага'
+    iconTitle: 'Блокировка рычага'
   }
 ]);
 
 export const ME17_ADAPT_THROTTLE_TEST: Readonly<RelayActuatorDef> = Object.freeze({
   id: 'adapt_throttle',
   title: 'Адаптация дроссельной заслонки',
-  subtitle: 'Обучение нулевого положения E-Gas (ID 50 • строго 0 км/ч, 0 об/мин)',
+  subtitle: 'Обучение электронного дросселя (стоянка, заглушенный двигатель)',
   iconClass: 'act-icon-rxx',
   iconTitle: 'Адаптация дросселя'
 });
@@ -318,9 +322,17 @@ export const ME17_ADAPT_THROTTLE_TEST: Readonly<RelayActuatorDef> = Object.freez
 export const UAZ_ME17_DIFF_LOCK_TEST: Readonly<RelayActuatorDef> = Object.freeze({
   id: 'diff_lock_on',
   title: 'Блокировка дифференциала',
-  subtitle: 'Привод блокировки заднего моста УАЗ (ID 60 • строго 0 км/ч, 0 об/мин)',
+  subtitle: 'Привод блокировки заднего моста УАЗ (стоянка, заглушенный двигатель)',
   iconClass: 'act-icon-starter',
   iconTitle: 'Блокировка дифференциала'
+});
+
+const LEGACY_PURGE_VALVE_TEST: Readonly<RelayActuatorDef> = Object.freeze({
+  id: 'purge_valve_on',
+  title: 'Клапан продувки адсорбера',
+  subtitle: 'Проверка клапана вентиляции бака (3\u00A0сек)',
+  iconClass: 'act-icon-purge',
+  iconTitle: 'Клапан продувки адсорбера'
 });
 
 export const RCO_MIN = -0.5;
@@ -337,12 +349,12 @@ export const RCO_COMPATIBLE_FAMILIES: ReadonlySet<string> = new Set([
 
 export function validateRcoRange(value: number): { valid: boolean; error?: string } {
   if (typeof value !== 'number' || !Number.isFinite(value)) {
-    return { valid: false, error: 'Некорректное значение коэффициента коррекции СО (RCO)' };
+    return { valid: false, error: 'Некорректное значение коррекции смеси (СО)' };
   }
   if (value < RCO_MIN - 1e-9 || value > RCO_MAX + 1e-9) {
     return {
       valid: false,
-      error: `Значение RCO (${value.toFixed(3)}) выходит за допустимые пределы −0.500..+0.500`
+      error: `Значение коррекции СО (${value.toFixed(3)}) выходит за допустимые пределы −0.500..+0.500`
     };
   }
   return { valid: true };
@@ -376,8 +388,8 @@ export function createRcoControlDef(familyId: string): RcoControlDef {
     step: RCO_STEP,
     coarseStep: RCO_COARSE_STEP,
     defaultValue: 0,
-    title: 'Коэффициент коррекции СО (RCO)',
-    subtitle: 'R83 / Евро-2 (ID 61 • −0.500..+0.500, сохранение в ЭБУ)',
+    title: 'Коррекция топливной смеси (СО)',
+    subtitle: 'Россия-83 / Евро-2 (−0.500..+0.500, сохранение в блок)',
     toRaw: (v: number) => encodeRcoRawByte(v, familyId),
     fromRaw: (raw: number) => {
       const b = raw & 0xff;
@@ -393,70 +405,70 @@ export const EMS3132_RELAY_ACTUATOR_TESTS: readonly RelayActuatorDef[] = Object.
   {
     id: 'pump_on',
     title: 'Реле бензонасоса',
-    subtitle: 'Принудительная проверка насоса (ID 80 • строго 0 км/ч, 0 об/мин)',
+    subtitle: 'Проверка насоса (стоянка, заглушенный двигатель)',
     iconClass: 'act-icon-pump',
     iconTitle: 'Бензонасос'
   },
   {
     id: 'purge_valve_on',
-    title: 'Клапан продувки адсорбера (КПА)',
-    subtitle: 'Проверка электромагнитного клапана (ID 86 • 3\u00A0сек)',
+    title: 'Клапан продувки бака',
+    subtitle: 'Проверка клапана вентиляции бака (3\u00A0сек)',
     iconClass: 'act-icon-purge',
-    iconTitle: 'КПА'
+    iconTitle: 'Клапан продувки бака'
   },
   {
     id: 'o2_heater1_on',
-    title: 'Нагреватель ДК1 (до катализатора)',
-    subtitle: 'Проверка цепи подогрева ДК1 (ID 88 • 3.5\u00A0сек)',
+    title: 'Подогрев датчика кислорода 1',
+    subtitle: 'Проверка цепи подогрева до катализатора (3.5\u00A0сек)',
     iconClass: 'act-icon-mil',
-    iconTitle: 'Нагреватель ДК1'
+    iconTitle: 'Подогрев датчика кислорода 1'
   },
   {
     id: 'o2_heater2_on',
-    title: 'Нагреватель ДК2 (после катализатора)',
-    subtitle: 'Проверка цепи подогрева ДК2 (ID A7 • 3.5\u00A0сек)',
+    title: 'Подогрев датчика кислорода 2',
+    subtitle: 'Проверка цепи подогрева после катализатора (3.5\u00A0сек)',
     iconClass: 'act-icon-mil',
-    iconTitle: 'Нагреватель ДК2'
+    iconTitle: 'Подогрев датчика кислорода 2'
   },
   {
     id: 'fan1_on',
     title: 'Вентилятор охлаждения (1\u00A0скорость)',
-    subtitle: 'Реле низкой скорости (ID 9F • строго 0 км/ч, 0 об/мин)',
+    subtitle: 'Низкая скорость (стоянка, заглушенный двигатель)',
     iconClass: 'act-icon-fan1',
     iconTitle: 'Вентилятор 1'
   },
   {
     id: 'fan2_on',
     title: 'Вентилятор охлаждения (2\u00A0скорость)',
-    subtitle: 'Реле высокой скорости (ID A0 • строго 0 км/ч, 0 об/мин)',
+    subtitle: 'Высокая скорость (стоянка, заглушенный двигатель)',
     iconClass: 'act-icon-fan2',
     iconTitle: 'Вентилятор 2'
   },
   {
     id: 'mil_test',
-    title: 'Лампа «Check Engine» (MIL)',
-    subtitle: 'Проверка индикатора неисправности (ID 94 • 3.5\u00A0сек)',
+    title: 'Лампа «Check Engine»',
+    subtitle: 'Проверка индикатора неисправности на панели (3.5\u00A0сек)',
     iconClass: 'act-icon-mil',
     iconTitle: 'Check Engine'
   },
   {
     id: 'ac_on',
     title: 'Муфта компрессора кондиционера',
-    subtitle: 'Проверка реле компрессора (ID 82 • 3.5\u00A0сек)',
+    subtitle: 'Проверка реле компрессора (3.5\u00A0сек)',
     iconClass: 'act-icon-ac',
     iconTitle: 'Кондиционер'
   },
   {
     id: 'iac_valve_on',
-    title: 'Клапан регулятора ХХ (РХХ)',
-    subtitle: 'Проверка клапана холостого хода (ID 83 • 3\u00A0сек)',
+    title: 'Регулятор холостого хода',
+    subtitle: 'Проверка клапана холостого хода (3\u00A0сек)',
     iconClass: 'act-icon-rxx',
-    iconTitle: 'Клапан РХХ'
+    iconTitle: 'Клапан холостого хода'
   },
   {
     id: 'overheat_lamp_on',
     title: 'Лампа перегрева двигателя',
-    subtitle: 'Проверка индикатора перегрева ОЖ (ID 9E • 3.5\u00A0сек)',
+    subtitle: 'Проверка индикатора перегрева на панели (3.5\u00A0сек)',
     iconClass: 'act-icon-mil',
     iconTitle: 'Лампа перегрева'
   }
@@ -467,35 +479,35 @@ export const EMS3120_RELAY_ACTUATOR_TESTS: readonly RelayActuatorDef[] = Object.
   {
     id: 'pump_on',
     title: 'Топливный насос',
-    subtitle: 'Тест топливного насоса (ID 02 • строго 0 км/ч, 0 об/мин)',
+    subtitle: 'Проверка насоса (стоянка, заглушенный двигатель)',
     iconClass: 'act-icon-pump',
     iconTitle: 'Топливный насос'
   },
   {
     id: 'fan1_on',
     title: 'Вентилятор охлаждения (низкая скорость)',
-    subtitle: 'Тест реле низкой скорости (ID 03 • строго 0 км/ч, 0 об/мин)',
+    subtitle: 'Проверка низкой скорости (стоянка, заглушенный двигатель)',
     iconClass: 'act-icon-fan1',
     iconTitle: 'Вентилятор 1'
   },
   {
     id: 'fan2_on',
     title: 'Вентилятор охлаждения (высокая скорость)',
-    subtitle: 'Тест реле высокой скорости (ID 04 • строго 0 км/ч, 0 об/мин)',
+    subtitle: 'Проверка высокой скорости (стоянка, заглушенный двигатель)',
     iconClass: 'act-icon-fan2',
     iconTitle: 'Вентилятор 2'
   },
   {
     id: 'purge_valve_on',
-    title: 'Клапан продувки адсорбера (КПА)',
-    subtitle: 'Тест э.м. клапана фильтра паров (ID 20 • 3\u00A0сек)',
+    title: 'Клапан продувки бака',
+    subtitle: 'Проверка клапана паров топлива (3\u00A0сек)',
     iconClass: 'act-icon-purge',
-    iconTitle: 'КПА'
+    iconTitle: 'Клапан продувки бака'
   },
   {
     id: 'ac_on',
     title: 'Реле компрессора кондиционера',
-    subtitle: 'Тест команды компрессора (ID 27 • 3.5\u00A0сек)',
+    subtitle: 'Проверка включения компрессора (3.5\u00A0сек)',
     iconClass: 'act-icon-ac',
     iconTitle: 'Кондиционер'
   }
@@ -523,6 +535,14 @@ export const COIL_ACTUATOR_TESTS: readonly CompactActuatorDef[] = Object.freeze(
   { id: 'coil4_test', title: 'Катушка 4', subtitle: 'Проверка (2.5\u00A0сек)' }
 ]);
 
+/** Катушки М73 / Bosch M7.9.7+: на 16V — 4 ИКЗ, на 8V — сдвоенные катушки на каналах 1 (1–4) и 3 (2–3). */
+export const M73_COIL_ACTUATOR_TESTS: readonly CompactActuatorDef[] = Object.freeze([
+  { id: 'coil1_test', title: 'Катушка 1', subtitle: '1–4 на 8V (2.5\u00A0сек)' },
+  { id: 'coil2_test', title: 'Катушка 2', subtitle: 'Проверка (2.5\u00A0сек)' },
+  { id: 'coil3_test', title: 'Катушка 3', subtitle: '2–3 на 8V (2.5\u00A0сек)' },
+  { id: 'coil4_test', title: 'Катушка 4', subtitle: 'Проверка (2.5\u00A0сек)' }
+]);
+
 export const COIL_V8_ACTUATOR_TESTS: readonly CompactActuatorDef[] = Object.freeze([
   ...COIL_ACTUATOR_TESTS,
   { id: 'coil5_test', title: 'Катушка 5', subtitle: 'V8 проверка (2.5\u00A0сек)' },
@@ -536,52 +556,52 @@ export const MIKAS12_GAS_RELAY_TESTS: readonly RelayActuatorDef[] = Object.freez
   {
     id: 'gas_valve1_on',
     title: 'Запорный газовый клапан 1',
-    subtitle: 'Магистральный / баллонный клапан 1 (ID 79 • 3\u00A0сек, 0 об/мин)',
+    subtitle: 'Магистральный / баллонный клапан 1 (3\u00A0сек, заглушенный двигатель)',
     iconClass: 'act-icon-purge',
     iconTitle: 'Газовый клапан 1'
   },
   {
     id: 'gas_valve2_on',
     title: 'Запорный газовый клапан 2',
-    subtitle: 'Баллонный газовый клапан 2 (ID 80 • 3\u00A0сек, 0 об/мин)',
+    subtitle: 'Баллонный газовый клапан 2 (3\u00A0сек, заглушенный двигатель)',
     iconClass: 'act-icon-purge',
     iconTitle: 'Газовый клапан 2'
   },
   {
     id: 'gas_valve3_on',
     title: 'Запорный газовый клапан 3',
-    subtitle: 'Баллонный газовый клапан 3 (ID 81 • 3\u00A0сек, 0 об/мин)',
+    subtitle: 'Баллонный газовый клапан 3 (3\u00A0сек, заглушенный двигатель)',
     iconClass: 'act-icon-purge',
     iconTitle: 'Газовый клапан 3'
   },
   {
     id: 'gas_reducer_valve_on',
     title: 'Клапан газового редуктора',
-    subtitle: 'Тест активации клапана редуктора ГБО (ID 82 • 3\u00A0сек, 0 об/мин)',
+    subtitle: 'Проверка клапана редуктора ГБО (3\u00A0сек, заглушенный двигатель)',
     iconClass: 'act-icon-pump',
     iconTitle: 'Клапан редуктора'
   },
   {
     id: 'gas_switch_gas',
-    title: 'Запрос переключения на ГАЗ',
-    subtitle: 'Команда перехода на газовое топливо CNG/LPG (ID 83 • 0 км/ч)',
+    title: 'Переключение на ГАЗ',
+    subtitle: 'Команда перехода на газовое топливо (только на стоянке)',
     iconClass: 'act-icon-pump',
     iconTitle: 'Переключение на газ'
   },
   {
     id: 'gas_switch_petrol',
-    title: 'Запрос переключения на БЕНЗИН',
-    subtitle: 'Команда перехода на бензиновое топливо (ID 83 • 0 км/ч)',
+    title: 'Переключение на БЕНЗИН',
+    subtitle: 'Команда перехода на бензин (только на стоянке)',
     iconClass: 'act-icon-pump',
     iconTitle: 'Переключение на бензин'
   }
 ]);
 
 export const MIKAS12_GAS_INJECTOR_TESTS: readonly CompactActuatorDef[] = Object.freeze([
-  { id: 'gas_inj1_test', title: 'Газ. форсунка 1', subtitle: 'ГБО ID 71 (2.5\u00A0сек)' },
-  { id: 'gas_inj2_test', title: 'Газ. форсунка 2', subtitle: 'ГБО ID 72 (2.5\u00A0сек)' },
-  { id: 'gas_inj3_test', title: 'Газ. форсунка 3', subtitle: 'ГБО ID 73 (2.5\u00A0сек)' },
-  { id: 'gas_inj4_test', title: 'Газ. форсунка 4', subtitle: 'ГБО ID 74 (2.5\u00A0сек)' }
+  { id: 'gas_inj1_test', title: 'Газовая форсунка 1', subtitle: 'Проверка ГБО (2.5\u00A0сек)' },
+  { id: 'gas_inj2_test', title: 'Газовая форсунка 2', subtitle: 'Проверка ГБО (2.5\u00A0сек)' },
+  { id: 'gas_inj3_test', title: 'Газовая форсунка 3', subtitle: 'Проверка ГБО (2.5\u00A0сек)' },
+  { id: 'gas_inj4_test', title: 'Газовая форсунка 4', subtitle: 'Проверка ГБО (2.5\u00A0сек)' }
 ]);
 
 export const ALL_ACTUATOR_TEST_IDS: readonly ActuatorTestId[] = Object.freeze([
@@ -655,7 +675,7 @@ export function evaluateCylinderBalanceSafety(
   if (!sample) {
     return {
       allowed: false,
-      reason: 'Нет актуальной телеметрии двигателя (ЭБУ не ответил). Проверьте зажигание.'
+      reason: 'Нет актуальных данных двигателя (блок не ответил). Проверьте зажигание.'
     };
   }
   if (sample.speed > 0) {
@@ -668,19 +688,19 @@ export function evaluateCylinderBalanceSafety(
     return {
       allowed: false,
       reason:
-        'Не активен признак холостого хода (flags.idle !== true). Отпустите педаль газа и дождитесь стабилизации ХХ.'
+        'Двигатель не на холостом ходу. Отпустите педаль газа и дождитесь стабилизации оборотов.'
     };
   }
   if (typeof sample.throttle === 'number' && sample.throttle > CYLINDER_BALANCE_MAX_THROTTLE_PCT) {
     return {
       allowed: false,
-      reason: `Нажата педаль газа (ДПДЗ ${sample.throttle}%). Отпустите педаль перед запуском теста.`
+      reason: `Нажата педаль газа (дроссель ${sample.throttle}%). Отпустите педаль перед запуском теста.`
     };
   }
   if (sample.rpm < CYLINDER_BALANCE_MIN_RPM || sample.rpm > CYLINDER_BALANCE_MAX_RPM) {
     return {
       allowed: false,
-      reason: `Обороты двигателя (${Math.round(sample.rpm)} об/мин) вне допустимого диапазона ХХ (${CYLINDER_BALANCE_MIN_RPM}–${CYLINDER_BALANCE_MAX_RPM} об/мин).`
+      reason: `Обороты двигателя (${Math.round(sample.rpm)} об/мин) вне допустимого диапазона холостого хода (${CYLINDER_BALANCE_MIN_RPM}–${CYLINDER_BALANCE_MAX_RPM} об/мин).`
     };
   }
   return { allowed: true };
@@ -698,10 +718,10 @@ export function evaluateCylinderBalanceLiveAbort(
     return `Началось движение автомобиля (${sample.speed} км/ч) — тест баланса мгновенно прерван.`;
   }
   if (sample.flags?.idle === false) {
-    return 'Пропал признак холостого хода (нажата педаль газа) — тест баланса мгновенно прерван.';
+    return 'Пропал режим холостого хода (нажата педаль газа) — тест баланса мгновенно прерван.';
   }
   if (typeof sample.throttle === 'number' && sample.throttle > CYLINDER_BALANCE_MAX_THROTTLE_PCT) {
-    return `Нажата педаль газа (ДПДЗ ${sample.throttle}%) — тест баланса мгновенно прерван.`;
+    return `Нажата педаль газа (дроссель ${sample.throttle}%) — тест баланса мгновенно прерван.`;
   }
   return null;
 }
@@ -778,23 +798,43 @@ export function getActuatorCatalogForFamily(
     };
   }
 
-  if (fam === 'vaz_me1797' || fam === 'uaz_me1797') {
+  if (fam === 'vaz_me1797') {
     const isCanUds =
       typeof options?.isCanUds === 'boolean' ? options.isCanUds : options?.bus === 'CAN';
-    const baseLabel =
-      fam === 'uaz_me1797' ? 'Bosch ME17.9.7 / ME17.9.71 (УАЗ)' : 'Bosch ME17.9.7 / ME17.9.71';
+    // ВАЗ Bosch ME17.9.7(1) (K-Line `kl.java` и CAN `se.java`): меню `m74_im_menu.xml` —
+    // порядок цилиндров 1-2-3-4, все 6 реле (включая стартер `0E`), регуляторы ХХ (`42`) и КПА (`43`), без дросселя `55` и адаптации `50`.
+    return {
+      familyId: fam,
+      familyLabel: isCanUds
+        ? 'Bosch ME17.9.7 / ME17.9.71 CAN'
+        : 'Bosch ME17.9.7 / ME17.9.71 (K-Line)',
+      isCanUds,
+      hasSeparateControllerReset: true,
+      regulators: [REGULATOR_DEF_MAP.idleRpm, REGULATOR_DEF_MAP.purge],
+      relays: RELAY_ACTUATOR_TESTS,
+      injectors: INJECTOR_ACTUATOR_TESTS,
+      coils: COIL_ACTUATOR_TESTS
+    };
+  }
+
+  if (fam === 'uaz_me1797') {
+    const isCanUds =
+      typeof options?.isCanUds === 'boolean' ? options.isCanUds : options?.bus === 'CAN';
+    const baseLabel = 'Bosch ME17.9.7 / ME17.9.71 (УАЗ)';
     const baseRelays = RELAY_ACTUATOR_TESTS.filter((r) => r.id !== 'starter_on');
-    const canRelays =
-      fam === 'uaz_me1797'
-        ? [...baseRelays, ME17_ADAPT_THROTTLE_TEST, UAZ_ME17_DIFF_LOCK_TEST]
-        : [...baseRelays, ME17_ADAPT_THROTTLE_TEST];
+    // УАЗ CAN (`b18c_im_menu.xml`): порядок 1-3-4-2, без `0E`, с адаптацией `50`, дифференциалом `60` и дросселем `55`.
+    // УАЗ K-Line (`b18_im_menu.xml`): порядок 1-2-3-4, без `0E`, без `50`/`55`/`60`.
     return {
       familyId: fam,
       familyLabel: isCanUds ? `${baseLabel} CAN` : `${baseLabel} (K-Line)`,
       isCanUds,
       hasSeparateControllerReset: true,
-      regulators: [REGULATOR_DEF_MAP.idleRpm, REGULATOR_DEF_MAP.purge, THROTTLE_REGULATOR_DEF],
-      relays: isCanUds ? canRelays : baseRelays,
+      regulators: isCanUds
+        ? [REGULATOR_DEF_MAP.idleRpm, REGULATOR_DEF_MAP.purge, THROTTLE_REGULATOR_DEF]
+        : [REGULATOR_DEF_MAP.idleRpm, REGULATOR_DEF_MAP.purge],
+      relays: isCanUds
+        ? [...baseRelays, ME17_ADAPT_THROTTLE_TEST, UAZ_ME17_DIFF_LOCK_TEST]
+        : baseRelays,
       injectors: INJECTOR_ACTUATOR_TESTS,
       coils: COIL_ACTUATOR_TESTS
     };
@@ -832,7 +872,7 @@ export function getActuatorCatalogForFamily(
     };
     return {
       familyId: fam,
-      familyLabel: labelMap[fam] || 'ВАЗ CAN UDS',
+      familyLabel: labelMap[fam] || 'ВАЗ (CAN)',
       isCanUds,
       hasSeparateControllerReset: true,
       hasConfigReset: isM86Family,
@@ -863,12 +903,31 @@ export function getActuatorCatalogForFamily(
     };
   }
 
-  if (fam === 'vaz_j5' || fam === 'vaz_vs51' || fam === 'vaz_m154' || fam === 'vaz_j72') {
+  if (fam === 'vaz_j72') {
+    return {
+      familyId: 'vaz_j72',
+      familyLabel: 'Январь 7.2',
+      isCanUds: false,
+      hasSeparateControllerReset: true,
+      rco: createRcoControlDef('vaz_j72'),
+      regulators: [REGULATOR_DEF_MAP.idleRpm, REGULATOR_DEF_MAP.rxx],
+      relays: [
+        ...RELAY_ACTUATOR_TESTS.filter((r) => r.id !== 'starter_on'),
+        LEGACY_PURGE_VALVE_TEST
+      ],
+      injectors: INJECTOR_ACTUATOR_TESTS,
+      coils: COIL_ACTUATOR_TESTS.slice(0, 2).map((c, idx) => ({
+        ...c,
+        title: idx === 0 ? 'Катушка 1–4' : 'Катушка 2–3'
+      }))
+    };
+  }
+
+  if (fam === 'vaz_j5' || fam === 'vaz_vs51' || fam === 'vaz_m154') {
     const labelMap: Record<string, string> = {
       vaz_j5: 'Январь 5.1 / 5.1.x',
       vaz_vs51: 'Итэлма VS5.1',
-      vaz_m154: 'Bosch M1.5.4',
-      vaz_j72: 'Январь 7.2'
+      vaz_m154: 'Bosch M1.5.4'
     };
     return {
       familyId: fam,
@@ -877,7 +936,10 @@ export function getActuatorCatalogForFamily(
       hasSeparateControllerReset: false,
       rco: createRcoControlDef(fam),
       regulators: [REGULATOR_DEF_MAP.idleRpm, REGULATOR_DEF_MAP.rxx],
-      relays: RELAY_ACTUATOR_TESTS.filter((r) => r.id !== 'fan2_on' && r.id !== 'starter_on'),
+      relays: [
+        ...RELAY_ACTUATOR_TESTS.filter((r) => r.id !== 'fan2_on' && r.id !== 'starter_on'),
+        LEGACY_PURGE_VALVE_TEST
+      ],
       injectors: INJECTOR_ACTUATOR_TESTS,
       coils: COIL_ACTUATOR_TESTS.slice(0, 2).map((c, idx) => ({
         ...c,
@@ -1041,10 +1103,10 @@ export function getActuatorCatalogForFamily(
     familyId: fam === 'vaz_b797' ? 'vaz_b797' : 'vaz_m73',
     familyLabel: fam === 'vaz_b797' ? 'Bosch M7.9.7+' : 'Итэлма / Автэл М73',
     isCanUds: false,
-    hasSeparateControllerReset: false,
+    hasSeparateControllerReset: true,
     regulators: REGULATOR_DEFS,
     relays: RELAY_ACTUATOR_TESTS,
     injectors: INJECTOR_ACTUATOR_TESTS,
-    coils: COIL_ACTUATOR_TESTS
+    coils: M73_COIL_ACTUATOR_TESTS
   };
 }

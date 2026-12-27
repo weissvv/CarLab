@@ -3,7 +3,7 @@
    ========================================================================== */
 .liquid-dock {
   position: fixed;
-  bottom: max(10px, calc(env(safe-area-inset-bottom) - 8px));
+  bottom: max(10px, calc(env(safe-area-inset-bottom, 0px) - 8px));
   left: 14px;
   right: 14px;
   max-width: 520px;
@@ -29,7 +29,7 @@
 }
 
 .liquid-dock.dock-hidden {
-  transform: translate3d(0, calc(100% + env(safe-area-inset-bottom) + 28px), 0) scale(0.92);
+  transform: translate3d(0, calc(100% + env(safe-area-inset-bottom, 0px) + 28px), 0) scale(0.92);
   opacity: 0;
   pointer-events: none;
 }
@@ -161,8 +161,8 @@
   left: 0;
   right: 0;
   width: 100%;
-  height: calc(env(safe-area-inset-bottom) + 28px);
-  padding-bottom: max(6px, calc(env(safe-area-inset-bottom) - 4px));
+  height: calc(env(safe-area-inset-bottom, 0px) + 28px);
+  padding-bottom: max(6px, calc(env(safe-area-inset-bottom, 0px) - 4px));
   border: none;
   background: linear-gradient(180deg, rgba(0, 0, 0, 0) 0%, rgba(0, 0, 0, 0.72) 58%, rgba(0, 0, 0, 0.92) 100%);
   display: flex;

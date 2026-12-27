@@ -18,10 +18,6 @@ import {
 } from './profiles-catalog';
 import type { BaseProtocol } from './protocols/base';
 import { ItelmaM73Protocol, type M73ProtocolOptions } from './protocols/m73';
-import { MikasKwpProtocol } from './protocols/mikas-kwp';
-import { Obd2Protocol } from './protocols/obd2';
-import { VagTp20Protocol } from './protocols/vag-tp20';
-import { VazExtendedProtocol } from './protocols/vaz';
 import type {
   CustomPidDef,
   ElmTransportLike,
@@ -794,23 +790,27 @@ export class VehicleProfileManager {
     });
   }
 
-  createProtocolInstance(
+  async createProtocolInstance(
     elm: ElmTransportLike,
     profile: Partial<VehicleProfile> | null = null
-  ): BaseProtocol {
+  ): Promise<BaseProtocol> {
     const target = profile || this.getActiveProfile();
     if (target.protocolType === 'm73') {
       return new ItelmaM73Protocol(elm, this._m73Options);
     }
     if (target.protocolType === 'vaz_ext') {
+      const { VazExtendedProtocol } = await import('./protocols/vaz');
       return new VazExtendedProtocol(elm, target);
     }
     if (target.protocolType === 'mikas_kwp') {
+      const { MikasKwpProtocol } = await import('./protocols/mikas-kwp');
       return new MikasKwpProtocol(elm, target);
     }
     if (target.protocolType === 'vag_tp20') {
+      const { VagTp20Protocol } = await import('./protocols/vag-tp20');
       return new VagTp20Protocol(elm, target);
     }
+    const { Obd2Protocol } = await import('./protocols/obd2');
     return new Obd2Protocol(elm, target);
   }
 }

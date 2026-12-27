@@ -26,19 +26,19 @@ export const TERMINAL_VIEW_LIMIT = 300;
 export const RAW_LOG_REASON_LABELS: Readonly<Record<string, string>> = Object.freeze({
   disconnect: 'Отключение',
   connection_lost: 'Обрыв связи',
-  ble_disconnect: 'Обрыв BLE',
-  zombie_ble: 'Зависший BLE',
-  ecu_no_response: 'Нет ответа ЭБУ',
-  adapter_no_response: 'Нет ответа ELM327',
+  ble_disconnect: 'Обрыв Bluetooth',
+  zombie_ble: 'Зависание Bluetooth',
+  ecu_no_response: 'Нет ответа автомобиля',
+  adapter_no_response: 'Нет ответа адаптера',
   reg_hold_fail: 'Сбой регулятора',
-  regulator_error: 'Ошибка уставки',
-  actuator_error: 'Ошибка теста ИМ',
-  ecu_reset_failed: 'Сбой сброса ЭБУ',
-  ecu_reset_conf_failed: 'Сбой сброса конф.',
+  regulator_error: 'Ошибка управления',
+  actuator_error: 'Ошибка теста механизма',
+  ecu_reset_failed: 'Сбой сброса блока',
+  ecu_reset_conf_failed: 'Сбой сброса настроек',
   background_hidden: 'Уход в фон',
   pagehide: 'Закрытие',
-  js_error: 'JS ошибка',
-  js_rejection: 'JS сбой'
+  js_error: 'Ошибка приложения',
+  js_rejection: 'Сбой приложения'
 });
 
 export interface TerminalProtocolLike {
@@ -83,7 +83,7 @@ export interface TerminalHost {
 }
 
 export const terminalEntries = signal<RawLogEntry[]>([]);
-export const terminalStatsText = signal<string>('В буфере: 0 • TX:0 RX:0');
+export const terminalStatsText = signal<string>('Записей: 0 • Отпр.: 0 / Получ.: 0');
 export const terminalInputValue = signal<string>('');
 export const rawLogArchiveItems = signal<RawLogMeta[]>([]);
 export const rawLogArchiveCount = signal<number>(0);
@@ -94,12 +94,12 @@ export const isRawLogModalOpen = computed<boolean>(() =>
 );
 
 export function formatTerminalStats(rawLogger: RawCommandLogger | null | undefined): string {
-  if (!rawLogger) return 'В буфере: 0 • TX:0 RX:0';
+  if (!rawLogger) return 'Записей: 0 • Отпр.: 0 / Получ.: 0';
   const st = rawLogger.stats;
   const total = rawLogger.count;
-  const droppedPart = rawLogger.dropped > 0 ? ` (кольцо +${rawLogger.dropped})` : '';
+  const droppedPart = rawLogger.dropped > 0 ? ` (перезаписано +${rawLogger.dropped})` : '';
   const errPart = st.err > 0 ? ` • Ошибок: ${st.err}` : '';
-  return `В буфере: ${total}${droppedPart} • TX:${st.tx} RX:${st.rx}${errPart}`;
+  return `Записей: ${total}${droppedPart} • Отпр.: ${st.tx} / Получ.: ${st.rx}${errPart}`;
 }
 
 export function formatRawLogReason(reason: string | null | undefined): string {
@@ -109,9 +109,9 @@ export function formatRawLogReason(reason: string | null | undefined): string {
 
 export function formatRawLogMetaLine(item: RawLogMeta): string {
   const parts: string[] = [`${item.entryCount} зап.`];
-  if (item.errorCount > 0) parts.push(`ERR:${item.errorCount}`);
-  if (item.timeoutCount > 0) parts.push(`TO:${item.timeoutCount}`);
-  if (item.nak7fCount > 0) parts.push(`7F:${item.nak7fCount}`);
+  if (item.errorCount > 0) parts.push(`ошибок: ${item.errorCount}`);
+  if (item.timeoutCount > 0) parts.push(`нет ответа: ${item.timeoutCount}`);
+  if (item.nak7fCount > 0) parts.push(`отказов: ${item.nak7fCount}`);
   if (item.deviceName && item.deviceName !== '—') parts.push(item.deviceName);
   return parts.join(' • ');
 }
@@ -179,7 +179,7 @@ export async function exportCurrentRawLog(host: TerminalHost): Promise<void> {
     await rawLogger.exportCurrentLog(host.getRawLogContext());
   } catch (err) {
     const message = err instanceof Error ? err.message : String(err);
-    host.showAlert(`Ошибка экспорта сырого лога: ${message}`, { title: 'Экспорт сырого лога' });
+    host.showAlert(`Ошибка сохранения журнала: ${message}`, { title: 'Сохранение журнала' });
   }
 }
 
@@ -227,15 +227,15 @@ export async function exportSavedRawLog(host: TerminalHost, id: number): Promise
     await rawLogger.exportSavedSession(id);
   } catch (err) {
     const message = err instanceof Error ? err.message : String(err);
-    host.showAlert(`Ошибка экспорта лога: ${message}`, { title: 'Архив логов' });
+    host.showAlert(`Ошибка сохранения журнала: ${message}`, { title: 'Архив журналов' });
   }
 }
 
 export async function deleteSavedRawLog(host: TerminalHost, id: number): Promise<void> {
   const rawLogger = host.getRawLogger();
   if (!rawLogger?.storage) return;
-  const confirmed = await host.showConfirm('Удалить этот сырой лог из архива?', {
-    title: 'Удаление лога',
+  const confirmed = await host.showConfirm('Удалить этот журнал из архива?', {
+    title: 'Удаление журнала',
     confirmText: 'Удалить',
     danger: true
   });
@@ -245,15 +245,15 @@ export async function deleteSavedRawLog(host: TerminalHost, id: number): Promise
     await refreshRawLogHistory(host);
   } catch (err) {
     const message = err instanceof Error ? err.message : String(err);
-    host.showAlert(`Ошибка удаления лога: ${message}`, { title: 'Архив логов' });
+    host.showAlert(`Ошибка удаления журнала: ${message}`, { title: 'Архив журналов' });
   }
 }
 
 export async function clearAllRawLogs(host: TerminalHost): Promise<void> {
   const rawLogger = host.getRawLogger();
   if (!rawLogger?.storage) return;
-  const confirmed = await host.showConfirm('Удалить все сохранённые сырые логи терминала?', {
-    title: 'Очистка архива логов',
+  const confirmed = await host.showConfirm('Удалить все сохранённые журналы терминала?', {
+    title: 'Очистка архива журналов',
     confirmText: 'Удалить всё',
     danger: true
   });
@@ -263,7 +263,7 @@ export async function clearAllRawLogs(host: TerminalHost): Promise<void> {
     await refreshRawLogHistory(host);
   } catch (err) {
     const message = err instanceof Error ? err.message : String(err);
-    host.showAlert(`Ошибка очистки архива: ${message}`, { title: 'Архив логов' });
+    host.showAlert(`Ошибка очистки архива: ${message}`, { title: 'Архив журналов' });
   }
 }
 
@@ -277,7 +277,7 @@ export async function sendManualTerminalCommand(
     appendTerminalEntry(
       host.getRawLogger(),
       'warn',
-      'Команда отклонена: многострочные команды (CR/LF) запрещены в целях безопасности.',
+      'Команда отклонена: отправка нескольких строк сразу запрещена в целях безопасности.',
       host.getCurrentTab()
     );
     return;
@@ -302,7 +302,7 @@ export async function sendManualTerminalCommand(
     appendTerminalEntry(
       rawLogger,
       'warn',
-      'Шина K-Line занята инициализацией или тестом, подождите...',
+      'Адаптер занят подключением или проверкой, подождите...',
       tab
     );
     return;
@@ -312,11 +312,11 @@ export async function sendManualTerminalCommand(
 
   if (info.isDangerousKwp) {
     const safetyHint = info.requiresEngineOff
-      ? 'Перед отправкой приложение проверит по кадру 21 01, что автомобиль стоит на месте и двигатель заглушен (0 км/ч, 0 об/мин).'
-      : 'Перед отправкой приложение проверит текущую скорость по кадру 21 01 (должно быть 0 км/ч).';
+      ? 'Перед отправкой приложение проверит, что автомобиль стоит на месте и двигатель заглушен (0 км/ч, 0 об/мин).'
+      : 'Перед отправкой приложение проверит текущую скорость автомобиля (должно быть 0 км/ч).';
     const ok = await host.showConfirm(
-      `Команда «${cmd}» относится к сервисным командам смены сессии, управления, сброса или записи ЭБУ (KWP2000).\n\n${safetyHint} Подтвердить отправку?`,
-      { title: 'Опасная команда KWP2000', confirmText: 'Проверить и отправить', danger: true }
+      `Команда «${cmd}» относится к сервисным командам управления, сброса или записи настроек автомобиля.\n\n${safetyHint} Подтвердить отправку?`,
+      { title: 'Опасная сервисная команда', confirmText: 'Проверить и отправить', danger: true }
     );
     if (!ok) return;
 
@@ -342,10 +342,10 @@ export async function sendManualTerminalCommand(
         appendTerminalEntry(
           rawLogger,
           'warn',
-          `Команда "${cmd}" заблокирована: ЭБУ не инициализирован, невозможно проверить скорость и обороты`,
+          `Команда "${cmd}" заблокирована: нет связи с блоком управления, невозможно проверить скорость и обороты`,
           host.getCurrentTab()
         );
-        pendingAlert = `ЭБУ не инициализирован — невозможно проверить текущую скорость и обороты двигателя. В целях безопасности отправка команды «${cmd}» заблокирована.`;
+        pendingAlert = `Нет активной связи с автомобилем — невозможно проверить текущую скорость и обороты двигателя. В целях безопасности отправка команды «${cmd}» заблокирована.`;
         return;
       }
 
@@ -444,7 +444,7 @@ export async function sendManualTerminalCommand(
           `Команда "${cmd}" заблокирована в движении (${freshData.speed} км/ч)`,
           host.getCurrentTab()
         );
-        pendingAlert = `Команда «${cmd}» относится к опасным сервисным командам KWP2000 и заблокирована во время движения (${freshData.speed} км/ч).`;
+        pendingAlert = `Команда «${cmd}» относится к опасным сервисным командам и заблокирована во время движения (${freshData.speed} км/ч).`;
         return;
       }
       if (info.requiresEngineOff && (!Number.isFinite(freshData.rpm) || freshData.rpm > 0)) {
@@ -515,36 +515,10 @@ export async function sendManualTerminalCommand(
 export function resetTerminalFeatureState(): void {
   batch(() => {
     terminalEntries.value = [];
-    terminalStatsText.value = 'В буфере: 0 • TX:0 RX:0';
+    terminalStatsText.value = 'Записей: 0 • Отпр.: 0 / Получ.: 0';
     terminalInputValue.value = '';
     rawLogArchiveItems.value = [];
     rawLogArchiveCount.value = 0;
     rawLogArchiveError.value = null;
   });
 }
-
-export const terminalStore = {
-  terminalEntries,
-  terminalStatsText,
-  terminalInputValue,
-  rawLogArchiveItems,
-  rawLogArchiveCount,
-  rawLogArchiveError,
-  isRawLogModalOpen,
-  formatTerminalStats,
-  formatRawLogReason,
-  formatRawLogMetaLine,
-  syncTerminalFromLogger,
-  appendTerminalEntry,
-  clearTerminalSession,
-  exportCurrentRawLog,
-  refreshRawLogHistoryCount,
-  refreshRawLogHistory,
-  openRawLogHistoryModal,
-  closeRawLogHistoryModal,
-  exportSavedRawLog,
-  deleteSavedRawLog,
-  clearAllRawLogs,
-  sendManualTerminalCommand,
-  resetTerminalFeatureState
-};

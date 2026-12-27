@@ -175,10 +175,11 @@ public final class BleTransportManager: NSObject, CBCentralManagerDelegate, CBPe
         let payload: Data
         var offset: Int
         let chunkSize: Int
-        let writeType: CBCharacteristicWriteType
+        var writeType: CBCharacteristicWriteType
         let commandRef: QueuedCommand
         let txChar: CBCharacteristic
         var fallbackTimer: DispatchSourceTimer?
+        var waitReadyRetries: Int = 0
 
         init(payload: Data, offset: Int, chunkSize: Int, writeType: CBCharacteristicWriteType, commandRef: QueuedCommand, txChar: CBCharacteristic) {
             self.payload = payload
@@ -334,10 +335,7 @@ public final class BleTransportManager: NSObject, CBCentralManagerDelegate, CBPe
     }
 
     private func emitLog(_ level: String, _ message: String) {
-        let cb = onLog
-        DispatchQueue.main.async {
-            cb?(level, message)
-        }
+        onLog?(level, message)
     }
 
     private func isPowerStateError(_ state: CBManagerState) -> String? {
@@ -1058,9 +1056,29 @@ public final class BleTransportManager: NSObject, CBCentralManagerDelegate, CBPe
             return
         }
         if state.writeType == .withoutResponse && !peripheral.canSendWriteWithoutResponse {
-            // Ждём вызова peripheralIsReady(toSendWriteWithoutResponse:) от CoreBluetooth
-            return
+            // Ждём peripheralIsReady(toSendWriteWithoutResponse:), но страхуемся ограниченным retry-таймером
+            // и fallback на .withResponse, чтобы команда не зависала до полного timeoutMs
+            if state.waitReadyRetries < 12 {
+                state.waitReadyRetries += 1
+                state.fallbackTimer?.cancel()
+                let t = DispatchSource.makeTimerSource(queue: bleQueue)
+                t.schedule(deadline: .now() + .milliseconds(15))
+                t.setEventHandler { [weak self, weak peripheral] in
+                    guard let self = self, let p = peripheral, self.activeChunkWrite === state else { return }
+                    state.fallbackTimer = nil
+                    self.writeNextChunkLocked(peripheral: p, state: state)
+                }
+                state.fallbackTimer = t
+                t.resume()
+                return
+            }
+            if state.txChar.properties.contains(.write) {
+                state.writeType = .withResponse
+            } else {
+                return
+            }
         }
+        state.waitReadyRetries = 0
         let end = min(state.offset + state.chunkSize, state.payload.count)
         let chunk = state.payload.subdata(in: state.offset..<end)
         state.offset = end
@@ -1190,10 +1208,7 @@ public final class BleTransportManager: NSObject, CBCentralManagerDelegate, CBPe
             if activePeripheral != nil || connectCompletion != nil {
                 connGen += 1
                 resetInternalState(rejectMessage: "Системный перезапуск Bluetooth", clearPeripheral: true, disconnectExisting: false)
-                let cb = onDisconnect
-                DispatchQueue.main.async {
-                    cb?(false)
-                }
+                onDisconnect?(false)
             }
         } else if central.state != .unknown {
             pendingRestoredPeripheral = nil
@@ -1208,10 +1223,7 @@ public final class BleTransportManager: NSObject, CBCentralManagerDelegate, CBPe
                 connGen += 1
                 let errText = isPowerStateError(central.state) ?? "Bluetooth отключен"
                 resetInternalState(rejectMessage: errText, clearPeripheral: true, disconnectExisting: false)
-                let cb = onDisconnect
-                DispatchQueue.main.async {
-                    cb?(false)
-                }
+                onDisconnect?(false)
             }
         }
     }
@@ -1255,10 +1267,7 @@ public final class BleTransportManager: NSObject, CBCentralManagerDelegate, CBPe
 
         let displayName = advName.isEmpty ? "BLE-устройство" : advName
         let id = peripheral.identifier.uuidString
-        let cb = onDeviceFound
-        DispatchQueue.main.async {
-            cb?(id, displayName, rssiVal, matched)
-        }
+        onDeviceFound?(id, displayName, rssiVal, matched)
     }
 
     public func centralManager(_ central: CBCentralManager, didConnect peripheral: CBPeripheral) {
@@ -1335,10 +1344,7 @@ public final class BleTransportManager: NSObject, CBCentralManagerDelegate, CBPe
         if !explicit {
             emitLog("err", "Связь с Bluetooth адаптером разорвана")
         }
-        let cb = onDisconnect
-        DispatchQueue.main.async {
-            cb?(explicit)
-        }
+        onDisconnect?(explicit)
     }
 
     private func isRestoringPeripheral(_ peripheral: CBPeripheral) -> Bool {

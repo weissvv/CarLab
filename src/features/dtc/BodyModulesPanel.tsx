@@ -65,15 +65,6 @@ export interface BodyModulesPanelProps {
   host: DtcHost;
 }
 
-function formatModuleAddress(mod: VazBodyModule): string {
-  if (mod.bus === 'CAN') {
-    const tx = (mod.txId || mod.radr).toUpperCase();
-    const rx = (mod.rxId || mod.tadr).toUpperCase();
-    return `${tx} → ${rx}`;
-  }
-  return `0x${mod.radr}${mod.tadr !== 'F1' ? `/0x${mod.tadr}` : '/F1'}`;
-}
-
 function BusBadge({ bus }: { bus: VazBodyModule['bus'] }) {
   return (
     <span
@@ -181,21 +172,21 @@ export function BodyModulesPanel({ host }: BodyModulesPanelProps) {
   const canCount = VAZ_BODY_MODULES.filter((m) => m.bus === 'CAN').length;
 
   const scanBtnLabel = scanBusy
-    ? 'Сканирование...'
+    ? 'Поиск блоков...'
     : group === 'ALL'
       ? bus === 'ALL'
-        ? `Сканировать все (${scanCandidateCount} адр.)`
-        : `Сканировать ${bus === 'CAN' ? 'CAN' : 'K-Line'} (${scanCandidateCount} адр.)`
-      : `Сканировать: ${group}`;
+        ? `Найти все блоки (${scanCandidateCount})`
+        : `Найти блоки ${bus === 'CAN' ? 'CAN' : 'K-Line'} (${scanCandidateCount})`
+      : `Найти: ${group}`;
 
   return (
     <div class="glass-card body-modules-card" id="bodyModulesPanel">
       <div class="panel-header dtc-panel-header">
         <div class="panel-header-text">
-          <h2 class="panel-heading">Кузовные и CAN-блоки</h2>
+          <h2 class="panel-heading">Дополнительные блоки автомобиля</h2>
           <p class="panel-sub">
-            АБС/ESP, ЭУР, SRS, КПП, Климат, ЦБКЭ, Приборка, Шлюз/IPDM, ГЛОНАСС, Мультимедиа,
-            Парктроник — K-Line и CAN 11-bit
+            АБС / ESP, усилитель руля, подушки безопасности, коробка передач, климат, блок комфорта,
+            приборная панель, мультимедиа и парктроник
           </p>
         </div>
         <div class="panel-btns">
@@ -227,8 +218,8 @@ export function BodyModulesPanel({ host }: BodyModulesPanelProps) {
       </div>
 
       {/* Фильтр шины (Все / K-Line / CAN) */}
-      <div class="body-bus-pills" role="tablist" aria-label="Фильтр шины кузовных блоков">
-        <span class="body-bus-pills-label">Шина:</span>
+      <div class="body-bus-pills" role="tablist" aria-label="Фильтр типа связи">
+        <span class="body-bus-pills-label">Связь:</span>
         {BUS_FILTER_OPTIONS.map((opt) => {
           const count =
             opt.id === 'ALL' ? VAZ_BODY_MODULES.length : opt.id === 'CAN' ? canCount : klineCount;
@@ -271,7 +262,7 @@ export function BodyModulesPanel({ host }: BodyModulesPanelProps) {
       {/* Быстрый одиночный выбор блока */}
       <div class="body-single-picker">
         <label class="body-picker-label" htmlFor="bodySingleModuleSelect">
-          Одиночный выбор блока (быстрое подключение без полного скана):
+          Быстрый выбор одного блока (без полного поиска):
         </label>
         <div class="body-picker-row">
           <select
@@ -282,7 +273,7 @@ export function BodyModulesPanel({ host }: BodyModulesPanelProps) {
           >
             {visibleModules.map((m) => (
               <option key={m.id} value={m.id}>
-                {`[${m.bus === 'CAN' ? 'CAN' : 'K-Line'} ${formatModuleAddress(m)}] ${m.group} • ${m.name}`}
+                {`${m.group} • ${m.name} (${m.bus === 'CAN' ? 'CAN' : 'K-Line'})`}
               </option>
             ))}
           </select>
@@ -293,7 +284,7 @@ export function BodyModulesPanel({ host }: BodyModulesPanelProps) {
               disabled={!connected || scanBusy || liveBusy}
               onClick={() => openBodyModuleDetailsAction(host, selectedModule.id)}
             >
-              Параметры / ИМ блока
+              Открыть блок
             </button>
           ) : null}
         </div>
@@ -314,18 +305,13 @@ export function BodyModulesPanel({ host }: BodyModulesPanelProps) {
                   </div>
                   <div class="body-module-meta">
                     <span>{`Группа: ${item.module.group}`}</span>
-                    <span>
-                      {item.module.bus === 'CAN'
-                        ? `TX/RX: ${formatModuleAddress(item.module)}`
-                        : `K-Line ${formatModuleAddress(item.module)}`}
-                    </span>
-                    {item.ident ? <span>{`ID: ${item.ident}`}</span> : null}
+                    {item.ident ? <span>{`Версия: ${item.ident}`}</span> : null}
                   </div>
                 </div>
                 <span
                   class={`badge-health ${item.dtcs.length > 0 ? 'badge-health-warn' : 'badge-health-ok'}`}
                 >
-                  {item.dtcs.length > 0 ? `DTC: ${item.dtcs.length}` : 'Ошибок нет'}
+                  {item.dtcs.length > 0 ? `Ошибок: ${item.dtcs.length}` : 'Ошибок нет'}
                 </span>
               </div>
 
@@ -348,7 +334,7 @@ export function BodyModulesPanel({ host }: BodyModulesPanelProps) {
                   disabled={!connected || scanBusy || liveBusy}
                   onClick={() => openBodyModuleDetailsAction(host, item.module.id)}
                 >
-                  Параметры / ИМ блока
+                  Открыть блок
                 </button>
                 {item.dtcs.length > 0 ? (
                   <button
@@ -359,7 +345,7 @@ export function BodyModulesPanel({ host }: BodyModulesPanelProps) {
                       void clearBodyModuleDtcAction(host, item.module.id);
                     }}
                   >
-                    Сбросить DTC
+                    Сбросить ошибки
                   </button>
                 ) : null}
               </div>
@@ -368,7 +354,7 @@ export function BodyModulesPanel({ host }: BodyModulesPanelProps) {
         </div>
       ) : null}
 
-      {/* Встроенная панель «Параметры / ИМ блока» */}
+      {/* Встроенная панель параметров и тестов блока */}
       {activeModule ? (
         <div class="body-workbench" id="bodyModuleWorkbench">
           <div class="body-workbench-head">
@@ -378,13 +364,7 @@ export function BodyModulesPanel({ host }: BodyModulesPanelProps) {
                 <span class="body-workbench-title">{activeModule.name}</span>
               </div>
               <div class="body-module-meta">
-                <span>
-                  {activeModule.bus === 'CAN'
-                    ? `CAN TX/RX: ${formatModuleAddress(activeModule)}`
-                    : `Адрес: 0x${activeModule.radr} → 0x${activeModule.tadr}`}
-                </span>
-                {activeModule.sds ? <span>{`SDS: ${activeModule.sds}`}</span> : null}
-                <span>{`TP: ${activeModule.tp}`}</span>
+                <span>{`Группа: ${activeModule.group}`}</span>
               </div>
             </div>
             <div class="body-workbench-head-btns">
@@ -405,7 +385,7 @@ export function BodyModulesPanel({ host }: BodyModulesPanelProps) {
                   >
                     {livePollingActive
                       ? livePollingPaused
-                        ? 'Пауза (ИМ)'
+                        ? 'Пауза (тест)'
                         : 'Стоп опрос'
                       : 'Живой опрос'}
                   </button>
@@ -464,7 +444,7 @@ export function BodyModulesPanel({ host }: BodyModulesPanelProps) {
                 class={bcmView === 'list' ? 'body-group-pill active' : 'body-group-pill'}
                 onClick={() => setBcmView('list')}
               >
-                {activeModule.id === 'bcm_41' ? 'Список параметров и ИМ' : 'Параметры и ИМ'}
+                {activeModule.id === 'bcm_41' ? 'Параметры и тесты' : 'Параметры и тесты'}
               </button>
               <button
                 type="button"
@@ -480,7 +460,7 @@ export function BodyModulesPanel({ host }: BodyModulesPanelProps) {
                   }
                 }}
               >
-                {unsavedConfigCount > 0 ? `Конфигурация • ${unsavedConfigCount}` : 'Конфигурация'}
+                {unsavedConfigCount > 0 ? `Настройки • ${unsavedConfigCount}` : 'Настройки'}
               </button>
             </div>
           ) : null}
@@ -543,7 +523,7 @@ export function BodyModulesPanel({ host }: BodyModulesPanelProps) {
                     </div>
                   ) : null}
                   {liveBusy && (!live || live.moduleId !== activeModule.id) ? (
-                    <div class="body-scan-status">Чтение кадра параметров...</div>
+                    <div class="body-scan-status">Чтение данных блока...</div>
                   ) : liveError ? (
                     <div class="body-scan-status" style={{ color: 'var(--apple-rose)' }}>
                       {liveError}
@@ -578,14 +558,14 @@ export function BodyModulesPanel({ host }: BodyModulesPanelProps) {
                     </div>
                   ) : (
                     <div class="body-scan-status">
-                      Нажмите «Обновить параметры» для чтения телеметрии блока.
+                      Нажмите «Обновить параметры», чтобы получить данные блока.
                     </div>
                   )}
                 </div>
               ) : (
                 <div class="body-scan-status">
                   {activeModule.paramsNote ||
-                    'Для данного блока поддерживаются идентификация, чтение и сброс DTC.'}
+                    'Для этого блока доступны определение модели, чтение и сброс ошибок.'}
                 </div>
               )}
 
@@ -599,13 +579,13 @@ export function BodyModulesPanel({ host }: BodyModulesPanelProps) {
                 />
               ) : null}
 
-              {/* Безопасные ИМ блока */}
+              {/* Безопасные проверки механизмов блока */}
               {activeModule.actuators.length > 0 ? (
                 <div class="body-workbench-section">
                   <div class="body-section-title">
                     {activeModule.group === 'АБС'
-                      ? 'Исполнительные механизмы АБС (двойное предупреждение о стоянке!)'
-                      : 'Исполнительные механизмы блока (строго при 0 км/ч)'}
+                      ? 'Проверка механизмов АБС (только на стоянке!)'
+                      : 'Проверка механизмов блока (только при 0 км/ч)'}
                   </div>
                   <div class="body-actuators-grid">
                     {activeModule.actuators.map((act) => {

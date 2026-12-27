@@ -526,8 +526,8 @@ test('VAG TP 2.0 UI exposes all vag_tp20_ext (13) and vag_tp20_dsg (6) sensors i
     assert.ok(extRowById.has(id), `vag_tp20_ext All Sensors must include ${id}`);
     assert.ok(!extGridIds.includes(`custom:${id}`), `vag_tp20_ext default grid must not auto-insert custom:${id}`);
   }
-  assert.strictEqual(extRowById.get('vag_tp20_mis_c1')?.codeBadge, 'TP2 015');
-  assert.strictEqual(extRowById.get('vag_tp20_boost_act')?.codeBadge, 'TP2 115');
+  assert.strictEqual(extRowById.get('vag_tp20_mis_c1')?.codeBadge, 'Группа 015');
+  assert.strictEqual(extRowById.get('vag_tp20_boost_act')?.codeBadge, 'Группа 115');
   assert.strictEqual(extRowById.get('vag_tp20_boost_act')?.displayValue, '1200');
   assert.ok(extGalleryIds.includes('extra-ltft'), 'vag_tp20_ext gallery must expose extra-ltft via getExtraSupportedSensorIds()');
   assert.ok(extOscIds.includes('ltft'), 'vag_tp20_ext oscilloscope must expose ltft');
@@ -576,8 +576,8 @@ test('VAG TP 2.0 UI exposes all vag_tp20_ext (13) and vag_tp20_dsg (6) sensors i
     assert.ok(dsgOscIds.includes(`custom:${id}`), `vag_tp20_dsg oscilloscope must include custom:${id}`);
     assert.ok(dsgRowById.has(id), `vag_tp20_dsg All Sensors must include ${id}`);
   }
-  assert.strictEqual(dsgRowById.get('vag_dsg_tp20_gear')?.codeBadge, 'TP2 004');
-  assert.strictEqual(dsgRowById.get('vag_dsg_tp20_t_c1')?.codeBadge, 'TP2 019');
+  assert.strictEqual(dsgRowById.get('vag_dsg_tp20_gear')?.codeBadge, 'Группа 004');
+  assert.strictEqual(dsgRowById.get('vag_dsg_tp20_t_c1')?.codeBadge, 'Группа 019');
   assert.ok(dsgGalleryIds.includes('extra-oil-temp') && dsgOscIds.includes('oilTemp') && dsgRowById.has('oilTemp'), 'vag_tp20_dsg must expose oilTemp across gallery, oscilloscope, and All Sensors');
 
   const activeDsgPollIds = dashboard.getActiveObdSensorIds(false);
@@ -829,9 +829,9 @@ test('VAZ CAN UDS UI exposes standard extra sensors, frame customPids, and exten
   );
   assert.ok(!oscEngine.oscChannels['custom:cngActiveFuelMode'], 'Oscilloscope must drop disabled CNG channel');
 
-  // 3) ME17.9.7 CAN: все 6 датчиков 22 00 06 + valueMap передачи и безопасное отключение при NRC
-  const me17Profile = { id: 'vaz_me1797', name: 'ВАЗ ME17.9.7 CAN', protocolType: 'vaz_ext', ecuFamily: 'vaz_me1797' };
-  const me17Proto = await makeVazCanProto('vaz_me1797', { rejectFrames: ['220006', '220007'] });
+  // 3) УАЗ ME17.9.71 CAN: все 6 датчиков 22 00 06 + valueMap передачи и безопасное отключение при NRC
+  const me17Profile = { id: 'uaz_me1797', name: 'УАЗ ME17.9.71 CAN', protocolType: 'vaz_ext', ecuFamily: 'uaz_me1797' };
+  const me17Proto = await makeVazCanProto('uaz_me1797', { rejectFrames: ['220006', '220007'] });
   dashboard.applyProfileContext(me17Profile, me17Proto);
 
   const me17GalleryIds = dashboard.getSupportedWidgetsCatalog(me17Profile, me17Proto).map((w) => w.id);
@@ -845,12 +845,20 @@ test('VAZ CAN UDS UI exposes standard extra sensors, frame customPids, and exten
   const me17RowById = new Map(me17AllRows.map((r) => [r.id, r]));
 
   for (const def of VAZ_CAN_220006_ME17_CUSTOM_PIDS) {
-    assert.ok(me17GalleryIds.includes(`custom:${def.id}`), `ME17 gallery must include custom:${def.id}`);
-    assert.ok(me17OscIds.includes(`custom:${def.id}`), `ME17 oscilloscope must include custom:${def.id}`);
-    assert.ok(me17RowById.has(def.id), `ME17 All Sensors must include ${def.id}`);
+    assert.ok(me17GalleryIds.includes(`custom:${def.id}`), `UAZ ME17 gallery must include custom:${def.id}`);
+    assert.ok(me17OscIds.includes(`custom:${def.id}`), `UAZ ME17 oscilloscope must include custom:${def.id}`);
+    assert.ok(me17RowById.has(def.id), `UAZ ME17 All Sensors must include ${def.id}`);
   }
   assert.strictEqual(me17RowById.get('me17Gear')?.displayValue, 'Нейтр.');
-  assert.ok(!me17GalleryIds.includes('custom:cngActiveFuelMode'), 'ME17 gallery must not expose CNG sensors');
+  assert.ok(!me17GalleryIds.includes('custom:cngActiveFuelMode'), 'UAZ ME17 gallery must not expose CNG sensors');
+
+  // ВАЗ ME17.9.7(1) CAN (`se.java`) НЕ должен показывать УАЗ-датчики 22 00 06
+  const vazMe17Profile = { id: 'vaz_me1797', name: 'ВАЗ ME17.9.7 CAN', protocolType: 'vaz_ext', ecuFamily: 'vaz_me1797' };
+  const vazMe17Proto = await makeVazCanProto('vaz_me1797');
+  assert.ok(
+    !dashboard.getSupportedWidgetsCatalog(vazMe17Profile, vazMe17Proto).some((w) => w.id === 'custom:me17Gear'),
+    'VAZ ME17 CAN gallery must not expose UAZ 220006 sensors'
+  );
 
   for (let i = 0; i < 8; i++) {
     await me17Proto.pollCycle();
@@ -858,11 +866,11 @@ test('VAZ CAN UDS UI exposes standard extra sensors, frame customPids, and exten
   dashboard.applyProfileContext(me17Profile, me17Proto);
   assert.ok(
     !dashboard.getSupportedWidgetsCatalog(me17Profile, me17Proto).some((w) => w.id === 'custom:me17Gear'),
-    'ME17 gallery must hide 220006 widgets after _supports220006 becomes false'
+    'UAZ ME17 gallery must hide 220006 widgets after _supports220006 becomes false'
   );
   assert.ok(
     !dashboard.getSupportedWidgetsCatalog(me17Profile, me17Proto).some((w) => w.id === 'custom:knockNoiseAvg'),
-    'ME17 gallery must hide 220007 widgets after _supports220007 becomes false'
+    'UAZ ME17 gallery must hide 220007 widgets after _supports220007 becomes false'
   );
 
   // 4) Расширенная вкладка АЦП: 5 новых каналов 22 00 03 и 8-й канал ГБО 22 00 04
@@ -1161,11 +1169,11 @@ test('VAZ K-Line UI exposes per-family extra sensors, ECU flags, customPids, and
   assert.ok(!m74AfterNrc.includes('custom:roughCyl1'), 'M74 K-Line must hide roughCyl1 after 2102 NRC');
   assert.ok(!m74AfterNrc.includes('custom:knockNoiseAvg'), 'M74 K-Line must hide knockNoiseAvg after 2107 NRC');
 
-  // 2) Bosch ME17.9.7 K-Line: 10 extra sensors + флаг o2Ready
+  // 2) УАЗ Bosch ME17.9.7 K-Line: 10 extra sensors + флаг o2Ready; ВАЗ ME17.9.7 K-Line: полный набор M74 K-Line
   const dummyElm = makeFakeElm(() => 'OK');
-  const me17Profile = { id: 'vaz_me1797', name: 'Bosch ME17.9.7', protocolType: 'vaz_ext', ecuFamily: 'vaz_me1797' };
+  const me17Profile = { id: 'uaz_me1797', name: 'УАЗ Bosch ME17.9.7', protocolType: 'vaz_ext', ecuFamily: 'uaz_me1797' };
   const me17Proto = new VazExtendedProtocol(dummyElm, me17Profile);
-  me17Proto.detectedFamily = VAZ_ECU_FAMILIES.vaz_me1797;
+  me17Proto.detectedFamily = VAZ_ECU_FAMILIES.uaz_me1797;
   me17Proto.detectedBus = 'KLINE';
   me17Proto.isInitialized = true;
   dashboard.applyProfileContext(me17Profile, me17Proto);
@@ -1181,12 +1189,25 @@ test('VAZ K-Line UI exposes per-family extra sensors, ECU flags, customPids, and
     'altitude',
     'extra-idle-adapt',
     'extra-air-idle',
-    'extra-temp-start'
+    'extra-temp-start',
+    'custom:pedalPos'
   ]) {
-    assert.ok(me17Gallery.includes(wid), `ME17.9.7 K-Line gallery must include ${wid}`);
+    assert.ok(me17Gallery.includes(wid), `UAZ ME17.9.7 K-Line gallery must include ${wid}`);
   }
   assert.ok(me17Flags.includes('o2Ready'));
   assert.ok(!me17Flags.includes('ac') && !me17Flags.includes('purgeActive'));
+
+  const vazMe17KProfile = { id: 'vaz_me1797', name: 'ВАЗ Bosch ME17.9.7', protocolType: 'vaz_ext', ecuFamily: 'vaz_me1797' };
+  const vazMe17KProto = new VazExtendedProtocol(dummyElm, vazMe17KProfile);
+  vazMe17KProto.detectedFamily = VAZ_ECU_FAMILIES.vaz_me1797;
+  vazMe17KProto.detectedBus = 'KLINE';
+  vazMe17KProto.isInitialized = true;
+  dashboard.applyProfileContext(vazMe17KProfile, vazMe17KProto);
+  const vazMe17KGallery = dashboard.getSupportedWidgetsCatalog(vazMe17KProfile, vazMe17KProto).map((w) => w.id);
+  const vazMe17KFlags = dashboard.getSupportedFlagsCatalog(vazMe17KProfile, vazMe17KProto).map((f) => f.flagKey);
+  assert.ok(vazMe17KGallery.includes('custom:roughCyl1'), 'VAZ ME17.9.7 K-Line must expose 2102 roughCyl1');
+  assert.ok(vazMe17KGallery.includes('custom:knockNoiseAvg'), 'VAZ ME17.9.7 K-Line must expose 2107 knockNoiseAvg');
+  assert.ok(vazMe17KFlags.includes('ac') && vazMe17KFlags.includes('misfirePaused'));
 
   // 3) Январь 5.1 R83 vs E2 через _legacyDelegate
   const j5Profile = { id: 'vaz_j5', name: 'Январь 5.1', protocolType: 'vaz_ext', ecuFamily: 'vaz_j5' };

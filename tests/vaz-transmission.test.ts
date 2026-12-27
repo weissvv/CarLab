@@ -383,8 +383,8 @@ describe('Transmission service procedures state-machine (AMT ZF & Jatco)', () =>
   });
 
   test('classifyCanServiceReply and decodeUdsNrc distinguish positive, inline 7F xx 78 + positive, standalone 7F xx 78, and final negative NRC', () => {
-    expect(decodeUdsNrc(0x22)).toContain('Условия');
-    expect(decodeUdsNrc(0x78)).toContain('78');
+    expect(decodeUdsNrc(0x22)).toContain('условия');
+    expect(decodeUdsNrc(0x78)).toContain('обрабатывает');
 
     const inlinePendingPos = classifyCanServiceReply(
       '7E9 03 7F 31 78\r7E9 03 71 19 02',
@@ -521,7 +521,7 @@ describe('Transmission service procedures state-machine (AMT ZF & Jatco)', () =>
       '222E0C',
       '1102'
     ]);
-    expect(snapshots.some((s) => s.message.includes('7F 31 78'))).toBe(true);
+    expect(snapshots.some((s) => s.message.includes('выполняет обучение'))).toBe(true);
     expect(elm.sent.slice(-3).map((s) => s.normalized)).toEqual(['ATCRA', 'ATFCSM0', 'ATPC']);
   });
 
@@ -548,7 +548,7 @@ describe('Transmission service procedures state-machine (AMT ZF & Jatco)', () =>
     expect(nrcRes.ok).toBe(false);
     expect(nrcRes.nrc).toBe(0x22);
     expect(nrcRes.rawErrorHex).toBe('7F3122');
-    expect(nrcRes.message).toContain('Условия');
+    expect(nrcRes.message).toContain('условия');
     expect(elmNrc.sent.slice(-3).map((s) => s.normalized)).toEqual(['ATCRA', 'ATFCSM0', 'ATPC']);
 
     // 2) Прерывание пользователем во время опроса 31 19 01 -> обязан отправить 32 19

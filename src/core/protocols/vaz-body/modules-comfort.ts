@@ -132,7 +132,7 @@ export const VAZ_COMFORT_BODY_MODULES: VazBodyModule[] = [
     paramCmds: [],
     parserKind: 'ccs_visteon_lux_none',
     paramsNote:
-      'Для Климат Visteon Lux CAN поддерживаются идентификация (22 00 02), чтение/сброс DTC и безопасные ИМ (заслонка подмешивания и компрессор A/C).',
+      'Для климат-контроля Visteon Lux доступны паспорт блока, чтение и сброс ошибок, а также проверка заслонки температуры и кондиционера.',
     scanRepresentative: true,
     actuators: CCS_VISTEON_LUX_ACTUATORS
   },

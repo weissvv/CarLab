@@ -18,6 +18,7 @@ export interface ConnectHost extends ReconnectHost {
   stopLogging(): Promise<unknown>;
   resetTripFuelTracker?(): void;
   ensureActiveProfileLoaded?(): Promise<unknown>;
+  ensureProtocolReady?(): Promise<unknown>;
 }
 
 export async function toggleConnectionImpl(ctx: ConnectHost): Promise<void> {
@@ -169,6 +170,9 @@ export async function toggleConnectionImpl(ctx: ConnectHost): Promise<void> {
     if (ctx.activeProfile?.catalogStub && ctx.ensureActiveProfileLoaded) {
       await ctx.ensureActiveProfileLoaded().catch(() => {});
     }
+    if (ctx.ensureProtocolReady) {
+      await ctx.ensureProtocolReady();
+    }
     const activeProto = ctx.getActiveProtocol();
     if (activeProto && activeProto.elm !== ctx.elm) activeProto.elm = ctx.elm;
     if (activeProto && '_sharedM73' in activeProto && !activeProto._sharedM73) {
@@ -209,7 +213,7 @@ export async function toggleConnectionImpl(ctx: ConnectHost): Promise<void> {
         ? ctx.getConnectedStatusText()
         : ctx.isObd2Mode()
           ? `Подключено (${ctx.activeProfile.shortBadge || 'OBD-II'})`
-          : 'Подключено к ЭБУ',
+          : 'Подключено',
       'normal'
     );
     const elmCloneCompat = evaluateElmCloneCompatibility(ctx.elm.state);
@@ -259,7 +263,7 @@ export async function toggleConnectionImpl(ctx: ConnectHost): Promise<void> {
           ctx.logger.lastSaveError || ''
         );
         ctx.callbacks.showAlert?.(
-          `Предыдущая поездка (${ctx.logger.records.length} точек) не сохранилась в память и остаётся в ОЗУ.\n\nАвтозапись приостановлена, чтобы не стереть данные. Нажмите «Повторить» или «CSV» на карточке логгера.`,
+          `Предыдущая поездка (${ctx.logger.records.length} точек) не успела сохраниться.\n\nАвтозапись приостановлена, чтобы не потерять данные. Нажмите «Повторить» или «CSV» в карточке записи поездки.`,
           { title: 'Несохранённая поездка' }
         );
       } else {

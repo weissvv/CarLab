@@ -30,8 +30,7 @@ export interface DashboardTabProps {
   loggerHost: DashboardLoggerHost;
 }
 
-export function DashboardTab({ loggerHost }: DashboardTabProps) {
-  const isActive = activeTab.value === 'tab-dashboard';
+function DashboardTabContent({ loggerHost }: DashboardTabProps) {
   const editMode = isEditMode.value;
   const layout = dashboardLayout.value;
   const pollPresets = emsPollPresets.value;
@@ -63,7 +62,7 @@ export function DashboardTab({ loggerHost }: DashboardTabProps) {
   }, [editMode]);
 
   return (
-    <section id="tab-dashboard" class={isActive ? 'tab-pane active' : 'tab-pane'}>
+    <>
       <div
         id="dashboardEditBar"
         class="dashboard-edit-floating-bar"
@@ -100,7 +99,7 @@ export function DashboardTab({ loggerHost }: DashboardTabProps) {
           id="emsPollPresetsBar"
           class="ems-poll-presets-bar"
           role="tablist"
-          aria-label="Группы опроса EMS31xx"
+          aria-label="Группы параметров"
         >
           {pollPresets.map((preset) => {
             const selected = preset.id === currentPreset;
@@ -180,6 +179,15 @@ export function DashboardTab({ loggerHost }: DashboardTabProps) {
           );
         })}
       </div>
+    </>
+  );
+}
+
+export function DashboardTab({ loggerHost }: DashboardTabProps) {
+  const isActive = activeTab.value === 'tab-dashboard';
+  return (
+    <section id="tab-dashboard" class={isActive ? 'tab-pane active' : 'tab-pane'}>
+      {isActive ? <DashboardTabContent loggerHost={loggerHost} /> : null}
     </section>
   );
 }

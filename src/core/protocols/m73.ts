@@ -4,7 +4,7 @@
  * Полная карта параметров протокола KWP2000 (ISO 14230) для ЭБУ Итэлма / Автэл М73 (кадры 21 01 и 21 03).
  */
 
-import { lookupDtc, M73_DTC_DICTIONARY } from '../dtc-catalog';
+import { M73_DTC_DICTIONARY } from '../dtc-catalog/vaz-powertrain';
 import { logElmCloneWarningIfNeeded } from '../elm-bus-tracker';
 import {
   type ElmConnectionOptions,
@@ -18,12 +18,14 @@ import type {
   DtcCode,
   EcuInfo,
   ElmTransportLike,
+  Kwp1A80Passport,
   ReadinessMonitor,
   ReadinessResult,
   Recorder2105Data,
   TelemetryData
 } from '../types';
 import { BaseProtocol } from './base';
+import { round1Sym as _round1, round2Sym as _round2, round3Sym as _round3 } from './hex-utils';
 import {
   isBusInitErrorResponse,
   isLegacyElmV13,
@@ -113,17 +115,6 @@ interface ParsedProbeCache {
   raw: string;
 }
 
-// Быстрое арифметическое округление без строковых аллокаций toFixed() (0 GC на горячем пути)
-function _round1(v: number): number {
-  return (v < 0 ? -Math.round(-v * 10) : Math.round(v * 10)) / 10;
-}
-function _round2(v: number): number {
-  return (v < 0 ? -Math.round(-v * 100) : Math.round(v * 100)) / 100;
-}
-function _round3(v: number): number {
-  return (v < 0 ? -Math.round(-v * 1000) : Math.round(v * 1000)) / 1000;
-}
-
 function isBgHandoffError(err: unknown): boolean {
   return Boolean(
     err &&
@@ -148,6 +139,74 @@ function getErrorMessage(err: unknown): string {
     return String((err as { message?: unknown }).message ?? '');
   }
   return String(err ?? '');
+}
+
+function decodeHexAsciiSlice(hex: string, startHex: number, endHex: number): string {
+  if (endHex > hex.length || startHex >= endHex) return '';
+  let out = '';
+  for (let i = startHex; i + 1 < endHex; i += 2) {
+    const b = Number.parseInt(hex.slice(i, i + 2), 16);
+    if (Number.isNaN(b) || b === 0x00 || b === 0xff) continue;
+    if (b >= 0x20 && b <= 0x7e) {
+      out += String.fromCharCode(b);
+    }
+  }
+  return out.replace(/\s+/g, ' ').trim();
+}
+
+function decodeHexRawSlice(hex: string, startHex: number, endHex: number): string {
+  if (endHex > hex.length || startHex >= endHex) return '';
+  const slice = hex.slice(startHex, endHex).toUpperCase();
+  if (!/^[0-9A-F]+$/.test(slice) || /^(?:00|FF)+$/.test(slice)) return '';
+  return slice;
+}
+
+/**
+ * Разбор ответа KWP2000 `1A 80` (`5A 80 ...`) по эталонной раскладке ВАЗ (OpenDiag `t8`):
+ *  - длинный кадр (>= 86 hex-символов / 43 байта): `0..32` каталожный №, `32..36` ID диагн. данных,
+ *    `36..48` тип ДВС, `48..58` код поставщика, `58..68` код ПО, `68..84` версия ПО, `84..86` № утверждения;
+ *  - укороченный кадр (76..85 hex-символов): те же поля со сдвигом −10 hex-символов;
+ *  - нестандартный короткий ASCII-ответ: плоский текст + автоизвлечение каталожного номера ВАЗ.
+ */
+export function parseKwp1A80Payload(payloadHex: string): {
+  ascii: string;
+  passport?: Kwp1A80Passport;
+} {
+  const clean = String(payloadHex || '')
+    .replace(/[\s\r\n>]/g, '')
+    .toUpperCase();
+  if (clean.length < 2) return { ascii: '' };
+
+  if (clean.length >= 76) {
+    const isLong = clean.length >= 86;
+    const hwEnd = isLong ? 32 : 22;
+    const passport: Kwp1A80Passport = {
+      hardwareId: decodeHexAsciiSlice(clean, 0, hwEnd) || undefined,
+      diagDataId: decodeHexRawSlice(clean, hwEnd, hwEnd + 4) || undefined,
+      engineType: decodeHexAsciiSlice(clean, hwEnd + 4, hwEnd + 16) || undefined,
+      supplierCode: decodeHexRawSlice(clean, hwEnd + 16, hwEnd + 26) || undefined,
+      softwareCode: decodeHexAsciiSlice(clean, hwEnd + 26, hwEnd + 36) || undefined,
+      softwareVersion: decodeHexAsciiSlice(clean, hwEnd + 36, hwEnd + 52) || undefined,
+      approvalNumber: decodeHexRawSlice(clean, hwEnd + 52, hwEnd + 54) || undefined
+    };
+    const hasAnyStructured = Object.values(passport).some(Boolean);
+    const fallbackAscii =
+      passport.hardwareId ||
+      passport.softwareVersion ||
+      passport.softwareCode ||
+      decodeHexAsciiSlice(clean, 0, clean.length);
+    return {
+      ascii: fallbackAscii,
+      passport: hasAnyStructured ? passport : undefined
+    };
+  }
+
+  const ascii = decodeHexAsciiSlice(clean, 0, clean.length);
+  const hwMatch = ascii.match(/\b(\d{4,5}-1411020-\d{2})\b/i);
+  const passport: Kwp1A80Passport | undefined = hwMatch
+    ? { hardwareId: hwMatch[1].toUpperCase() }
+    : undefined;
+  return { ascii, passport };
 }
 
 export class ItelmaM73Protocol extends BaseProtocol {
@@ -1090,10 +1149,10 @@ export class ItelmaM73Protocol extends BaseProtocol {
     const intakeTemp = _round1(bytes[3] * 0.75 - 48);
     // 4: Напряжение бортовой сети (В)
     const voltage = _round2(bytes[4] * 0.073765);
-    // 5: Скорость автомобиля (км/ч)
-    const speed = Math.round(bytes[5] * 1.25);
-    // 6: Положение дроссельной заслонки (%)
-    const throttle = _round2((bytes[6] * 100.0) / 255.0);
+    // 5: Скорость автомобиля (км/ч, шаг 1.25 км/ч по эталону М73 / OpenDiag)
+    const speed = _round1(bytes[5] * 1.25);
+    // 6: Положение дроссельной заслонки (%, делитель 256 по эталону М73 / OpenDiag)
+    const throttle = _round2((bytes[6] * 100.0) / 256.0);
     // 7: Обороты коленвала (шаг 40 об/мин)
     const rpm = bytes[7] * 40;
     // 8-9: Массовый расход воздуха ДМРВ (кг/ч)
@@ -1419,40 +1478,76 @@ export class ItelmaM73Protocol extends BaseProtocol {
     }
   }
 
-  async _readKwpIdentField(cmdHex: '1A80' | '1A91' | '1A9A'): Promise<string> {
+  async _readKwpIdentRawPayload(
+    cmdHex: '1A80' | '1A91' | '1A9A',
+    timeoutMs = 1500
+  ): Promise<string> {
     const expectedHeader = `5A${cmdHex.slice(2, 4)}`;
-    const raw = await this.elm.send(cmdHex, 1500).catch(() => '');
+    const raw = await this.elm.send(cmdHex, timeoutMs).catch(() => '');
     const { hex } = this._cleanServiceResp(raw, '1A');
     if (!hex || /NODATA|ERROR|UNABLE|\?/.test(hex)) return '';
     if (hex.startsWith('7F') || hex.includes('7F1A')) return '';
     const idx = this._findFrameHeaderIndex(hex, expectedHeader);
     if (idx === -1) return '';
     const payloadHex = hex.slice(idx + 4);
-    if (!payloadHex || payloadHex.length < 2) return '';
+    return payloadHex.length >= 2 ? payloadHex : '';
+  }
+
+  async _readKwpIdentField(cmdHex: '1A80' | '1A91' | '1A9A'): Promise<string> {
+    const payloadHex = await this._readKwpIdentRawPayload(cmdHex);
+    if (!payloadHex) return '';
     const buf = new Uint8Array(128);
     const len = this._hexToBytes(payloadHex, 0, buf);
     if (len === 0) return '';
     return this._decodeAsciiField(buf, 0, len).replace(/\s+/g, ' ').trim();
   }
 
+  async _tryReadKwp1A80Passport(): Promise<{ ascii: string; passport?: Kwp1A80Passport }> {
+    if (!this.elm?.isConnected) return { ascii: '' };
+    this._regulatorBusActive = false;
+    this._busConfigDirty = true;
+    try {
+      await this.elm.send('AT AT 0', 500).catch(() => {});
+      await this.elm.send('AT ST 40', 500).catch(() => {});
+      await this.elm.send('AT SH 81 10 F1', 500).catch(() => {});
+      const payloadHex = await this._readKwpIdentRawPayload('1A80', 1000);
+      return payloadHex ? parseKwp1A80Payload(payloadHex) : { ascii: '' };
+    } catch {
+      return { ascii: '' };
+    } finally {
+      await this.restoreBusConfig();
+    }
+  }
+
   /**
    * Унифицированный паспорт ЭБУ (совместим с контрактом BaseProtocol).
-   * При отказе регистратора 21 05 (7F 21 / NO DATA) автоматически читает идентификацию 1A 80 / 1A 91 / 1A 9A.
+   * Читает регистратор `21 05` и дополнительно мягко дочитывает идентификацию `1A 80` (каталожный номер, поля поставщика).
+   * При отказе `21 05` (7F 21 / NO DATA) автоматически читает `1A 80 / 1A 91 / 1A 9A`.
    */
   async readEcuInfo(): Promise<EcuInfo> {
     try {
       const rec = await this.readRecorder2105();
-      const fwId = rec.firmwareId || '';
-      const ecuMeta = identifyEcuFirmware({ softwareId: fwId, busHint: 'KLINE' }) || undefined;
+      const ident80Parsed = await this._tryReadKwp1A80Passport();
+      const passport1A80 = ident80Parsed.passport;
+      const hardwareId = passport1A80?.hardwareId || undefined;
+      const fwId = rec.firmwareId || passport1A80?.softwareVersion || '';
+      const ecuMeta =
+        identifyEcuFirmware({
+          softwareId: fwId || undefined,
+          hardwareId,
+          busHint: 'KLINE'
+        }) || undefined;
       return {
         protocol: this.protocolName,
         bus: 'KWP2000 Fast Init (ISO 14230-4, 10400 бод)',
         vin: rec.vin || '—',
         calibrationId: fwId || '—',
+        hardwareId,
         ecuName: ecuMeta?.name || 'Итэлма / Автэл М73',
         ecuMeta,
-        engineCode: rec.engineCode || '—',
+        engineCode: rec.engineCode || passport1A80?.engineType || '—',
         programDate: rec.programDate || '—',
+        passport1A80,
         recorder: rec,
         adapter: this.elm?.state ? this.elm.state.getSummary() : null
       };
@@ -1464,19 +1559,22 @@ export class ItelmaM73Protocol extends BaseProtocol {
       );
       this._regulatorBusActive = false;
       this._busConfigDirty = true;
-      let ident80 = '';
+      let ident80Payload = '';
       let ident91 = '';
       let ident9A = '';
       try {
         await this.elm.send('AT AT 0', 500).catch(() => {});
         await this.elm.send('AT ST 40', 500).catch(() => {});
         await this.elm.send('AT SH 81 10 F1', 500).catch(() => {});
-        ident80 = await this._readKwpIdentField('1A80');
+        ident80Payload = await this._readKwpIdentRawPayload('1A80');
         ident91 = await this._readKwpIdentField('1A91');
         ident9A = await this._readKwpIdentField('1A9A');
       } finally {
         await this.restoreBusConfig();
       }
+      const parsed80 = ident80Payload ? parseKwp1A80Payload(ident80Payload) : { ascii: '' };
+      const ident80 = parsed80.ascii;
+      const passport1A80 = parsed80.passport;
       if (!ident80 && !ident91 && !ident9A) {
         throw recErr;
       }
@@ -1484,25 +1582,34 @@ export class ItelmaM73Protocol extends BaseProtocol {
         /\b([IA]3\w{4,6}|B1\w{4,6}|22Y[BC]\w{3,5}|[IA]2\w{4,6})\b/i
       );
       const calibrationId =
-        ident91 || ident9A || (fwFrom80Match ? fwFrom80Match[1] : '') || ident80 || '—';
+        ident91 ||
+        ident9A ||
+        passport1A80?.softwareVersion ||
+        (fwFrom80Match ? fwFrom80Match[1] : '') ||
+        ident80 ||
+        '—';
+      const hardwareId = passport1A80?.hardwareId || undefined;
       const ecuMeta =
         identifyEcuFirmware({
           softwareId: calibrationId !== '—' ? calibrationId : undefined,
-          hardwareId: ident80 || undefined,
+          hardwareId: hardwareId || ident80 || undefined,
           busHint: 'KLINE'
         }) || undefined;
       const ecuName =
         ident80 && ident80 !== calibrationId ? ident80 : ecuMeta?.name || 'Итэлма / Автэл М73';
-      const engineCode = ident9A && ident9A !== calibrationId ? ident9A : '—';
+      const engineCode =
+        (ident9A && ident9A !== calibrationId ? ident9A : '') || passport1A80?.engineType || '—';
       return {
         protocol: this.protocolName,
         bus: 'KWP2000 Fast Init (ISO 14230-4, 10400 бод)',
         vin: '—',
         calibrationId,
+        hardwareId,
         ecuName,
         ecuMeta,
         engineCode,
         programDate: '—',
+        passport1A80,
         recorder: undefined,
         adapter: this.elm?.state ? this.elm.state.getSummary() : null
       };
@@ -1660,9 +1767,11 @@ export class ItelmaM73Protocol extends BaseProtocol {
         }
 
         const codeStr = this._formatDtcCode(b1, b2);
-        const desc =
-          ItelmaM73Protocol.DTC_DICTIONARY[codeStr] ||
-          lookupDtc(codeStr, { system: 'engine', brand: 'vaz' });
+        let desc = ItelmaM73Protocol.DTC_DICTIONARY[codeStr];
+        if (!desc) {
+          const { lookupDtc } = await import('../dtc-catalog');
+          desc = lookupDtc(codeStr, { system: 'engine', brand: 'vaz' });
+        }
         // ISO 14230-3 statusOfDTC (биты 6-5): 01 (0x20) = только сохранённая, 10/11 (бит 6 = 0x40) = текущая (активная)
         const isActive = (statusByte & 0x40) !== 0;
         const statusText = isActive ? 'Текущая' : 'Сохранённая';
@@ -1748,10 +1857,10 @@ export class ItelmaM73Protocol extends BaseProtocol {
         inj3_test: { id: '03', duration: 2500, name: 'Форсунка цилиндра 3' },
         inj4_test: { id: '04', duration: 2500, name: 'Форсунка цилиндра 4' },
 
-        // Катушки зажигания (индивидуальные ИКЗ 16V)
-        coil1_test: { id: '05', duration: 2500, name: 'Катушка зажигания цилиндра 1' },
+        // Катушки зажигания (индивидуальные ИКЗ на 16V; на 8V каналы 05 и 07 управляют сдвоенными катушками 1–4 и 2–3)
+        coil1_test: { id: '05', duration: 2500, name: 'Катушка 1 (кат. 1–4 на 8V)' },
         coil2_test: { id: '06', duration: 2500, name: 'Катушка зажигания цилиндра 2' },
-        coil3_test: { id: '07', duration: 2500, name: 'Катушка зажигания цилиндра 3' },
+        coil3_test: { id: '07', duration: 2500, name: 'Катушка 3 (кат. 2–3 на 8V)' },
         coil4_test: { id: '08', duration: 2500, name: 'Катушка зажигания цилиндра 4' }
       };
     }
@@ -2065,6 +2174,38 @@ export class ItelmaM73Protocol extends BaseProtocol {
   }
 
   /**
+   * Чтение текущей фактической уставки регулятора из ЭБУ (IOControl `30 <ID> 01` → `70 <ID> 01 <RAW>`),
+   * аналогично поведению OpenDiag при входе в диалог регулировки РХХ (`41`), оборотов ХХ (`42`) или КПА (`43`).
+   */
+  async readActuatorSetpoint(idHex: string): Promise<number | null> {
+    if (typeof idHex !== 'string' || !/^[0-9A-Fa-f]{2}$/.test(idHex)) {
+      throw new Error('Некорректный идентификатор регулятора ИМ');
+    }
+    if (!this.elm?.isConnected) return null;
+    const idUpper = idHex.toUpperCase();
+    this._regulatorBusActive = false;
+    this._busConfigDirty = true;
+    try {
+      await this.elm.send('AT AT 0', 500).catch(() => {});
+      await this.elm.send('AT ST 40', 500).catch(() => {});
+      const shResp = await this.elm.send('AT SH 83 10 F1', 1000);
+      if (!this._isAtOk(shResp)) return null;
+      const rawResp = await this.elm.send(`30${idUpper}01`, 1500);
+      const { hex } = this._cleanServiceResp(rawResp, '30');
+      const marker = `70${idUpper}01`;
+      const pos = hex.indexOf(marker);
+      if (pos === -1 || hex.length < pos + marker.length + 2) return null;
+      const valHex = hex.slice(pos + marker.length, pos + marker.length + 2);
+      if (!/^[0-9A-F]{2}$/.test(valHex)) return null;
+      return Number.parseInt(valHex, 16);
+    } catch {
+      return null;
+    } finally {
+      await this.restoreBusConfig();
+    }
+  }
+
+  /**
    * Плавное управление уставками (установка уставки IOControl 30 <ID> 07 <val>):
    *  - idHex = "41" (РХХ, 0..255 шагов, rawByte = steps)
    *  - idHex = "42" (Обороты ХХ, 0..2550 об/мин, rawByte = Math.round(rpm / 10))
@@ -2202,22 +2343,19 @@ export class ItelmaM73Protocol extends BaseProtocol {
     }
   }
 
-  /**
-   * Сброс ЭБУ (KWP2000 ECUReset 11 01).
-   * Возвращает:
-   *  - 'ok'        — получено явное подтверждение ЭБУ (51 01)
-   *  - 'uncertain' — заголовок принят и 11 01 отправлена, но ответ не пришёл / связь оборвалась во время перезапуска
-   *  - 'failed'    — ошибка заголовка, ошибка адаптера до отправки или отрицательный ответ 7F
-   */
-  async resetWithInit(): Promise<M73ResetResult> {
-    this.elm.log('info', 'Выполнение сброса ЭБУ с инициализацией (KWP2000 Reset 11 01)...');
-    // Фиксируем wasInitialized ДО отправки 1101: при обрыве BLE _onGattDisconnected синхронно сбрасывает isInitialized=false
+  async _executeKlineReset(
+    subFnHex: '01' | '90',
+    label: string,
+    allowFallbackTo01 = false
+  ): Promise<M73ResetResult> {
+    this.elm.log('info', `Выполнение: ${label} (KWP2000 Reset 11 ${subFnHex})...`);
+    // Фиксируем wasInitialized ДО отправки 11xx: при обрыве BLE _onGattDisconnected синхронно сбрасывает isInitialized=false
     const wasInitialized = this.isInitialized;
     let resetCmdDispatched = false;
     this._regulatorBusActive = false;
     this._busConfigDirty = true;
     try {
-      // Подготовка таймаута (AT AT 0 + AT ST FF ~1020 мс под EEPROM + 7F 11 78) и заголовка ВЫНЕСЕНА до отправки 11 01:
+      // Подготовка таймаута (AT AT 0 + AT ST FF ~1020 мс под EEPROM + 7F 11 78) и заголовка ВЫНЕСЕНА до отправки 11 xx:
       // если адаптер не принял AT SH 82 10 F1, команда сброса не отправлялась -> строго 'failed'
       await this.elm.send('AT AT 0', 500).catch(() => {});
       await this.elm.send('AT ST FF', 500).catch(() => {});
@@ -2231,27 +2369,43 @@ export class ItelmaM73Protocol extends BaseProtocol {
         return 'failed';
       }
 
-      try {
+      const sendOne = async (
+        sub: '01' | '90'
+      ): Promise<{ status: M73ResetResult; nrc: string | null }> => {
         resetCmdDispatched = true;
-        const resp = await this.elm.send('1101', 3500);
+        const resp = await this.elm.send(`11${sub}`, 3500);
         const { hadPending78, hex: clean } = this._cleanServiceResp(resp, '11');
-        if (clean.startsWith('5101') || clean.includes('5101')) {
+        if (clean.startsWith(`51${sub}`) || clean.includes(`51${sub}`) || clean === '51') {
           this.isInitialized = false;
-          return 'ok';
+          return { status: 'ok', nrc: null };
         }
         if (
           (clean.includes('NODATA') || (!clean && hadPending78) || clean === '7F1178') &&
           wasInitialized
         ) {
           this.isInitialized = false;
-          return 'uncertain';
+          return { status: 'uncertain', nrc: null };
         }
-        if (
-          /ERROR|UNABLE|\?|BUSBUSY|FBERROR|DATAERROR/.test(clean) ||
-          clean.startsWith('7F') ||
-          clean.includes('7F11')
-        ) {
-          return 'failed';
+        const negMatch = clean.match(/7F11([0-9A-F]{2})/);
+        if (negMatch) {
+          return { status: 'failed', nrc: negMatch[1] };
+        }
+        if (/ERROR|UNABLE|\?|BUSBUSY|FBERROR|DATAERROR/.test(clean) || clean.startsWith('7F')) {
+          return { status: 'failed', nrc: null };
+        }
+        return { status: 'failed', nrc: null };
+      };
+
+      try {
+        const first = await sendOne(subFnHex);
+        if (first.status !== 'failed') return first.status;
+        if (allowFallbackTo01 && subFnHex === '90' && (first.nrc === '12' || first.nrc === '31')) {
+          this.elm.log(
+            'warn',
+            `Прошивка М73 отклонила 11 90 (NRC 0x${first.nrc}), переход на стандартный сброс 11 01...`
+          );
+          const second = await sendOne('01');
+          return second.status;
         }
         return 'failed';
       } catch (e) {
@@ -2259,7 +2413,7 @@ export class ItelmaM73Protocol extends BaseProtocol {
         if (isBgHandoffError(e)) {
           return 'failed';
         }
-        // Команда 1101 уже была передана в очередь BLE на активной сессии — даже при обрыве BLE ЭБУ мог перезагрузиться
+        // Команда 11xx уже была передана в очередь BLE на активной сессии — даже при обрыве BLE ЭБУ мог перезагрузиться
         if (resetCmdDispatched && wasInitialized) {
           this.isInitialized = false;
           return 'uncertain';
@@ -2271,6 +2425,25 @@ export class ItelmaM73Protocol extends BaseProtocol {
     } finally {
       await this.restoreBusConfig();
     }
+  }
+
+  /**
+   * Сброс контроллера без очистки адаптаций (KWP2000 ECUReset `11 01`).
+   */
+  async resetController(): Promise<M73ResetResult> {
+    return this._executeKlineReset('01', 'Сброс контроллера М73', false);
+  }
+
+  /**
+   * Сброс ЭБУ с инициализацией (очистка таблиц самообучения, KWP2000 ECUReset `11 90` по эталону OpenDiag,
+   * с безопасным fallback на `11 01` при явном NRC 0x12/0x31 на ранних/нестандартных прошивках).
+   * Возвращает:
+   *  - 'ok'        — получено явное подтверждение ЭБУ (`51 90` / `51 01` / `51`)
+   *  - 'uncertain' — заголовок принят и команда отправлена, но ответ не пришёл / связь оборвалась во время перезапуска
+   *  - 'failed'    — ошибка заголовка, ошибка адаптера до отправки или отрицательный ответ 7F
+   */
+  async resetWithInit(): Promise<M73ResetResult> {
+    return this._executeKlineReset('90', 'Сброс ЭБУ М73 с инициализацией', true);
   }
 
   static get DTC_DICTIONARY(): Record<string, string> {

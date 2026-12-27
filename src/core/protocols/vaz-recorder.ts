@@ -7,15 +7,8 @@
  */
 
 import type { ElmTransportLike, Recorder2105Data } from '../types';
+import { cleanElmHex as _cleanHex, round1 as _round1, round2 as _round2 } from './hex-utils';
 import { looksLikeKwpHeaderedFrame, parseKwpFrame, stripDataErrorTail } from './kwp-frame';
-
-function _round1(v: number): number {
-  return Math.round(v * 10) / 10;
-}
-
-function _round2(v: number): number {
-  return Math.round(v * 100) / 100;
-}
 
 function _decodeAsciiField(bytes: Uint8Array, start: number, length: number): string {
   let out = '';
@@ -47,17 +40,6 @@ function _readU16LE(bytes: Uint8Array, offset: number, maxLen = bytes.length): n
   return val === 0xffff ? null : val;
 }
 
-function _cleanHex(str: string | null | undefined): string {
-  return String(str || '')
-    .replace(/SEARCHING\.*/gi, '')
-    .replace(
-      /(?:ELM327[^\r\n]*|BUS\s*INIT\s*:?[^\r\n]*|UNABLE\s*TO\s*CONNECT|BUFFER\s*FULL|LV\s*RESET|NO\s*DATA|BUS\s*ERROR|BUS\s*BUSY|CAN\s*ERROR|FB\s*ERROR|DATA\s*ERROR|STOPPED|\bERROR\b|\bOK\b|\?|>)/gi,
-      ''
-    )
-    .replace(/[^0-9A-Fa-f]/g, '')
-    .toUpperCase();
-}
-
 function _hexToBytes(hex: string, startIndex = 0, maxBytes = 96): Uint8Array {
   const available = Math.floor((hex.length - startIndex) / 2);
   const len = Math.min(Math.max(0, available), maxBytes);
@@ -79,14 +61,18 @@ function _findByteAlignedHex(hex: string, marker: string): number {
   return -1;
 }
 
+export type Recorder2105Schema = 'm73' | 'j72';
+
 /**
  * Разбирает байтовый буфер кадра регистратора ВАЗ.
  * Ожидает буфер с заголовком `61 05` (K-Line) или `00 05` (CAN UDS `62 00 05` со снятым ведущим `62`),
  * минимум 47 байт (до конца 4-байтного счётчика пробега `43..46`).
+ * При `schema === 'j72'` использует раскладку сервисных записей Январь 7.2 (OpenDiag `yj.java`).
  */
 export function parseRecorder2105Bytes(
   bytes: Uint8Array,
-  byteLen = bytes.length
+  byteLen = bytes.length,
+  schema: Recorder2105Schema = 'm73'
 ): Recorder2105Data | null {
   const len = Math.min(bytes.length, byteLen);
   if (len < 47) return null;
@@ -95,7 +81,60 @@ export function parseRecorder2105Bytes(
   const rawFuel = _readU32LE(bytes, 47, len);
   const rawEngineTime = _readU32LE(bytes, 51, len);
 
+  if (schema === 'j72') {
+    const manufactureDate = _decodeAsciiField(bytes, 19, 10);
+    const sparePartCode = _decodeAsciiField(bytes, 29, 7);
+    const engineSerial = _decodeAsciiField(bytes, 36, 7);
+    const startAttemptsCount = len >= 61 ? _readU16LE(bytes, 59, len) : null;
+    const engineStartsCount = len >= 63 ? _readU16LE(bytes, 61, len) : null;
+    const overRevTimeMin = len >= 65 ? _readU16LE(bytes, 63, len) : null;
+    const breakInOverspeed1Min = len >= 67 ? _readU16LE(bytes, 65, len) : null;
+    const breakInOverspeed2Min = len >= 69 ? _readU16LE(bytes, 67, len) : null;
+    const noSpeedSensorMin = len >= 71 ? _readU16LE(bytes, 69, len) : null;
+    const batteryDisconnects = len >= 73 ? _readU16LE(bytes, 71, len) : null;
+    const misfireTimeMin = len >= 75 ? _readU16LE(bytes, 73, len) : null;
+    const noKnockSensorMin = len >= 77 ? _readU16LE(bytes, 75, len) : null;
+    const o2FaultTimeMin = len >= 79 ? _readU16LE(bytes, 77, len) : null;
+    const milTimeMin = len >= 81 ? _readU16LE(bytes, 79, len) : null;
+    return {
+      schema: 'j72',
+      vin: _decodeAsciiField(bytes, 2, 17),
+      engineCode: engineSerial,
+      firmwareId: sparePartCode,
+      programDate: manufactureDate,
+      manufactureDate,
+      sparePartCode,
+      engineSerial,
+      totalMileageKm: rawMileage !== null ? _round1(rawMileage / 10.0) : null,
+      totalFuelLiters: rawFuel !== null ? _round2(rawFuel / 100.0) : null,
+      totalEngineTimeMin: rawEngineTime !== null ? rawEngineTime : null,
+      overheatTimeSec: len >= 57 ? _readU16LE(bytes, 55, len) : null,
+      knockTimeMin: len >= 59 ? _readU16LE(bytes, 57, len) : null,
+      overRevCount: startAttemptsCount,
+      startAttemptsCount,
+      engineStartsCount,
+      overRevTimeMin,
+      breakInOverspeed1Min,
+      breakInOverspeed2Min,
+      noSpeedSensorMin,
+      noKnockSensorMin,
+      milTimeMin,
+      misfireTimeMin,
+      o2FaultTimeMin,
+      auxFaultTimeMin: noSpeedSensorMin,
+      batteryDisconnects,
+      highRpmTimeMin: overRevTimeMin,
+      fullLoadTimeMin: null,
+      criticalOverheatMin: null,
+      criticalMisfireMin: null,
+      recorderActive: len >= 82 ? bytes[81] !== 0 : null,
+      rawLength: len,
+      timestamp: Date.now()
+    };
+  }
+
   return {
+    schema: 'm73',
     vin: _decodeAsciiField(bytes, 2, 17),
     engineCode: _decodeAsciiField(bytes, 19, 10),
     firmwareId: _decodeAsciiField(bytes, 29, 7),
@@ -103,7 +142,8 @@ export function parseRecorder2105Bytes(
     totalMileageKm: rawMileage !== null ? _round1(rawMileage / 10.0) : null,
     totalFuelLiters: rawFuel !== null ? _round2(rawFuel / 100.0) : null,
     totalEngineTimeMin: rawEngineTime !== null ? rawEngineTime : null,
-    overheatTimeMin: len >= 57 ? _readU16LE(bytes, 55, len) : null,
+    // Байты 55-56 (u16 LE): время работы двигателя с перегревом хранится в СЕКУНДАХ (в отличие от остальных счётчиков в минутах)
+    overheatTimeSec: len >= 57 ? _readU16LE(bytes, 55, len) : null,
     knockTimeMin: len >= 59 ? _readU16LE(bytes, 57, len) : null,
     overRevCount: len >= 61 ? _readU16LE(bytes, 59, len) : null,
     engineStartsCount: len >= 63 ? _readU16LE(bytes, 61, len) : null,
@@ -125,6 +165,7 @@ export function parseRecorder2105Bytes(
 export interface ParseRecorder2105Options {
   preCleanedHex?: string | null;
   requireHeadered?: boolean;
+  schema?: Recorder2105Schema;
 }
 
 /**
@@ -134,11 +175,12 @@ export function parseRecorder2105Frame(
   rawResp: string,
   opts?: ParseRecorder2105Options | null
 ): Recorder2105Data | null {
+  const schema = opts?.schema || 'm73';
   if (opts?.requireHeadered) {
     const parsed = parseKwpFrame(rawResp);
     if (!parsed.ok || parsed.payloadBytes.length < 47) return null;
     if (parsed.payloadBytes[0] !== 0x61 || parsed.payloadBytes[1] !== 0x05) return null;
-    return parseRecorder2105Bytes(parsed.payloadBytes, parsed.payloadBytes.length);
+    return parseRecorder2105Bytes(parsed.payloadBytes, parsed.payloadBytes.length, schema);
   }
 
   let hex = opts?.preCleanedHex ? _cleanHex(opts.preCleanedHex) : '';
@@ -148,7 +190,7 @@ export function parseRecorder2105Frame(
       const parsed = parseKwpFrame(rawResp);
       if (!parsed.ok || parsed.payloadBytes.length < 47) return null;
       if (parsed.payloadBytes[0] !== 0x61 || parsed.payloadBytes[1] !== 0x05) return null;
-      return parseRecorder2105Bytes(parsed.payloadBytes, parsed.payloadBytes.length);
+      return parseRecorder2105Bytes(parsed.payloadBytes, parsed.payloadBytes.length, schema);
     }
     hex = _cleanHex(stripped);
   }
@@ -157,13 +199,14 @@ export function parseRecorder2105Frame(
   const idx = _findByteAlignedHex(hex, '6105');
   if (idx === -1) return null;
   const bytes = _hexToBytes(hex, idx, 96);
-  return parseRecorder2105Bytes(bytes, bytes.length);
+  return parseRecorder2105Bytes(bytes, bytes.length, schema);
 }
 
 export interface ReadKlineRecorderOptions {
   ecuLabel: string;
   initHeader?: string;
   requireHeadered?: boolean;
+  schema?: Recorder2105Schema;
   restoreBusConfig: () => Promise<unknown>;
   onRawResponse?: (raw: string) => Promise<unknown> | unknown;
 }
@@ -209,7 +252,10 @@ export async function readKlineRecorder2105(
       }
     }
 
-    const parsed = parseRecorder2105Frame(raw, { requireHeadered: opts.requireHeadered });
+    const parsed = parseRecorder2105Frame(raw, {
+      requireHeadered: opts.requireHeadered,
+      schema: opts.schema
+    });
     if (!parsed) {
       throw new Error(`Некорректный формат кадра 61 05: ${clean.substring(0, 24) || 'пусто'}`);
     }

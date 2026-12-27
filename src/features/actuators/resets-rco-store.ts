@@ -30,7 +30,7 @@ export async function resetControllerAction(host: ActuatorsHost): Promise<void> 
   const activeProto = host.getActiveProtocol();
   const protoCaps = activeProto?.capabilities || capabilities.value;
   if (!protoCaps.resetWithInit) {
-    host.showToast('Сброс контроллера не поддерживается активным профилем ЭБУ');
+    host.showToast('Перезапуск блока не поддерживается выбранным профилем');
     return;
   }
   const elm = host.getElm();
@@ -39,7 +39,7 @@ export async function resetControllerAction(host: ActuatorsHost): Promise<void> 
     return;
   }
   if (!host.isEcuChannelReady()) {
-    host.showToast('Идёт инициализация или переподключение ЭБУ, подождите');
+    host.showToast('Идёт подключение к автомобилю, подождите');
     return;
   }
   if (host.isActuatorBusy()) {
@@ -48,10 +48,10 @@ export async function resetControllerAction(host: ActuatorsHost): Promise<void> 
   }
 
   const confirmed = await host.showConfirm(
-    'Выполнить перезапуск контроллера ЭБУ (UDS 11 01) без сброса таблиц самообучения? Двигатель должен быть заглушен (0 об/мин), скорость 0 км/ч, зажигание включено.',
+    'Выполнить перезапуск блока управления двигателем без стирания настроек обучения? Двигатель должен быть заглушен (0 об/мин), скорость 0 км/ч, зажигание включено.',
     {
-      title: 'Сброс контроллера (11 01)',
-      confirmText: 'Перезапустить ЭБУ',
+      title: 'Перезапуск блока двигателя',
+      confirmText: 'Перезапустить',
       danger: true
     }
   );
@@ -77,7 +77,7 @@ export async function resetControllerAction(host: ActuatorsHost): Promise<void> 
 
     if (!freshData || !Number.isFinite(freshData.speed) || !Number.isFinite(freshData.rpm)) {
       pendingAlert =
-        'Не удалось проверить состояние двигателя (нет ответа от ЭБУ). Проверьте, включено ли зажигание.';
+        'Не удалось проверить состояние двигателя (блок управления не ответил). Проверьте, включено ли зажигание.';
       return;
     }
     if (freshData.rpm > 0 || freshData.speed !== 0) {
@@ -97,17 +97,17 @@ export async function resetControllerAction(host: ActuatorsHost): Promise<void> 
     if (resetStatus === 'ok') {
       sessionEnded = true;
       pendingAlert =
-        'Сброс контроллера подтверждён ЭБУ (51 01)! Выключите зажигание на 10 секунд, затем включите и подключитесь заново.';
+        'Перезапуск подтверждён блоком управления! Выключите зажигание на 10 секунд, затем включите и подключитесь заново.';
       await host.disconnectAfterEcuReset();
     } else if (resetStatus === 'uncertain') {
       sessionEnded = true;
       pendingAlert =
-        'Команда сброса контроллера (11 01) отправлена, ЭБУ перезагрузился без ответного кадра. Выключите зажигание на 10 секунд и подключитесь заново.';
+        'Команда перезапуска отправлена, блок перезагрузился без ответного сообщения. Выключите зажигание на 10 секунд и подключитесь заново.';
       await host.disconnectAfterEcuReset();
     } else {
       host.saveRawLogSnapshot('ecu_reset_failed', { minIntervalMs: 10000 });
       pendingAlert =
-        'ЭБУ отклонил команду сброса контроллера или произошла ошибка обмена (подробности во вкладке «Терминал»).';
+        'Блок управления отклонил команду перезапуска или произошла ошибка связи (подробности во вкладке «Терминал»).';
     }
   } catch (err) {
     const message = err instanceof Error ? err.message : String(err);
@@ -130,7 +130,7 @@ export async function resetWithInitAction(host: ActuatorsHost): Promise<void> {
   const activeProto = host.getActiveProtocol();
   const protoCaps = activeProto?.capabilities || capabilities.value;
   if (!protoCaps.resetWithInit) {
-    host.showToast('Сброс с инициализацией не поддерживается активным профилем ЭБУ');
+    host.showToast('Сброс адаптаций не поддерживается выбранным профилем');
     return;
   }
   const elm = host.getElm();
@@ -139,7 +139,7 @@ export async function resetWithInitAction(host: ActuatorsHost): Promise<void> {
     return;
   }
   if (!host.isEcuChannelReady()) {
-    host.showToast('Идёт инициализация или переподключение ЭБУ, подождите');
+    host.showToast('Идёт подключение к автомобилю, подождите');
     return;
   }
   if (host.isActuatorBusy()) {
@@ -148,10 +148,10 @@ export async function resetWithInitAction(host: ActuatorsHost): Promise<void> {
   }
 
   const confirmed = await host.showConfirm(
-    'Внимание! Будут сброшены таблицы самообучения топлива и угла зажигания ЭБУ к заводским значениям. Двигатель должен быть заглушен, зажигание включено. Продолжить?',
+    'Внимание! Накопленные адаптации топлива и зажигания будут сброшены к заводским значениям. Двигатель должен быть заглушен, зажигание включено. Продолжить?',
     {
-      title: 'Сброс с инициализацией',
-      confirmText: 'Сбросить ЭБУ',
+      title: 'Сброс адаптаций',
+      confirmText: 'Сбросить',
       danger: true
     }
   );
@@ -177,12 +177,12 @@ export async function resetWithInitAction(host: ActuatorsHost): Promise<void> {
 
     if (!freshData || !Number.isFinite(freshData.speed) || !Number.isFinite(freshData.rpm)) {
       pendingAlert =
-        'Не удалось проверить состояние двигателя (нет ответа от ЭБУ). Проверьте, включено ли зажигание.';
+        'Не удалось проверить состояние двигателя (блок управления не ответил). Проверьте, включено ли зажигание.';
       return;
     }
     if (freshData.rpm > 0 || freshData.speed !== 0) {
       pendingAlert =
-        'Внимание! Сброс ЭБУ с инициализацией разрешен только на СТОЯНКЕ (скорость 0 км/ч) при ЗАГЛУШЕННОМ двигателе (обороты 0) и включенном зажигании!\n\nПерезапуск контроллера при заведённом двигателе или во время движения строго запрещен.';
+        'Внимание! Сброс адаптаций разрешён только на СТОЯНКЕ (скорость 0 км/ч) при ЗАГЛУШЕННОМ двигателе (0 об/мин) и включённом зажигании!\n\nПерезапуск блока при заведённом двигателе или во время движения строго запрещён.';
       return;
     }
     if (host.isOperationAborted(startTab)) return;
@@ -190,23 +190,23 @@ export async function resetWithInitAction(host: ActuatorsHost): Promise<void> {
     host.setResettingEcu(true);
     const proto = resolveActuatorProto(host, 'resetWithInit');
     if (!proto?.resetWithInit) {
-      throw new Error('Протокол не поддерживает сброс с инициализацией');
+      throw new Error('Выбранный профиль не поддерживает сброс адаптаций');
     }
     const resetStatus = await proto.resetWithInit();
     if (resetStatus === 'ok') {
       sessionEnded = true;
       pendingAlert =
-        'Сброс с инициализацией подтверждён ЭБУ! Выключите зажигание на 10 секунд, затем включите и подключитесь заново.';
+        'Сброс адаптаций подтверждён блоком управления! Выключите зажигание на 10 секунд, затем включите и подключитесь заново.';
       await host.disconnectAfterEcuReset();
     } else if (resetStatus === 'uncertain') {
       sessionEnded = true;
       pendingAlert =
-        'Команда сброса с инициализацией отправлена, но ЭБУ перезагрузился без ответного кадра (или не ответил). Выключите зажигание на 10 секунд, затем включите, подключитесь заново и проверьте счётчик времени после сброса.';
+        'Команда сброса отправлена, но блок перезагрузился без ответного сообщения. Выключите зажигание на 10 секунд, затем включите, подключитесь заново и проверьте время работы после сброса.';
       await host.disconnectAfterEcuReset();
     } else {
       host.saveRawLogSnapshot('ecu_reset_failed', { minIntervalMs: 10000 });
       pendingAlert =
-        'ЭБУ отклонил команду сброса или произошла ошибка обмена (подробности во вкладке «Терминал»).';
+        'Блок управления отклонил команду сброса или произошла ошибка связи (подробности во вкладке «Терминал»).';
     }
   } catch (err) {
     const message = err instanceof Error ? err.message : String(err);
@@ -229,7 +229,7 @@ export async function resetConfigurationAction(host: ActuatorsHost): Promise<voi
   const activeProto = host.getActiveProtocol();
   const protoCaps = activeProto?.capabilities || capabilities.value;
   if (!protoCaps.resetWithInit) {
-    host.showToast('Сброс конфигурации ЭБУ не поддерживается активным профилем');
+    host.showToast('Сброс комплектации блока не поддерживается выбранным профилем');
     return;
   }
   const elm = host.getElm();
@@ -238,7 +238,7 @@ export async function resetConfigurationAction(host: ActuatorsHost): Promise<voi
     return;
   }
   if (!host.isEcuChannelReady()) {
-    host.showToast('Идёт инициализация или переподключение ЭБУ, подождите');
+    host.showToast('Идёт подключение к автомобилю, подождите');
     return;
   }
   if (host.isActuatorBusy()) {
@@ -247,10 +247,10 @@ export async function resetConfigurationAction(host: ActuatorsHost): Promise<voi
   }
 
   const confirmed = await host.showConfirm(
-    'ВНИМАНИЕ! Сброс конфигурации ЭБУ M86 (UDS 11 C1) сбрасывает сохранённую конфигурацию комплектации (кондиционер, круиз-контроль, АБС/ESC, датчики) к заводскому автоопределению при следующем включении зажигания.\n\nВыполнять строго при 0 км/ч, заглушенном двигателе (0 об/мин) и включенном зажигании. Продолжить?',
+    'ВНИМАНИЕ! Сброс комплектации блока M86 сбрасывает сохранённый состав оборудования (кондиционер, круиз-контроль, АБС/ESP, датчики) к автоопределению при следующем включении зажигания.\n\nВыполнять строго при 0 км/ч, заглушенном двигателе (0 об/мин) и включённом зажигании. Продолжить?',
     {
-      title: 'Сброс конфигурации ЭБУ (11 C1)',
-      confirmText: 'Сбросить конфигурацию',
+      title: 'Сброс комплектации блока',
+      confirmText: 'Сбросить комплектацию',
       danger: true
     }
   );
@@ -276,12 +276,12 @@ export async function resetConfigurationAction(host: ActuatorsHost): Promise<voi
 
     if (!freshData || !Number.isFinite(freshData.speed) || !Number.isFinite(freshData.rpm)) {
       pendingAlert =
-        'Не удалось проверить состояние двигателя (нет ответа от ЭБУ). Проверьте, включено ли зажигание.';
+        'Не удалось проверить состояние двигателя (блок управления не ответил). Проверьте, включено ли зажигание.';
       return;
     }
     if (freshData.rpm > 0 || freshData.speed !== 0) {
       pendingAlert =
-        'Внимание! Сброс конфигурации ЭБУ разрешён строго на СТОЯНКЕ (0 км/ч) при ЗАГЛУШЕННОМ двигателе (0 об/мин)!';
+        'Внимание! Сброс комплектации блока разрешён строго на СТОЯНКЕ (0 км/ч) при ЗАГЛУШЕННОМ двигателе (0 об/мин)!';
       return;
     }
     if (host.isOperationAborted(startTab)) return;
@@ -289,27 +289,27 @@ export async function resetConfigurationAction(host: ActuatorsHost): Promise<voi
     host.setResettingEcu(true);
     const proto = resolveActuatorProto(host, 'resetConfiguration');
     if (!proto?.resetConfiguration) {
-      throw new Error('Протокол не поддерживает сброс конфигурации ЭБУ (11 C1)');
+      throw new Error('Выбранный профиль не поддерживает сброс комплектации блока');
     }
     const resetStatus = await proto.resetConfiguration();
     if (resetStatus === 'ok') {
       sessionEnded = true;
       pendingAlert =
-        'Сброс конфигурации ЭБУ подтверждён (51 C1)! Выключите зажигание на 15 секунд, затем включите и подключитесь заново.';
+        'Сброс комплектации подтверждён блоком управления! Выключите зажигание на 15 секунд, затем включите и подключитесь заново.';
       await host.disconnectAfterEcuReset();
     } else if (resetStatus === 'uncertain') {
       sessionEnded = true;
       pendingAlert =
-        'Команда сброса конфигурации (11 C1) отправлена, ЭБУ перезагрузился без ответного кадра. Выключите зажигание на 15 секунд и подключитесь заново.';
+        'Команда сброса комплектации отправлена, блок перезагрузился без ответного сообщения. Выключите зажигание на 15 секунд и подключитесь заново.';
       await host.disconnectAfterEcuReset();
     } else {
       host.saveRawLogSnapshot('ecu_reset_conf_failed', { minIntervalMs: 10000 });
       pendingAlert =
-        'ЭБУ отклонил команду сброса конфигурации (11 C1) или произошла ошибка обмена (подробности во вкладке «Терминал»).';
+        'Блок управления отклонил команду сброса комплектации или произошла ошибка связи (подробности во вкладке «Терминал»).';
     }
   } catch (err) {
     const message = err instanceof Error ? err.message : String(err);
-    pendingAlert = `Ошибка сброса конфигурации: ${message}`;
+    pendingAlert = `Ошибка сброса комплектации: ${message}`;
   } finally {
     host.setResettingEcu(false);
     if (sessionEnded) {
@@ -319,7 +319,7 @@ export async function resetConfigurationAction(host: ActuatorsHost): Promise<voi
       await host.finishBusy(prevPolling);
     }
     if (pendingAlert) {
-      host.showAlert(pendingAlert, { title: 'Сброс конфигурации ЭБУ' });
+      host.showAlert(pendingAlert, { title: 'Сброс комплектации блока' });
     }
   }
 }
@@ -346,22 +346,24 @@ export function setRcoValueAction(value: number): number {
 export async function applyRcoTemporaryAction(host: ActuatorsHost): Promise<boolean> {
   const fam = (host.getActiveEcuFamily?.() || '').toLowerCase();
   if (!RCO_COMPATIBLE_FAMILIES.has(fam)) {
-    host.showToast('Регулировка RCO доступна только на Январь 5.1 / 7.2 / VS5.1 / M1.5.4');
+    host.showToast('Коррекция смеси (СО) доступна только на Январь 5.1 / 7.2 / VS5.1 / M1.5.4');
     return false;
   }
   const elm = host.getElm();
   if (!elm?.isConnected) {
-    host.showToast('Адаптер не подключен к ЭБУ');
+    host.showToast('Адаптер не подключен к автомобилю');
     return false;
   }
   if (!host.isEcuChannelReady() || host.isActuatorBusy()) {
-    host.showToast('ЭБУ занят другой операцией, подождите');
+    host.showToast('Блок управления занят другой операцией, подождите');
     return false;
   }
   const val = rcoValue.value;
   const check = validateRcoRange(val);
   if (!check.valid) {
-    host.showAlert(check.error || 'Недопустимое значение RCO', { title: 'Коррекция СО (RCO)' });
+    host.showAlert(check.error || 'Недопустимое значение коррекции СО', {
+      title: 'Коррекция смеси (СО)'
+    });
     return false;
   }
 
@@ -379,31 +381,31 @@ export async function applyRcoTemporaryAction(host: ActuatorsHost): Promise<bool
 
     const freshData = await host.readFresh2101ForSafety({ checkRegCancel: true });
     if (!freshData || !Number.isFinite(freshData.speed)) {
-      pendingAlert = 'Не удалось проверить скорость автомобиля перед регулировкой RCO.';
+      pendingAlert = 'Не удалось проверить скорость автомобиля перед регулировкой смеси.';
       return false;
     }
     if (freshData.speed !== 0) {
-      pendingAlert = 'Регулировка RCO разрешена только на стоянке (0 км/ч).';
+      pendingAlert = 'Регулировка смеси (СО) разрешена только на стоянке (0 км/ч).';
       return false;
     }
 
     const proto = resolveActuatorProto(host, 'setRcoTemporary');
     if (!proto?.setRcoTemporary) {
-      throw new Error('Протокол не поддерживает регулировку RCO');
+      throw new Error('Выбранный профиль не поддерживает регулировку смеси (СО)');
     }
     const applied = await proto.setRcoTemporary(val);
     rcoValue.value = applied;
     rcoActive.value = true;
     ok = true;
-    host.showToast(`RCO временно установлен: ${formatRcoValue(applied)}`);
+    host.showToast(`Коррекция СО временно установлена: ${formatRcoValue(applied)}`);
   } catch (err) {
     const message = err instanceof Error ? err.message : String(err);
-    pendingAlert = `Ошибка регулировки RCO: ${message}`;
+    pendingAlert = `Ошибка регулировки смеси: ${message}`;
   } finally {
     await host.finishBusy(prevPolling);
     if (pendingAlert) {
       host.saveRawLogSnapshot('rco_apply_error', { minIntervalMs: 15000 });
-      host.showAlert(pendingAlert, { title: 'Коррекция СО (RCO)' });
+      host.showAlert(pendingAlert, { title: 'Коррекция смеси (СО)' });
     }
   }
   return ok;
@@ -435,16 +437,18 @@ export async function releaseRcoAction(host: ActuatorsHost): Promise<void> {
 export async function saveRcoToEcuAction(host: ActuatorsHost): Promise<boolean> {
   const fam = (host.getActiveEcuFamily?.() || '').toLowerCase();
   if (!RCO_COMPATIBLE_FAMILIES.has(fam)) {
-    host.showToast('Запись RCO доступна только на совместимых ЭБУ R83 / Евро-2 (Январь 5.1 / 7.2)');
+    host.showToast(
+      'Сохранение коррекции СО доступно только на совместимых блоках (Январь 5.1 / 7.2)'
+    );
     return false;
   }
   const elm = host.getElm();
   if (!elm?.isConnected) {
-    host.showToast('Адаптер не подключен к ЭБУ');
+    host.showToast('Адаптер не подключен к автомобилю');
     return false;
   }
   if (!host.isEcuChannelReady()) {
-    host.showToast('Идёт инициализация или переподключение ЭБУ, подождите');
+    host.showToast('Идёт подключение к автомобилю, подождите');
     return false;
   }
   if (host.isActuatorBusy() || rcoSaving.value) {
@@ -455,17 +459,17 @@ export async function saveRcoToEcuAction(host: ActuatorsHost): Promise<boolean> 
   const val = rcoValue.value;
   const check = validateRcoRange(val);
   if (!check.valid) {
-    host.showAlert(check.error || 'Значение RCO вне допустимого диапазона −0.5..+0.5', {
-      title: 'Сохранить RCO в ЭБУ'
+    host.showAlert(check.error || 'Значение коррекции СО вне допустимого диапазона −0.5..+0.5', {
+      title: 'Сохранить коррекцию СО'
     });
     return false;
   }
 
   const confirmed = await host.showConfirm(
-    `ВНИМАНИЕ! Коэффициент коррекции СО (RCO = ${formatRcoValue(val)}) будет ПОСТОЯННО записан в энергонезависимую память (EEPROM) ЭБУ командой 30 61 08.\n\nВыполнять строго на стоянке (0 км/ч). Убедитесь в правильности выбранного значения. Сохранить в ЭБУ?`,
+    `ВНИМАНИЕ! Значение коррекции смеси (СО = ${formatRcoValue(val)}) будет ПОСТОЯННО записано в память блока управления двигателем.\n\nВыполнять строго на стоянке (0 км/ч). Убедитесь в правильности значения. Сохранить?`,
     {
-      title: 'Сохранить RCO в ЭБУ',
-      confirmText: 'Сохранить в ЭБУ',
+      title: 'Сохранить коррекцию СО',
+      confirmText: 'Сохранить в блок',
       danger: true
     }
   );
@@ -489,33 +493,33 @@ export async function saveRcoToEcuAction(host: ActuatorsHost): Promise<boolean> 
 
     const freshData = await host.readFresh2101ForSafety({ checkRegCancel: true });
     if (!freshData || !Number.isFinite(freshData.speed)) {
-      pendingAlert = 'Не удалось проверить скорость автомобиля перед сохранением RCO в ЭБУ.';
+      pendingAlert = 'Не удалось проверить скорость автомобиля перед сохранением коррекции СО.';
       return false;
     }
     if (freshData.speed !== 0) {
       pendingAlert =
-        'Запись RCO в ЭБУ разрешена строго на стоянке (0 км/ч). При движении запись заблокирована.';
+        'Сохранение коррекции СО разрешено строго на стоянке (0 км/ч). При движении запись заблокирована.';
       return false;
     }
 
     const proto = resolveActuatorProto(host, 'saveRcoToEcu');
     if (!proto?.saveRcoToEcu) {
-      throw new Error('Активный протокол не поддерживает сохранение RCO в ЭБУ');
+      throw new Error('Выбранный профиль не поддерживает сохранение коррекции СО');
     }
     const saved = await proto.saveRcoToEcu(val, { skipSafetyRead: true });
     rcoValue.value = saved;
     rcoActive.value = false;
     savedOk = true;
-    host.showToast(`RCO (${formatRcoValue(saved)}) успешно сохранён в память ЭБУ`);
+    host.showToast(`Коррекция СО (${formatRcoValue(saved)}) сохранена в память блока`);
   } catch (err) {
     const message = err instanceof Error ? err.message : String(err);
-    pendingAlert = `Ошибка сохранения RCO в ЭБУ: ${message}`;
+    pendingAlert = `Ошибка сохранения коррекции СО: ${message}`;
   } finally {
     rcoSaving.value = false;
     await host.finishBusy(prevPolling);
     if (pendingAlert) {
       host.saveRawLogSnapshot('rco_save_error', { minIntervalMs: 15000 });
-      host.showAlert(pendingAlert, { title: 'Сохранить RCO в ЭБУ' });
+      host.showAlert(pendingAlert, { title: 'Сохранить коррекцию СО' });
     }
   }
   return savedOk;

@@ -298,18 +298,27 @@ describe('Ленивый каталог расширенных профилей 
     expect(data?.customSensors.toy_hv_v_max).toBeCloseTo(15.3, 2);
     expect(data?.customSensors.toy_hv_v_delta).toBeCloseTo(0.31, 2);
 
-    // Honda 29-bit UDS ECU scan
+    // Honda 29-bit UDS ECU scan (ELM327 spec: AT CP <hi2> + AT SH <lo6>)
     const honda = await loadCatalogProfile('honda_acura_can29');
     expect(honda).not.toBeNull();
+    let curCp = '18';
     let curHeader = '';
+    const hondaSent: string[] = [];
     const hondaElm: ElmTransportLike = {
       isConnected: true,
       state: new ElmBusTracker(),
       log() {},
       async send(cmd: string) {
+        hondaSent.push(cmd);
         const up = cmd.replace(/\s+/g, '').toUpperCase();
+        if (up.startsWith('ATCP')) {
+          curCp = up.slice(4);
+          return 'OK';
+        }
         if (up.startsWith('ATSH')) {
-          curHeader = up.slice(4);
+          const sh = up.slice(4);
+          if (sh.length > 6) return '?';
+          curHeader = sh.length === 6 ? `${curCp}${sh}` : sh;
           return 'OK';
         }
         if (up === '22F187' && curHeader === '18DA10F1') {
@@ -329,6 +338,10 @@ describe('Ленивый каталог расширенных профилей 
     expect(ecus[0].tx).toBe('18DA10F1');
     expect(ecus[0].partNumber).toBe('3782');
     expect(ecus[1].tx).toBe('18DA18F1');
+    expect(hondaSent).toContain('AT CP 18');
+    expect(hondaSent).toContain('AT SH DA10F1');
+    expect(hondaSent).toContain('AT SH DA18F1');
+    expect(hondaSent.some((c) => /^AT SH [0-9A-F]{8}$/i.test(c))).toBe(false);
   });
 
   test('VagTp20Protocol с расширенным профилем vag_tp20_ext опрашивает группы 015/032/115 с прореживанием', async () => {

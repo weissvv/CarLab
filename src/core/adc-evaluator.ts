@@ -143,7 +143,13 @@ function buildChannel(
 function evalHeaterResist(rawVal: unknown, label: string, isRunning: boolean): AdcChannelResult {
   const ohm = toFinite(rawVal);
   if (ohm === null) {
-    return buildChannel(null, 'neutral', 'Нет данных', `Канал ${label} не передан в ответе ЭБУ`, 0);
+    return buildChannel(
+      null,
+      'neutral',
+      'Нет данных',
+      `Канал ${label} не передан блоком управления`,
+      0
+    );
   }
   const ratio = Math.min(1, ohm / 60);
   if (ohm >= 4 && ohm <= 30) {
@@ -151,7 +157,7 @@ function evalHeaterResist(rawVal: unknown, label: string, isRunning: boolean): A
       ohm,
       'ok',
       'Норма',
-      `Сопротивление нагревателя ${label} в норме (4–30\u00A0Ом)`,
+      `Сопротивление нагревателя (${label}) в норме (4–30\u00A0Ом)`,
       ratio
     );
   }
@@ -159,8 +165,8 @@ function evalHeaterResist(rawVal: unknown, label: string, isRunning: boolean): A
     return buildChannel(
       ohm,
       'warn',
-      'Высокое сопр.',
-      `Повышенное сопротивление ${label} (>30 Ом). Проверьте разъём`,
+      'Высокое сопротивление',
+      `Повышенное сопротивление нагревателя (${label}, >30 Ом). Проверьте разъём`,
       ratio
     );
   }
@@ -169,7 +175,7 @@ function evalHeaterResist(rawVal: unknown, label: string, isRunning: boolean): A
       ohm,
       'danger',
       'Обрыв цепи',
-      `Сопротивление ${label} >60 Ом — обрыв цепи нагревателя`,
+      `Сопротивление (${label}) >60 Ом — обрыв цепи нагревателя`,
       ratio
     );
   }
@@ -177,8 +183,8 @@ function evalHeaterResist(rawVal: unknown, label: string, isRunning: boolean): A
     return buildChannel(
       ohm,
       'danger',
-      'КЗ цепи',
-      `Сопротивление ${label} <4 Ом — короткое замыкание нагревателя`,
+      'Короткое замыкание',
+      `Сопротивление (${label}) <4 Ом — короткое замыкание нагревателя`,
       ratio
     );
   }
@@ -186,16 +192,16 @@ function evalHeaterResist(rawVal: unknown, label: string, isRunning: boolean): A
     return buildChannel(
       ohm,
       'info',
-      'Выкл (ДВС заглушен)',
-      `Подогрев ${label} включается ЭБУ после запуска двигателя`,
+      'Выкл (двигатель заглушен)',
+      `Подогрев (${label}) включается после запуска двигателя`,
       0
     );
   }
   return buildChannel(
     ohm,
     'warn',
-    '0 Ом / выкл',
-    `Нагреватель ${label} не активен или нет измерения`,
+    'Выключен (0 Ом)',
+    `Нагреватель (${label}) не активен или нет измерения`,
     0
   );
 }
@@ -239,7 +245,7 @@ export function evaluateAdcHealth(input: AdcEvaluationInput): AdcEvaluationResul
         voltV !== null &&
         voltV >= 11.2);
 
-  // 1. ДМРВ (Bosch HFM5 0 280 218 116 для М73; для CAN-блоков ВАЗ — оценка без допусков HFM5 116)
+  // 1. Датчик расхода воздуха / давления во впуске
   let maf: AdcChannelResult;
   if (mafV === null) {
     maf = buildChannel(
@@ -247,8 +253,8 @@ export function evaluateAdcHealth(input: AdcEvaluationInput): AdcEvaluationResul
       'neutral',
       'Нет данных',
       isCanUdsProfile
-        ? 'Канал ДАД / ДМРВ не передан в ответе ЭБУ'
-        : 'Канал ДМРВ не передан в ответе ЭБУ',
+        ? 'Канал датчика воздуха не передан блоком управления'
+        : 'Канал датчика расхода воздуха не передан блоком управления',
       0,
       'var(--text-primary)'
     );
@@ -258,8 +264,8 @@ export function evaluateAdcHealth(input: AdcEvaluationInput): AdcEvaluationResul
       maf = buildChannel(
         mafV,
         'danger',
-        'КЗ на массу',
-        'Сигнал ДАД (MAP) < 0.25 В. Замыкание цепи датчика на массу',
+        'Замыкание на массу',
+        'Сигнал датчика давления во впуске < 0.25 В. Замыкание цепи на массу',
         mapRatio,
         'var(--apple-rose)'
       );
@@ -267,8 +273,8 @@ export function evaluateAdcHealth(input: AdcEvaluationInput): AdcEvaluationResul
       maf = buildChannel(
         mafV,
         'danger',
-        'Обрыв цепи (5В)',
-        'Сигнал ДАД (MAP) > 4.75 В. Обрыв сигнальной цепи или массы',
+        'Обрыв цепи',
+        'Сигнал датчика давления во впуске > 4.75 В. Обрыв провода или массы',
         mapRatio,
         'var(--apple-rose)'
       );
@@ -276,8 +282,8 @@ export function evaluateAdcHealth(input: AdcEvaluationInput): AdcEvaluationResul
       maf = buildChannel(
         mafV,
         'ok',
-        'ДАД покой ОК',
-        'Покой: атмосферное давление в норме (3.2–4.6\u00A0В)',
+        'Норма (покой)',
+        'Двигатель заглушен: атмосферное давление в норме (3.2–4.6\u00A0В)',
         mapRatio,
         'var(--apple-green)'
       );
@@ -285,10 +291,10 @@ export function evaluateAdcHealth(input: AdcEvaluationInput): AdcEvaluationResul
       maf = buildChannel(
         mafV,
         'ok',
-        isRunning ? 'ДАД активен' : 'Цепь исправна',
+        isRunning ? 'Активен' : 'Цепь исправна',
         isRunning
-          ? 'Двигатель запущен: сигнал ДАД (MAP) в рабочем диапазоне (0.25–4.75\u00A0В)'
-          : 'Сигнал ДАД (MAP) в допустимом диапазоне цепи (0.25–4.75\u00A0В)',
+          ? 'Двигатель запущен: сигнал датчика давления во впуске в рабочем диапазоне'
+          : 'Сигнал датчика давления во впуске в допустимом диапазоне (0.25–4.75\u00A0В)',
         mapRatio,
         'var(--apple-green)'
       );
@@ -300,7 +306,7 @@ export function evaluateAdcHealth(input: AdcEvaluationInput): AdcEvaluationResul
         mafV,
         'danger',
         'Выход за пределы',
-        'Напряжение канала расхода воздуха > 4.9 В (обрыв / замыкание на +5В)',
+        'Напряжение датчика воздуха > 4.9 В (обрыв или замыкание на +5 В)',
         canRatio,
         'var(--apple-rose)'
       );
@@ -309,7 +315,7 @@ export function evaluateAdcHealth(input: AdcEvaluationInput): AdcEvaluationResul
         mafV,
         'ok',
         isRunning ? 'Активен' : 'Цепь исправна',
-        'АЦП CAN-блока ВАЗ (без оценки аналогового Bosch HFM5 116)',
+        'Сигнал датчика воздуха в допустимом рабочем диапазоне',
         canRatio,
         'var(--apple-green)'
       );
@@ -322,7 +328,7 @@ export function evaluateAdcHealth(input: AdcEvaluationInput): AdcEvaluationResul
           mafV,
           'ok',
           'Идеал',
-          'Покой: Новый датчик (0.996–1.020\u00A0В)',
+          'Заглушен: новый исправный датчик (0.996–1.020\u00A0В)',
           mafRatio,
           'var(--apple-green)'
         );
@@ -331,7 +337,7 @@ export function evaluateAdcHealth(input: AdcEvaluationInput): AdcEvaluationResul
           mafV,
           'ok',
           'Норма',
-          'Покой: Рабочий датчик (1.021–1.035\u00A0В)',
+          'Заглушен: рабочий датчик (1.021–1.035\u00A0В)',
           mafRatio,
           'var(--apple-green)'
         );
@@ -340,7 +346,7 @@ export function evaluateAdcHealth(input: AdcEvaluationInput): AdcEvaluationResul
           mafV,
           'warn',
           'Износ',
-          'Покой: Износ кристалла. Повышенный расход топлива',
+          'Заглушен: износ датчика, возможен повышенный расход топлива',
           mafRatio,
           'var(--apple-amber)'
         );
@@ -348,8 +354,8 @@ export function evaluateAdcHealth(input: AdcEvaluationInput): AdcEvaluationResul
         maf = buildChannel(
           mafV,
           'danger',
-          'Выше допуска',
-          'Покой >1.050 В (выше допуска Bosch HFM5 116). Проверьте массы, питание и датчик',
+          'Выше нормы',
+          'Заглушен: >1.050 В (выше допуска). Проверьте массы, питание и датчик',
           mafRatio,
           'var(--apple-rose)'
         );
@@ -357,8 +363,8 @@ export function evaluateAdcHealth(input: AdcEvaluationInput): AdcEvaluationResul
         maf = buildChannel(
           mafV,
           'danger',
-          'Ниже допуска',
-          'Покой <0.996 В (ниже допуска Bosch HFM5 116). Проверьте массы и цепь датчика',
+          'Ниже нормы',
+          'Заглушен: <0.996 В (ниже допуска). Проверьте массы и проводку датчика',
           mafRatio,
           'var(--apple-rose)'
         );
@@ -368,7 +374,7 @@ export function evaluateAdcHealth(input: AdcEvaluationInput): AdcEvaluationResul
         mafV,
         'ok',
         'Активен',
-        'Двигатель запущен: динамический отклик расхода воздуха',
+        'Двигатель запущен: рабочий отклик датчика расхода воздуха',
         mafRatio,
         'var(--apple-green)'
       );
@@ -384,19 +390,25 @@ export function evaluateAdcHealth(input: AdcEvaluationInput): AdcEvaluationResul
     }
   }
 
-  // 2. ДПДЗ (Датчик положения дроссельной заслонки; для CAN-блоков ВАЗ — E-Gas)
+  // 2. Датчик положения дроссельной заслонки
   const tpsV = toFinite(adc.tps);
   let tps: AdcChannelResult;
   if (tpsV === null) {
-    tps = buildChannel(null, 'neutral', 'Нет данных', 'Канал ДПДЗ не передан в ответе ЭБУ', 0);
+    tps = buildChannel(
+      null,
+      'neutral',
+      'Нет данных',
+      'Канал датчика дросселя не передан блоком управления',
+      0
+    );
   } else if (isCanUdsProfile) {
     const tpsRatio = Math.min(1, Math.max(0, tpsV / 5.0));
     if (tpsV < 0.25) {
       tps = buildChannel(
         tpsV,
         'danger',
-        'КЗ на массу',
-        'Сигнал дросселя E-Gas < 0.25 В. Замыкание цепи на массу',
+        'Замыкание на массу',
+        'Сигнал электронного дросселя < 0.25 В. Замыкание цепи на массу',
         tpsRatio
       );
     } else if (tpsV > 4.75) {
@@ -404,15 +416,15 @@ export function evaluateAdcHealth(input: AdcEvaluationInput): AdcEvaluationResul
         tpsV,
         'danger',
         'Обрыв цепи',
-        'Сигнал дросселя E-Gas > 4.75 В. Обрыв цепи или массы',
+        'Сигнал электронного дросселя > 4.75 В. Обрыв провода или массы',
         tpsRatio
       );
     } else {
       tps = buildChannel(
         tpsV,
         'ok',
-        'E-Gas в норме',
-        'Канал 1 электронного дросселя в рабочем диапазоне (0.25–4.75\u00A0В)',
+        'Норма',
+        'Датчик электронного дросселя в рабочем диапазоне (0.25–4.75\u00A0В)',
         tpsRatio
       );
     }
@@ -423,7 +435,7 @@ export function evaluateAdcHealth(input: AdcEvaluationInput): AdcEvaluationResul
         tpsV,
         'ok',
         'Закрыта (0%)',
-        'Калибровка нуля заслонки в норме (0.35–0.65\u00A0В)',
+        'Начальное положение заслонки в норме (0.35–0.65\u00A0В)',
         tpsRatio
       );
     } else if (tpsV > 0.65 && tpsV <= 0.75) {
@@ -433,7 +445,7 @@ export function evaluateAdcHealth(input: AdcEvaluationInput): AdcEvaluationResul
           tpsV,
           'info',
           `Приоткрыта (~${openPct}%)`,
-          'Флаг ХХ снят: педаль газа слегка нажата',
+          'Педаль газа слегка нажата (не холостой ход)',
           tpsRatio
         );
       } else {
@@ -458,8 +470,8 @@ export function evaluateAdcHealth(input: AdcEvaluationInput): AdcEvaluationResul
       tps = buildChannel(
         tpsV,
         'danger',
-        'КЗ на массу',
-        'Напряжение < 0.35 В. Замыкание сигнального провода на корпус',
+        'Замыкание на массу',
+        'Напряжение < 0.35 В. Замыкание сигнального провода на кузов',
         tpsRatio
       );
     } else {
@@ -473,14 +485,14 @@ export function evaluateAdcHealth(input: AdcEvaluationInput): AdcEvaluationResul
     }
   }
 
-  // 3. Бортовая сеть (АКБ / Генератор)
+  // 3. Бортовая сеть (Аккумулятор / Генератор)
   let volt: AdcChannelResult;
   if (voltV === null) {
     volt = buildChannel(
       null,
       'neutral',
       'Нет данных',
-      'Канал напряжения бортсети не передан в ответе ЭБУ',
+      'Канал напряжения бортсети не передан блоком управления',
       0
     );
   } else {
@@ -490,16 +502,16 @@ export function evaluateAdcHealth(input: AdcEvaluationInput): AdcEvaluationResul
         volt = buildChannel(
           voltV,
           'ok',
-          'АКБ заряжен',
-          'Покой: Напряжение батареи в норме (80-100% заряда)',
+          'Аккумулятор заряжен',
+          'Заглушен: напряжение батареи в норме (80–100% заряда)',
           voltRatio
         );
       } else if (voltV >= 12.0) {
         volt = buildChannel(
           voltV,
           'warn',
-          'Разряжен АКБ',
-          'Покой: Низкое напряжение батареи (требуется подзарядка)',
+          'Аккумулятор разряжен',
+          'Заглушен: низкое напряжение батареи (требуется подзарядка)',
           voltRatio
         );
       } else {
@@ -507,7 +519,7 @@ export function evaluateAdcHealth(input: AdcEvaluationInput): AdcEvaluationResul
           voltV,
           'danger',
           'Глубокий разряд',
-          'Покой: Напряжение АКБ < 12.0 В. Риск отказа запуска',
+          'Заглушен: напряжение < 12.0 В. Риск отказа запуска двигателя',
           voltRatio
         );
       }
@@ -515,8 +527,8 @@ export function evaluateAdcHealth(input: AdcEvaluationInput): AdcEvaluationResul
       volt = buildChannel(
         voltV,
         'ok',
-        'Зарядка ОК',
-        'Работа: Генератор выдает стабильные 13.8–14.7\u00A0В',
+        'Зарядка в норме',
+        'Работает: генератор выдаёт стабильные 13.8–14.7\u00A0В',
         voltRatio
       );
     } else if (voltV >= 13.2 && voltV < 13.8) {
@@ -524,7 +536,7 @@ export function evaluateAdcHealth(input: AdcEvaluationInput): AdcEvaluationResul
         voltV,
         'warn',
         'Под нагрузкой',
-        'Работа: Небольшая просадка напряжения генератора',
+        'Работает: небольшая просадка напряжения генератора',
         voltRatio
       );
     } else if (voltV < 13.2) {
@@ -532,7 +544,7 @@ export function evaluateAdcHealth(input: AdcEvaluationInput): AdcEvaluationResul
         voltV,
         'danger',
         'Недозаряд',
-        'Работа: Генератор не справляется (<13.2В). Проверьте ремень/щетки',
+        'Работает: генератор не справляется (<13.2 В). Проверьте ремень и щётки',
         voltRatio
       );
     } else {
@@ -540,17 +552,23 @@ export function evaluateAdcHealth(input: AdcEvaluationInput): AdcEvaluationResul
         voltV,
         'danger',
         'Перезаряд',
-        'Работа: Опасное перенапряжение (>14.7В). Пробит реле-регулятор',
+        'Работает: опасное перенапряжение (>14.7 В). Неисправен регулятор напряжения',
         voltRatio
       );
     }
   }
 
-  // 4. ДТОЖ (Охлаждающая жидкость)
+  // 4. Датчик температуры двигателя
   const tempV = toFinite(adc.temp);
   let temp: AdcChannelResult;
   if (tempV === null) {
-    temp = buildChannel(null, 'neutral', 'Нет данных', 'Канал ДТОЖ не передан в ответе ЭБУ', 0);
+    temp = buildChannel(
+      null,
+      'neutral',
+      'Нет данных',
+      'Канал датчика температуры двигателя не передан блоком управления',
+      0
+    );
   } else {
     const tempRatio = tempV / 5.0;
     if (tempV >= 0.2 && tempV <= 4.8) {
@@ -558,33 +576,39 @@ export function evaluateAdcHealth(input: AdcEvaluationInput): AdcEvaluationResul
         tempV,
         'ok',
         'Цепь исправна',
-        'Терморезистор ДТОЖ в пределах рабочего диапазона',
+        'Датчик температуры двигателя в рабочем диапазоне',
         tempRatio
       );
     } else if (tempV > 4.8) {
       temp = buildChannel(
         tempV,
         'danger',
-        'Обрыв цепи (5В)',
-        'Опорное напряжение 5.0 В. Обрыв провода датчика',
+        'Обрыв цепи',
+        'Около 5.0 В — обрыв провода датчика температуры двигателя',
         tempRatio
       );
     } else {
       temp = buildChannel(
         tempV,
         'danger',
-        'КЗ на массу (0В)',
-        'Замыкание сигнальной цепи ДТОЖ на массу автомобиля',
+        'Замыкание на массу',
+        'Замыкание провода датчика температуры двигателя на кузов',
         tempRatio
       );
     }
   }
 
-  // 5. ДТВ (Температура впускного воздуха)
+  // 5. Датчик температуры воздуха на впуске
   const airV = toFinite(adc.airTemp);
   let airTemp: AdcChannelResult;
   if (airV === null) {
-    airTemp = buildChannel(null, 'neutral', 'Нет данных', 'Канал ДТВ не передан в ответе ЭБУ', 0);
+    airTemp = buildChannel(
+      null,
+      'neutral',
+      'Нет данных',
+      'Канал датчика температуры воздуха не передан блоком управления',
+      0
+    );
   } else {
     const airRatio = airV / 5.0;
     if (airV >= 0.2 && airV <= 4.8) {
@@ -592,29 +616,29 @@ export function evaluateAdcHealth(input: AdcEvaluationInput): AdcEvaluationResul
         airV,
         'ok',
         'Цепь исправна',
-        'Терморезистор воздуха в рабочем диапазоне',
+        'Датчик температуры воздуха в рабочем диапазоне',
         airRatio
       );
     } else if (airV > 4.8) {
       airTemp = buildChannel(
         airV,
         'danger',
-        'Обрыв цепи (5В)',
-        'Опорные 5.0 В. Обрыв проводки ДТВ',
+        'Обрыв цепи',
+        'Около 5.0 В — обрыв провода датчика температуры воздуха',
         airRatio
       );
     } else {
       airTemp = buildChannel(
         airV,
         'danger',
-        'КЗ на массу (0В)',
-        'Замыкание цепи датчика температуры воздуха на массу',
+        'Замыкание на массу',
+        'Замыкание провода датчика температуры воздуха на кузов',
         airRatio
       );
     }
   }
 
-  // 6. ДК1 (Управляющий лямбда-зонд с анализом амплитуды скользящего окна)
+  // 6. Датчик кислорода 1 (до катализатора)
   const o2V = toFinite(adc.o2);
   const isColdWarmup = Boolean(
     isRunning &&
@@ -625,7 +649,13 @@ export function evaluateAdcHealth(input: AdcEvaluationInput): AdcEvaluationResul
   const o2AdcWindow = prevWindow;
   if (o2V === null) {
     o2OutSince = 0;
-    o2 = buildChannel(null, 'neutral', 'Нет данных', 'Канал ДК1 не передан в ответе ЭБУ', 0);
+    o2 = buildChannel(
+      null,
+      'neutral',
+      'Нет данных',
+      'Канал датчика кислорода 1 не передан блоком управления',
+      0
+    );
   } else {
     const o2Ratio = o2V / 1.0;
     if (!skipWindowPush || o2AdcWindow.length === 0) {
@@ -655,7 +685,7 @@ export function evaluateAdcHealth(input: AdcEvaluationInput): AdcEvaluationResul
       o2 = buildChannel(
         o2V,
         'info',
-        'ДВС заглушен',
+        'Двигатель заглушен',
         'Опорное напряжение ~0.45 В при включённом зажигании — норма',
         o2Ratio
       );
@@ -666,7 +696,7 @@ export function evaluateAdcHealth(input: AdcEvaluationInput): AdcEvaluationResul
           o2V,
           'ok',
           'Регулирование',
-          'Активное переключение лямбда-зонда (0.1–0.9\u00A0В)',
+          'Активное регулирование смеси датчиком кислорода (0.1–0.9\u00A0В)',
           o2Ratio
         );
       } else if (isColdWarmup) {
@@ -674,15 +704,15 @@ export function evaluateAdcHealth(input: AdcEvaluationInput): AdcEvaluationResul
           o2V,
           'info',
           'Прогрев',
-          'Двигатель прогревается — опорные ~0.45\u00A0В до готовности ДК1 (норма)',
+          'Двигатель прогревается — опорные ~0.45\u00A0В до прогрева датчика (норма)',
           o2Ratio
         );
       } else {
         o2 = buildChannel(
           o2V,
           'warn',
-          'Прогрев / Опорное',
-          'Опорные ~0.45\u00A0В. Зонд прогревается или петля ОС разомкнута',
+          'Прогрев / ожидание',
+          'Опорные ~0.45\u00A0В. Датчик прогревается или контроль смеси временно неактивен',
           o2Ratio
         );
       }
@@ -693,15 +723,15 @@ export function evaluateAdcHealth(input: AdcEvaluationInput): AdcEvaluationResul
           o2V,
           'warn',
           'Завис (бедная)',
-          'Нет переключений ДК1 в замкнутой петле (>3\u00A0с, размах <0.15\u00A0В)',
+          'Датчик кислорода 1 не переключается более 3\u00A0с (размах <0.15\u00A0В)',
           o2Ratio
         );
       } else {
         o2 = buildChannel(
           o2V,
           'ok',
-          'Бедная зона',
-          'Сигнал ДК1 в зоне бедной смеси (0.1–0.4\u00A0В)',
+          'Бедная смесь',
+          'Сигнал датчика кислорода 1 в зоне бедной смеси (0.1–0.4\u00A0В)',
           o2Ratio
         );
       }
@@ -712,15 +742,15 @@ export function evaluateAdcHealth(input: AdcEvaluationInput): AdcEvaluationResul
           o2V,
           'warn',
           'Завис (богатая)',
-          'Нет переключений ДК1 в замкнутой петле (>3\u00A0с, размах <0.15\u00A0В)',
+          'Датчик кислорода 1 не переключается более 3\u00A0с (размах <0.15\u00A0В)',
           o2Ratio
         );
       } else {
         o2 = buildChannel(
           o2V,
           'ok',
-          'Богатая зона',
-          'Сигнал ДК1 в зоне богатой смеси (0.5–0.9\u00A0В)',
+          'Богатая смесь',
+          'Сигнал датчика кислорода 1 в зоне богатой смеси (0.5–0.9\u00A0В)',
           o2Ratio
         );
       }
@@ -729,8 +759,8 @@ export function evaluateAdcHealth(input: AdcEvaluationInput): AdcEvaluationResul
       o2 = buildChannel(
         o2V,
         'info',
-        'Отсечка (ПХХ)',
-        'Торможение двигателем: топливоподача отключена (норма)',
+        'Отсечка топлива',
+        'Торможение двигателем: подача топлива отключена (норма)',
         o2Ratio
       );
     } else {
@@ -740,7 +770,7 @@ export function evaluateAdcHealth(input: AdcEvaluationInput): AdcEvaluationResul
           o2V,
           'danger',
           'Залипание сигнала',
-          'Сигнал удерживается вне 0.05-0.95 В более 3.5 с',
+          'Сигнал удерживается вне диапазона 0.05–0.95 В более 3.5 с',
           o2Ratio
         );
       } else {
@@ -748,14 +778,14 @@ export function evaluateAdcHealth(input: AdcEvaluationInput): AdcEvaluationResul
           o2V,
           'warn',
           'Пик сигнала',
-          'Кратковременный выход за 0.05-0.95 В (проверка длительности...)',
+          'Кратковременный выход за 0.05–0.95 В (проверка длительности...)',
           o2Ratio
         );
       }
     }
   }
 
-  // 7. ДК2 (Диагностический лямбда-зонд)
+  // 7. Датчик кислорода 2 (после катализатора)
   const o2_2V = toFinite(adc.o2_2);
   let o2_2: AdcChannelResult;
   if (isEuro2Mode) {
@@ -769,7 +799,13 @@ export function evaluateAdcHealth(input: AdcEvaluationInput): AdcEvaluationResul
     );
   } else if (o2_2V === null) {
     o2_2OutSince = 0;
-    o2_2 = buildChannel(null, 'neutral', 'Нет данных', 'Канал ДК2 не передан в ответе ЭБУ', 0);
+    o2_2 = buildChannel(
+      null,
+      'neutral',
+      'Нет данных',
+      'Канал датчика кислорода 2 не передан блоком управления',
+      0
+    );
   } else {
     const o2_2Ratio = o2_2V / 1.0;
     if (!isRunning && o2_2V >= 0.38 && o2_2V <= 0.52) {
@@ -777,7 +813,7 @@ export function evaluateAdcHealth(input: AdcEvaluationInput): AdcEvaluationResul
       o2_2 = buildChannel(
         o2_2V,
         'info',
-        'ДВС заглушен',
+        'Двигатель заглушен',
         'Опорное напряжение ~0.45 В при включённом зажигании — норма',
         o2_2Ratio
       );
@@ -787,7 +823,7 @@ export function evaluateAdcHealth(input: AdcEvaluationInput): AdcEvaluationResul
         o2_2V,
         'ok',
         'Сигнал в норме',
-        'Стабильный уровень ДК2 после нейтрализатора (0.55–0.78\u00A0В)',
+        'Стабильный сигнал после катализатора (0.55–0.78\u00A0В)',
         o2_2Ratio
       );
     } else if (o2_2V >= 0.42 && o2_2V <= 0.48) {
@@ -797,15 +833,15 @@ export function evaluateAdcHealth(input: AdcEvaluationInput): AdcEvaluationResul
           o2_2V,
           'info',
           'Прогрев',
-          'Двигатель прогревается — опорные ~0.45 В до нагрева ДК2 (норма)',
+          'Двигатель прогревается — опорные ~0.45 В до нагрева датчика (норма)',
           o2_2Ratio
         );
       } else {
         o2_2 = buildChannel(
           o2_2V,
           'warn',
-          'Прогрев / Опорное',
-          'Опорное напряжение ненагретого зонда',
+          'Прогрев / ожидание',
+          'Опорное напряжение ненагретого датчика кислорода',
           o2_2Ratio
         );
       }
@@ -815,7 +851,7 @@ export function evaluateAdcHealth(input: AdcEvaluationInput): AdcEvaluationResul
         o2_2V,
         'warn',
         'Бедный отклик',
-        'Напряжение ниже типового диапазона после нейтрализатора',
+        'Напряжение ниже обычного диапазона после катализатора',
         o2_2Ratio
       );
     } else if (o2_2V > 0.78 && o2_2V <= 0.95) {
@@ -824,7 +860,7 @@ export function evaluateAdcHealth(input: AdcEvaluationInput): AdcEvaluationResul
         o2_2V,
         'warn',
         'Богатый отклик',
-        'Повышенный уровень напряжения ДК2',
+        'Повышенный уровень напряжения датчика кислорода 2',
         o2_2Ratio
       );
     } else if (flags2101?.fuelCut && o2_2V < 0.05) {
@@ -832,8 +868,8 @@ export function evaluateAdcHealth(input: AdcEvaluationInput): AdcEvaluationResul
       o2_2 = buildChannel(
         o2_2V,
         'info',
-        'Отсечка (ПХХ)',
-        'Торможение двигателем: отсечка топлива (норма)',
+        'Отсечка топлива',
+        'Торможение двигателем: подача топлива отключена (норма)',
         o2_2Ratio
       );
     } else {
@@ -843,7 +879,7 @@ export function evaluateAdcHealth(input: AdcEvaluationInput): AdcEvaluationResul
           o2_2V,
           'danger',
           'Ошибка сигнала',
-          'Сигнал удерживается вне 0.05-0.95 В более 3.5 с',
+          'Сигнал удерживается вне диапазона 0.05–0.95 В более 3.5 с',
           o2_2Ratio
         );
       } else {
@@ -851,18 +887,24 @@ export function evaluateAdcHealth(input: AdcEvaluationInput): AdcEvaluationResul
           o2_2V,
           'warn',
           'Пик сигнала',
-          'Кратковременный выход за 0.05-0.95 В (проверка длительности...)',
+          'Кратковременный выход за 0.05–0.95 В (проверка длительности...)',
           o2_2Ratio
         );
       }
     }
   }
 
-  // 8. ДНД (Датчик неровной дороги)
+  // 8. Датчик неровной дороги
   const roughV = toFinite(adc.roughRoad);
   let roughRoad: AdcChannelResult;
   if (roughV === null) {
-    roughRoad = buildChannel(null, 'neutral', 'Нет данных', 'Канал ДНД не передан в ответе ЭБУ', 0);
+    roughRoad = buildChannel(
+      null,
+      'neutral',
+      'Нет данных',
+      'Канал датчика неровной дороги не передан блоком управления',
+      0
+    );
   } else {
     const roughRatio = roughV / 5.0;
     if (roughV >= 2.2 && roughV <= 2.8) {
@@ -870,7 +912,7 @@ export function evaluateAdcHealth(input: AdcEvaluationInput): AdcEvaluationResul
         roughV,
         'ok',
         'Покой (~2.5 В)',
-        'Опорное напряжение акселерометра в норме (2.5 В)',
+        'Опорное напряжение датчика в норме (около 2.5 В)',
         roughRatio
       );
     } else if (roughV >= 0.5 && roughV <= 4.5) {
@@ -878,22 +920,22 @@ export function evaluateAdcHealth(input: AdcEvaluationInput): AdcEvaluationResul
         roughV,
         'info',
         'Динамика дороги',
-        'Акселерометр фиксирует ускорения и вибрации подвески',
+        'Датчик фиксирует неровности дороги и вибрации кузова',
         roughRatio
       );
     } else {
       roughRoad = buildChannel(
         roughV,
         'danger',
-        'Ошибка ДНД',
-        'Выход опорного напряжения за физический предел датчика',
+        'Неисправность',
+        'Выход напряжения за допустимый предел датчика',
         roughRatio
       );
     }
   }
 
-  // 9–10. Нагреватели ДК1 и ДК2 (Сопротивление спирали, Ом)
-  const o2Resist1 = evalHeaterResist(adc.o2Resist1, 'ДК1', isRunning);
+  // 9–10. Подогрев датчиков кислорода 1 и 2
+  const o2Resist1 = evalHeaterResist(adc.o2Resist1, 'датчик кислорода 1', isRunning);
   const o2Resist2 = isEuro2Mode
     ? buildChannel(
         toFinite(adc.o2Resist2),
@@ -902,9 +944,9 @@ export function evaluateAdcHealth(input: AdcEvaluationInput): AdcEvaluationResul
         'Исключён из оценки (режим Евро-2 без катализатора)',
         0
       )
-    : evalHeaterResist(adc.o2Resist2, 'ДК2', isRunning);
+    : evalHeaterResist(adc.o2Resist2, 'датчик кислорода 2', isRunning);
 
-  // 11. Клапан продувки адсорбера КПА (В)
+  // 11. Клапан продувки бака (В)
   const vpV = toFinite(adc.valvePurge);
   let valvePurge: AdcChannelResult;
   if (vpV === null) {
@@ -912,7 +954,7 @@ export function evaluateAdcHealth(input: AdcEvaluationInput): AdcEvaluationResul
       null,
       'neutral',
       'Нет данных',
-      'Канал КПА не передан в ответе ЭБУ',
+      'Канал клапана продувки бака не передан блоком управления',
       0
     );
   } else {
@@ -922,7 +964,7 @@ export function evaluateAdcHealth(input: AdcEvaluationInput): AdcEvaluationResul
         vpV,
         'danger',
         'Перенапряжение',
-        'Напряжение >14.8 В в цепи клапана продувки адсорбера',
+        'Напряжение >14.8 В в цепи клапана продувки бака',
         vpRatio
       );
     } else if (vpV < 0.5) {
@@ -930,7 +972,7 @@ export function evaluateAdcHealth(input: AdcEvaluationInput): AdcEvaluationResul
         vpV,
         'info',
         '0 В (выкл / нет)',
-        'Низкий уровень: клапан открыт, нет +12 В или канал не задействован в прошивке',
+        'Низкий уровень: клапан открыт, нет +12 В или канал не используется',
         vpRatio
       );
     } else {
@@ -938,7 +980,7 @@ export function evaluateAdcHealth(input: AdcEvaluationInput): AdcEvaluationResul
         vpV,
         'ok',
         'Цепь исправна',
-        'Напряжение в цепи клапана продувки адсорбера в норме',
+        'Напряжение в цепи клапана продувки бака в норме',
         vpRatio
       );
     }
@@ -973,21 +1015,19 @@ export function evaluateAdcHealth(input: AdcEvaluationInput): AdcEvaluationResul
   let summaryText: string;
   if (countDanger > 0) {
     orbStatus = 'danger';
-    summaryText = `Обнаружены неисправности цепей: ${countDanger} датч.`;
+    summaryText = `Обнаружены неисправности датчиков: ${countDanger}`;
   } else if (countWarn > 0) {
     orbStatus = 'warn';
-    summaryText = `Есть предупреждения по датчикам: ${countWarn} откл.`;
+    summaryText = `Есть предупреждения по датчикам: ${countWarn}`;
   } else if (countOk === 0 && countMissing > 0) {
     orbStatus = 'neutral';
-    summaryText = `Нет данных по электрическим цепям (${countMissing} кан.)`;
+    summaryText = `Нет данных по датчикам (${countMissing} каналов)`;
   } else if (countMissing > 0) {
     orbStatus = 'ok';
-    summaryText = `Проверенные цепи в норме (${countMissing} кан. без данных)`;
+    summaryText = `Проверенные датчики в норме (без данных: ${countMissing})`;
   } else {
     orbStatus = 'ok';
-    summaryText = isCanUdsProfile
-      ? 'Все электрические цепи датчиков CAN ЭБУ в норме'
-      : 'Все электрические цепи датчиков соответствуют норме М73';
+    summaryText = 'Все проверенные цепи датчиков в норме';
   }
 
   return {

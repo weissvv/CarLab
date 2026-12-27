@@ -191,6 +191,7 @@
   width: 100%;
   max-width: 440px;
   max-height: 80vh;
+  max-height: 80dvh;
   display: flex;
   flex-direction: column;
   background: rgba(22, 22, 26, 0.98);

@@ -5,6 +5,7 @@
 
 import { signal } from '@preact/signals';
 import { SpeedTestEngine, type SpeedTestMode, type SpeedTestSnapshot } from '../../core/speed-test';
+import { registerLazyFeatureHooks } from '../../state/feature-hooks';
 import { closeModal, isModalOpen, openModal } from '../../state/modals';
 
 export const speedTestEngine = new SpeedTestEngine();
@@ -66,3 +67,15 @@ export function resetSpeedTestFeatureState(): void {
   speedTestEngine.resetRun(true);
   syncSnapshot();
 }
+
+registerLazyFeatureHooks({
+  feedSpeedTestSample: (speedKmh) => {
+    feedSpeedTestSample(speedKmh);
+  },
+  isSpeedTestActiveOrOpen,
+  openSpeedTestModal,
+  reloadSpeedTestFromStorage: () => {
+    speedTestEngine.reloadFromStorage();
+    syncSnapshot();
+  }
+});

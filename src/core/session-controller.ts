@@ -8,8 +8,8 @@ import type { RawCommandLogger } from '../storage/raw-logger';
 import type { TripLogger, TripMeta } from '../storage/trip-logger';
 import { getActiveElmOptions, subscribeElmOptions } from './elm-options';
 import { normalizeFuelCalcConfig } from './fuel-calculator';
+import { BaseProtocol } from './protocols/base';
 import type { ItelmaM73Protocol } from './protocols/m73';
-import { Obd2Protocol } from './protocols/obd2';
 import { handleDisconnectedStateImpl, toggleConnectionImpl } from './session-connect';
 import {
   finishBusyOperation,
@@ -173,7 +173,7 @@ export class SessionController implements SessionInternalContext {
     this.activeProfile = this.profileManager
       ? this.profileManager.getActiveProfile()
       : { ...DEFAULT_FALLBACK_PROFILE };
-    this.protocol = this._createProtocolForProfile(this.activeProfile);
+    this.protocol = this._createOfflineProtocolStub(this.activeProfile);
     this.engineParams = this._loadEngineParams();
     this.protocol.setEngineParams?.(this.engineParams);
 
@@ -216,21 +216,94 @@ export class SessionController implements SessionInternalContext {
     return this._delayFn(ms);
   }
 
-  private _createProtocolForProfile(profile: VehicleProfile): SessionProtocolLike {
+  private _createOfflineProtocolStub(profile: VehicleProfile): SessionProtocolLike {
+    if (!profile || profile.protocolType === 'm73') {
+      return this.m73 as unknown as SessionProtocolLike;
+    }
+    const isVazExt = profile.protocolType === 'vaz_ext';
+    const isMikas = profile.protocolType === 'mikas_kwp';
+    const isObd = !isVazExt && !isMikas;
+    const isCanEms = profile.ecuFamily === 'vaz_ems31xx';
+    const caps = BaseProtocol.createDefaultCapabilities(
+      isObd
+        ? {
+            obd2: true,
+            freezeFrame: true,
+            readiness: true,
+            mode06: true,
+            canScan: true,
+            udsScan: Boolean(profile.enableUdsScan)
+          }
+        : isMikas
+          ? { adc: true, actuators: true, regulators: true, resetWithInit: true }
+          : {
+              adc: true,
+              actuators: true,
+              regulators: true,
+              resetWithInit: true,
+              vazBodyScan: true,
+              obd2: isCanEms
+            }
+    );
+    const stub: SessionProtocolLike = {
+      elm: this.elm,
+      isInitialized: false,
+      _isLazyStub: true,
+      latestData: BaseProtocol.createEmptyData(),
+      capabilities: caps,
+      customPids: Array.isArray(profile.customPids) ? [...profile.customPids] : [],
+      detectedProtocolName: profile.name,
+      isPureObd2: () => isObd || isCanEms,
+      isNativeKline: () => isMikas || (isVazExt && !isCanEms),
+      getDisplayName: () => profile.name || profile.shortBadge || '',
+      initEcu: async () => {
+        const real = await this.ensureProtocolReady();
+        return real.initEcu();
+      },
+      stopSession: async () => {},
+      checkEcuAlive: async () => false
+    };
+    return stub;
+  }
+
+  private async _createProtocolForProfile(profile: VehicleProfile): Promise<SessionProtocolLike> {
     if (!profile || profile.protocolType === 'm73') {
       return this.m73 as unknown as SessionProtocolLike;
     }
     const elmLike = this.elm as unknown as import('./types').ElmTransportLike;
-    const proto = this.profileManager
-      ? (this.profileManager.createProtocolInstance(
-          elmLike,
-          profile
-        ) as unknown as SessionProtocolLike)
-      : (new Obd2Protocol(elmLike, profile) as unknown as SessionProtocolLike);
+    let proto: SessionProtocolLike;
+    if (this.profileManager) {
+      proto = (await this.profileManager.createProtocolInstance(
+        elmLike,
+        profile
+      )) as unknown as SessionProtocolLike;
+    } else {
+      const { Obd2Protocol } = await import('./protocols/obd2');
+      proto = new Obd2Protocol(elmLike, profile) as unknown as SessionProtocolLike;
+    }
     if (proto && '_sharedM73' in proto) {
       proto._sharedM73 = this.m73;
     }
     return proto;
+  }
+
+  async ensureProtocolReady(): Promise<SessionProtocolLike> {
+    if (!this.activeProfile || this.activeProfile.protocolType === 'm73') {
+      this.protocol = this.m73 as unknown as SessionProtocolLike;
+      return this.protocol;
+    }
+    if (this.protocol && !this.protocol._isLazyStub) {
+      return this.protocol;
+    }
+    const targetId = this.activeProfile.id;
+    const real = await this._createProtocolForProfile(this.activeProfile);
+    if (this.activeProfile.id !== targetId) {
+      return this.getActiveProtocol();
+    }
+    this.protocol = real;
+    this.protocol.setEngineParams?.(this.engineParams);
+    this.applyProtocolCapabilities();
+    return this.protocol;
   }
 
   getActiveProtocol(): SessionProtocolLike {
@@ -280,7 +353,7 @@ export class SessionController implements SessionInternalContext {
         return `Подключено (${displayName})`;
       }
     }
-    return 'Подключено к ЭБУ';
+    return 'Подключено';
   }
 
   isEcuChannelReady(): boolean {
@@ -375,9 +448,7 @@ export class SessionController implements SessionInternalContext {
     }
     const activeProto = this.getActiveProtocol();
     const hasNativeObdFuel = Boolean(
-      activeProto &&
-        (activeProto instanceof Obd2Protocol ||
-          (typeof activeProto.isPureObd2 === 'function' && activeProto.isPureObd2()))
+      activeProto && typeof activeProto.isPureObd2 === 'function' && activeProto.isPureObd2()
     );
     if (!hasNativeObdFuel) {
       updateGenericTripFuel(this._tripFuelTracker, data);
@@ -597,6 +668,8 @@ export class SessionController implements SessionInternalContext {
     this.protocol?.resetTripFuelStats?.();
     this.protocol?._canDelegate?.resetTripFuelStats?.();
     this.protocol?._canDelegate?._obdFallback?.resetTripFuelStats?.();
+    this.protocol?._ems31xxDelegate?.resetTripFuelStats?.();
+    this.protocol?._ems31xxDelegate?._obdFallback?.resetTripFuelStats?.();
   }
 
   startLogging(): void {
@@ -679,8 +752,8 @@ export class SessionController implements SessionInternalContext {
     } catch (e) {
       const msg = e instanceof Error ? e.message : String(e);
       this.callbacks.showAlert?.(
-        `Повторное сохранение не удалось: ${msg}\n\nВы можете выгрузить поездку из ОЗУ кнопкой CSV.`,
-        { title: 'Ошибка памяти' }
+        `Повторное сохранение не удалось: ${msg}\n\nВы можете выгрузить поездку кнопкой CSV.`,
+        { title: 'Ошибка сохранения' }
       );
     } finally {
       this._retryingUnsavedTrip = false;
@@ -700,7 +773,7 @@ export class SessionController implements SessionInternalContext {
           if (!trip?.records || trip.records.length === 0) {
             this.callbacks.showAlert?.(
               'Поездка не найдена в памяти устройства (возможно, была удалена из истории).',
-              { title: 'Экспорт лога' }
+              { title: 'Экспорт поездки' }
             );
             return;
           }
@@ -711,7 +784,7 @@ export class SessionController implements SessionInternalContext {
       await this.logger.exportToCsv();
     } catch (e) {
       const msg = e instanceof Error ? e.message : String(e);
-      this.callbacks.showAlert?.(`Ошибка экспорта поездки: ${msg}`, { title: 'Экспорт лога' });
+      this.callbacks.showAlert?.(`Ошибка экспорта поездки: ${msg}`, { title: 'Экспорт поездки' });
     }
   }
 
@@ -727,7 +800,7 @@ export class SessionController implements SessionInternalContext {
     if (!loaded || this.activeProfile.id !== targetId) return this.activeProfile;
     this.activeProfile = loaded;
     if (!this.protocol?.isInitialized) {
-      this.protocol = this._createProtocolForProfile(loaded);
+      this.protocol = await this._createProtocolForProfile(loaded);
       this.protocol.setEngineParams?.(this.engineParams);
       this.applyProtocolCapabilities();
     }
@@ -793,7 +866,7 @@ export class SessionController implements SessionInternalContext {
     this.resetTripFuelTracker();
     this.callbacks.onResetFeatureStatesOnProfileChange?.();
     this.activeProfile = resolvedProf;
-    this.protocol = this._createProtocolForProfile(resolvedProf);
+    this.protocol = await this._createProtocolForProfile(resolvedProf);
     this.protocol.setEngineParams?.(this.engineParams);
     this.applyProtocolCapabilities();
     this.callbacks.showToast?.(`Активный профиль: ${resolvedProf.name}`);
@@ -868,6 +941,10 @@ export class SessionController implements SessionInternalContext {
       // ignore invalid JSON
     }
     return { displacementL: 1.6, volumetricEfficiency: 0.85 };
+  }
+
+  reloadEngineParamsFromStorage(): EngineParams {
+    return this.setEngineParams(this._loadEngineParams());
   }
 
   setEngineParams(next: Partial<EngineParams> = {}): EngineParams {

@@ -132,7 +132,7 @@ export const FLAGS_CATALOG: readonly EcuFlagMeta[] = Object.freeze([
     alert: true,
     groups: ['m73', 'vaz_kline']
   },
-  { id: 'flagO2Ready', flagKey: 'o2Ready', label: 'Лямбда 1 готова', groups: ['m73'] },
+  { id: 'flagO2Ready', flagKey: 'o2Ready', label: 'Датчик кислорода 1 готов', groups: ['m73'] },
   { id: 'flagAc', flagKey: 'ac', label: 'Кондиционер', groups: ['m73'] },
   {
     id: 'flagFullLoad',
@@ -142,39 +142,39 @@ export const FLAGS_CATALOG: readonly EcuFlagMeta[] = Object.freeze([
   },
   { id: 'flagPurgeActive', flagKey: 'purgeActive', label: 'Продувка бака', groups: ['m73'] },
   { id: 'flagRoughRoad', flagKey: 'roughRoadFlag', label: 'Неровная дорога', groups: ['m73'] },
-  { id: 'flagO2Loop2', flagKey: 'o2_2_loop', label: 'Контроль ката', groups: ['m73'] },
+  { id: 'flagO2Loop2', flagKey: 'o2_2_loop', label: 'Контроль катализатора', groups: ['m73'] },
   {
     id: 'flagO2Ready2',
     flagKey: 'o2_2_ready',
-    label: 'Лямбда 2 готова',
+    label: 'Датчик кислорода 2 готов',
     groups: ['m73'],
     defaultHidden: true
   },
   {
     id: 'flagChassis',
     flagKey: 'chassis',
-    label: 'Движение авто',
+    label: 'Тип шасси (осн./альт.)',
     groups: ['m73'],
     defaultHidden: true
   },
   {
     id: 'flagStartChar',
     flagKey: 'startChar',
-    label: 'Пуск завершён',
+    label: 'Пусковая х-ка (Европа/Россия)',
     groups: ['m73'],
     defaultHidden: true
   },
   {
     id: 'flagBaseAdapt',
     flagKey: 'baseAdapt',
-    label: 'Базовая адаптация',
+    label: 'Адаптация смеси',
     groups: ['m73', 'vaz_kline'],
     defaultHidden: true
   },
   {
     id: 'flagMisfirePaused',
     flagKey: 'misfirePaused',
-    label: 'Пауза пропусков',
+    label: 'Пауза контроля пропусков',
     groups: ['m73'],
     defaultHidden: true
   }

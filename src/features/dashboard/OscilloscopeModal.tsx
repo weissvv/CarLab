@@ -168,7 +168,7 @@ function OscilloscopeModalContent({ engine }: { engine: OscilloscopeEngine }) {
             id="btnOscClear"
             class="glass-btn osc-btn"
             type="button"
-            title="Очистить буфер"
+            title="Очистить график"
             onClick={() => engine.clearHistory()}
           >
             <svg
@@ -197,9 +197,10 @@ function OscilloscopeModalContent({ engine }: { engine: OscilloscopeEngine }) {
                 class={maxPoints === pts ? 'seg-btn active' : 'seg-btn'}
                 type="button"
                 data-pts={pts}
+                title={`Показать последние ${pts} измерений`}
                 onClick={() => engine.setMaxPoints(pts)}
               >
-                {pts}т
+                {pts}
               </button>
             ))}
           </div>
@@ -211,7 +212,7 @@ function OscilloscopeModalContent({ engine }: { engine: OscilloscopeEngine }) {
                 : 'glass-btn osc-btn osc-btn-scale'
             }
             type="button"
-            title="Переключить масштаб"
+            title="Переключить масштаб графика"
             onClick={() => engine.toggleAutoScale()}
           >
             <svg
@@ -228,7 +229,7 @@ function OscilloscopeModalContent({ engine }: { engine: OscilloscopeEngine }) {
               <path d="m7 15 5 5 5-5" />
               <path d="m7 9 5-5 5 5" />
             </svg>
-            <span>{isAutoScale ? 'Авто' : 'Фикс'}</span>
+            <span>{isAutoScale ? 'Авто' : 'Фикс. шкала'}</span>
           </button>
         </div>
       </div>
