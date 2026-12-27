@@ -32,6 +32,15 @@ private final class ConnectCancellationGate: @unchecked Sendable {
     private var opGen: UInt64 = 0
     private var inFlight = false
 
+    /// Новое поколение без отмены in-flight подключения (для потока опроса).
+    func begin() -> UInt64 {
+        lock.lock()
+        opGen &+= 1
+        let gen = opGen
+        lock.unlock()
+        return gen
+    }
+
     func beginRequest(abortInFlight: () -> Void) -> UInt64 {
         lock.lock()
         opGen &+= 1
