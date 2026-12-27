@@ -3,25 +3,53 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { describe, expect, test, vi } from 'vitest';
 import { ensureDtcCatalogLoaded, lookupDtc } from '../src/core/dtc-catalog/index.ts';
+import { FormulaEngine } from '../src/core/formula-engine.ts';
 import { ItelmaM73Protocol } from '../src/core/protocols/m73.ts';
 import { MikasKwpProtocol } from '../src/core/protocols/mikas-kwp.ts';
 import { Obd2Protocol } from '../src/core/protocols/obd2.ts';
 import { VagTp20Protocol } from '../src/core/protocols/vag-tp20.ts';
 import { VazExtendedProtocol } from '../src/core/protocols/vaz.ts';
+import {
+  parseCcsHalla,
+  parseCcsKalina,
+  parseCcsPriora
+} from '../src/core/protocols/vaz-body/parsers-climate.ts';
 import { VAZ_BODY_MODULES, VazBodyScanner } from '../src/core/protocols/vaz-body-modules.ts';
+import { _extractNegativeResponse } from '../src/core/protocols/vaz-can/codec.ts';
+import { parseFrame220002 } from '../src/core/protocols/vaz-can/parsers-core.ts';
 import { VazCanUdsProtocol } from '../src/core/protocols/vaz-can-uds.ts';
 import { VazLegacyKlineProtocol } from '../src/core/protocols/vaz-legacy-kline.ts';
 import { parseRecorder2105Frame } from '../src/core/protocols/vaz-recorder.ts';
+import { canUseNativeStream } from '../src/core/session-native-stream.ts';
+import type { SessionInternalContext } from '../src/core/session-types.ts';
 import { SpeedTestEngine } from '../src/core/speed-test.ts';
 import type { ElmTransportLike } from '../src/core/types.ts';
 import { VehicleProfileManager } from '../src/core/vehicle-profiles.ts';
+import {
+  runMikasThrottleStep1Action,
+  runMikasThrottleStep2Action
+} from '../src/features/actuators/mikas-store.ts';
+import type { ActuatorsHost } from '../src/features/actuators/shared.ts';
+import { evaluateAndStoreAdcHealth } from '../src/features/adc/store.ts';
 import {
   clearAllHistoryAction,
   type DashboardLoggerHost,
   toggleLoggingAction
 } from '../src/features/dashboard/logger-store.ts';
 import { attachPointerDnd } from '../src/features/dashboard/pointer-dnd.ts';
+import {
+  amtCheckResult,
+  type DtcHost,
+  runAmtKissPointAdaptationAction,
+  runJatcoOilAgingResetAction
+} from '../src/features/dtc/store.ts';
 import { classifyManualCommand } from '../src/features/terminal/safety.ts';
+import { customSensors } from '../src/state/telemetry.ts';
+import {
+  parseSettingsBackup,
+  restoreSettingsBackup,
+  SETTINGS_BACKUP_FORMAT
+} from '../src/storage/settings-backup.ts';
 import { M73Native, NativeElm327BLE } from '../src/transports/native-bridge.ts';
 import { Elm327BLE } from '../src/transports/web-ble.ts';
 import { makeFakeElm } from './helpers/test-env.js';
@@ -491,5 +519,446 @@ describe('Audit regressions: Critical & High fixes', () => {
     expect(desc).not.toContain('Иммобилайзер');
     expect(desc).not.toContain('АПС');
     expect(desc).not.toContain('Микас');
+  });
+
+  test('Wave 1 H1: VazCanUdsProtocol.setActuatorSetpoint enforces forceSafetyRead while regulator bus is active', async () => {
+    let speedKmh = 0;
+    let rpmVal = 0;
+    const encodeIsoTp = (payload: Uint8Array): string => {
+      const hex = (n: number) => n.toString(16).toUpperCase().padStart(2, '0');
+      const len = payload.length;
+      const lines: string[] = [];
+      const first = [0x10 | ((len >> 8) & 0x0f), len & 0xff, ...payload.slice(0, 6)];
+      lines.push(`7E8 ${first.map(hex).join('')}`);
+      let offset = 6;
+      let seq = 1;
+      while (offset < len) {
+        const chunk = Array.from(payload.slice(offset, offset + 7));
+        while (chunk.length < 7) chunk.push(0x00);
+        lines.push(`7E8 ${[0x20 | (seq & 0x0f), ...chunk].map(hex).join('')}`);
+        offset += 7;
+        seq = (seq + 1) & 0x0f;
+      }
+      return lines.join('\r');
+    };
+    const build220001 = (): string => {
+      const b = new Uint8Array(67);
+      b[0] = 0x62;
+      b[1] = 0x00;
+      b[2] = 0x01;
+      b[4] = 140;
+      b[6] = 184;
+      const rpmRaw = Math.round(rpmVal * 4);
+      b[7] = (rpmRaw >> 8) & 0xff;
+      b[8] = rpmRaw & 0xff;
+      b[9] = Math.round(speedKmh / 1.25);
+      return encodeIsoTp(b);
+    };
+    const elm = makeScriptedElm((cmd) => {
+      if (cmd.startsWith('AT')) return 'OK';
+      if (cmd === '220001') return build220001();
+      if (cmd.startsWith('2F00')) return `7E8 046F00${cmd.slice(4, 6)}07`;
+      return 'OK';
+    });
+    const proto = new VazCanUdsProtocol(elm);
+    proto.nativeUdsActive = true;
+    proto.delay = async () => {};
+
+    expect(await proto.setActuatorSetpoint('55', 20, { keepBusConfig: true })).toBe(true);
+
+    // Пока forceSafetyRead не передан, повторный такт удержания проходит без 220001
+    const sendsBefore = elm.sent.filter((c) => c === '220001').length;
+    expect(await proto.setActuatorSetpoint('55', 25, { keepBusConfig: true })).toBe(true);
+    expect(elm.sent.filter((c) => c === '220001').length).toBe(sendsBefore);
+
+    // На периодическом safety-тике с forceSafetyRead: true движение или запуск ДВС блокирует удержание
+    rpmVal = 1000;
+    await expect(
+      proto.setActuatorSetpoint('55', 25, { keepBusConfig: true, forceSafetyRead: true })
+    ).rejects.toThrow(/0 об\/мин/);
+
+    rpmVal = 0;
+    speedKmh = 20;
+    await expect(
+      proto.setActuatorSetpoint('42', 100, { keepBusConfig: true, forceSafetyRead: true })
+    ).rejects.toThrow(/движении/);
+  });
+
+  test('Wave 1 H3: Mikas throttle calibration steps require fresh 0 km/h and 0 rpm and release active regulator', async () => {
+    let step1Called = 0;
+    let step2Called = 0;
+    let releasedId: string | null = null;
+    let freshSample: { speed: number; rpm: number } | null = { speed: 12, rpm: 0 };
+    let activeReg: { key: 'idleRpm'; idHex: '42'; rawByte: number } | null = {
+      key: 'idleRpm',
+      idHex: '42',
+      rawByte: 100
+    };
+
+    const host = {
+      getElm: () => ({ isConnected: true, log: () => {} }),
+      getActiveProtocol: () => ({
+        startThrottleCalibrationStep1: async () => {
+          step1Called += 1;
+          return { phase: 'awaiting_pedal_cycle', stepIndex: 2, message: 'ok' };
+        },
+        finishThrottleCalibrationStep2: async () => {
+          step2Called += 1;
+          return { phase: 'completed', stepIndex: 3, message: 'done' };
+        },
+        releaseActuatorControl: async (id: string) => {
+          releasedId = id;
+          return true;
+        }
+      }),
+      getM73Protocol: () => null,
+      getCurrentTab: () => 'tab-actuators',
+      isEcuChannelReady: () => true,
+      isActuatorBusy: () => false,
+      isPollingOrShouldBeConnected: () => false,
+      isOperationAborted: () => false,
+      getActiveRegulator: () => activeReg,
+      setActiveRegulator: (r: typeof activeReg) => {
+        activeReg = r;
+      },
+      resetRegHoldFailCount: () => {},
+      beginBusyOperation: () => {},
+      stopPolling: async () => {},
+      finishBusy: async () => {},
+      readFresh2101ForSafety: async () => freshSample,
+      showToast: () => {},
+      showConfirm: async () => true
+    } as unknown as ActuatorsHost;
+
+    // 1) При движении (12 км/ч) шаг 1 заблокирован, но активный регулятор возвращён ЭБУ
+    const blocked1 = await runMikasThrottleStep1Action(host);
+    expect(blocked1?.phase).toBe('preconditions_failed');
+    expect(step1Called).toBe(0);
+    expect(releasedId).toBe('42');
+
+    // 2) При запущенном ДВС (900 об/мин) шаг 2 заблокирован
+    freshSample = { speed: 0, rpm: 900 };
+    const blocked2 = await runMikasThrottleStep2Action(host);
+    expect(blocked2?.phase).toBe('preconditions_failed');
+    expect(step2Called).toBe(0);
+
+    // 3) При свежих 0 км/ч и 0 об/мин оба шага разрешены
+    freshSample = { speed: 0, rpm: 0 };
+    const ok1 = await runMikasThrottleStep1Action(host);
+    expect(ok1?.phase).toBe('awaiting_pedal_cycle');
+    expect(step1Called).toBe(1);
+    const ok2 = await runMikasThrottleStep2Action(host);
+    expect(ok2?.phase).toBe('completed');
+    expect(step2Called).toBe(1);
+  });
+
+  test('Wave 1 H4: AMT & Jatco transmission actions fail-closed when readFresh2101ForSafety fails or is missing', async () => {
+    const elm = makeScriptedElm(() => 'OK');
+    const alerts: string[] = [];
+    amtCheckResult.value = {
+      ok: true,
+      canProceed: true,
+      checks: [{ id: 'vehicle_stopped', label: 'Скорость', status: 'pass', detail: '0 км/ч' }],
+      initialKissPoint: 12.5,
+      sentCommands: []
+    };
+
+    const hostFailedRead = {
+      getElm: () => elm,
+      getActiveProtocol: () => ({ isInitialized: true, initEcu: async () => true }),
+      isEcuChannelReady: () => true,
+      isActuatorBusy: () => false,
+      isPollingOrShouldBeConnected: () => false,
+      beginBusyOperation: () => {},
+      stopPolling: async () => {},
+      finishBusy: async () => {},
+      readFresh2101ForSafety: async () => null,
+      logSys: () => {},
+      showToast: () => {},
+      showConfirm: async () => true,
+      showAlert: (m: string) => {
+        alerts.push(m);
+      }
+    } as unknown as DtcHost;
+
+    expect(await runAmtKissPointAdaptationAction(hostFailedRead)).toBeNull();
+    expect(alerts[0]).toMatch(/0 км\/ч/i);
+
+    const hostNoSafetyFn = {
+      ...hostFailedRead,
+      readFresh2101ForSafety: undefined
+    } as unknown as DtcHost;
+    expect(await runJatcoOilAgingResetAction(hostNoSafetyFn)).toBeNull();
+    expect(alerts[1]).toMatch(/Невозможно проверить скорость/i);
+    amtCheckResult.value = null;
+  });
+
+  test('Wave 1 H5: canUseNativeStream returns false once _nativeStreamUnsupported is latched', () => {
+    const ctx = {
+      isNativeApp: true,
+      _nativeStreamUnsupported: false,
+      elm: { supportsPollingStream: () => true },
+      m73: {
+        singleFrameSuffixSupported: true,
+        _headersFallbackActive: false,
+        _busConfigDirty: false,
+        _regulatorBusActive: false
+      },
+      protocol: null,
+      _needsAtSt10Restore: false,
+      isActuatorBusy: false,
+      _nativeBgActive: false,
+      currentTab: 'tab-dashboard',
+      getVisibilityState: () => 'visible',
+      isObd2Mode: () => false,
+      usesM73Pipeline: () => true
+    } as unknown as SessionInternalContext;
+
+    expect(canUseNativeStream(ctx)).toBe(true);
+    ctx._nativeStreamUnsupported = true;
+    expect(canUseNativeStream(ctx)).toBe(false);
+  });
+
+  test('Wave 1 H7: _extractNegativeResponse ignores 7F xx 78 and readRecorder220005 accepts glued 7F 22 78 + 62 00 05', async () => {
+    expect(_extractNegativeResponse('7E8 03 7F 22 78', '22')).toBeNull();
+    const realNeg = _extractNegativeResponse('7E8 03 7F 2F 78\r\n7E8 03 7F 2F 22', '2F');
+    expect(realNeg?.nrc).toBe(0x22);
+
+    const recorderBody = '00'.repeat(160);
+    const elm = makeScriptedElm((cmd) => {
+      if (cmd === '220005') return `7E8 03 7F 22 78\r\n620005${recorderBody}`;
+      return 'OK';
+    });
+    const proto = new VazCanUdsProtocol(elm);
+    proto.nativeUdsActive = true;
+    const rec = await proto.readRecorder220005();
+    expect(rec).toBeTruthy();
+  });
+
+  test('Wave 1 H8: evaluateAndStoreAdcHealth preserves customSensors and app-runtime passes customSensors in onAdcFrame', () => {
+    const runtimeSrc = fs.readFileSync(path.join(ROOT, 'src/app-runtime.ts'), 'utf8');
+    expect(runtimeSrc).toContain('{ adc: data.adc, customSensors: data.customSensors }');
+
+    const res = evaluateAndStoreAdcHealth({
+      adc: { volt: 13.8, temp: 1.2, maf: 1.0, tps: 0.5, o2: 0.45 },
+      customSensors: { adcPedal1V: 0.74, adcCngRailPressV: 2.15 }
+    });
+    expect(res).not.toBeNull();
+    expect(customSensors.value.adcPedal1V).toBe(0.74);
+    expect(customSensors.value.adcCngRailPressV).toBe(2.15);
+  });
+
+  test('Wave 1 C1, C2, H10-H13: pages.yml checks and native iOS/Android concurrency invariants', () => {
+    const pagesYml = fs.readFileSync(path.join(ROOT, '.github/workflows/pages.yml'), 'utf8');
+    expect(pagesYml).toContain('run: npm run check');
+
+    const swiftPlugin = fs.readFileSync(
+      path.join(ROOT, 'native/m73-ble-plugin/ios/Sources/M73BlePlugin/M73BlePlugin.swift'),
+      'utf8'
+    );
+    expect(swiftPlugin).toContain('private final class LifecycleGate');
+    expect(swiftPlugin).toContain('private final class HandoffBackgroundTask');
+    expect(swiftPlugin).toContain('gate.isStillBackground(myGen)');
+    expect(swiftPlugin).toContain('gate.isStillForeground(myGen)');
+
+    const ktPlugin = fs.readFileSync(
+      path.join(
+        ROOT,
+        'native/m73-ble-plugin/android/src/main/java/io/github/weissvv/carlab/ble/M73BlePlugin.kt'
+      ),
+      'utf8'
+    );
+    const onStopBlock = ktPlugin.slice(
+      ktPlugin.indexOf('override fun handleOnStop()'),
+      ktPlugin.indexOf('override fun handleOnStart()')
+    );
+    expect(onStopBlock).not.toContain('stopWithoutCollect()');
+
+    const ktBle = fs.readFileSync(
+      path.join(
+        ROOT,
+        'native/m73-ble-plugin/android/src/main/java/io/github/weissvv/carlab/ble/BleTransportManager.kt'
+      ),
+      'utf8'
+    );
+    expect(ktBle).toContain('staleNoResponseCallbacksExpected');
+    expect(ktBle).toContain('writeCmdRef != null && writeCmdRef === current');
+
+    const ktFgs = fs.readFileSync(
+      path.join(
+        ROOT,
+        'native/m73-ble-plugin/android/src/main/java/io/github/weissvv/carlab/ble/M73ForegroundService.kt'
+      ),
+      'utf8'
+    );
+    expect(ktFgs).toContain('private var serviceGen: Long = 0L');
+    expect(ktFgs).toContain('nm?.cancel(NOTIFICATION_ID)');
+
+    const ktPoller = fs.readFileSync(
+      path.join(
+        ROOT,
+        'native/m73-ble-plugin/android/src/main/java/io/github/weissvv/carlab/ble/BackgroundPoller.kt'
+      ),
+      'utf8'
+    );
+    expect(ktPoller).toContain('if (shouldCloseOrphan)');
+  });
+
+  test('Wave 2 M2 & M3: parseFrame220002 requires >= 45 bytes and climate parsers decode negative evapTemp', () => {
+    const tooShort = new Uint8Array(44);
+    tooShort[0] = 0x62;
+    tooShort[1] = 0x00;
+    tooShort[2] = 0x02;
+    expect(parseFrame220002(tooShort)).toBeNull();
+
+    const valid45 = new Uint8Array(45);
+    valid45[0] = 0x62;
+    valid45[1] = 0x00;
+    valid45[2] = 0x02;
+    valid45[43] = 0x01;
+    valid45[44] = 0x02; // total = 0x0102 = 258
+    const parsed = parseFrame220002(valid45);
+    expect(parsed?.misfires.total).toBe(258);
+
+    // -10.0°C = -100 = 0xFF9C -> little-endian 9C FF at offset 8
+    const makeClimateHex = (len: number): string => {
+      const b = new Uint8Array(len);
+      b[0] = 0x61;
+      b[1] = 0x01;
+      b[8] = 0x9c;
+      b[9] = 0xff;
+      return Array.from(b, (x) => x.toString(16).toUpperCase().padStart(2, '0')).join('');
+    };
+    const kalinaEvap = parseCcsKalina(makeClimateHex(11)).find((p) => p.id === 'evap_temp');
+    const prioraEvap = parseCcsPriora(makeClimateHex(12)).find((p) => p.id === 'evap_temp');
+    const hallaEvap = parseCcsHalla(makeClimateHex(34)).find((p) => p.id === 'evap_temp');
+    expect(kalinaEvap?.numericValue).toBe(-10);
+    expect(prioraEvap?.numericValue).toBe(-10);
+    expect(hallaEvap?.numericValue).toBe(-10);
+  });
+
+  test('Wave 2 H9: _sendCanSoftwareFlowControl switches to physical TX header per ECU on 7DF and restores 7DF', async () => {
+    let currentHdr = '7DF';
+    const elm = makeScriptedElm((cmd) => {
+      if (cmd.startsWith('AT SH ')) {
+        currentHdr = cmd.slice(6).trim();
+        return 'OK';
+      }
+      if (cmd.startsWith('AT')) return 'OK';
+      if (cmd === '0103') {
+        return '7E8100A430201020304\r7E9100A430205060708';
+      }
+      if (cmd === '300000') {
+        if (currentHdr === '7E0') return '7E8210A0B0C0D000000';
+        if (currentHdr === '7E1') return '7E9210E0F1011000000';
+      }
+      return 'NO DATA';
+    });
+    const proto = new Obd2Protocol(elm);
+    proto.busFormat = 'CAN_11BIT';
+    const raw = await proto._sendCanSoftwareFlowControl('03', 1500);
+    expect(elm.sent).toContain('AT SH 7E0');
+    expect(elm.sent).toContain('AT SH 7E1');
+    expect(elm.sent).toContain('AT SH 7DF');
+    expect(raw).toContain('7E8210A0B0C0D000000');
+    expect(raw).toContain('7E9210E0F1011000000');
+  });
+
+  test('Wave 2 M7: settings-backup validates carlab_uds_did_lengths_v1 JSON and clears missing keys on restore', () => {
+    const parsed = parseSettingsBackup(
+      JSON.stringify({
+        format: SETTINGS_BACKUP_FORMAT,
+        schemaVersion: 1,
+        entries: {
+          carlab_active_profile_id_v1: 'vaz_m86',
+          carlab_uds_did_lengths_v1: '{invalid-json'
+        }
+      })
+    );
+    expect(parsed.entries.carlab_uds_did_lengths_v1).toBeUndefined();
+    expect(parsed.entries.carlab_active_profile_id_v1).toBe('vaz_m86');
+
+    const map = new Map<string, string>([
+      ['m73_euro2_mode', 'true'],
+      ['unrelated_key', 'keep_me']
+    ]);
+    const mem = {
+      getItem: (k: string) => map.get(k) ?? null,
+      setItem: (k: string, v: string) => {
+        map.set(k, v);
+      },
+      removeItem: (k: string) => {
+        map.delete(k);
+      }
+    };
+    restoreSettingsBackup(parsed, mem);
+    expect(map.get('carlab_active_profile_id_v1')).toBe('vaz_m86');
+    expect(map.has('m73_euro2_mode')).toBe(false);
+    expect(map.get('unrelated_key')).toBe('keep_me');
+  });
+
+  test('Wave 2 M9: terminal safety blocks AT CAF0 / AT CFC0 and raw framed dangerous SIDs without breaking OBD-II reads', () => {
+    expect(classifyManualCommand('AT CAF0').isDangerousKwp).toBe(true);
+    expect(classifyManualCommand('AT CFC 0').isDangerousKwp).toBe(true);
+    expect(classifyManualCommand('AT CAF0').needsReinitAfter).toBe(true);
+    expect(classifyManualCommand('03 2E F1 90').isDangerousKwp).toBe(true);
+    expect(classifyManualCommand('81 10 F1 11 01').isDangerousKwp).toBe(true);
+
+    // Обычные OBD-II / KWP чтения не должны попадать в опасные
+    expect(classifyManualCommand('0104').isDangerousKwp).toBe(false);
+    expect(classifyManualCommand('0110').isDangerousKwp).toBe(false);
+    expect(classifyManualCommand('0111').isDangerousKwp).toBe(false);
+    expect(classifyManualCommand('021101').isDangerousKwp).toBe(false);
+    expect(classifyManualCommand('03').isDangerousKwp).toBe(false);
+    expect(classifyManualCommand('2101').isDangerousKwp).toBe(false);
+  });
+
+  test('Wave 2 H14, H17, H18, H19: iOS connect gate, version prefix, CSP/privacy, and release.yml checks', () => {
+    const swiftPlugin = fs.readFileSync(
+      path.join(ROOT, 'native/m73-ble-plugin/ios/Sources/M73BlePlugin/M73BlePlugin.swift'),
+      'utf8'
+    );
+    expect(
+      swiftPlugin.match(/guard gate\.isCurrent\(myGen\) else/g)?.length ?? 0
+    ).toBeGreaterThanOrEqual(4);
+
+    const pwaUpdater = fs.readFileSync(
+      path.join(ROOT, 'src/features/connection/pwa-updater.ts'),
+      'utf8'
+    );
+    expect(pwaUpdater).toContain(".replace(/^v/i, '')");
+
+    const indexHtml = fs.readFileSync(path.join(ROOT, 'index.html'), 'utf8');
+    expect(indexHtml).toContain("connect-src 'self';");
+    expect(indexHtml).toContain("form-action 'none';");
+
+    const privacyHtml = fs.readFileSync(path.join(ROOT, 'public/privacy.html'), 'utf8');
+    expect(privacyHtml).toContain('Content-Security-Policy');
+    expect(privacyHtml).toContain('WRITE_EXTERNAL_STORAGE');
+
+    const releaseYml = fs.readFileSync(path.join(ROOT, '.github/workflows/release.yml'), 'utf8');
+    expect(releaseYml).toContain('if [[ "$EVENT_NAME" == "push" || "$PUBLISH" == "true" ]]; then');
+    expect(releaseYml).toContain('src/storage/settings-backup.ts');
+    expect(releaseYml).toContain('scripts/trapeze.yaml');
+    expect(releaseYml).toContain('git pull --rebase origin main');
+  });
+
+  test('Wave 3 C3, H16, L2, M20: symmetric NaN in MIN/MAX, codeSplitting config, and isolated modal render', () => {
+    const fe = new FormulaEngine();
+    expect(fe.evaluate('MIN(10, A / 0)', [5])).toBeNull();
+    expect(fe.evaluate('MIN(A / 0, 10)', [5])).toBeNull();
+    expect(fe.evaluate('MAX(10, A / 0)', [5])).toBeNull();
+    expect(fe.evaluate('MAX(A / 0, 10)', [5])).toBeNull();
+    expect(fe.evaluate('MIN(10, A)', [4])).toBe(4);
+    expect(fe.evaluate('MAX(10, A)', [14])).toBe(14);
+
+    const viteCfg = fs.readFileSync(path.join(ROOT, 'vite.config.js'), 'utf8');
+    expect(viteCfg).toContain('codeSplitting');
+    expect(viteCfg).toContain('maximumFileSizeToCacheInBytes');
+    expect(viteCfg).toContain("mode !== 'test'");
+
+    const pkg = JSON.parse(fs.readFileSync(path.join(ROOT, 'package.json'), 'utf8'));
+    expect(pkg.type).toBe('module');
+    expect(pkg.scripts['build:native']).toBe('vite build --mode native');
   });
 });

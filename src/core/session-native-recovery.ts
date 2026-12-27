@@ -9,11 +9,16 @@ import type {
   SessionInternalContext
 } from './session-types';
 
+const RECOVERY_PAGE_SIZE = 4000;
+
 export async function checkPendingNativeBackgroundLogs(ctx: SessionInternalContext): Promise<void> {
   if (!ctx.isNativeApp || !ctx.nativeBridge || !ctx.m73 || !ctx.logger) return;
   let pending: NativeBgStopResult | null = null;
   try {
-    pending = (await ctx.nativeBridge.getPendingBackgroundLog()) as NativeBgStopResult | null;
+    pending = (await ctx.nativeBridge.getPendingBackgroundLog({
+      offset: 0,
+      limit: RECOVERY_PAGE_SIZE
+    })) as NativeBgStopResult | null;
   } catch {
     return;
   }
@@ -21,9 +26,14 @@ export async function checkPendingNativeBackgroundLogs(ctx: SessionInternalConte
     return;
   }
 
+  const totalCount =
+    typeof pending.totalFrames === 'number' && pending.totalFrames >= pending.frames.length
+      ? pending.totalFrames
+      : pending.frames.length;
+
   const decision = ctx.callbacks.showConfirm
     ? await ctx.callbacks.showConfirm(
-        `Найдена незакрытая фоновая запись (${pending.frames.length} кадров после выгрузки приложения).\n\nДобавить эти данные в историю поездок?`,
+        `Найдена незакрытая фоновая запись (${totalCount} кадров после выгрузки приложения).\n\nДобавить эти данные в историю поездок?`,
         {
           title: 'Восстановление поездки',
           confirmText: 'Восстановить',
@@ -70,27 +80,70 @@ export async function checkPendingNativeBackgroundLogs(ctx: SessionInternalConte
   let maxRpm = 0;
   let lastSec = -1;
 
-  for (const fr of pending.frames) {
-    if (!fr?.hex) continue;
-    if (newTuples.length >= maxTripRecords) break;
-    const parsed = ctx.m73.parseFrame2101(fr.hex, null, { stateless: true });
-    if (!parsed) continue;
-    if (parsed.rpm > maxRpm) maxRpm = parsed.rpm;
-    const ts = Number(fr.timestampMs) || startMs;
-    let elapsedSec = Math.max(0, ts - startMs) / 1000;
-    if (lastSec >= 0 && elapsedSec < lastSec) {
-      elapsedSec = lastSec;
+  const appendFramesBatch = (batchFrames: NonNullable<NativeBgStopResult['frames']>): void => {
+    for (const fr of batchFrames) {
+      if (!fr?.hex) continue;
+      if (newTuples.length >= maxTripRecords) break;
+      const parsed = ctx.m73.parseFrame2101(fr.hex, null, { stateless: true });
+      if (!parsed) continue;
+      if (parsed.rpm > maxRpm) maxRpm = parsed.rpm;
+      const ts = Number(fr.timestampMs) || startMs;
+      let elapsedSec = Math.max(0, ts - startMs) / 1000;
+      if (lastSec >= 0 && elapsedSec < lastSec) {
+        elapsedSec = lastSec;
+      }
+      lastSec = elapsedSec;
+      const intervalMs = Math.max(0, Math.round(Number(fr.rttMs) || 0));
+      newTuples.push(
+        ctx.logger.buildTuple(
+          parsed as unknown as import('../storage/trip-logger').TripTelemetryParams,
+          elapsedSec,
+          intervalMs,
+          true
+        )
+      );
     }
-    lastSec = elapsedSec;
-    const intervalMs = Math.max(0, Math.round(Number(fr.rttMs) || 0));
-    newTuples.push(
-      ctx.logger.buildTuple(
-        parsed as unknown as import('../storage/trip-logger').TripTelemetryParams,
-        elapsedSec,
-        intervalMs,
-        true
-      )
-    );
+  };
+
+  appendFramesBatch(pending.frames);
+
+  let hasMore = Boolean(pending.hasMore && pending.sessionFile);
+  let nextOffset =
+    typeof pending.nextOffset === 'number' && pending.nextOffset > 0
+      ? pending.nextOffset
+      : pending.frames.length;
+  const maxPages = Math.ceil(maxTripRecords / RECOVERY_PAGE_SIZE) + 2;
+  let pageCount = 0;
+  while (
+    hasMore &&
+    pending.sessionFile &&
+    newTuples.length < maxTripRecords &&
+    pageCount < maxPages
+  ) {
+    pageCount++;
+    let page: NativeBgStopResult | null = null;
+    try {
+      page = (await ctx.nativeBridge.getPendingBackgroundLog({
+        sessionFile: pending.sessionFile,
+        offset: nextOffset,
+        limit: RECOVERY_PAGE_SIZE
+      })) as NativeBgStopResult | null;
+    } catch {
+      ctx.callbacks.showAlert?.(
+        'Не удалось прочитать продолжение фоновой записи. Файл резервной копии сохранён, повторите позже.',
+        { title: 'Восстановление поездки' }
+      );
+      return;
+    }
+    const pageFrames = Array.isArray(page?.frames) ? page.frames : [];
+    if (pageFrames.length === 0) break;
+    appendFramesBatch(pageFrames);
+    const reportedNext =
+      typeof page?.nextOffset === 'number' && page.nextOffset > nextOffset
+        ? page.nextOffset
+        : nextOffset + pageFrames.length;
+    hasMore = Boolean(page?.hasMore) && reportedNext > nextOffset;
+    nextOffset = reportedNext;
   }
 
   if (newTuples.length === 0) {

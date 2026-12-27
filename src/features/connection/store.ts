@@ -34,7 +34,9 @@ import {
   type NativeConnectTarget,
   type NativeTransportKind
 } from '../../transports/native-bridge';
-import { resetPwaUpdaterState } from './pwa-updater';
+import { type ConnectionHost, resetPwaUpdaterState } from './pwa-updater';
+
+export type { ConnectionHost };
 
 const WIFI_ADDR_STORAGE_KEY = 'carlab_wifi_elm_addr';
 
@@ -49,28 +51,6 @@ export interface BondedSppDevice {
   id: string;
   name: string;
   transport: 'spp';
-}
-
-export interface ConnectionHost {
-  isNativeApp(): boolean;
-  getNativePlatform(): string;
-  isNativeBgAudioEnabled(): boolean;
-  isConnected(): boolean;
-  isConnectingOrTransitioning(): boolean;
-  isRecordingOrUnsaved(): boolean;
-  isObd2Mode(): boolean;
-  getActiveProfileName(): string;
-  getActiveProfileBadge(): string;
-  getTransportLabel(): string;
-  getObdBusSummary(): { bus: string; pidCount: number };
-  getM73SuffixSupported(): boolean | null;
-  toggleConnection(): Promise<void>;
-  switchTab(tabId: string): void;
-  openVehicleProfileModal(): void;
-  openSpeedTestModal(): void;
-  openAllSensorsModal?(): void;
-  toggleDashboardEditMode(): void;
-  isDashboardEditMode(): boolean;
 }
 
 export const pickerTransport = signal<NativeTransportKind>('ble');
@@ -244,13 +224,18 @@ export function handleNativeScanResult(dev: Record<string, unknown>): void {
   syncBleListSignal();
 }
 
+let pickerAutoDetectSeq = 0;
+let pickerTransportSwitchSeq = 0;
+
 export async function switchNativePickerTransport(kind: NativeTransportKind): Promise<void> {
+  const mySeq = ++pickerTransportSwitchSeq;
   const platform = M73Native.getPlatform();
   const allowed: NativeTransportKind = kind === 'spp' && platform !== 'android' ? 'ble' : kind;
   pickerTransport.value = allowed;
   setActiveTransport(resolveActiveTransport(isNativeApp.value, allowed));
   pickerErrorText.value = '';
   await M73Native.stopScan();
+  if (mySeq !== pickerTransportSwitchSeq || !pendingPicker) return;
 
   if (allowed === 'wifi') {
     pickerScanning.value = false;
@@ -262,6 +247,7 @@ export async function switchNativePickerTransport(kind: NativeTransportKind): Pr
     pickerStatusText.value = 'Сопряжённые Bluetooth Classic (SPP) устройства:';
     try {
       const res = await M73Native.listBondedSppDevices();
+      if (mySeq !== pickerTransportSwitchSeq || !pendingPicker) return;
       const rawList = Array.isArray(res?.devices) ? res.devices : [];
       const lastDev = M73Native.getLastSavedDevice();
       const lastSppId = lastDev?.transport === 'spp' ? lastDev.id : null;
@@ -279,6 +265,7 @@ export async function switchNativePickerTransport(kind: NativeTransportKind): Pr
           return getDeviceSortRank(a.name) - getDeviceSortRank(b.name);
         });
     } catch (err) {
+      if (mySeq !== pickerTransportSwitchSeq || !pendingPicker) return;
       pickerStatusText.value = err instanceof Error ? err.message : 'Ошибка чтения BT Classic SPP';
       bondedSppDevices.value = [];
     }
@@ -292,6 +279,7 @@ export async function switchNativePickerTransport(kind: NativeTransportKind): Pr
     : 'Поиск OBD BLE адаптеров...';
   pickerScanning.value = true;
   M73Native.startScan(pickerShowAllBle.value).catch((err) => {
+    if (mySeq !== pickerTransportSwitchSeq || !pendingPicker) return;
     const msg = err instanceof Error ? err.message : 'Ошибка сканирования BLE';
     pickerScanning.value = false;
     pickerStatusText.value = msg;
@@ -403,6 +391,7 @@ export async function autoDetectNativeAdapter(): Promise<void> {
   pickerStatusText.value = 'Автопоиск адаптера (Wi-Fi / Bluetooth)...';
   await M73Native.stopScan();
 
+  const myDetectSeq = ++pickerAutoDetectSeq;
   try {
     const platform = M73Native.getPlatform();
     const lastDev = M73Native.getLastSavedDevice();
@@ -411,6 +400,7 @@ export async function autoDetectNativeAdapter(): Promise<void> {
       platform,
       lastSavedId: lastDev?.id ?? null,
       probeWifi: async (ep) => {
+        if (myDetectSeq !== pickerAutoDetectSeq || !pendingPicker) return false;
         try {
           await M73Native.connectWifi(ep.host, ep.port, 1200);
           await M73Native.disconnect().catch(() => {});
@@ -422,6 +412,7 @@ export async function autoDetectNativeAdapter(): Promise<void> {
       listBondedSpp:
         platform === 'android'
           ? async () => {
+              if (myDetectSeq !== pickerAutoDetectSeq || !pendingPicker) return [];
               const res = await M73Native.listBondedSppDevices();
               const rawList = Array.isArray(res?.devices) ? res.devices : [];
               return rawList
@@ -434,6 +425,7 @@ export async function autoDetectNativeAdapter(): Promise<void> {
             }
           : undefined,
       scanBle: async (durationMs) => {
+        if (myDetectSeq !== pickerAutoDetectSeq || !pendingPicker) return [];
         scannedMap.clear();
         scannedBleDevices.value = [];
         try {
@@ -447,7 +439,7 @@ export async function autoDetectNativeAdapter(): Promise<void> {
       bleScanDurationMs: 2200
     });
 
-    if (!pendingPicker) return;
+    if (myDetectSeq !== pickerAutoDetectSeq || !pendingPicker) return;
 
     if (result.selected) {
       const sel = result.selected;
@@ -476,12 +468,16 @@ export async function autoDetectNativeAdapter(): Promise<void> {
       showToast(result.reason, 3200, 'warn');
     }
   } finally {
-    pickerAutoDetecting.value = false;
-    pickerScanning.value = false;
+    if (myDetectSeq === pickerAutoDetectSeq) {
+      pickerAutoDetecting.value = false;
+      pickerScanning.value = false;
+    }
   }
 }
 
 export function closeNativeBlePicker(selected: NativeConnectTarget | null): void {
+  pickerAutoDetectSeq += 1;
+  pickerTransportSwitchSeq += 1;
   pickerScanning.value = false;
   pickerAutoDetecting.value = false;
   closeModal('bleDevice');
@@ -501,6 +497,8 @@ export function closeNativeBlePicker(selected: NativeConnectTarget | null): void
 }
 
 export function resetConnectionFeatureState(): void {
+  pickerAutoDetectSeq += 1;
+  pickerTransportSwitchSeq += 1;
   batch(() => {
     pickerTransport.value = 'ble';
     pickerShowAllBle.value = false;

@@ -289,7 +289,16 @@ class WifiTcpTransportManager(private val appContext: Context) : ElmTransport {
                         connectingSocket = sock
                     }
 
-                    sock.connect(InetSocketAddress(cleanHost, cleanPort), attemptTimeout)
+                    val endpoint = if (
+                        targetNetwork != null &&
+                        wasBound &&
+                        android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.M
+                    ) {
+                        InetSocketAddress(targetNetwork.getByName(cleanHost), cleanPort)
+                    } else {
+                        InetSocketAddress(cleanHost, cleanPort)
+                    }
+                    sock.connect(endpoint, attemptTimeout)
                     sock.soTimeout = 150
 
                     if (connGen.get() != myGen || destroyedFlag.get()) {

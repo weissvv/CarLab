@@ -73,7 +73,7 @@ export default defineConfig(({ command, mode }) => {
 
   if (isCapacitorBuild) {
     plugins.push(capacitorPwaStubPlugin());
-  } else {
+  } else if (mode !== 'test') {
     plugins.push(
       VitePWA({
         registerType: 'prompt',
@@ -84,6 +84,7 @@ export default defineConfig(({ command, mode }) => {
         workbox: {
           globPatterns: ['**/*.{js,css,html,ico,png,svg}'],
           globIgnores: ['**/privacy.html'],
+          maximumFileSizeToCacheInBytes: 2 * 1024 * 1024,
           navigateFallback: 'index.html',
           navigateFallbackDenylist: [
             /(?:^|\/)privacy\.html(?:$|\?)/i,
@@ -103,7 +104,39 @@ export default defineConfig(({ command, mode }) => {
     },
     build: {
       outDir: 'www',
-      emptyOutDir: true
+      emptyOutDir: true,
+      rolldownOptions: {
+        output: {
+          codeSplitting: {
+            groups: [
+              {
+                name: 'vendor-preact',
+                test: /[\\/]node_modules[\\/](?:preact|@preact)[\\/]/
+              },
+              {
+                name: 'dtc-vaz',
+                test: /[\\/]src[\\/]core[\\/]dtc-catalog[\\/](?:vaz-|obd2-base|ftb-)/
+              },
+              {
+                name: 'protocols-vaz-body',
+                test: /[\\/]src[\\/]core[\\/]protocols[\\/](?:vaz-body|vaz-bcm|vaz-transmission)/
+              },
+              {
+                name: 'protocols-vaz-engine',
+                test: /[\\/]src[\\/]core[\\/]protocols[\\/](?:vaz-can|vaz-ems31xx|vaz-legacy|mikas|vaz-firmware|vaz-recorder|m73|vaz\.ts)/
+              },
+              {
+                name: 'protocols-obd2',
+                test: /[\\/]src[\\/]core[\\/]protocols[\\/](?:obd2|vag-tp20)/
+              },
+              {
+                name: 'ui-secondary',
+                test: /[\\/]src[\\/]features[\\/](?:dtc|actuators|terminal|profiles|passport|speed-test)[\\/]/
+              }
+            ]
+          }
+        }
+      }
     },
     plugins
   };

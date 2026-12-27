@@ -2,6 +2,7 @@
 <html lang="ru">
 <head>
   <meta charset="UTF-8">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; img-src 'self'; base-uri 'none'; form-action 'none';">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <meta name="color-scheme" content="dark">
   <meta name="theme-color" content="#000000">
@@ -102,6 +103,7 @@
       <li><strong>Локальная сеть и Wi-Fi (<code>INTERNET</code>, <code>ACCESS_NETWORK_STATE</code>, <code>CHANGE_NETWORK_STATE</code> на Android; <code>NSLocalNetworkUsageDescription</code> на iOS):</strong> используются исключительно для прямого локального TCP-подключения к Wi-Fi адаптеру ELM327 (например, <code>192.168.0.10:35000</code>) и маршрутизации трафика через Wi-Fi интерфейс при активной мобильной сети. Приложение не отправляет данные на внешние серверы.</li>
       <li><strong>Геолокация на Android 6–11 (<code>ACCESS_FINE_LOCATION</code>, <code>ACCESS_COARSE_LOCATION</code>, строго ограничены <code>maxSdkVersion="30"</code>):</strong> требуются самой операционной системой Android старых версий для сканирования Bluetooth-устройств. Приложение не определяет, не сохраняет и не передаёт ваши координаты. На Android 12 и выше разрешение на геолокацию не запрашивается (установлен флаг <code>neverForLocation</code>).</li>
       <li><strong>Фоновая служба подключённого устройства и уведомления (<code>FOREGROUND_SERVICE</code>, <code>FOREGROUND_SERVICE_CONNECTED_DEVICE</code>, <code>POST_NOTIFICATIONS</code>, <code>WAKE_LOCK</code>):</strong> используются для поддержания стабильного соединения с ELM327 (BLE, Bluetooth Classic SPP или Wi-Fi TCP) и непрерывной локальной записи поездки при выключенном экране смартфона с отображением системного уведомления о статусе записи.</li>
+      <li><strong>Хранилище на Android 6–9 (<code>WRITE_EXTERNAL_STORAGE</code>, строго ограничено <code>maxSdkVersion="28"</code>):</strong> используется исключительно для сохранения экспортированных пользователем отчётов (<code>.csv</code>, <code>.txt</code>, <code>.json</code>) в папку «Загрузки» на старых версиях Android без MediaStore Downloads API. На Android 10 и выше разрешение не запрашивается.</li>
     </ul>
 
     <h2>5. Контакты</h2>

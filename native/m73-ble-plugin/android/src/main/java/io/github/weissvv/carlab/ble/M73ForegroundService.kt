@@ -60,6 +60,8 @@ class M73ForegroundService : Service() {
         @Volatile
         private var startRequested: Boolean = false
 
+        private var serviceGen: Long = 0L
+
         fun statusSummary(): String {
             val errPart = lastStartError?.takeIf { it.isNotEmpty() }?.let { " err=$it" } ?: ""
             return "run=${if (isServiceRunning) 1 else 0} wl=${if (isWakeLockHeld) 1 else 0}$errPart"
@@ -125,6 +127,7 @@ class M73ForegroundService : Service() {
             synchronized(stateLock) {
                 val wasRequested = startRequested
                 startRequested = false
+                serviceGen += 1L
                 currentRecordingState = null
                 // Если startForegroundService() уже вызван, но onStartCommand ещё не пришёл — НЕ вызываем stopService()
                 // в гонке (риск ForegroundServiceDidNotStartInTimeException на Android 8-11): onStartCommand сам
@@ -149,6 +152,14 @@ class M73ForegroundService : Service() {
                 } catch (_: Exception) {
                 }
             }
+            val stillStopped = synchronized(stateLock) { !startRequested && !isServiceRunning }
+            if (stillStopped) {
+                try {
+                    val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager
+                    nm?.cancel(NOTIFICATION_ID)
+                } catch (_: Exception) {
+                }
+            }
         }
     }
 
@@ -158,16 +169,28 @@ class M73ForegroundService : Service() {
     override fun onBind(intent: Intent?): IBinder? = null
 
     private fun updateRunningState(isRecording: Boolean, transportKind: String = "ble") {
-        synchronized(stateLock) {
-            if (!startRequested || !isServiceRunning) return
+        val myGen = synchronized(stateLock) {
+            if (!startRequested || !isServiceRunning || activeInstance !== this) return
             currentRecordingState = isRecording
             currentTransportKind = transportKind
+            serviceGen
         }
+        val nm = getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager
         try {
             ensureChannel()
-            val nm = getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager
             nm?.notify(NOTIFICATION_ID, buildNotification(isRecording, transportKind))
         } catch (_: Exception) {
+        }
+        val stillActive = synchronized(stateLock) {
+            startRequested && isServiceRunning && activeInstance === this && serviceGen == myGen
+        }
+        if (!stillActive) {
+            try {
+                nm?.cancel(NOTIFICATION_ID)
+            } catch (_: Exception) {
+            }
+            releaseWakeLock()
+            return
         }
         acquireWakeLock()
     }
@@ -253,6 +276,11 @@ class M73ForegroundService : Service() {
     private fun stopForegroundCompat() {
         try {
             ServiceCompat.stopForeground(this, ServiceCompat.STOP_FOREGROUND_REMOVE)
+        } catch (_: Exception) {
+        }
+        try {
+            val nm = getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager
+            nm?.cancel(NOTIFICATION_ID)
         } catch (_: Exception) {
         }
     }

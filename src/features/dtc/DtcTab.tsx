@@ -257,7 +257,11 @@ export function DtcTab({ host }: DtcTabProps) {
                 type="button"
                 class="glass-btn btn-glass-secondary"
                 onClick={() => {
-                  activeTab.value = 'tab-actuators';
+                  if (host.switchTab) {
+                    host.switchTab('tab-actuators');
+                  } else {
+                    activeTab.value = 'tab-actuators';
+                  }
                 }}
               >
                 Открыть сервис

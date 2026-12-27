@@ -92,6 +92,8 @@ export function syncNativeBgConfig(ctx: SessionInternalContext): Promise<void> {
   });
 }
 
+const BG_LOG_PAGE_SIZE = 4000;
+
 export async function resumeFromNativeBackground(ctx: SessionInternalContext): Promise<void> {
   if (!ctx.nativeBridge) return;
   let shouldTriggerReconnect = false;
@@ -99,7 +101,9 @@ export async function resumeFromNativeBackground(ctx: SessionInternalContext): P
   ctx._nativeBgPendingResume = false;
 
   try {
-    const res = (await ctx.nativeBridge.stopBackgroundPolling()) as NativeBgStopResult | null;
+    const res = (await ctx.nativeBridge.stopBackgroundPolling({
+      maxInlineFrames: BG_LOG_PAGE_SIZE
+    })) as NativeBgStopResult | null;
     stopSucceeded = true;
     if (!res) return;
 
@@ -126,9 +130,10 @@ export async function resumeFromNativeBackground(ctx: SessionInternalContext): P
       activeM73._busConfigDirty = true;
     }
 
-    const frames = Array.isArray(res.frames) ? res.frames : [];
+    const initialFrames = Array.isArray(res.frames) ? res.frames : [];
+    let totalProcessedFrames = 0;
     let importedCount = 0;
-    let lastParsed = null;
+    const parseState: { lastParsed: import('./types').TelemetryData | null } = { lastParsed: null };
     let lastImportedTs = 0;
     let checkpointSavedOk = true;
     let hasUnimportedTripFrames = false;
@@ -144,7 +149,7 @@ export async function resumeFromNativeBackground(ctx: SessionInternalContext): P
       Number(res.tripId) !== Number(targetTripId)
     );
 
-    if (frames.length > 0 && activeM73) {
+    if (initialFrames.length > 0 && activeM73) {
       if (
         tripIdMatches &&
         ctx.logger?.isRecording &&
@@ -159,77 +164,115 @@ export async function resumeFromNativeBackground(ctx: SessionInternalContext): P
           : -1;
       if (!Number.isFinite(lastExistingSec)) lastExistingSec = -1;
 
-      for (let fi = 0; fi < frames.length; fi++) {
-        const fr = frames[fi];
-        if (!fr?.hex) continue;
-        const parsed = activeM73.parseFrame2101(fr.hex, null, { stateless: true });
-        if (!parsed) continue;
-        lastParsed = parsed;
-        if (fr.timestampMs) {
-          activeM73._lastFrame2101At = Math.max(activeM73._lastFrame2101At || 0, fr.timestampMs);
-          if (ctx.protocol && ctx.protocol !== (activeM73 as unknown)) {
-            ctx.protocol._lastFrame2101At = activeM73._lastFrame2101At;
-          }
-        }
-        if (parsed.rpm > (ctx.peakRpm || 0)) {
-          ctx.peakRpm = parsed.rpm;
-          ctx.callbacks.onPeakRpmChanged?.(ctx.peakRpm);
-        }
-        const sameActiveTrip = Boolean(
-          tripIdMatches &&
-            ctx.logger?.isRecording &&
-            ctx.logger.records === targetRecords &&
-            ctx.logger.currentTripId === targetTripId
-        );
-        if (sameActiveTrip) {
-          if (ctx.logger.records.length >= maxTripRecords) {
-            hitMaxRecords = true;
-            continue;
-          }
-          const startMs = ctx.logger.startWallTime || fr.timestampMs || Date.now();
-          const ts = fr.timestampMs || startMs;
-          const relSec = Math.max(0, ts - startMs) / 1000;
-          if (relSec <= lastExistingSec + 0.0005) {
-            if (Number(res.tripId) > 0) skippedOlderTripFrames++;
-            continue;
-          }
-          lastExistingSec = relSec;
-          lastImportedTs = Math.max(lastImportedTs, ts);
-          const prevLen = ctx.logger.records.length;
-          ctx.logger.addPoint(
-            parsed as unknown as import('../storage/trip-logger').TripTelemetryParams,
-            {
-              timestampMs: ts,
-              intervalMs: fr.rttMs,
-              skipCadence: true,
-              skipCheckpoint: true
+      const processBatch = async (batchFrames: typeof initialFrames): Promise<void> => {
+        for (let fi = 0; fi < batchFrames.length; fi++) {
+          const fr = batchFrames[fi];
+          if (!fr?.hex) continue;
+          totalProcessedFrames++;
+          const parsed = activeM73.parseFrame2101(fr.hex, null, { stateless: true });
+          if (!parsed) continue;
+          parseState.lastParsed = parsed;
+          if (fr.timestampMs) {
+            activeM73._lastFrame2101At = Math.max(activeM73._lastFrame2101At || 0, fr.timestampMs);
+            if (ctx.protocol && ctx.protocol !== (activeM73 as unknown)) {
+              ctx.protocol._lastFrame2101At = activeM73._lastFrame2101At;
             }
+          }
+          if (parsed.rpm > (ctx.peakRpm || 0)) {
+            ctx.peakRpm = parsed.rpm;
+            ctx.callbacks.onPeakRpmChanged?.(ctx.peakRpm);
+          }
+          const sameActiveTrip = Boolean(
+            tripIdMatches &&
+              ctx.logger?.isRecording &&
+              ctx.logger.records === targetRecords &&
+              ctx.logger.currentTripId === targetTripId
           );
-          if (ctx.logger.records.length > prevLen) {
-            importedCount++;
+          if (sameActiveTrip) {
             if (ctx.logger.records.length >= maxTripRecords) {
               hitMaxRecords = true;
+              continue;
             }
+            const startMs = ctx.logger.startWallTime || fr.timestampMs || Date.now();
+            const ts = fr.timestampMs || startMs;
+            const relSec = Math.max(0, ts - startMs) / 1000;
+            if (relSec <= lastExistingSec + 0.0005) {
+              if (Number(res.tripId) > 0) skippedOlderTripFrames++;
+              continue;
+            }
+            lastExistingSec = relSec;
+            lastImportedTs = Math.max(lastImportedTs, ts);
+            const prevLen = ctx.logger.records.length;
+            ctx.logger.addPoint(
+              parsed as unknown as import('../storage/trip-logger').TripTelemetryParams,
+              {
+                timestampMs: ts,
+                intervalMs: fr.rttMs,
+                skipCadence: true,
+                skipCheckpoint: true
+              }
+            );
+            if (ctx.logger.records.length > prevLen) {
+              importedCount++;
+              if (ctx.logger.records.length >= maxTripRecords) {
+                hitMaxRecords = true;
+              }
+            }
+          } else if (Number(res.tripId) > 0 && !hitMaxRecords) {
+            hasUnimportedTripFrames = true;
           }
-        } else if (Number(res.tripId) > 0 && !hitMaxRecords) {
-          hasUnimportedTripFrames = true;
+          if (batchFrames.length > 500 && (fi + 1) % 400 === 0) {
+            await ctx.delay(0);
+          }
         }
-        if (frames.length > 500 && (fi + 1) % 400 === 0) {
-          await ctx.delay(0);
+      };
+
+      await processBatch(initialFrames);
+
+      // Постраничная догрузка оставшихся кадров длинной фоновой сессии без единого 15 МБ JSON-моста
+      let hasMore = Boolean(res.hasMore && res.sessionFile);
+      let nextOffset =
+        typeof res.nextOffset === 'number' && res.nextOffset > 0
+          ? res.nextOffset
+          : initialFrames.length;
+      const maxPages = Math.ceil(maxTripRecords / BG_LOG_PAGE_SIZE) + 2;
+      let pageCount = 0;
+      while (hasMore && res.sessionFile && pageCount < maxPages) {
+        pageCount++;
+        let page: NativeBgStopResult | null = null;
+        try {
+          page = (await ctx.nativeBridge.getPendingBackgroundLog({
+            sessionFile: res.sessionFile,
+            offset: nextOffset,
+            limit: BG_LOG_PAGE_SIZE
+          })) as NativeBgStopResult | null;
+        } catch {
+          checkpointSavedOk = false;
+          break;
         }
+        const pageFrames = Array.isArray(page?.frames) ? page.frames : [];
+        if (pageFrames.length === 0) break;
+        await processBatch(pageFrames);
+        const reportedNext =
+          typeof page?.nextOffset === 'number' && page.nextOffset > nextOffset
+            ? page.nextOffset
+            : nextOffset + pageFrames.length;
+        hasMore = Boolean(page?.hasMore) && reportedNext > nextOffset;
+        nextOffset = reportedNext;
       }
 
-      if (lastParsed) {
-        if (activeM73.latestData?.adc && !lastParsed.adc) {
-          lastParsed.adc = activeM73.latestData.adc;
+      const finalParsed = parseState.lastParsed;
+      if (finalParsed) {
+        if (activeM73.latestData?.adc && !finalParsed.adc) {
+          finalParsed.adc = activeM73.latestData.adc;
         }
-        activeM73.latestData = lastParsed;
+        activeM73.latestData = finalParsed;
         if (ctx.protocol && ctx.protocol !== (activeM73 as unknown)) {
-          ctx.protocol.latestData = lastParsed;
+          ctx.protocol.latestData = finalParsed;
           ctx.protocol._lastFrame2101At = activeM73._lastFrame2101At;
         }
         try {
-          ctx.dispatchDashboardFrame(lastParsed);
+          ctx.dispatchDashboardFrame(finalParsed);
         } catch {
           // ignore UI dispatch error on resume
         }
@@ -263,7 +306,7 @@ export async function resumeFromNativeBackground(ctx: SessionInternalContext): P
       checkpointSavedOk = false;
       ctx.logSys(
         'warn',
-        `NATIVE_BG_PRESERVED_FILE file=${res.sessionFile || ''} frames=${frames.length} rec=${ctx.logger?.isRecording ? 1 : 0}`
+        `NATIVE_BG_PRESERVED_FILE file=${res.sessionFile || ''} frames=${totalProcessedFrames} rec=${ctx.logger?.isRecording ? 1 : 0}`
       );
     } else if (
       skippedOlderTripFrames > 0 &&

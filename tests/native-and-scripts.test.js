@@ -11,12 +11,12 @@ import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import vm from 'node:vm';
 import { test } from 'vitest';
-import { ROOT, loadAppContext, makeTestApp, buildSample6101Hex, makeMockCapacitor } from './helpers/test-env.js';
+import { ROOT, readStylesCss, loadAppContext, makeTestApp, buildSample6101Hex, makeMockCapacitor } from './helpers/test-env.js';
 
-// 16. Синхронность версии v61.8 и бренда CarLab во всех файлах + 45k RawLogger, src/, без XLSX и UI без msValue
-test('Version 61.8, CarLab branding, src/ layout, CSV-only logger, and UI fixes are consistent across files', () => {
+// 16. Синхронность версии v61.9 и бренда CarLab во всех файлах + 45k RawLogger, src/, без XLSX и UI без msValue
+test('Version 61.9, CarLab branding, src/ layout, CSV-only logger, and UI fixes are consistent across files', () => {
   const htmlSrc = fs.readFileSync(path.join(ROOT, 'index.html'), 'utf8');
-  const cssSrc = fs.readFileSync(path.join(ROOT, 'src', 'styles.css'), 'utf8');
+  const cssSrc = readStylesCss();
   const sessionTypesSrc = fs.readFileSync(path.join(ROOT, 'src', 'core', 'session-types.ts'), 'utf8');
   const navbarSrc = fs.readFileSync(path.join(ROOT, 'src', 'features', 'connection', 'NavbarHeader.tsx'), 'utf8');
   const logSrc = fs.readFileSync(path.join(ROOT, 'src', 'storage', 'trip-logger.ts'), 'utf8');
@@ -36,7 +36,7 @@ test('Version 61.8, CarLab branding, src/ layout, CSV-only logger, and UI fixes 
   assert.ok(
     htmlSrc.includes('<div id="app"></div>') &&
     htmlSrc.includes('<script type="module" src="/src/main.tsx"></script>') &&
-    !htmlSrc.includes('?v=61.8') &&
+    !htmlSrc.includes('?v=61.9') &&
     navbarSrc.includes('CarLab') &&
     navbarSrc.includes('APP_VERSION'),
     'index.html must mount Preact root #app via /src/main.tsx and NavbarHeader must render CarLab + APP_VERSION'
@@ -80,11 +80,11 @@ test('Version 61.8, CarLab branding, src/ layout, CSV-only logger, and UI fixes 
   assert.ok(!htmlSrc.includes('58.0') && !htmlSrc.includes('58.1') && !htmlSrc.includes('59.0') && !htmlSrc.includes('60.0') && !htmlSrc.includes('60.1') && !htmlSrc.includes('btnExportXlsx') && !/приор/i.test(htmlSrc), 'index.html must not contain stale versions, Priora, or XLSX references');
   assert.ok(!htmlSrc.includes('msValue') && !navbarSrc.includes('msValue'), 'Navbar must omit msValue from cadence pill');
   assert.ok(/\.adc-row-muted\s*\{\s*display:\s*none\s*!important;/m.test(cssSrc), 'styles.css must hide .adc-row-muted rows');
-  assert.ok(sessionTypesSrc.includes("APP_VERSION = 'v61.8'"), 'session-types.ts APP_VERSION must be v61.8');
-  assert.ok(rawLogSrc.includes("'v61.8'") && !rawLogSrc.includes("'v61.7'") && !rawLogSrc.includes("'v61.6'") && !rawLogSrc.includes("'v61.5'") && !rawLogSrc.includes("'v61.4'") && !rawLogSrc.includes("'v61.2'") && !rawLogSrc.includes("'v61.1'") && !rawLogSrc.includes("'v61.0'") && !rawLogSrc.includes("'v60.2'") && !rawLogSrc.includes("'v60.1'") && !rawLogSrc.includes("'v60.0'"), 'raw-logger.ts fallback version must be v61.8');
+  assert.ok(sessionTypesSrc.includes("APP_VERSION = 'v61.9'"), 'session-types.ts APP_VERSION must be v61.9');
+  assert.ok(rawLogSrc.includes("'v61.9'") && !rawLogSrc.includes("'v61.7'") && !rawLogSrc.includes("'v61.6'") && !rawLogSrc.includes("'v61.5'") && !rawLogSrc.includes("'v61.4'") && !rawLogSrc.includes("'v61.2'") && !rawLogSrc.includes("'v61.1'") && !rawLogSrc.includes("'v61.0'") && !rawLogSrc.includes("'v60.2'") && !rawLogSrc.includes("'v60.1'") && !rawLogSrc.includes("'v60.0'"), 'raw-logger.ts fallback version must be v61.9');
   assert.ok(logSrc.includes('CarLab_Trip_') && rawLogSrc.includes('CarLab_RawLog_'), 'loggers must export CarLab_*.csv and CarLab_*.txt');
   assert.strictEqual(pkgJson.name, 'carlab', 'package.json name must be carlab');
-  assert.strictEqual(pkgJson.version, '61.8.0', 'package.json version must be 61.8.0');
+  assert.strictEqual(pkgJson.version, '61.9.0', 'package.json version must be 61.9.0');
   assert.strictEqual(manifestJson.name, 'CarLab', 'manifest.json name must be CarLab');
   assert.strictEqual(manifestJson.short_name, 'CarLab', 'manifest.json short_name must be CarLab');
   assert.strictEqual(
@@ -372,7 +372,7 @@ test('NativeElm327BLE records RTT, _waitWhileHidden holds on _nativeBgActive rac
 // 50. v57.5: Кросс-проверка DOM ID/CSS-классов, безопасность GitHub Actions и Swift BLE контракты
 test('v57.5 static integrity: DOM IDs, CSS classes, CI injection guard, and Swift handoff safety', () => {
   const html = fs.readFileSync(path.join(ROOT, 'index.html'), 'utf8');
-  const css = fs.readFileSync(path.join(ROOT, 'src', 'styles.css'), 'utf8');
+  const css = readStylesCss();
   const pointerDndSrc = fs.readFileSync(path.join(ROOT, 'src', 'features', 'dashboard', 'pointer-dnd.ts'), 'utf8');
   const liquidDockSrc = fs.readFileSync(path.join(ROOT, 'src', 'features', 'connection', 'LiquidDock.tsx'), 'utf8');
   const ciSrc = fs.readFileSync(path.join(ROOT, '.github', 'workflows', 'release.yml'), 'utf8');
@@ -1027,7 +1027,7 @@ test('Android Capacitor support: prepare-android.mjs, Android platform UI, and K
   assert.strictEqual(capCfg.android && capCfg.android.adjustMarginsForEdgeToEdge, undefined, 'capacitor.config.json must not use removed adjustMarginsForEdgeToEdge on Capacitor 8');
   assert.strictEqual(capCfg.plugins && capCfg.plugins.SystemBars && capCfg.plugins.SystemBars.insetsHandling, 'css', 'capacitor.config.json must configure SystemBars insetsHandling');
   assert.strictEqual(capCfg.plugins && capCfg.plugins.SystemBars && capCfg.plugins.SystemBars.style, 'DARK', 'capacitor.config.json must configure SystemBars style=DARK');
-  const stylesCss = fs.readFileSync(path.join(ROOT, 'src', 'styles.css'), 'utf8');
+  const stylesCss = readStylesCss();
   assert.ok(!stylesCss.includes('html.native-android-app .app-scroll-view') && !stylesCss.includes('adjustMarginsForEdgeToEdge'), 'styles.css must not zero out safe-area-inset-* on native Android under Capacitor 8 SystemBars');
   assert.ok(/#app\s*\{[^}]*height:\s*100%/.test(stylesCss), 'styles.css must give #app height: 100% so .app-scroll-view can scroll inside body overflow:hidden');
   assert.ok(/\.app-scroll-view\s*\{[^}]*min-height:\s*0/.test(stylesCss), 'styles.css must set min-height: 0 on .app-scroll-view flex scroll container');

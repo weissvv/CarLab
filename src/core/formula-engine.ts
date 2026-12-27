@@ -167,15 +167,21 @@ const BUILTIN_FUNCS: Record<string, BuiltinFn> = Object.assign(Object.create(nul
   ABS: (args: number[]) => Math.abs(args[0]),
   MIN: (args: number[]) => {
     let m = args[0];
+    if (Number.isNaN(m)) return Number.NaN;
     for (let i = 1; i < args.length; i++) {
-      if (args[i] < m) m = args[i];
+      const v = args[i];
+      if (Number.isNaN(v)) return Number.NaN;
+      if (v < m) m = v;
     }
     return m;
   },
   MAX: (args: number[]) => {
     let m = args[0];
+    if (Number.isNaN(m)) return Number.NaN;
     for (let i = 1; i < args.length; i++) {
-      if (args[i] > m) m = args[i];
+      const v = args[i];
+      if (Number.isNaN(v)) return Number.NaN;
+      if (v > m) m = v;
     }
     return m;
   },
@@ -787,18 +793,20 @@ interface NormalizedEvalOptions {
   missingSensorPolicy: 'null' | 'zero';
 }
 
+const DEFAULT_EVAL_OPTIONS: NormalizedEvalOptions = Object.freeze({
+  sensors: undefined,
+  timestamps: undefined,
+  extraVars: null,
+  now: undefined,
+  maxAgeMs: undefined,
+  missingSensorPolicy: 'null'
+});
+
 function _normalizeEvalOptions(
   arg: Record<string, number> | FormulaEvalOptions | null
 ): NormalizedEvalOptions {
   if (!arg) {
-    return {
-      sensors: undefined,
-      timestamps: undefined,
-      extraVars: null,
-      now: undefined,
-      maxAgeMs: undefined,
-      missingSensorPolicy: 'null'
-    };
+    return DEFAULT_EVAL_OPTIONS;
   }
   if (_isFormulaEvalOptions(arg)) {
     return {

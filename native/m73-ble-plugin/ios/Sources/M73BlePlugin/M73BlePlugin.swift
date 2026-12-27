@@ -70,6 +70,68 @@ private final class ConnectCancellationGate: @unchecked Sendable {
     }
 }
 
+/// Потокобезопасный трекер поколений жизненного цикла foreground/background для предотвращения гонки
+/// между `didEnterBackground` и `willEnterForeground` на `sessionExecutor`.
+private final class LifecycleGate: @unchecked Sendable {
+    private let lock = NSLock()
+    private var inBackground = false
+    private var gen: UInt64 = 0
+
+    func markBackground() -> UInt64 {
+        lock.lock()
+        inBackground = true
+        gen &+= 1
+        let current = gen
+        lock.unlock()
+        return current
+    }
+
+    func markForeground() -> UInt64 {
+        lock.lock()
+        inBackground = false
+        gen &+= 1
+        let current = gen
+        lock.unlock()
+        return current
+    }
+
+    func isStillBackground(_ expectedGen: UInt64) -> Bool {
+        lock.lock()
+        let ok = inBackground && gen == expectedGen
+        lock.unlock()
+        return ok
+    }
+
+    func isStillForeground(_ expectedGen: UInt64) -> Bool {
+        lock.lock()
+        let ok = !inBackground && gen == expectedGen
+        lock.unlock()
+        return ok
+    }
+}
+
+/// Синхронно открываемая временная UIBackgroundTask на момент `didEnterBackground`,
+/// чтобы iOS не приостановила процесс до запуска `BackgroundPoller` через `sessionExecutor`.
+@MainActor
+private final class HandoffBackgroundTask {
+    private var id: UIBackgroundTaskIdentifier = .invalid
+
+    init() {
+        self.id = UIApplication.shared.beginBackgroundTask(withName: "carlab.bg.handoff") { [weak self] in
+            Task { @MainActor in
+                self?.end()
+            }
+        }
+    }
+
+    func end() {
+        guard id != .invalid else { return }
+        let current = id
+        id = .invalid
+        UIApplication.shared.endBackgroundTask(current)
+    }
+}
+
 /// Строгий FIFO-сериализатор асинхронных операций сессии без `DispatchQueue` и без actor reentrancy.
 /// `enqueue` является синхронным и потокобезопасным (`AsyncStream.Continuation.yield`),
 /// поэтому порядок вызовов из `@objc`-методов Capacitor сохраняется детерминированно.
@@ -180,6 +242,7 @@ public class M73BlePlugin: CAPPlugin, CAPBridgedPlugin {
     private let state = PluginState()
     private let sessionExecutor = SerialTaskExecutor()
     private let connectGate = ConnectCancellationGate()
+    private let lifecycleGate = LifecycleGate()
 
     private static func prepareTransportSwitch(
         kind: String,
@@ -255,8 +318,10 @@ public class M73BlePlugin: CAPPlugin, CAPBridgedPlugin {
         eventName: String,
         data: SendableBox<[String: Any]>
     ) {
-        Task { @MainActor in
-            weakPlugin.value?.notifyListenersOnMain(eventName, data: data.value)
+        DispatchQueue.main.async {
+            MainActor.assumeIsolated {
+                weakPlugin.value?.notifyListenersOnMain(eventName, data: data.value)
+            }
         }
     }
 
@@ -373,12 +438,24 @@ public class M73BlePlugin: CAPPlugin, CAPBridgedPlugin {
     }
 
     @objc private func handleDidEnterBackground() {
+        let myGen = lifecycleGate.markBackground()
+        let handoffTask: HandoffBackgroundTask? = Thread.isMainThread
+            ? MainActor.assumeIsolated { HandoffBackgroundTask() }
+            : nil
         let weakSelf = WeakSendableBox(self)
         let poller = bgPoller
         let executor = sessionExecutor
+        let gate = lifecycleGate
         Task { @MainActor in
+            defer { handoffTask?.end() }
             let running = await executor.run {
-                await poller.startIfArmed(reason: "didEnterBackground")
+                guard gate.isStillBackground(myGen) else {
+                    return false
+                }
+                return await poller.startIfArmed(reason: "didEnterBackground")
+            }
+            guard gate.isStillBackground(myGen) else {
+                return
             }
             weakSelf.value?.notifyListenersOnMain("appBackground", data: [
                 "bgPollerRunning": running
@@ -387,19 +464,31 @@ public class M73BlePlugin: CAPPlugin, CAPBridgedPlugin {
     }
 
     @objc private func handleWillEnterForeground() {
+        let myGen = lifecycleGate.markForeground()
         let weakSelf = WeakSendableBox(self)
         let poller = bgPoller
+        let executor = sessionExecutor
+        let gate = lifecycleGate
         let state = self.state
         let bleBox = SendableBox(transport)
         let wifiBox = SendableBox(wifiTransport)
         Task { @MainActor in
-            let kind = await state.activeTransportKind
-            let isConn = kind == "wifi" ? wifiBox.value.isConnected : bleBox.value.isConnected
-            let running = await poller.isRunning
+            let payload: (running: Bool, isConn: Bool, kind: String)? = await executor.run {
+                guard gate.isStillForeground(myGen) else {
+                    return nil
+                }
+                let kind = await state.activeTransportKind
+                let isConn = kind == "wifi" ? wifiBox.value.isConnected : bleBox.value.isConnected
+                let running = await poller.isRunning
+                return (running, isConn, kind)
+            }
+            guard let payload = payload, gate.isStillForeground(myGen) else {
+                return
+            }
             weakSelf.value?.notifyListenersOnMain("appForeground", data: [
-                "bgPollerRunning": running,
-                "connected": isConn,
-                "transport": kind
+                "bgPollerRunning": payload.running,
+                "connected": payload.isConn,
+                "transport": payload.kind
             ])
         }
     }
@@ -476,6 +565,13 @@ public class M73BlePlugin: CAPPlugin, CAPBridgedPlugin {
                 } else if !gate.isCurrent(myGen) {
                     bleBox.value.disconnect(completion: nil)
                 }
+            }
+            guard gate.isCurrent(myGen) else {
+                if case .success = result {
+                    bleBox.value.disconnect(completion: nil)
+                }
+                callBox.value.reject("Подключение отменено")
+                return
             }
             switch result {
             case .success(let info):
@@ -554,6 +650,13 @@ public class M73BlePlugin: CAPPlugin, CAPBridgedPlugin {
                 } else if !gate.isCurrent(myGen) {
                     wifiBox.value.disconnect(completion: nil)
                 }
+            }
+            guard gate.isCurrent(myGen) else {
+                if case .success = boxedResult.value {
+                    wifiBox.value.disconnect(completion: nil)
+                }
+                callBox.value.reject("Подключение Wi-Fi TCP отменено")
+                return
             }
             switch boxedResult.value {
             case .success(let info):
@@ -815,6 +918,7 @@ public class M73BlePlugin: CAPPlugin, CAPBridgedPlugin {
     }
 
     @objc func stopBackgroundPolling(_ call: CAPPluginCall) {
+        let maxInlineFrames = call.getInt("maxInlineFrames") ?? 0
         let callBox = SendableBox(call)
         let weakSelf = WeakSendableBox(self)
         let state = self.state
@@ -829,6 +933,21 @@ public class M73BlePlugin: CAPPlugin, CAPBridgedPlugin {
             }
             let stopResult = await poller.stopAndCollect()
             var result = stopResult.toDictionary()
+            if maxInlineFrames > 0,
+               let sessionFile = result["sessionFile"] as? String,
+               !sessionFile.isEmpty,
+               let allFrames = result["frames"] as? [[String: Any]] {
+                let total = allFrames.count
+                result["totalFrames"] = total
+                if total > maxInlineFrames {
+                    result["frames"] = Array(allFrames.prefix(maxInlineFrames))
+                    result["hasMore"] = true
+                    result["nextOffset"] = maxInlineFrames
+                } else {
+                    result["hasMore"] = false
+                    result["nextOffset"] = total
+                }
+            }
             let kind = await state.activeTransportKind
             let isConn = kind == "wifi" ? wifiBox.value.isConnected : bleBox.value.isConnected
             result["transport"] = kind
@@ -842,16 +961,45 @@ public class M73BlePlugin: CAPPlugin, CAPBridgedPlugin {
     }
 
     @objc func getPendingBackgroundLog(_ call: CAPPluginCall) {
+        let requestedFile = call.getString("sessionFile")?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let offset = max(0, call.getInt("offset") ?? 0)
+        let limit = max(0, call.getInt("limit") ?? 0)
         let callBox = SendableBox(call)
         let weakSelf = WeakSendableBox(self)
         let logStoreBox = SendableBox(logStore)
 
-        sessionExecutor.enqueue {
+        DispatchQueue.global(qos: .utility).async {
             guard weakSelf.value != nil else {
                 callBox.value.resolve(["hasPending": false])
                 return
             }
-            guard let payload = logStoreBox.value.findPendingSession(), !payload.frames.isEmpty else {
+            let payloadOpt: BackgroundSessionPayload?
+            if let file = requestedFile, !file.isEmpty {
+                payloadOpt = logStoreBox.value.readSessionPage(fileName: file, offset: offset, limit: limit)
+            } else if let pending = logStoreBox.value.findPendingSession() {
+                if limit > 0 || offset > 0 {
+                    let safeOffset = min(offset, pending.frames.count)
+                    let safeLimit = limit > 0 ? limit : pending.frames.count
+                    let end = min(pending.frames.count, safeOffset + safeLimit)
+                    let slice = safeOffset < end ? Array(pending.frames[safeOffset..<end]) : []
+                    payloadOpt = BackgroundSessionPayload(
+                        sessionFile: pending.sessionFile,
+                        tripId: pending.tripId,
+                        tripStartedAt: pending.tripStartedAt,
+                        pollCmd: pending.pollCmd,
+                        frames: slice,
+                        events: safeOffset == 0 ? pending.events : [],
+                        totalFrames: pending.frames.count,
+                        hasMore: end < pending.frames.count,
+                        nextOffset: end
+                    )
+                } else {
+                    payloadOpt = pending
+                }
+            } else {
+                payloadOpt = nil
+            }
+            guard let payload = payloadOpt, payload.totalFrames > 0 else {
                 callBox.value.resolve(["hasPending": false])
                 return
             }
@@ -862,7 +1010,10 @@ public class M73BlePlugin: CAPPlugin, CAPBridgedPlugin {
                 "tripStartedAt": Double(payload.tripStartedAt),
                 "pollCmd": payload.pollCmd,
                 "frames": payload.frames.map { $0.toDictionary() },
-                "events": payload.events.map { $0.toDictionary() }
+                "events": payload.events.map { $0.toDictionary() },
+                "totalFrames": payload.totalFrames,
+                "hasMore": payload.hasMore,
+                "nextOffset": payload.nextOffset
             ])
         }
     }
@@ -873,7 +1024,7 @@ public class M73BlePlugin: CAPPlugin, CAPBridgedPlugin {
         let weakSelf = WeakSendableBox(self)
         let logStoreBox = SendableBox(logStore)
 
-        sessionExecutor.enqueue {
+        DispatchQueue.global(qos: .utility).async {
             guard weakSelf.value != nil else {
                 callBox.value.resolve()
                 return

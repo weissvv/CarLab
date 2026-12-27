@@ -213,7 +213,7 @@ export function createCarLabRuntime(): CarLabRuntime {
         const delegateTs =
           '_m73Delegate' in frameSrc ? frameSrc._m73Delegate?._lastFrame2101At : undefined;
         evaluateAndStoreAdcHealth(
-          { adc: data.adc },
+          { adc: data.adc, customSensors: data.customSensors },
           {
             latestData: activeProto?.latestData ?? m73.latestData,
             lastFrame2101At: (delegateTs || frameSrc._lastFrame2101At) ?? null,

@@ -17,13 +17,9 @@ import type {
   SensorCategory,
   SensorDefinition
 } from '../../core/types';
+import type { DashboardLayoutEntry, WidgetSize } from './layout-presets';
 
-export type WidgetSize = 'compact' | 'wide';
-
-export interface DashboardLayoutEntry {
-  id: string;
-  size: WidgetSize;
-}
+export type { DashboardLayoutEntry, WidgetSize };
 
 export interface DashboardWidgetMeta {
   id: string;

@@ -114,6 +114,7 @@ export class SessionController implements SessionInternalContext {
   _pollWasInNativeBg = false;
   _bgPauseWaitResolve: (() => void) | null = null;
   _nativeStreamWake: ((payload?: unknown) => void) | null = null;
+  _nativeStreamUnsupported = false;
 
   isActuatorBusy = false;
   _cancelRegulatorRequested = false;
@@ -374,7 +375,9 @@ export class SessionController implements SessionInternalContext {
     }
     const activeProto = this.getActiveProtocol();
     const hasNativeObdFuel = Boolean(
-      activeProto && (activeProto instanceof Obd2Protocol || activeProto._canDelegate)
+      activeProto &&
+        (activeProto instanceof Obd2Protocol ||
+          (typeof activeProto.isPureObd2 === 'function' && activeProto.isPureObd2()))
     );
     if (!hasNativeObdFuel) {
       updateGenericTripFuel(this._tripFuelTracker, data);
@@ -406,6 +409,7 @@ export class SessionController implements SessionInternalContext {
     performSilentReconnectImpl(this, maxRetries);
   handleDisconnectedState = (): Promise<void> => {
     this._nativeBgSeq++;
+    this._nativeStreamUnsupported = false;
     return handleDisconnectedStateImpl(this);
   };
 

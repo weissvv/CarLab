@@ -268,6 +268,10 @@ class BleTransportManager(private val context: Context) : ElmTransport {
     private val encodedCmdCache = HashMap<String, ByteArray>()
     private var activeChunkWrite: ChunkWriteState? = null
     private var inFlightWriteCmdRef: QueuedCommand? = null
+    private var inFlightWriteChunkSeq: Int = 0
+    private var inFlightWriteType: Int = BluetoothGattCharacteristic.WRITE_TYPE_NO_RESPONSE
+    private var observedNoResponseWriteCallback: Boolean = false
+    private var staleNoResponseCallbacksExpected: Int = 0
 
     private var connectTimeoutRunnable: Runnable? = null
     private var connectDelayRunnable: Runnable? = null
@@ -1142,11 +1146,26 @@ class BleTransportManager(private val context: Context) : ElmTransport {
         return payload
     }
 
-    private fun clearActiveChunkWriteLocked() {
+    private fun clearActiveChunkWriteLocked(
+        expectStaleNoResp: Boolean = false,
+        resetStaleTracking: Boolean = false
+    ) {
+        if (resetStaleTracking) {
+            observedNoResponseWriteCallback = false
+            staleNoResponseCallbacksExpected = 0
+        } else if (
+            expectStaleNoResp &&
+            observedNoResponseWriteCallback &&
+            inFlightWriteCmdRef != null &&
+            inFlightWriteType == BluetoothGattCharacteristic.WRITE_TYPE_NO_RESPONSE
+        ) {
+            staleNoResponseCallbacksExpected = (staleNoResponseCallbacksExpected + 1).coerceAtMost(8)
+        }
         activeChunkWrite?.fallbackRunnable?.let { bleHandler.removeCallbacks(it) }
         activeChunkWrite?.retryRunnable?.let { bleHandler.removeCallbacks(it) }
         activeChunkWrite = null
         inFlightWriteCmdRef = null
+        inFlightWriteChunkSeq = 0
     }
 
     @SuppressLint("MissingPermission")
@@ -1242,8 +1261,10 @@ class BleTransportManager(private val context: Context) : ElmTransport {
         }
 
         inFlightWriteCmdRef = state.commandRef
+        inFlightWriteType = state.writeType
         state.offset = end
         state.chunkSeq += 1
+        inFlightWriteChunkSeq = state.chunkSeq
         val expectedSeq = state.chunkSeq
         if (state.offset >= state.payload.size) {
             state.awaitingCallback = false
@@ -1353,7 +1374,7 @@ class BleTransportManager(private val context: Context) : ElmTransport {
         streamConfig = null
         lastSentWireCmd = null
         crRepeatState = CrRepeatState.DISABLED
-        clearActiveChunkWriteLocked()
+        clearActiveChunkWriteLocked(resetStaleTracking = true)
 
         val active = activeCommand
         if (active != null && !active.settled) {
@@ -1580,11 +1601,21 @@ class BleTransportManager(private val context: Context) : ElmTransport {
         ) {
             bleHandler.post {
                 if (activeGatt !== gatt) return@post
+                if (staleNoResponseCallbacksExpected > 0) {
+                    staleNoResponseCallbacksExpected -= 1
+                    return@post
+                }
                 val writeCmdRef = inFlightWriteCmdRef
+                val writeChunkSeq = inFlightWriteChunkSeq
+                val writeType = inFlightWriteType
                 inFlightWriteCmdRef = null
+                inFlightWriteChunkSeq = 0
+                if (writeType == BluetoothGattCharacteristic.WRITE_TYPE_NO_RESPONSE) {
+                    observedNoResponseWriteCallback = true
+                }
                 if (status != BluetoothGatt.GATT_SUCCESS) {
                     val current = activeCommand
-                    if (current != null && !current.settled && (writeCmdRef == null || writeCmdRef === current)) {
+                    if (current != null && !current.settled && writeCmdRef != null && writeCmdRef === current) {
                         failActiveWriteLocked(current, "Ошибка записи BLE (status=$status)")
                     }
                     return@post
@@ -1592,7 +1623,9 @@ class BleTransportManager(private val context: Context) : ElmTransport {
                 val chunkState = activeChunkWrite
                 if (chunkState != null &&
                     chunkState.awaitingCallback &&
-                    (writeCmdRef == null || writeCmdRef === chunkState.commandRef) &&
+                    writeCmdRef != null &&
+                    writeCmdRef === chunkState.commandRef &&
+                    writeChunkSeq == chunkState.chunkSeq &&
                     chunkState.offset < chunkState.payload.size
                 ) {
                     chunkState.awaitingCallback = false
@@ -1954,7 +1987,7 @@ class BleTransportManager(private val context: Context) : ElmTransport {
             current.timeoutRunnable?.let { bleHandler.removeCallbacks(it) }
             current.timeoutRunnable = null
             activeCommand = null
-            clearActiveChunkWriteLocked()
+            clearActiveChunkWriteLocked(expectStaleNoResp = true)
             rxData.reset()
 
             val nowMono = monotonicNowMs()

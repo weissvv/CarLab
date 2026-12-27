@@ -140,7 +140,7 @@ public final class WifiTcpTransportManager: ElmTransport {
             tcpOptions.keepaliveInterval = 5
             tcpOptions.keepaliveCount = 3
             let params = NWParameters(tls: nil, tcp: tcpOptions)
-            params.requiredInterfaceType = .wifi
+            params.prohibitedInterfaceTypes = [.cellular]
             let nwHost = NWEndpoint.Host(cleanHost)
             let conn = NWConnection(host: nwHost, port: nwPort, using: params)
 

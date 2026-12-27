@@ -1,0 +1,660 @@
+/* ==========================================================================
+   СИСТЕМА КАСТОМИЗАЦИИ ПАНЕЛИ ВИДЖЕТОВ (iOS WIDGET SYSTEM)
+   ========================================================================== */
+.dashboard-edit-floating-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 8px 12px;
+  margin-bottom: 12px;
+  border-radius: 16px;
+  background: rgba(30, 30, 32, 0.88);
+  backdrop-filter: blur(20px);
+  -webkit-backdrop-filter: blur(20px);
+  border: 1px solid rgba(255, 255, 255, 0.16);
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.4);
+  position: sticky;
+  top: 0;
+  z-index: 40;
+}
+
+.btn-done {
+  background: var(--apple-green) !important;
+  color: #000 !important;
+  font-weight: 700 !important;
+  border: none;
+}
+
+.dashboard-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px;
+  margin-bottom: 12px;
+  position: relative;
+  width: 100%;
+  box-sizing: border-box;
+}
+
+.dashboard-widget {
+  position: relative;
+  min-width: 0;
+  box-sizing: border-box;
+  overflow: visible;
+  contain: layout style;
+  transition: transform 0.18s cubic-bezier(0.2, 0, 0, 1), box-shadow 0.2s ease;
+  display: flex;
+  flex-direction: column;
+}
+
+.dashboard-widget > .glass-card,
+.dashboard-widget > .metric-tile {
+  flex: 1 1 auto;
+  height: 100%;
+  margin-bottom: 0;
+  box-sizing: border-box;
+}
+
+.dashboard-widget .glass-card {
+  margin-bottom: 0;
+}
+
+.dashboard-widget.widget-compact {
+  grid-column: span 1;
+}
+
+.dashboard-widget.widget-wide {
+  grid-column: span 2;
+}
+
+/* Jiggle Mode (Покачивание как в iOS) */
+@keyframes iosJiggle {
+  0% { transform: rotate(-0.75deg); }
+  50% { transform: rotate(0.75deg); }
+  100% { transform: rotate(-0.75deg); }
+}
+
+.dashboard-grid.edit-mode {
+  padding-top: 8px;
+}
+
+.dashboard-grid.edit-mode .dashboard-widget {
+  animation: iosJiggle 0.28s infinite ease-in-out;
+  user-select: none;
+  -webkit-user-select: none;
+  -webkit-touch-callout: none;
+  touch-action: pan-y;
+  overflow: visible !important;
+}
+
+.dashboard-grid.edit-mode .dashboard-widget > :not(.widget-action-btn) {
+  pointer-events: none;
+}
+
+.dashboard-grid.edit-mode .flags-edit-btn {
+  pointer-events: auto;
+}
+
+.dashboard-grid.edit-mode .dashboard-widget:nth-child(2n) {
+  animation-duration: 0.32s;
+  animation-direction: reverse;
+}
+
+.dashboard-grid.edit-mode .dashboard-widget:nth-child(3n) {
+  animation-duration: 0.26s;
+}
+
+.widget-action-btn {
+  display: none;
+  position: absolute;
+  width: 22px;
+  height: 22px;
+  border-radius: 50%;
+  border: 1.5px solid rgba(255, 255, 255, 0.6);
+  background: rgba(30, 30, 30, 0.96);
+  color: #fff;
+  font-size: 11px;
+  font-weight: 800;
+  line-height: 1;
+  align-items: center;
+  justify-content: center;
+  z-index: 50;
+  cursor: pointer;
+  box-shadow: 0 4px 12px rgba(0, 0, 0, 0.5);
+  transition: transform 0.15s ease, background 0.15s ease;
+}
+
+.widget-action-btn::after {
+  content: '';
+  position: absolute;
+  inset: -10px;
+}
+
+.widget-action-btn:active {
+  transform: scale(0.9);
+}
+
+.dashboard-grid.edit-mode .widget-action-btn {
+  display: flex;
+}
+
+.widget-btn-remove {
+  top: -6px;
+  left: 2px;
+  background: rgba(255, 69, 58, 0.95);
+}
+
+.widget-btn-resize {
+  top: -6px;
+  right: 2px;
+  background: rgba(10, 132, 255, 0.95);
+}
+
+/* Плавный сдвиг заголовков при редактировании, чтобы бейджи не наезжали на текст */
+.dashboard-grid.edit-mode .tile-label,
+.dashboard-grid.edit-mode .micro-header,
+.dashboard-grid.edit-mode .panel-heading {
+  padding-left: 14px;
+  transition: padding 0.18s ease;
+}
+
+.dashboard-grid.edit-mode .peak-badge,
+.dashboard-grid.edit-mode .gear-badge,
+.dashboard-grid.edit-mode .flags-edit-btn {
+  margin-right: 14px;
+  transition: margin 0.18s ease;
+}
+
+.dashboard-widget.is-dragging {
+  animation: none !important;
+  opacity: 0.92;
+  z-index: 1000 !important;
+  touch-action: none !important;
+  box-shadow: 0 18px 40px rgba(0, 0, 0, 0.75), 0 0 0 2.5px var(--apple-blue) !important;
+  pointer-events: none !important;
+  transition: none !important;
+}
+
+.dashboard-widget.is-drop-target {
+  animation: none !important;
+  box-shadow: 0 0 0 2.5px var(--apple-green), 0 8px 24px rgba(48, 209, 88, 0.4) !important;
+  transform: scale(0.96) !important;
+  transition: transform 0.15s cubic-bezier(0.2, 0, 0, 1), box-shadow 0.15s ease !important;
+}
+
+/* Виджет ДК1 (Осциллограф) */
+.o2-oscilloscope-tile {
+  padding-bottom: 8px !important;
+}
+
+.o2-tile-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  margin-bottom: 4px;
+  gap: 6px;
+  min-width: 0;
+  width: 100%;
+}
+
+.o2-mini-val-badge {
+  display: flex;
+  align-items: baseline;
+  gap: 2px;
+  flex-shrink: 0;
+  white-space: nowrap;
+  margin-left: auto;
+}
+
+.tile-num-mini {
+  font-size: 1.05rem;
+  font-weight: 700;
+  color: #fff;
+  font-variant-numeric: tabular-nums;
+  line-height: 1;
+  white-space: nowrap;
+}
+
+.widget-compact .tile-num-mini {
+  font-size: 0.95rem;
+  letter-spacing: -0.02em;
+}
+
+.tile-unit-mini {
+  font-size: 0.65rem;
+  color: var(--text-tertiary);
+  font-weight: 500;
+  white-space: nowrap;
+}
+
+.o2-canvas-wrap {
+  width: 100%;
+  height: 48px;
+  position: relative;
+  overflow: hidden;
+  border-radius: 8px;
+  background: rgba(0, 0, 0, 0.22);
+  margin-top: 2px;
+}
+
+.o2-canvas {
+  width: 100%;
+  height: 100%;
+  display: block;
+}
+
+.widget-wide .o2-canvas-wrap {
+  height: 72px;
+}
+
+.widget-wide .tile-num-mini {
+  font-size: 1.45rem;
+}
+
+/* Галерея виджетов (Modal Sheet) */
+.gallery-modal-sheet {
+  max-width: 440px;
+  max-height: 80vh;
+  display: flex;
+  flex-direction: column;
+}
+
+.gallery-search-bar {
+  padding: 8px 16px;
+  border-bottom: 1px solid rgba(255, 255, 255, 0.08);
+}
+
+.gallery-search-input {
+  width: 100%;
+  padding: 9px 14px;
+  border-radius: 12px;
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  background: rgba(255, 255, 255, 0.06);
+  color: #fff;
+  font-size: 16px;
+  outline: none;
+}
+
+.gallery-search-input:focus {
+  border-color: var(--apple-blue);
+  background: rgba(255, 255, 255, 0.1);
+}
+
+.gallery-modal-body {
+  overflow-y: auto;
+  -webkit-overflow-scrolling: touch;
+  flex: 1;
+  min-height: 0;
+  padding: 8px 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.gallery-item {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 11px 14px;
+  border-radius: 14px;
+  background: rgba(255, 255, 255, 0.04);
+  border: 1px solid rgba(255, 255, 255, 0.07);
+  transition: all 0.15s ease;
+  user-select: none;
+  -webkit-user-select: none;
+}
+
+.gallery-item.item-added {
+  background: rgba(10, 132, 255, 0.05);
+  border-color: rgba(10, 132, 255, 0.22);
+}
+
+.gallery-info {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  flex: 1 1 auto;
+  min-width: 0;
+  padding-right: 6px;
+}
+
+.gallery-title {
+  font-size: 0.88rem;
+  font-weight: 600;
+  color: #fff;
+  line-height: 1.25;
+  word-break: break-word;
+}
+
+.gallery-sub {
+  font-size: 0.72rem;
+  color: var(--text-tertiary);
+  line-height: 1.2;
+  word-break: break-word;
+}
+
+.gallery-action {
+  flex: 0 0 auto;
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+}
+
+.btn-gallery-add {
+  min-width: 94px;
+  height: 30px;
+  padding: 0 10px;
+  border-radius: 10px;
+  border: 1px solid rgba(10, 132, 255, 0.45);
+  background: rgba(10, 132, 255, 0.18);
+  color: #fff;
+  font-size: 0.75rem;
+  font-weight: 600;
+  white-space: nowrap;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 3px;
+  cursor: pointer;
+  transition: all 0.15s ease;
+  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.2);
+}
+
+.btn-gallery-add:active {
+  background: rgba(10, 132, 255, 0.35);
+  transform: scale(0.96);
+}
+
+.btn-gallery-remove {
+  min-width: 94px;
+  height: 30px;
+  padding: 0 10px;
+  border-radius: 10px;
+  border: 1px solid rgba(255, 69, 58, 0.4);
+  background: rgba(255, 69, 58, 0.16);
+  color: #ff453a;
+  font-size: 0.75rem;
+  font-weight: 600;
+  white-space: nowrap;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 3px;
+  cursor: pointer;
+  transition: all 0.15s ease;
+  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.2);
+}
+
+.btn-gallery-remove:active {
+  background: rgba(255, 69, 58, 0.3);
+  transform: scale(0.96);
+}
+
+.badge-system {
+  font-size: 0.72rem;
+  font-weight: 600;
+  color: var(--apple-blue);
+  padding: 4px 8px;
+  border-radius: 10px;
+  background: rgba(10, 132, 255, 0.12);
+  white-space: nowrap;
+  flex-shrink: 0;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+
+/* Адаптации содержимого виджетов под компактный (1 колонка) и широкий (2 колонки) размеры */
+.dashboard-widget.widget-compact[data-widget-id="hero-gauges"] {
+  display: flex;
+  flex-direction: column;
+}
+
+.widget-compact .hero-grid {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin-bottom: 0;
+  height: 100%;
+  flex: 1 1 auto;
+}
+
+.widget-compact .hero-card {
+  flex: 1 1 0;
+  min-height: 82px;
+  padding: 7px 11px;
+  border-radius: 16px;
+  box-sizing: border-box;
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+}
+
+.widget-compact .hero-card .card-top-row {
+  min-height: 0;
+  margin-bottom: 0;
+}
+
+.widget-compact .peak-badge,
+.widget-compact .gear-badge {
+  font-size: 0.65rem;
+  padding: 1px 6px;
+  line-height: 1.2;
+}
+
+.widget-compact .hero-digital-row {
+  margin: 1px 0;
+}
+
+.widget-compact .hero-digital-row .hero-value {
+  font-size: 1.62rem;
+  line-height: 1;
+}
+
+.widget-compact .hero-digital-row .hero-unit {
+  font-size: 0.68rem;
+}
+
+.widget-compact .hero-card .hero-subtext {
+  margin-top: 1px;
+  font-size: 0.70rem;
+  line-height: 1.15;
+}
+
+.widget-compact .glass-progress-track {
+  margin-top: 3px;
+  height: 4px;
+}
+
+.widget-wide .hero-grid {
+  margin-bottom: 0;
+}
+
+/* Компактный блок пропусков зажигания (равной высоты с hero-gauges) */
+.dashboard-widget.widget-compact[data-widget-id="misfires"] {
+  display: flex;
+  flex-direction: column;
+}
+
+.dashboard-widget.widget-compact[data-widget-id="misfires"] .glass-card {
+  flex: 1 1 auto;
+  height: 100%;
+  min-height: 172px;
+  border-radius: 16px;
+  padding: 8px 12px;
+  box-sizing: border-box;
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+}
+
+.widget-compact[data-widget-id="misfires"] .panel-header {
+  margin-bottom: 4px;
+}
+
+.widget-compact[data-widget-id="misfires"] .panel-heading {
+  font-size: 0.84rem;
+  font-weight: 700;
+  line-height: 1.15;
+  margin: 0;
+}
+
+.widget-compact .cyl-matrix {
+  display: grid;
+  grid-template-columns: repeat(2, 1fr);
+  gap: 5px;
+  margin-top: 2px;
+}
+
+.widget-compact .cyl-tile {
+  padding: 4px 4px;
+  border-radius: 10px;
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  align-items: center;
+}
+
+.widget-compact .cyl-lbl {
+  font-size: 0.60rem;
+  font-weight: 600;
+  line-height: 1.1;
+  color: var(--text-secondary);
+}
+
+.widget-compact .cyl-val {
+  font-size: 1.15rem;
+  font-weight: 800;
+  line-height: 1.1;
+  margin-top: 1px;
+}
+
+.widget-compact .misfire-cycle-summary {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  margin-top: 5px !important;
+  padding-top: 5px !important;
+  border-top: 1px solid rgba(255, 255, 255, 0.08);
+  font-size: 0.70rem !important;
+  color: var(--text-secondary);
+}
+
+.widget-compact .misfire-cycle-summary span:first-child {
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.widget-compact .misfire-cycle-summary .mono-badge {
+  font-size: 0.90rem !important;
+  font-weight: 700;
+}
+
+.widget-compact .flags-container {
+  padding: 12px 10px;
+  overflow: hidden;
+}
+
+.widget-compact .flags-header-row {
+  flex-direction: column;
+  align-items: stretch;
+  gap: 6px;
+}
+
+.widget-compact .flags-header-row .micro-header {
+  white-space: normal;
+  line-height: 1.25;
+}
+
+.widget-compact .flags-edit-btn {
+  width: 100%;
+  text-align: center;
+  padding: 5px 8px;
+}
+
+.widget-compact .flags-container .glass-chips-grid {
+  grid-template-columns: 1fr;
+  gap: 6px;
+}
+
+.widget-compact .glass-chip {
+  padding: 7px 9px;
+  gap: 6px;
+  font-size: 0.72rem;
+  min-width: 0;
+  line-height: 1.2;
+}
+
+.widget-compact .chip-beacon {
+  flex-shrink: 0;
+}
+
+.widget-compact .control-card {
+  padding: 12px 10px;
+  overflow: hidden;
+}
+
+.widget-compact .control-top {
+  flex-direction: column;
+  align-items: stretch;
+  gap: 10px;
+}
+
+.widget-compact .control-buttons {
+  flex-direction: column;
+  width: 100%;
+}
+
+.widget-compact .control-buttons button {
+  width: 100%;
+}
+
+.widget-compact .auto-rec-row {
+  flex-direction: column;
+  align-items: stretch;
+  gap: 8px;
+}
+
+.widget-compact .auto-rec-label {
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
+.widget-compact .auto-rec-text {
+  font-size: 0.72rem;
+  line-height: 1.25;
+  min-width: 0;
+  overflow-wrap: break-word;
+}
+
+.widget-compact .history-link-btn {
+  width: 100%;
+  text-align: center;
+}
+
+.widget-compact .native-bg-audio-hint {
+  padding-left: 0;
+  font-size: 0.65rem;
+}
+
+.widget-compact .trip-saved-alert {
+  flex-direction: column;
+  align-items: stretch;
+  gap: 8px;
+  padding: 10px;
+}
+
+.widget-compact .trip-saved-actions {
+  width: 100%;
+  display: flex;
+  gap: 6px;
+}
+
+.widget-compact .trip-saved-actions .glass-btn {
+  flex: 1;
+  padding: 6px 8px !important;
+}
+

@@ -258,37 +258,17 @@ class BluetoothSppTransportManager(private val appContext: Context) : ElmTranspo
 
                 fun remainingAttemptTimeout(capMs: Int): Int {
                     val left = (deadlineMono - SystemClock.elapsedRealtime()).toInt()
-                    return left.coerceIn(2000, capMs.coerceAtLeast(2000))
+                    if (left <= 0) return 0
+                    return left.coerceAtMost(capMs.coerceAtLeast(1000)).coerceAtLeast(800)
                 }
 
                 // 1) Стандартный защищённый RFCOMM SPP канал
                 if (connGen.get() == myGen && !destroyedFlag.get()) {
-                    try {
-                        val s = device.createRfcommSocketToServiceRecord(SPP_UUID)
-                        connectSocketWithTimeout(s, remainingAttemptTimeout(primaryAttemptTimeoutMs), myGen)
-                        connectedSocket = s
-                    } catch (e: Exception) {
-                        lastErr = e
-                    }
-                }
-
-                // 2) Fallback: незащищённый RFCOMM SPP (часто требуется клонам ELM327 v1.5)
-                if (connectedSocket == null && connGen.get() == myGen && !destroyedFlag.get()) {
-                    try {
-                        val s = device.createInsecureRfcommSocketToServiceRecord(SPP_UUID)
-                        connectSocketWithTimeout(s, remainingAttemptTimeout(primaryAttemptTimeoutMs), myGen)
-                        connectedSocket = s
-                    } catch (e: Exception) {
-                        lastErr = e
-                    }
-                }
-
-                // 3) Fallback: прямой RFCOMM канал 1 (защищённый), если SDP-поиск UUID не сработал
-                if (connectedSocket == null && connGen.get() == myGen && !destroyedFlag.get()) {
-                    val s = createDirectRfcommSocket(device, channel = 1, insecure = false)
-                    if (s != null) {
+                    val t = remainingAttemptTimeout(primaryAttemptTimeoutMs)
+                    if (t > 0) {
                         try {
-                            connectSocketWithTimeout(s, remainingAttemptTimeout(3500), myGen)
+                            val s = device.createRfcommSocketToServiceRecord(SPP_UUID)
+                            connectSocketWithTimeout(s, t, myGen)
                             connectedSocket = s
                         } catch (e: Exception) {
                             lastErr = e
@@ -296,15 +276,48 @@ class BluetoothSppTransportManager(private val appContext: Context) : ElmTranspo
                     }
                 }
 
-                // 4) Fallback: прямой RFCOMM канал 1 (незащищённый) для бюджетных SPP-адаптеров
+                // 2) Fallback: незащищённый RFCOMM SPP (часто требуется клонам ELM327 v1.5)
                 if (connectedSocket == null && connGen.get() == myGen && !destroyedFlag.get()) {
-                    val s = createDirectRfcommSocket(device, channel = 1, insecure = true)
-                    if (s != null) {
+                    val t = remainingAttemptTimeout(primaryAttemptTimeoutMs)
+                    if (t > 0) {
                         try {
-                            connectSocketWithTimeout(s, remainingAttemptTimeout(3500), myGen)
+                            val s = device.createInsecureRfcommSocketToServiceRecord(SPP_UUID)
+                            connectSocketWithTimeout(s, t, myGen)
                             connectedSocket = s
                         } catch (e: Exception) {
                             lastErr = e
+                        }
+                    }
+                }
+
+                // 3) Fallback: прямой RFCOMM канал 1 (защищённый), если SDP-поиск UUID не сработал
+                if (connectedSocket == null && connGen.get() == myGen && !destroyedFlag.get()) {
+                    val t = remainingAttemptTimeout(3500)
+                    if (t > 0) {
+                        val s = createDirectRfcommSocket(device, channel = 1, insecure = false)
+                        if (s != null) {
+                            try {
+                                connectSocketWithTimeout(s, t, myGen)
+                                connectedSocket = s
+                            } catch (e: Exception) {
+                                lastErr = e
+                            }
+                        }
+                    }
+                }
+
+                // 4) Fallback: прямой RFCOMM канал 1 (незащищённый) для бюджетных SPP-адаптеров
+                if (connectedSocket == null && connGen.get() == myGen && !destroyedFlag.get()) {
+                    val t = remainingAttemptTimeout(3500)
+                    if (t > 0) {
+                        val s = createDirectRfcommSocket(device, channel = 1, insecure = true)
+                        if (s != null) {
+                            try {
+                                connectSocketWithTimeout(s, t, myGen)
+                                connectedSocket = s
+                            } catch (e: Exception) {
+                                lastErr = e
+                            }
                         }
                     }
                 }

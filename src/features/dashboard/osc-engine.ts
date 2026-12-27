@@ -93,6 +93,18 @@ export class OscilloscopeEngine {
     this._getUnitPrefs = fn;
   }
 
+  reloadFromStorage(): void {
+    const stored = readStoredOscConfig();
+    this._savedOscChannel = stored.channel;
+    this.oscChannel = this.oscChannels[stored.channel] ? stored.channel : 'o2Volt';
+    this.maxOscPoints = stored.points;
+    this.isOscAutoScale = stored.autoScale;
+    this.activeChannelIdSignal.value = this.oscChannel;
+    this.maxPointsSignal.value = this.maxOscPoints;
+    this.isAutoScaleSignal.value = this.isOscAutoScale;
+    this.drawOscilloscope();
+  }
+
   attachCanvas(role: 'tile' | 'modal', canvas: HTMLCanvasElement | null): void {
     if (role === 'tile') {
       this._tileCanvas = canvas;

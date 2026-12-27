@@ -263,7 +263,11 @@ export async function runPollLoop(ctx: SessionInternalContext): Promise<void> {
                   activeProtoForGuard?.nativeUdsActive ||
                     activeProtoForGuard?._canDelegate?.nativeUdsActive
                 );
-                if (!isCanUdsReg && regSafetyTick >= 3) {
+                let canForceSafetyRead = false;
+                if (isCanUdsReg && regSafetyTick >= 3) {
+                  regSafetyTick = 0;
+                  canForceSafetyRead = true;
+                } else if (!isCanUdsReg && regSafetyTick >= 3) {
                   regSafetyTick = 0;
                   let fresh: TelemetryData | null = null;
                   try {
@@ -322,6 +326,7 @@ export async function runPollLoop(ctx: SessionInternalContext): Promise<void> {
                         ctx.activeRegulator.rawByte,
                         {
                           keepBusConfig: true,
+                          ...(canForceSafetyRead ? { forceSafetyRead: true } : {}),
                           isCancelled: () =>
                             !ctx.activeRegulator ||
                             ctx._cancelRegulatorRequested ||
@@ -334,14 +339,15 @@ export async function runPollLoop(ctx: SessionInternalContext): Promise<void> {
                     await ctx.delay(120);
                     continue;
                   }
-                  if (!isCanUdsReg) regSafetyTick++;
+                  regSafetyTick++;
                   ctx._regHoldFailCount = 0;
                   markRecoveredIfNeeded();
                   resetHealthyCounters();
                 } catch (e) {
                   state.lastTesterPresent = Date.now();
                   const msg = e instanceof Error ? e.message : String(e || '');
-                  const isExplicitReject = /7F/i.test(msg);
+                  const isSafetyReject = /в движении|0 об\/мин|проверить скорость/i.test(msg);
+                  const isExplicitReject = /7F/i.test(msg) || isSafetyReject;
                   ctx._regHoldFailCount = (ctx._regHoldFailCount || 0) + 1;
                   if (ctx.activeRegulator && (isExplicitReject || ctx._regHoldFailCount >= 2)) {
                     const failedReg = ctx.activeRegulator;
@@ -353,8 +359,17 @@ export async function runPollLoop(ctx: SessionInternalContext): Promise<void> {
                     } catch {
                       // ignore release error
                     }
-                    ctx.elm.log('warn', `ЭБУ прекратил удержание регулятора: ${msg}`);
-                    void ctx.saveRawLogSnapshot('reg_hold_fail', { minIntervalMs: 20000 });
+                    const warnMsg = isSafetyReject
+                      ? `${msg} Управление регулятором возвращено ЭБУ.`
+                      : `ЭБУ прекратил удержание регулятора: ${msg}`;
+                    ctx.elm.log('warn', warnMsg);
+                    if (isSafetyReject) {
+                      ctx.callbacks.showToast?.(warnMsg, 4000);
+                    }
+                    void ctx.saveRawLogSnapshot(
+                      isSafetyReject ? 'reg_moving_guard' : 'reg_hold_fail',
+                      { minIntervalMs: 20000 }
+                    );
                   } else if (ctx.activeRegulator) {
                     ctx.elm.log(
                       'warn',
@@ -415,6 +430,11 @@ export async function runPollLoop(ctx: SessionInternalContext): Promise<void> {
             syncSuffixIfReady();
             resetHealthyCounters();
           });
+          if (streamRes?.unsupported) {
+            ctx._nativeStreamUnsupported = true;
+            ctx.logSys('warn', 'NATIVE_STREAM_UNSUPPORTED: fallback to JS poll loop');
+            continue;
+          }
           if (streamRes?.error) {
             const ev = streamRes.error;
             const streamErr: PollError = new Error(

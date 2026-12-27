@@ -9,841 +9,87 @@
 import type { ElmTransportLike } from '../types';
 import { looksLikeKwpHeaderedFrame, parseKwpFrame, stripDataErrorTail } from './kwp-frame';
 import { IsoTpParser } from './obd2';
+import {
+  applyBitMaskRmw,
+  areBcmConfigValuesEqual,
+  buildBcmConfigConfirmText,
+  buildPrioraWriteByteFrom2101,
+  bytesToHexUpper,
+  cloneRawSlots,
+  computeBcmConfigDiff,
+  decodeBcmConfig,
+  encodeBcmConfigRmw,
+  formatBcmConfigValue,
+  hexMapToRawSlots,
+  hexToUint8Array,
+  rawSlotsToHexMap,
+  validateBcmConfigValue,
+  validateBcmConfigValues
+} from './vaz-bcm/codec';
+import {
+  BCM_CONFIG_MODULE_IDS,
+  BCM_CONFIG_SCHEMAS,
+  type BcmConfigBooleanParam,
+  type BcmConfigDiffItem,
+  type BcmConfigEncodeResult,
+  type BcmConfigEnumOption,
+  type BcmConfigEnumParam,
+  type BcmConfigMismatch,
+  type BcmConfigModuleId,
+  type BcmConfigNumberParam,
+  type BcmConfigParamBase,
+  type BcmConfigParamSpec,
+  type BcmConfigReadResult,
+  type BcmConfigSchema,
+  type BcmConfigValue,
+  type BcmConfigValues,
+  type BcmConfigWriteOptions,
+  type BcmConfigWriteResult,
+  getBcmConfigSchema,
+  isBcmConfigSupported
+} from './vaz-bcm/schemas';
 import { VazBodyScanner } from './vaz-body-modules';
 import { decodeUdsNrc } from './vaz-transmission-service';
 
-export type BcmConfigModuleId = 'bcm_41' | 'bcm_kalina_norma' | 'bcm_granta_can';
-
-export type BcmConfigValue = boolean | number | string;
-export type BcmConfigValues = Record<string, BcmConfigValue>;
-
-export interface BcmConfigParamBase {
-  id: string;
-  label: string;
-  description: string;
-  section: string;
-  readSlot: string;
-  readByteOffset: number;
-  writeSlot: string;
-  writeByteOffset: number;
-  /** Проверяется ли параметр при повторном чтении после записи (по умолчанию true) */
-  verifiable?: boolean;
-  /** Команда записи для модулей с пофлаговой записью (например 3B 31 0F / F0) */
-  writeCmdOn?: string;
-  writeCmdOff?: string;
-}
-
-export interface BcmConfigBooleanParam extends BcmConfigParamBase {
-  kind: 'boolean';
-  readMask: number;
-  writeMask: number;
-  onLabel?: string;
-  offLabel?: string;
-}
-
-export interface BcmConfigEnumOption {
-  value: string;
-  label: string;
-  rawBits: number;
-}
-
-export interface BcmConfigEnumParam extends BcmConfigParamBase {
-  kind: 'enum';
-  readMask: number;
-  writeMask: number;
-  options: readonly BcmConfigEnumOption[];
-  defaultValue: string;
-}
-
-export interface BcmConfigNumberParam extends BcmConfigParamBase {
-  kind: 'number';
-  byteLength: 1 | 2;
-  endianness: 'be' | 'le';
-  scale: number;
-  min: number;
-  max: number;
-  step: number;
-  decimals: number;
-  unit: string;
-}
-
-export type BcmConfigParamSpec = BcmConfigBooleanParam | BcmConfigEnumParam | BcmConfigNumberParam;
-
-export interface BcmConfigSchema {
-  moduleId: BcmConfigModuleId;
-  title: string;
-  bus: 'KLINE' | 'CAN';
-  notice?: string;
-  params: readonly BcmConfigParamSpec[];
-}
-
-export interface BcmConfigDiffItem {
-  paramId: string;
-  label: string;
-  beforeValue: BcmConfigValue;
-  afterValue: BcmConfigValue;
-  beforeFormatted: string;
-  afterFormatted: string;
-  slotKey: string;
-  rawBeforeHex?: string;
-  rawAfterHex?: string;
-}
-
-export interface BcmConfigMismatch {
-  paramId: string;
-  label: string;
-  expected: string;
-  actual: string;
-}
-
-export interface BcmConfigReadResult {
-  moduleId: BcmConfigModuleId;
-  rawSlots: Record<string, Uint8Array>;
-  rawHexSlots: Record<string, string>;
-  values: BcmConfigValues;
-  readAt: number;
-  sentCommands: string[];
-}
-
-export interface BcmConfigWriteOptions {
-  /** Задержка перед контрольным повторным чтением, мс (по умолчанию 150) */
-  verifyDelayMs?: number;
-  /** Задержка при ожидании NRC 78 (ResponsePending), мс (по умолчанию 300) */
-  pendingDelayMs?: number;
-  /** Максимум повторов при NRC 78 (по умолчанию 5) */
-  maxPendingRetries?: number;
-  /** Кастомная функция ожидания (удобно для unit-тестов) */
-  delayFn?: (ms: number) => Promise<void>;
-  /** Принудительная запись всех слотов (например при откате) */
-  forceWriteAll?: boolean;
-}
-
-export interface BcmConfigWriteResult {
-  ok: boolean;
-  verified: boolean;
-  moduleId: BcmConfigModuleId;
-  writtenRawSlots: Record<string, Uint8Array>;
-  writtenHexSlots: Record<string, string>;
-  verifiedRawSlots: Record<string, Uint8Array> | null;
-  verifiedHexSlots: Record<string, string> | null;
-  verifiedValues: BcmConfigValues | null;
-  mismatches: BcmConfigMismatch[];
-  sentCommands: string[];
-  error?: string;
-}
-
-export interface BcmConfigEncodeResult {
-  nextRawSlots: Record<string, Uint8Array>;
-  validationErrors: Record<string, string>;
-  changedSlotKeys: string[];
-  changedParamIds: string[];
-}
-
-// ---------- Утилиты работы с байтами и масками ----------
-
-export function bytesToHexUpper(bytes: Uint8Array): string {
-  let out = '';
-  for (let i = 0; i < bytes.length; i++) {
-    out += bytes[i].toString(16).toUpperCase().padStart(2, '0');
-  }
-  return out;
-}
-
-export function hexToUint8Array(hex: string): Uint8Array {
-  const clean = String(hex || '')
-    .replace(/\s+/g, '')
-    .toUpperCase();
-  if (clean.length % 2 !== 0 || !/^[0-9A-F]*$/.test(clean)) {
-    throw new Error(`Некорректная HEX-строка конфигурации: "${hex}"`);
-  }
-  const out = new Uint8Array(clean.length / 2);
-  for (let i = 0; i < out.length; i++) {
-    out[i] = Number.parseInt(clean.slice(i * 2, i * 2 + 2), 16);
-  }
-  return out;
-}
-
-export function cloneRawSlots(slots: Record<string, Uint8Array>): Record<string, Uint8Array> {
-  const copy: Record<string, Uint8Array> = {};
-  for (const [k, v] of Object.entries(slots)) {
-    copy[k] = new Uint8Array(v);
-  }
-  return copy;
-}
-
-export function rawSlotsToHexMap(slots: Record<string, Uint8Array>): Record<string, string> {
-  const out: Record<string, string> = {};
-  for (const [k, v] of Object.entries(slots)) {
-    out[k] = bytesToHexUpper(v);
-  }
-  return out;
-}
-
-export function hexMapToRawSlots(hexSlots: Record<string, string>): Record<string, Uint8Array> {
-  const out: Record<string, Uint8Array> = {};
-  for (const [k, v] of Object.entries(hexSlots)) {
-    out[k] = hexToUint8Array(v);
-  }
-  return out;
-}
-
-/**
- * Безопасная read-modify-write модификация одного байта по битовой маске:
- * биты за пределами `mask` гарантированно сохраняют исходное значение из `origByte`.
- */
-export function applyBitMaskRmw(origByte: number, mask: number, encodedBits: number): number {
-  const safeOrig = origByte & 0xff;
-  const safeMask = mask & 0xff;
-  const safeBits = encodedBits & safeMask;
-  return (safeOrig & (~safeMask & 0xff)) | safeBits;
-}
-
-function readUintFromBytes(
-  buf: Uint8Array,
-  offset: number,
-  byteLength: 1 | 2,
-  endianness: 'be' | 'le'
-): number {
-  if (offset < 0 || offset + byteLength > buf.length) {
-    throw new Error(
-      `Недостаточная длина буфера конфигурации (offset=${offset}, len=${byteLength}, size=${buf.length})`
-    );
-  }
-  if (byteLength === 1) return buf[offset];
-  return endianness === 'le'
-    ? ((buf[offset + 1] << 8) | buf[offset]) >>> 0
-    : ((buf[offset] << 8) | buf[offset + 1]) >>> 0;
-}
-
-function writeUintToBytes(
-  buf: Uint8Array,
-  offset: number,
-  byteLength: 1 | 2,
-  endianness: 'be' | 'le',
-  rawInt: number
-): void {
-  if (offset < 0 || offset + byteLength > buf.length) {
-    throw new Error(
-      `Выход за границы буфера конфигурации при записи (offset=${offset}, len=${byteLength}, size=${buf.length})`
-    );
-  }
-  if (byteLength === 1) {
-    buf[offset] = rawInt & 0xff;
-    return;
-  }
-  const hi = (rawInt >>> 8) & 0xff;
-  const lo = rawInt & 0xff;
-  if (endianness === 'le') {
-    buf[offset] = lo;
-    buf[offset + 1] = hi;
-  } else {
-    buf[offset] = hi;
-    buf[offset + 1] = lo;
-  }
-}
-
-function roundToDecimals(value: number, decimals: number): number {
-  const factor = 10 ** decimals;
-  return Math.round((value + Number.EPSILON) * factor) / factor;
-}
-
-// ---------- Декларативные схемы конфигурации 3 блоков ЦБКЭ ----------
-
-const BCM_PRIORA_SCHEMA: BcmConfigSchema = {
-  moduleId: 'bcm_41',
-  title: 'Конфигурация ЦБКЭ Приора (K-Line 0x41)',
-  bus: 'KLINE',
-  notice:
-    'Кадр 21 01 возвращает 6 флагов охраны и ЦЗ, но не передаёт бит комплектации «Норма / Люкс». Перед записью убедитесь, что выбран тип комплектации вашего автомобиля.',
-  params: [
-    {
-      id: 'auto_arm',
-      label: 'Автопостановка в режим охраны',
-      description: 'Автоматический возврат в охрану при случайном снятии без открытия дверей',
-      section: 'Охрана и сирена',
-      kind: 'boolean',
-      readSlot: 'frame_2101',
-      readByteOffset: 9,
-      readMask: 0x01,
-      writeSlot: 'write_cfg',
-      writeByteOffset: 0,
-      writeMask: 0x01,
-      onLabel: 'Да',
-      offLabel: 'Нет'
-    },
-    {
-      id: 'auto_unlock_ign_off',
-      label: 'Авторазблокировка при выкл. зажигания',
-      description: 'Открытие центрального замка после выключения зажигания (Кл. 15)',
-      section: 'Центральный замок',
-      kind: 'boolean',
-      readSlot: 'frame_2101',
-      readByteOffset: 9,
-      readMask: 0x02,
-      writeSlot: 'write_cfg',
-      writeByteOffset: 0,
-      writeMask: 0x02,
-      onLabel: 'Да',
-      offLabel: 'Нет'
-    },
-    {
-      id: 'siren_enabled',
-      label: 'Работа сирены в режиме охраны',
-      description: 'Разрешение звукового оповещения штатной сирены при срабатывании тревоги',
-      section: 'Охрана и сирена',
-      kind: 'boolean',
-      readSlot: 'frame_2101',
-      readByteOffset: 9,
-      readMask: 0x04,
-      writeSlot: 'write_cfg',
-      writeByteOffset: 0,
-      writeMask: 0x04,
-      onLabel: 'Да',
-      offLabel: 'Нет'
-    },
-    {
-      id: 'alarm_disabled',
-      label: 'Запрет штатной охранной системы',
-      description: 'Отключение функций штатной охранной сигнализации (только ЦЗ)',
-      section: 'Охрана и сирена',
-      kind: 'boolean',
-      readSlot: 'frame_2101',
-      readByteOffset: 9,
-      readMask: 0x20,
-      writeSlot: 'write_cfg',
-      writeByteOffset: 0,
-      writeMask: 0x08,
-      onLabel: 'Да',
-      offLabel: 'Нет'
-    },
-    {
-      id: 'siren_monotone',
-      label: 'Монотонный сигнал сирены',
-      description: 'Непрерывный тон сирены вместо прерывистого сигнала тревоги',
-      section: 'Охрана и сирена',
-      kind: 'boolean',
-      readSlot: 'frame_2101',
-      readByteOffset: 9,
-      readMask: 0x40,
-      writeSlot: 'write_cfg',
-      writeByteOffset: 0,
-      writeMask: 0x10,
-      onLabel: 'Да',
-      offLabel: 'Нет'
-    },
-    {
-      id: 'step_unlock',
-      label: 'Раздельная (ступенчатая) разблокировка',
-      description: 'Первое нажатие ПДУ открывает дверь водителя, второе — остальные двери',
-      section: 'Центральный замок',
-      kind: 'boolean',
-      readSlot: 'frame_2101',
-      readByteOffset: 9,
-      readMask: 0x80,
-      writeSlot: 'write_cfg',
-      writeByteOffset: 0,
-      writeMask: 0x20,
-      onLabel: 'Да',
-      offLabel: 'Нет'
-    },
-    {
-      id: 'trim_level',
-      label: 'Комплектация электропакета',
-      description: 'Выбор аппаратной конфигурации блока: «Норма» (бит 6) или «Люкс» (бит 7)',
-      section: 'Комплектация',
-      kind: 'enum',
-      readSlot: 'write_cfg',
-      readByteOffset: 0,
-      readMask: 0xc0,
-      writeSlot: 'write_cfg',
-      writeByteOffset: 0,
-      writeMask: 0xc0,
-      verifiable: false,
-      defaultValue: 'norma',
-      options: [
-        { value: 'norma', label: 'Норма', rawBits: 0x40 },
-        { value: 'lux', label: 'Люкс', rawBits: 0x80 }
-      ]
-    }
-  ]
+export type {
+  BcmConfigBooleanParam,
+  BcmConfigDiffItem,
+  BcmConfigEncodeResult,
+  BcmConfigEnumOption,
+  BcmConfigEnumParam,
+  BcmConfigMismatch,
+  BcmConfigModuleId,
+  BcmConfigNumberParam,
+  BcmConfigParamBase,
+  BcmConfigParamSpec,
+  BcmConfigReadResult,
+  BcmConfigSchema,
+  BcmConfigValue,
+  BcmConfigValues,
+  BcmConfigWriteOptions,
+  BcmConfigWriteResult
 };
-
-const BCM_KALINA_NORMA_SCHEMA: BcmConfigSchema = {
-  moduleId: 'bcm_kalina_norma',
-  title: 'Конфигурация ЦБКЭ Калина НОРМА (АПС-6.1, K-Line 0x41)',
-  bus: 'KLINE',
-  params: [
-    {
-      id: 'siren_enabled',
-      label: 'Автономная охранная сирена',
-      description: 'Разрешение звукового сигнала охранной сигнализации (3B 31 0F / F0)',
-      section: 'Охрана и сирена',
-      kind: 'boolean',
-      readSlot: 'frame_2130',
-      readByteOffset: 9,
-      readMask: 0x08,
-      writeSlot: 'frame_2130',
-      writeByteOffset: 9,
-      writeMask: 0x08,
-      writeCmdOn: '3B310F',
-      writeCmdOff: '3B31F0',
-      onLabel: 'Вкл',
-      offLabel: 'Выкл'
-    },
-    {
-      id: 'step_unlock',
-      label: 'Режим разблокировки дверей',
-      description: 'Переключение режима разблокировки центрального замка (3B 36 0F / F0)',
-      section: 'Центральный замок',
-      kind: 'boolean',
-      readSlot: 'frame_2130',
-      readByteOffset: 0,
-      readMask: 0x10,
-      writeSlot: 'frame_2130',
-      writeByteOffset: 0,
-      writeMask: 0x10,
-      writeCmdOn: '3B360F',
-      writeCmdOff: '3B36F0',
-      onLabel: 'Вкл',
-      offLabel: 'Выкл'
-    },
-    {
-      id: 'auto_relock',
-      label: 'Возврат в заблокированное состояние',
-      description:
-        'Автоматическая перепостановка замков при отсутствии открытия дверей (3B 37 0F / F0)',
-      section: 'Центральный замок',
-      kind: 'boolean',
-      readSlot: 'frame_2130',
-      readByteOffset: 0,
-      readMask: 0x20,
-      writeSlot: 'frame_2130',
-      writeByteOffset: 0,
-      writeMask: 0x20,
-      writeCmdOn: '3B370F',
-      writeCmdOff: '3B37F0',
-      onLabel: 'Вкл',
-      offLabel: 'Выкл'
-    }
-  ]
+export {
+  applyBitMaskRmw,
+  areBcmConfigValuesEqual,
+  BCM_CONFIG_MODULE_IDS,
+  BCM_CONFIG_SCHEMAS,
+  buildBcmConfigConfirmText,
+  buildPrioraWriteByteFrom2101,
+  bytesToHexUpper,
+  cloneRawSlots,
+  computeBcmConfigDiff,
+  decodeBcmConfig,
+  encodeBcmConfigRmw,
+  formatBcmConfigValue,
+  getBcmConfigSchema,
+  hexMapToRawSlots,
+  hexToUint8Array,
+  isBcmConfigSupported,
+  rawSlotsToHexMap,
+  validateBcmConfigValue,
+  validateBcmConfigValues
 };
-
-const BCM_GRANTA_CAN_SCHEMA: BcmConfigSchema = {
-  moduleId: 'bcm_granta_can',
-  title: 'Конфигурация ЦБКЭ Granta / Priora 2 (CAN 7E7/7EF)',
-  bus: 'CAN',
-  params: [
-    {
-      id: 'wiper_washer_delay',
-      label: 'Задержка стеклоочистителей после омывателя',
-      description: 'Пауза между подачей омывающей жидкости и первым взмахом щёток (0.00–2.55 с)',
-      section: 'Таймеры и комфорт',
-      kind: 'number',
-      readSlot: 'r01',
-      readByteOffset: 0,
-      writeSlot: 'r01',
-      writeByteOffset: 0,
-      byteLength: 1,
-      endianness: 'be',
-      scale: 100,
-      min: 0,
-      max: 2.55,
-      step: 0.05,
-      decimals: 2,
-      unit: 'сек'
-    },
-    {
-      id: 'dome_light_ign_off',
-      label: 'Плафон после выключения зажигания',
-      description: 'Автоматическое включение плафона освещения салона при выключении Кл. 15',
-      section: 'Освещение салона',
-      kind: 'boolean',
-      readSlot: 'r02',
-      readByteOffset: 0,
-      readMask: 0x01,
-      writeSlot: 'r02',
-      writeByteOffset: 0,
-      writeMask: 0x01,
-      onLabel: 'Да',
-      offLabel: 'Нет'
-    },
-    {
-      id: 'dome_light_off_delay',
-      label: 'Задержка выключения плафона салона',
-      description: 'Время плавного гашения плафона освещения после закрытия дверей (0–60 с)',
-      section: 'Освещение салона',
-      kind: 'number',
-      readSlot: 'r03',
-      readByteOffset: 0,
-      writeSlot: 'r03',
-      writeByteOffset: 0,
-      byteLength: 2,
-      endianness: 'le',
-      scale: 100,
-      min: 0,
-      max: 60,
-      step: 0.5,
-      decimals: 1,
-      unit: 'сек'
-    },
-    {
-      id: 'power_save_delay',
-      label: 'Задержка режима энергосбережения',
-      description:
-        'Время до автоматического отключения потребителей салона после выключения зажигания (0–10 мин)',
-      section: 'Таймеры и комфорт',
-      kind: 'number',
-      readSlot: 'r04',
-      readByteOffset: 0,
-      writeSlot: 'r04',
-      writeByteOffset: 0,
-      byteLength: 2,
-      endianness: 'le',
-      scale: 6000,
-      min: 0,
-      max: 10,
-      step: 0.5,
-      decimals: 1,
-      unit: 'мин'
-    },
-    {
-      id: 'step_unlock',
-      label: 'Ступенчатая разблокировка дверей',
-      description: 'Раздельное отпирание: сначала дверь водителя, вторым нажатием — все двери',
-      section: 'Центральный замок и ЭСП',
-      kind: 'boolean',
-      readSlot: 'r05',
-      readByteOffset: 0,
-      readMask: 0x01,
-      writeSlot: 'r05',
-      writeByteOffset: 0,
-      writeMask: 0x01,
-      onLabel: 'Да',
-      offLabel: 'Нет'
-    },
-    {
-      id: 'auto_unlock_ign_off',
-      label: 'Авторазблокировка дверей при выкл. Кл. 15',
-      description: 'Автоматическое отпирание замков дверей после выключения зажигания',
-      section: 'Центральный замок и ЭСП',
-      kind: 'boolean',
-      readSlot: 'r06',
-      readByteOffset: 0,
-      readMask: 0x01,
-      writeSlot: 'r06',
-      writeByteOffset: 0,
-      writeMask: 0x01,
-      onLabel: 'Да',
-      offLabel: 'Нет'
-    },
-    {
-      id: 'auto_windows',
-      label: 'Автоматический подъём и опускание стёкол',
-      description: 'Режим однократного нажатия («в одно касание») для электростеклоподъёмников',
-      section: 'Центральный замок и ЭСП',
-      kind: 'boolean',
-      readSlot: 'r07',
-      readByteOffset: 0,
-      readMask: 0x01,
-      writeSlot: 'r07',
-      writeByteOffset: 0,
-      writeMask: 0x01,
-      onLabel: 'Да',
-      offLabel: 'Нет'
-    }
-  ]
-};
-
-export const BCM_CONFIG_SCHEMAS: Readonly<Record<BcmConfigModuleId, BcmConfigSchema>> =
-  Object.freeze({
-    bcm_41: BCM_PRIORA_SCHEMA,
-    bcm_kalina_norma: BCM_KALINA_NORMA_SCHEMA,
-    bcm_granta_can: BCM_GRANTA_CAN_SCHEMA
-  });
-
-export const BCM_CONFIG_MODULE_IDS: readonly BcmConfigModuleId[] = [
-  'bcm_41',
-  'bcm_kalina_norma',
-  'bcm_granta_can'
-];
-
-export function isBcmConfigSupported(
-  moduleId: string | null | undefined
-): moduleId is BcmConfigModuleId {
-  return moduleId === 'bcm_41' || moduleId === 'bcm_kalina_norma' || moduleId === 'bcm_granta_can';
-}
-
-export function getBcmConfigSchema(moduleId: string): BcmConfigSchema | undefined {
-  return isBcmConfigSupported(moduleId) ? BCM_CONFIG_SCHEMAS[moduleId] : undefined;
-}
-
-// ---------- Валидация, декодирование, RMW-кодирование и дифф ----------
-
-export function validateBcmConfigValue(
-  param: BcmConfigParamSpec,
-  value: BcmConfigValue | undefined
-): string | null {
-  if (param.kind === 'boolean') {
-    if (typeof value !== 'boolean') {
-      return `Параметр «${param.label}» должен быть логическим значением`;
-    }
-    return null;
-  }
-  if (param.kind === 'enum') {
-    if (typeof value !== 'string' || !param.options.some((o) => o.value === value)) {
-      const allowed = param.options.map((o) => o.label).join(', ');
-      return `Недопустимое значение для «${param.label}» (допустимо: ${allowed})`;
-    }
-    return null;
-  }
-  if (typeof value !== 'number' || !Number.isFinite(value)) {
-    return `Введите корректное число для «${param.label}»`;
-  }
-  if (value < param.min - 1e-9 || value > param.max + 1e-9) {
-    return `Значение «${param.label}» вне диапазона ${param.min}–${param.max} ${param.unit}`;
-  }
-  const rawMax = param.byteLength === 1 ? 0xff : 0xffff;
-  const rawInt = Math.round(value * param.scale);
-  if (rawInt < 0 || rawInt > rawMax) {
-    return `Закодированное значение «${param.label}» превышает разрядность поля (${rawMax})`;
-  }
-  return null;
-}
-
-export function validateBcmConfigValues(
-  moduleId: BcmConfigModuleId,
-  values: BcmConfigValues
-): Record<string, string> {
-  const schema = BCM_CONFIG_SCHEMAS[moduleId];
-  const errors: Record<string, string> = {};
-  for (const param of schema.params) {
-    const err = validateBcmConfigValue(param, values[param.id]);
-    if (err) errors[param.id] = err;
-  }
-  return errors;
-}
-
-export function formatBcmConfigValue(
-  param: BcmConfigParamSpec,
-  value: BcmConfigValue | undefined
-): string {
-  if (param.kind === 'boolean') {
-    return value ? param.onLabel || 'Вкл' : param.offLabel || 'Выкл';
-  }
-  if (param.kind === 'enum') {
-    const opt = param.options.find((o) => o.value === value);
-    return opt ? opt.label : String(value ?? '—');
-  }
-  const num = typeof value === 'number' && Number.isFinite(value) ? value : 0;
-  return `${num.toFixed(param.decimals)} ${param.unit}`;
-}
-
-export function decodeBcmConfig(
-  moduleId: BcmConfigModuleId,
-  rawSlots: Record<string, Uint8Array>
-): BcmConfigValues {
-  const schema = BCM_CONFIG_SCHEMAS[moduleId];
-  const values: BcmConfigValues = {};
-
-  for (const param of schema.params) {
-    const buf = rawSlots[param.readSlot];
-    if (param.kind === 'boolean') {
-      if (!buf || param.readByteOffset >= buf.length) {
-        throw new Error(
-          `Отсутствует слот «${param.readSlot}» (байт ${param.readByteOffset}) для параметра «${param.label}»`
-        );
-      }
-      values[param.id] = (buf[param.readByteOffset] & param.readMask) !== 0;
-    } else if (param.kind === 'enum') {
-      if (!buf || param.readByteOffset >= buf.length) {
-        values[param.id] = param.defaultValue;
-      } else {
-        const masked = buf[param.readByteOffset] & param.readMask;
-        const match = param.options.find((o) => (o.rawBits & param.readMask) === masked);
-        values[param.id] = match ? match.value : param.defaultValue;
-      }
-    } else {
-      if (!buf || param.readByteOffset + param.byteLength > buf.length) {
-        throw new Error(
-          `Отсутствует слот «${param.readSlot}» (${param.byteLength} байт с ${param.readByteOffset}) для параметра «${param.label}»`
-        );
-      }
-      const rawInt = readUintFromBytes(
-        buf,
-        param.readByteOffset,
-        param.byteLength,
-        param.endianness
-      );
-      values[param.id] = roundToDecimals(rawInt / param.scale, param.decimals);
-    }
-  }
-
-  return values;
-}
-
-/**
- * Сравнивает два значения параметра с учётом погрешности округления таймеров.
- */
-export function areBcmConfigValuesEqual(
-  param: BcmConfigParamSpec,
-  a: BcmConfigValue | undefined,
-  b: BcmConfigValue | undefined
-): boolean {
-  if (param.kind === 'number') {
-    if (typeof a !== 'number' || typeof b !== 'number') return false;
-    return Math.round(a * param.scale) === Math.round(b * param.scale);
-  }
-  return a === b;
-}
-
-/**
- * Безопасное read-modify-write кодирование конфигурации в сырые слоты:
- * - валидирует все значения;
- * - клонирует исходные сырые байты;
- * - модифицирует строго битовые маски / диапазоны целевых параметров,
- *   не затрагивая зарезервированные и неизвестные биты/байты.
- */
-export function encodeBcmConfigRmw(
-  moduleId: BcmConfigModuleId,
-  baseRawSlots: Record<string, Uint8Array>,
-  targetValues: BcmConfigValues
-): BcmConfigEncodeResult {
-  const schema = BCM_CONFIG_SCHEMAS[moduleId];
-  const validationErrors = validateBcmConfigValues(moduleId, targetValues);
-  const nextRawSlots = cloneRawSlots(baseRawSlots);
-
-  if (Object.keys(validationErrors).length > 0) {
-    return {
-      nextRawSlots,
-      validationErrors,
-      changedSlotKeys: [],
-      changedParamIds: []
-    };
-  }
-
-  const currentValues = decodeBcmConfig(moduleId, baseRawSlots);
-  const changedParamIds: string[] = [];
-  const changedSlotSet = new Set<string>();
-
-  for (const param of schema.params) {
-    const nextVal = targetValues[param.id];
-    const prevVal = currentValues[param.id];
-    const valueChanged = !areBcmConfigValuesEqual(param, prevVal, nextVal);
-
-    if (valueChanged) {
-      changedParamIds.push(param.id);
-    }
-
-    const slotBuf = nextRawSlots[param.writeSlot];
-    if (!slotBuf) {
-      throw new Error(`Отсутствует базовый буфер слота «${param.writeSlot}» для RMW-кодирования`);
-    }
-
-    if (param.kind === 'boolean') {
-      const origByte = slotBuf[param.writeByteOffset] ?? 0;
-      const updated = applyBitMaskRmw(origByte, param.writeMask, nextVal ? param.writeMask : 0);
-      if (updated !== origByte || valueChanged) {
-        slotBuf[param.writeByteOffset] = updated;
-        changedSlotSet.add(param.writeSlot);
-      }
-    } else if (param.kind === 'enum') {
-      const opt = param.options.find((o) => o.value === nextVal);
-      if (!opt) {
-        validationErrors[param.id] = `Недопустимая опция «${String(nextVal)}»`;
-        continue;
-      }
-      const origByte = slotBuf[param.writeByteOffset] ?? 0;
-      const updated = applyBitMaskRmw(origByte, param.writeMask, opt.rawBits);
-      if (updated !== origByte || valueChanged) {
-        slotBuf[param.writeByteOffset] = updated;
-        changedSlotSet.add(param.writeSlot);
-      }
-    } else {
-      const numVal = nextVal as number;
-      const rawInt = Math.round(numVal * param.scale);
-      const prevRawInt = readUintFromBytes(
-        slotBuf,
-        param.writeByteOffset,
-        param.byteLength,
-        param.endianness
-      );
-      if (rawInt !== prevRawInt || valueChanged) {
-        writeUintToBytes(
-          slotBuf,
-          param.writeByteOffset,
-          param.byteLength,
-          param.endianness,
-          rawInt
-        );
-        changedSlotSet.add(param.writeSlot);
-      }
-    }
-  }
-
-  return {
-    nextRawSlots,
-    validationErrors,
-    changedSlotKeys: Array.from(changedSlotSet),
-    changedParamIds
-  };
-}
-
-export function computeBcmConfigDiff(
-  moduleId: BcmConfigModuleId,
-  beforeValues: BcmConfigValues,
-  afterValues: BcmConfigValues,
-  beforeRawSlots?: Record<string, Uint8Array> | null,
-  afterRawSlots?: Record<string, Uint8Array> | null
-): BcmConfigDiffItem[] {
-  const schema = BCM_CONFIG_SCHEMAS[moduleId];
-  const diff: BcmConfigDiffItem[] = [];
-
-  for (const param of schema.params) {
-    const beforeVal = beforeValues[param.id];
-    const afterVal = afterValues[param.id];
-    if (areBcmConfigValuesEqual(param, beforeVal, afterVal)) continue;
-
-    const beforeSlot = beforeRawSlots?.[param.writeSlot];
-    const afterSlot = afterRawSlots?.[param.writeSlot];
-    diff.push({
-      paramId: param.id,
-      label: param.label,
-      beforeValue: beforeVal,
-      afterValue: afterVal,
-      beforeFormatted: formatBcmConfigValue(param, beforeVal),
-      afterFormatted: formatBcmConfigValue(param, afterVal),
-      slotKey: param.writeSlot,
-      ...(beforeSlot ? { rawBeforeHex: bytesToHexUpper(beforeSlot) } : {}),
-      ...(afterSlot ? { rawAfterHex: bytesToHexUpper(afterSlot) } : {})
-    });
-  }
-
-  return diff;
-}
-
-export function buildBcmConfigConfirmText(
-  moduleName: string,
-  diff: readonly BcmConfigDiffItem[],
-  mode: 'write' | 'restore'
-): string {
-  const header =
-    mode === 'restore'
-      ? `Восстановить исходную конфигурацию блока «${moduleName}»?\n\nБудут применены изменения (Было → Станет):`
-      : `Записать изменения конфигурации в блок «${moduleName}»?\n\nПроверьте список изменений (Было → Станет):`;
-
-  const lines = diff.map((item) => {
-    const hexPart =
-      item.rawBeforeHex && item.rawAfterHex && item.rawBeforeHex !== item.rawAfterHex
-        ? ` [${item.rawBeforeHex} → ${item.rawAfterHex}]`
-        : '';
-    return `• ${item.label}: ${item.beforeFormatted} → ${item.afterFormatted}${hexPart}`;
-  });
-
-  const footer =
-    'Условия: зажигание ВКЛ, автомобиль на стоянке (0 км/ч). После записи выполнится автоматическая верификация повторным чтением.';
-
-  return `${header}\n${lines.join('\n')}\n\n${footer}`;
-}
 
 // ---------- Протокольный парсинг K-Line и CAN ответов ----------
 
@@ -988,21 +234,6 @@ function extractCanReply(
  * Извлекает начальный байт конфигурации Приоры (write_cfg) из кадра 61 01 <d0..d17>,
  * сохраняя биты комплектации из prevWriteByte (по умолчанию 0x40 = «Норма»).
  */
-export function buildPrioraWriteByteFrom2101(d2101: Uint8Array, prevWriteByte = 0x40): number {
-  if (d2101.length < 10) {
-    throw new Error(`Слишком короткий кадр 61 01 ЦБКЭ Приора (${d2101.length} байт)`);
-  }
-  const st = d2101[9];
-  let cfg = prevWriteByte & 0xc0;
-  if (cfg !== 0x40 && cfg !== 0x80) cfg = 0x40;
-  if (st & 0x01) cfg |= 0x01;
-  if (st & 0x02) cfg |= 0x02;
-  if (st & 0x04) cfg |= 0x04;
-  if (st & 0x20) cfg |= 0x08;
-  if (st & 0x40) cfg |= 0x10;
-  if (st & 0x80) cfg |= 0x20;
-  return cfg & 0xff;
-}
 
 const CAN_GRANTA_SLOTS: readonly { slot: string; ridHex: string; minDataLen: number }[] = [
   { slot: 'r01', ridHex: '0001', minDataLen: 1 },
@@ -1043,8 +274,10 @@ async function sendCanWithPending(
   maxPendingRetries: number,
   timeoutMs = 2000
 ): Promise<Uint8Array> {
+  const isIdempotentRead = cmdHex.toUpperCase().startsWith('3103');
   sentCommands.push(cmdHex);
   let raw = String((await elm.send(cmdHex, timeoutMs)) || '');
+  let waitingAfterTesterPresent = false;
   for (let attempt = 0; attempt <= maxPendingRetries; attempt++) {
     const reply = extractCanReply(raw, reqSid, rxId);
     if (reply.kind === 'positive') {
@@ -1058,8 +291,23 @@ async function sendCanWithPending(
         `Блок отклонил команду ${cmdHex}: ${decodeUdsNrc(reply.nrc)} (${reply.rawHex})`
       );
     }
-    if (reply.kind === 'pending' && attempt < maxPendingRetries) {
+    const isTesterPresentAckOnly =
+      waitingAfterTesterPresent && extractCanReply(raw, 0x3e, rxId).kind === 'positive';
+    if ((reply.kind === 'pending' || isTesterPresentAckOnly) && attempt < maxPendingRetries) {
       await delayFn(pendingDelayMs);
+      if (isIdempotentRead) {
+        waitingAfterTesterPresent = false;
+        sentCommands.push(cmdHex);
+        raw = String((await elm.send(cmdHex, timeoutMs).catch(() => '')) || '');
+        continue;
+      }
+      if (waitingAfterTesterPresent) {
+        waitingAfterTesterPresent = false;
+        sentCommands.push(cmdHex);
+        raw = String((await elm.send(cmdHex, timeoutMs).catch(() => '')) || '');
+        continue;
+      }
+      waitingAfterTesterPresent = true;
       sentCommands.push('3E00');
       raw = String((await elm.send('3E00', 1200).catch(() => '')) || '');
       continue;

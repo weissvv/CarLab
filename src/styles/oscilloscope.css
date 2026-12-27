@@ -1,0 +1,480 @@
+/* ========================================================
+   СПРАВОЧНИК ДОПУСКОВ АЦП (MODAL SHEET)
+   ======================================================== */
+.adc-ref-sheet {
+  max-width: 520px;
+  max-height: 85vh;
+  display: flex;
+  flex-direction: column;
+}
+
+.adc-ref-body {
+  padding: 16px;
+  overflow-y: auto;
+  -webkit-overflow-scrolling: touch;
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+
+.adc-ref-section {
+  background: rgba(255, 255, 255, 0.03);
+  border: 1px solid var(--glass-border);
+  border-radius: 12px;
+  padding: 12px;
+}
+
+.adc-ref-title {
+  font-size: 0.85rem;
+  font-weight: 700;
+  color: #fff;
+  margin-bottom: 4px;
+}
+
+.adc-ref-hint {
+  font-size: 0.72rem;
+  color: var(--text-secondary);
+  margin-bottom: 8px;
+  line-height: 1.35;
+}
+
+.adc-ref-table {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.adc-ref-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 7px 8px;
+  border-radius: 8px;
+  background: rgba(0, 0, 0, 0.22);
+  font-size: 0.73rem;
+  color: var(--text-secondary);
+}
+
+.adc-ref-row .badge-health {
+  min-width: 106px;
+  justify-content: center;
+  text-align: center;
+  flex-shrink: 0;
+  white-space: nowrap;
+}
+
+.adc-ref-row span:last-child {
+  flex: 1;
+  min-width: 0;
+  text-align: left;
+}
+
+/* ========================================================
+   УНИВЕРСАЛЬНЫЙ ЖИВОЙ ОСЦИЛЛОГРАФ (ВИДЖЕТ + PRO-МОДАЛКА)
+   ======================================================== */
+.osc-tile-title-group {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  min-width: 0;
+  flex: 1 1 auto;
+  overflow: visible;
+}
+
+.osc-tile-channel-select {
+  position: relative;
+  z-index: 2;
+  background: rgba(255, 255, 255, 0.08);
+  border: 1px solid rgba(255, 255, 255, 0.16);
+  border-radius: 6px;
+  color: #fff;
+  font-size: 0.72rem;
+  font-weight: 600;
+  padding: 2px 4px;
+  cursor: pointer;
+  outline: none;
+  font-family: inherit;
+  transition: all 0.2s ease;
+  min-width: 0;
+  max-width: 110px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  overflow: hidden;
+}
+
+.widget-compact .osc-tile-channel-select {
+  max-width: 76px;
+  font-size: 0.68rem;
+  padding: 2px 3px;
+}
+
+.widget-wide .osc-tile-channel-select {
+  max-width: 140px;
+  font-size: 0.75rem;
+}
+
+.osc-tile-channel-select:focus {
+  border-color: var(--apple-blue);
+  background: rgba(10, 132, 255, 0.15);
+}
+
+.osc-tile-channel-select option {
+  background: #1c1c1e;
+  color: #fff;
+}
+
+.osc-tile-expand-btn {
+  position: relative;
+  flex-shrink: 0;
+  background: rgba(255, 255, 255, 0.08);
+  border: 1px solid rgba(255, 255, 255, 0.15);
+  color: var(--text-secondary);
+  border-radius: 6px;
+  width: 20px;
+  height: 20px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  transition: all 0.2s ease;
+  padding: 0;
+}
+
+.osc-tile-expand-btn::after {
+  content: '';
+  position: absolute;
+  inset: -10px;
+}
+
+.osc-tile-expand-btn:active {
+  background: rgba(10, 132, 255, 0.25);
+  color: #fff;
+  border-color: var(--apple-blue);
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .osc-tile-expand-btn:hover {
+    background: rgba(10, 132, 255, 0.25);
+    color: #fff;
+    border-color: var(--apple-blue);
+  }
+}
+
+/* Про-модальное окно осциллографа */
+.oscilloscope-modal-sheet {
+  max-width: 580px;
+  width: 95vw;
+  max-height: 92vh;
+  overflow-y: auto;
+  -webkit-overflow-scrolling: touch;
+  display: flex;
+  flex-direction: column;
+  padding: 16px 18px 20px 18px;
+}
+
+.osc-modal-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  margin-bottom: 10px;
+}
+
+.osc-header-left {
+  display: flex;
+  flex-direction: column;
+}
+
+.osc-active-channel-name {
+  font-size: 0.78rem;
+  font-weight: 600;
+  color: var(--apple-blue);
+  margin-top: 1px;
+}
+
+.osc-channel-bar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 10px;
+  min-width: 0;
+}
+
+.osc-channel-label {
+  font-size: 0.75rem;
+  color: var(--text-tertiary);
+  font-weight: 600;
+  flex-shrink: 0;
+}
+
+.osc-select-input {
+  flex: 1 1 0;
+  min-width: 0;
+  width: 100%;
+  max-width: 100%;
+  box-sizing: border-box;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  background: rgba(255, 255, 255, 0.07);
+  border: 1px solid rgba(255, 255, 255, 0.18);
+  border-radius: 10px;
+  color: #fff;
+  padding: 8px 12px;
+  font-size: 16px;
+  font-weight: 600;
+  outline: none;
+  font-family: inherit;
+  transition: all 0.2s ease;
+}
+
+.osc-select-input:focus {
+  border-color: var(--apple-blue);
+  background: rgba(10, 132, 255, 0.12);
+}
+
+.osc-select-input option {
+  background: #1c1c1e;
+  color: #fff;
+}
+
+/* Сетка HUD в модалке */
+.osc-hud-grid {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 6px;
+  margin-bottom: 12px;
+}
+
+.osc-hud-tile {
+  background: rgba(255, 255, 255, 0.04);
+  border: 1px solid rgba(255, 255, 255, 0.08);
+  border-radius: 10px;
+  padding: 6px 8px;
+  text-align: center;
+}
+
+.osc-hud-tile .hud-label {
+  display: block;
+  font-size: 0.62rem;
+  color: var(--text-tertiary);
+  text-transform: uppercase;
+  font-weight: 600;
+  letter-spacing: 0.02em;
+  margin-bottom: 2px;
+}
+
+.osc-hud-tile .hud-value {
+  font-size: 1.05rem;
+  font-weight: 700;
+  font-family: var(--font-mono);
+  color: #fff;
+  font-variant-numeric: tabular-nums;
+}
+
+.osc-hud-tile .hud-unit {
+  font-size: 0.62rem;
+  color: var(--text-secondary);
+  margin-left: 0;
+  text-transform: none;
+}
+
+.osc-hud-tile.hud-curr .hud-value {
+  color: var(--apple-green);
+}
+
+/* Холст осциллографа в модалке */
+.osc-modal-canvas-wrap {
+  width: 100%;
+  height: 230px;
+  background: rgba(8, 10, 16, 0.9);
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  border-radius: 14px;
+  position: relative;
+  overflow: hidden;
+  box-shadow: inset 0 0 20px rgba(0, 0, 0, 0.6);
+}
+
+.osc-modal-canvas {
+  width: 100%;
+  height: 100%;
+  display: block;
+}
+
+/* Панель управления осциллографом */
+.osc-controls-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  width: 100%;
+  gap: 8px;
+  margin-top: 12px;
+  flex-wrap: wrap;
+}
+
+.osc-ctrl-group {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex: 1 1 auto;
+}
+
+.osc-ctrl-group:last-child {
+  justify-content: flex-end;
+}
+
+.osc-btn {
+  padding: 6px 12px;
+  min-height: 32px;
+  font-size: 0.76rem;
+  font-weight: 600;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  border-radius: 8px;
+  background: rgba(255, 255, 255, 0.08);
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  color: #fff;
+}
+
+@media (max-height: 460px) {
+  .oscilloscope-modal-sheet {
+    padding: 12px 16px 14px 16px;
+  }
+  .osc-modal-canvas-wrap {
+    height: 145px;
+  }
+}
+
+.osc-btn-pause.is-paused {
+  background: rgba(255, 69, 58, 0.2);
+  border-color: rgba(255, 69, 58, 0.5);
+  color: #FF453A;
+}
+
+.osc-segmented-pill {
+  display: inline-flex;
+  background: rgba(255, 255, 255, 0.08);
+  border-radius: 8px;
+  padding: 2px;
+  gap: 2px;
+  border: 1px solid rgba(255, 255, 255, 0.1);
+}
+
+.osc-segmented-pill .seg-btn {
+  background: transparent;
+  border: none;
+  color: var(--text-secondary);
+  font-size: 0.70rem;
+  font-weight: 600;
+  padding: 4px 8px;
+  border-radius: 6px;
+  cursor: pointer;
+  transition: all 0.2s ease;
+}
+
+.osc-segmented-pill .seg-btn.active {
+  background: var(--apple-blue);
+  color: #fff;
+  box-shadow: 0 1px 4px rgba(0, 0, 0, 0.3);
+}
+
+.osc-btn-scale.active {
+  color: var(--apple-blue);
+  border-color: rgba(10, 132, 255, 0.45);
+}
+
+
+/* Векторные значки и компоновка вкладки Тесты (Apple SF Symbols style) */
+.regulator-title-group {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+}
+
+.act-item-left {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  min-width: 0;
+}
+
+.act-icon-box {
+  width: 36px;
+  height: 36px;
+  border-radius: 11px;
+  background: rgba(255, 255, 255, 0.05);
+  border: 1px solid rgba(255, 255, 255, 0.1);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  transition: all 0.25s ease;
+  color: var(--apple-blue);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.08);
+}
+
+.act-icon-fan1 { color: #64D2FF; background: rgba(100, 210, 255, 0.08); border-color: rgba(100, 210, 255, 0.2); }
+.act-icon-fan2 { color: #0A84FF; background: rgba(10, 132, 255, 0.1); border-color: rgba(10, 132, 255, 0.25); }
+.act-icon-pump { color: #30D158; background: rgba(48, 209, 88, 0.09); border-color: rgba(48, 209, 88, 0.22); }
+.act-icon-ac   { color: #70D7FF; background: rgba(112, 215, 255, 0.09); border-color: rgba(112, 215, 255, 0.22); }
+.act-icon-mil  { color: #FF9F0A; background: rgba(255, 159, 10, 0.1); border-color: rgba(255, 159, 10, 0.28); }
+.act-icon-starter { color: #FFD60A; background: rgba(255, 214, 10, 0.09); border-color: rgba(255, 214, 10, 0.22); }
+.act-icon-inj  { color: #BF5AF2; background: rgba(191, 90, 242, 0.09); border-color: rgba(191, 90, 242, 0.22); }
+.act-icon-coil { color: #FF375F; background: rgba(255, 55, 95, 0.09); border-color: rgba(255, 55, 95, 0.22); }
+.act-icon-rpm  { color: #30D158; background: rgba(48, 209, 88, 0.09); border-color: rgba(48, 209, 88, 0.22); }
+.act-icon-rxx  { color: #0A84FF; background: rgba(10, 132, 255, 0.1); border-color: rgba(10, 132, 255, 0.25); }
+.act-icon-purge{ color: #BF5AF2; background: rgba(191, 90, 242, 0.09); border-color: rgba(191, 90, 242, 0.22); }
+
+/* Статусный светодиодный индикатор (замена эмодзи 🟢) */
+.badge-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  display: inline-block;
+  margin-right: 5px;
+  flex-shrink: 0;
+  vertical-align: middle;
+}
+.badge-health-ok .badge-dot {
+  background: #30D158;
+  box-shadow: 0 0 6px #30D158;
+  animation: pulse-dot 1.5s infinite ease-in-out;
+}
+.badge-health-warn .badge-dot {
+  background: #FF9F0A;
+  box-shadow: 0 0 6px rgba(255, 159, 10, 0.75);
+}
+.badge-health-danger .badge-dot {
+  background: #FF453A;
+  box-shadow: 0 0 6px #FF453A;
+}
+.badge-health-info .badge-dot {
+  background: #0A84FF;
+  box-shadow: 0 0 6px rgba(10, 132, 255, 0.75);
+}
+.badge-health-neutral .badge-dot {
+  background: rgba(255, 255, 255, 0.35);
+}
+
+@keyframes pulse-dot {
+  0%, 100% { transform: scale(1); opacity: 1; }
+  50% { transform: scale(1.3); opacity: 0.65; }
+}
+
+/* Векторный спиннер для кнопок тестов (замена эмодзи ⏳) */
+.act-spinner {
+  display: inline-block;
+  width: 12px;
+  height: 12px;
+  border: 2px solid rgba(255, 159, 10, 0.25);
+  border-top-color: var(--apple-amber);
+  border-radius: 50%;
+  animation: spin 0.8s linear infinite;
+  margin-right: 5px;
+  vertical-align: -1px;
+}
+@keyframes spin {
+  to { transform: rotate(360deg); }
+}
+

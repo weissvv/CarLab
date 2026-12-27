@@ -112,7 +112,7 @@
 ## Подробнее для разработчиков
 
 <details>
-  <summary>Структура репозитория и техническая документация</summary>
+  <summary>Структура репозитория</summary>
   <br>
 
   | Путь | Назначение |
@@ -123,10 +123,6 @@
   | `scripts/` | Скрипты и конфиги сборки iOS/Android и проверки архитектуры |
   | `tests/` | Автотесты (`npm test`) |
   | `.github/workflows/` | Автосборка Android `.apk` и iOS `.ipa` |
-
-  - [Протокол KWP2000, K-Line и защитные механизмы](docs/protocol-and-kline.md)
-  - [Побайтовая карта телеметрии, АЦП и структура CSV](docs/telemetry-reference.md)
-  - [Архитектура оффлайн-режима и нативных приложений](docs/pwa-and-ios-architecture.md)
 </details>
 
 ---

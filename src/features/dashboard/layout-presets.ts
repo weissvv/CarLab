@@ -4,7 +4,13 @@
  */
 
 import type { EcuFlagKey, ProfileGroup } from '../../core/types';
-import type { DashboardLayoutEntry } from './catalog';
+
+export type WidgetSize = 'compact' | 'wide';
+
+export interface DashboardLayoutEntry {
+  id: string;
+  size: WidgetSize;
+}
 
 export interface EcuFlagMeta {
   id: string;

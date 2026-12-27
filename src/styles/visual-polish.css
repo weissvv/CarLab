@@ -1,0 +1,551 @@
+/* ==========================================================================
+   V54.7 — ВИЗУАЛЬНОЕ УЛУЧШЕНИЕ КОКПИТА, АЦП, ТЕСТОВ И ОШИБОК DTC
+   ========================================================================== */
+
+/* 1. Реактивное фоновое свечение Тахометра + Shift-Light на высоких оборотах */
+#heroCardRpm {
+  transition: border-color 0.3s ease, box-shadow 0.35s ease, background 0.35s ease;
+}
+
+#heroCardRpm.rpm-zone-power {
+  border-color: rgba(10, 132, 255, 0.40);
+  box-shadow:
+    0 12px 30px rgba(0, 0, 0, 0.6),
+    0 0 24px rgba(10, 132, 255, 0.14),
+    inset 0 1px 0 rgba(255, 255, 255, 0.18);
+}
+
+#heroCardRpm.rpm-zone-redline {
+  border-color: rgba(255, 69, 58, 0.65);
+  background: linear-gradient(155deg, rgba(255, 69, 58, 0.16) 0%, rgba(28, 28, 32, 0.72) 70%);
+  box-shadow:
+    0 12px 30px rgba(0, 0, 0, 0.65),
+    0 0 28px rgba(255, 69, 58, 0.28),
+    inset 0 1px 0 rgba(255, 120, 110, 0.35);
+}
+
+/* 2. Сегментированная лазерная LED-маска шкал Тахометра и Температуры ОЖ */
+.glass-progress-track,
+.mini-glass-track {
+  position: relative;
+  overflow: hidden;
+}
+
+.glass-progress-track::after,
+.mini-glass-track::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  background-image: repeating-linear-gradient(
+    90deg,
+    transparent 0px,
+    transparent 6px,
+    rgba(12, 12, 16, 0.62) 6px,
+    rgba(12, 12, 16, 0.62) 8px
+  );
+  pointer-events: none;
+  z-index: 2;
+}
+
+/* 3. Вкладка АЦП — мини-шкалы диапазонов напряжения под цифрами */
+.adc-mini-track {
+  width: 68px;
+  height: 4px;
+  margin-top: 5px;
+  margin-left: auto;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.08);
+  overflow: hidden;
+  position: relative;
+}
+
+.adc-mini-fill {
+  width: 100%;
+  height: 100%;
+  border-radius: 999px;
+  background: var(--apple-blue);
+  transform-origin: left center;
+  transform: scaleX(0);
+  transition: transform 0.16s linear, background-color 0.25s ease;
+  will-change: transform;
+}
+
+.adc-mini-fill.fill-ok {
+  background: linear-gradient(90deg, #30D158, #34C759);
+  box-shadow: 0 0 6px rgba(48, 209, 88, 0.55);
+}
+
+.adc-mini-fill.fill-warn {
+  background: linear-gradient(90deg, #FF9F0A, #FFD60A);
+  box-shadow: 0 0 6px rgba(255, 159, 10, 0.55);
+}
+
+.adc-mini-fill.fill-danger {
+  background: linear-gradient(90deg, #FF453A, #FF375F);
+  box-shadow: 0 0 8px rgba(255, 69, 58, 0.65);
+}
+
+.adc-mini-fill.fill-info {
+  background: linear-gradient(90deg, #0A84FF, #64D2FF);
+}
+
+/* Подзаголовки групп Форсунок и Катушек зажигания на всю ширину 2 колонок */
+.actuator-group-label {
+  grid-column: 1 / -1;
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  font-size: 0.72rem;
+  font-weight: 600;
+  color: var(--text-secondary);
+  padding: 2px 2px 0;
+}
+
+.act-group-icon {
+  width: 22px;
+  height: 22px;
+  border-radius: 7px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  border: 1px solid rgba(255, 255, 255, 0.12);
+}
+
+/* Вращение крыльчатки вентилятора и подсветка карточки во время активного теста ИМ */
+.actuator-item-running {
+  border-color: rgba(255, 159, 10, 0.42) !important;
+  background: rgba(255, 159, 10, 0.06) !important;
+}
+
+.actuator-item-running .act-icon-fan1 svg {
+  animation: spin 1.1s linear infinite;
+}
+
+.actuator-item-running .act-icon-fan2 svg {
+  animation: spin 0.55s linear infinite;
+}
+
+.actuator-item-running .act-icon-box {
+  box-shadow: 0 0 12px rgba(255, 159, 10, 0.32);
+}
+
+/* 5. Вкладка Ошибки DTC — карточка чистой памяти и цветовые акценты статусов */
+.dtc-clean-card {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  padding: 16px;
+  border-radius: 16px;
+  background: linear-gradient(135deg, rgba(48, 209, 88, 0.14) 0%, rgba(48, 209, 88, 0.04) 100%);
+  border: 1px solid rgba(48, 209, 88, 0.35);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.12);
+}
+
+.dtc-clean-shield {
+  width: 42px;
+  height: 42px;
+  border-radius: 12px;
+  background: rgba(48, 209, 88, 0.18);
+  border: 1px solid rgba(48, 209, 88, 0.4);
+  color: #30D158;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  box-shadow: 0 0 14px rgba(48, 209, 88, 0.25);
+}
+
+.dtc-clean-body strong {
+  display: block;
+  font-size: 0.90rem;
+  color: #fff;
+  margin-bottom: 2px;
+}
+
+.dtc-clean-body span {
+  display: block;
+  font-size: 0.73rem;
+  color: var(--text-secondary);
+}
+
+.dtc-item.dtc-item-active {
+  border-color: rgba(255, 69, 58, 0.32);
+  border-left: 4px solid var(--apple-rose);
+}
+
+.dtc-item.dtc-item-stored {
+  border-left: 4px solid var(--apple-amber);
+}
+
+/* Режим Евро-2 (АЦП) и модалка настройки флагов ЭБУ */
+.adc-mode-row {
+  margin-top: 12px;
+  padding-top: 10px;
+  border-top: 1px solid rgba(255, 255, 255, 0.08);
+  display: flex;
+  align-items: center;
+}
+
+.adc-row-muted {
+  display: none !important;
+}
+
+.flags-editor-section-lbl {
+  font-size: 0.70rem;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.05em;
+  color: var(--text-tertiary);
+  margin: 10px 2px 6px;
+}
+
+.flags-editor-section-lbl:first-child {
+  margin-top: 2px;
+}
+
+.flags-editor-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 9px 12px;
+  border-radius: 12px;
+  background: rgba(255, 255, 255, 0.04);
+  border: 1px solid rgba(255, 255, 255, 0.08);
+  margin-bottom: 6px;
+}
+
+.flags-editor-row.is-hidden-flag {
+  opacity: 0.65;
+  background: rgba(255, 255, 255, 0.02);
+}
+
+.flags-editor-name {
+  font-size: 0.82rem;
+  font-weight: 500;
+  color: #fff;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.flags-editor-controls {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
+}
+
+.flag-ctrl-btn {
+  min-width: 34px;
+  height: 32px;
+  padding: 0 8px;
+  border-radius: 9px;
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  background: rgba(255, 255, 255, 0.07);
+  color: #fff;
+  font-size: 0.82rem;
+  font-weight: 700;
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  -webkit-tap-highlight-color: transparent;
+}
+
+.flag-ctrl-btn:disabled {
+  opacity: 0.28;
+  cursor: default;
+}
+
+.flag-ctrl-btn.flag-ctrl-remove {
+  color: var(--apple-rose);
+  border-color: rgba(255, 69, 58, 0.35);
+  background: rgba(255, 69, 58, 0.12);
+}
+
+.flag-ctrl-btn.flag-ctrl-add {
+  color: var(--apple-green);
+  border-color: rgba(48, 209, 88, 0.35);
+  background: rgba(48, 209, 88, 0.12);
+  padding: 0 12px;
+  font-size: 0.76rem;
+}
+
+.flags-modal-footer {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 10px;
+}
+
+#modalConfirmDialog {
+  z-index: 10020;
+}
+
+.confirm-modal-sheet {
+  max-width: 380px;
+}
+
+.confirm-modal-body {
+  padding: 16px 20px;
+}
+
+.confirm-modal-msg {
+  margin: 0;
+  font-size: 0.90rem;
+  line-height: 1.48;
+  color: var(--text-primary);
+  white-space: pre-line;
+}
+
+.confirm-modal-mono {
+  margin-top: 10px;
+  padding: 8px 10px;
+  border-radius: 10px;
+  background: rgba(255, 255, 255, 0.05);
+  border: 1px solid rgba(255, 255, 255, 0.1);
+  font-family: var(--font-mono);
+  font-size: 0.72rem;
+  line-height: 1.4;
+  color: var(--text-secondary);
+  word-break: break-all;
+}
+
+.confirm-modal-footer {
+  display: flex;
+  justify-content: flex-end;
+  align-items: center;
+  gap: 10px;
+}
+
+#modalConfirmDialog.is-alert-mode #btnCloseConfirmDialog {
+  display: none;
+}
+
+#modalConfirmDialog.is-alert-mode .confirm-modal-footer #btnConfirmOk {
+  flex: 1;
+  width: 100%;
+}
+
+/* Нативное модальное окно выбора BLE-адаптера и переключатель фонового аудио */
+.ble-scan-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 10px 16px;
+  border-bottom: 1px solid rgba(255, 255, 255, 0.08);
+}
+
+.ble-scan-status-wrap {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
+.ble-scan-spinner {
+  width: 13px;
+  height: 13px;
+  border-radius: 50%;
+  border: 2px solid rgba(255, 255, 255, 0.18);
+  border-top-color: var(--apple-blue);
+  flex-shrink: 0;
+  animation: bleSpin 0.8s linear infinite;
+}
+
+.ble-scan-spinner.is-hidden {
+  display: none;
+}
+
+@keyframes bleSpin {
+  to { transform: rotate(360deg); }
+}
+
+.ble-scan-status {
+  font-size: 0.76rem;
+  color: var(--text-secondary);
+  font-weight: 500;
+}
+
+/* Компактное всплывающее уведомление (iOS Toast) */
+.app-toast {
+  position: fixed;
+  top: calc(env(safe-area-inset-top, 0px) + 64px);
+  left: 50%;
+  transform: translate3d(-50%, -14px, 0) scale(0.96);
+  width: max-content;
+  max-width: calc(100vw - 32px);
+  padding: 10px 16px;
+  border-radius: 20px;
+  background: rgba(24, 24, 28, 0.90);
+  backdrop-filter: blur(24px) saturate(180%);
+  -webkit-backdrop-filter: blur(24px) saturate(180%);
+  border: 1px solid rgba(255, 255, 255, 0.16);
+  box-shadow: 0 12px 32px rgba(0, 0, 0, 0.72), inset 0 1px 0 rgba(255, 255, 255, 0.18);
+  color: #ffffff;
+  font-size: 0.78rem;
+  font-weight: 600;
+  line-height: 1.3;
+  text-align: center;
+  z-index: 10050;
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity 0.22s ease, transform 0.28s cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.app-toast.visible {
+  opacity: 1;
+  transform: translate3d(-50%, 0, 0) scale(1);
+}
+
+.ble-showall-label {
+  gap: 7px;
+  flex-shrink: 0;
+}
+
+.ble-device-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 12px 14px;
+  overflow-y: auto;
+  -webkit-overflow-scrolling: touch;
+  max-height: 52vh;
+}
+
+.ble-device-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  width: 100%;
+  padding: 11px 12px;
+  text-align: left;
+  background: rgba(255, 255, 255, 0.045);
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  border-radius: 14px;
+  color: #fff;
+  cursor: pointer;
+  font-family: inherit;
+  transition: transform 0.12s ease, background 0.18s ease, border-color 0.18s ease;
+}
+
+.ble-device-row:active {
+  transform: scale(0.98);
+  background: rgba(10, 132, 255, 0.18);
+  border-color: var(--apple-blue);
+}
+
+.ble-device-main {
+  min-width: 0;
+  flex: 1;
+}
+
+.ble-device-name {
+  font-size: 0.9rem;
+  font-weight: 700;
+  color: #fff;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.ble-device-sub {
+  margin-top: 2px;
+  font-size: 0.68rem;
+  font-family: var(--font-mono);
+  color: var(--text-tertiary);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.ble-device-badges {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
+}
+
+.ble-last-badge {
+  font-size: 0.64rem;
+  font-weight: 700;
+  color: var(--apple-green);
+  background: rgba(48, 209, 88, 0.14);
+  border: 1px solid rgba(48, 209, 88, 0.35);
+  border-radius: 999px;
+  padding: 2px 7px;
+}
+
+.ble-rssi-badge {
+  font-size: 0.68rem;
+  font-weight: 600;
+  font-family: var(--font-mono);
+  color: var(--text-secondary);
+  background: rgba(255, 255, 255, 0.07);
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  border-radius: 8px;
+  padding: 3px 6px;
+}
+
+.native-bg-audio-row {
+  margin-top: 10px;
+  padding-top: 10px;
+  border-top: 1px solid rgba(255, 255, 255, 0.08);
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+
+.native-bg-audio-hint {
+  font-size: 0.68rem;
+  line-height: 1.35;
+  color: var(--text-tertiary);
+  padding-left: 52px;
+}
+
+/* Адаптация ширины оболочки и дока для альбомной ориентации и широких экранов */
+@media (min-width: 680px) {
+  .app-shell {
+    max-width: 720px;
+  }
+
+  .liquid-dock {
+    max-width: 640px;
+  }
+}
+
+/* В нативном Android-приложении снижаем радиус backdrop-filter для плавности WebView;
+   отступы статус-бара и системной навигации обеспечиваются через env(safe-area-inset-*)
+   и core-плагин Capacitor 8 SystemBars (edge-to-edge на Android 15/16) */
+html.native-android-app .glass-navbar {
+  backdrop-filter: blur(16px) saturate(190%);
+  -webkit-backdrop-filter: blur(16px) saturate(190%);
+}
+
+html.native-android-app .liquid-dock {
+  backdrop-filter: blur(16px) saturate(200%);
+  -webkit-backdrop-filter: blur(16px) saturate(200%);
+}
+
+/* Доступность: видимый фокус клавиатуры и поддержка уменьшения анимации */
+button:focus-visible,
+select:focus-visible,
+input:focus-visible {
+  outline: 2px solid var(--apple-blue);
+  outline-offset: 2px;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
+  }
+}
+

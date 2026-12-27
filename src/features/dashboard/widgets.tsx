@@ -2,21 +2,53 @@
  * Диспетчер виджетов приборной панели (стандартные, дополнительные и custom:* PID).
  */
 
+import type { Signal } from '@preact/signals';
 import { resolveValueMapLabel, UnitConverter } from '../../core/formula-engine';
 import {
+  addAdapt,
   altitudeFactor,
+  ambientTemp,
+  baroKpa,
+  boostKpa,
   calcLoad,
   customSensors,
   cycleAir,
+  dutyCycle,
+  enginePower,
+  engineTorque,
   frlLoad,
+  fuelAvg100,
+  fuelInst100,
+  fuelLevel,
+  fuelPressureKpa,
   fuelRate,
   iacSteps,
   injTime,
+  intakeTemp,
+  knockVolt,
   lambdaCorr,
+  ltft,
+  maf,
+  mapKpa,
+  multAdapt,
+  o2Volt,
+  o2Volt2,
+  oilTemp,
+  peakRpm,
   purgeRate,
+  roughRoad,
+  rpm,
+  spark,
+  sparkRetard,
+  speed,
+  stft,
   targetLambda,
   telemetryData,
-  throttle
+  temp,
+  throttle,
+  tripDistanceKm,
+  tripFuelLiters,
+  voltage
 } from '../../state/telemetry';
 import type { DashboardWidgetMeta } from './catalog';
 import { LoggerCardWidget } from './LoggerCardWidget';
@@ -42,16 +74,63 @@ import {
   TempWidget
 } from './widget-specials';
 
+const GRANULAR_TELEMETRY_SIGNALS: Readonly<Record<string, Signal<number>>> = Object.freeze({
+  rpm,
+  peakRpm,
+  speed,
+  throttle,
+  temp,
+  intakeTemp,
+  voltage,
+  maf,
+  cycleAir,
+  spark,
+  sparkRetard,
+  injTime,
+  dutyCycle,
+  fuelRate,
+  fuelInst100,
+  fuelAvg100,
+  tripDistanceKm,
+  tripFuelLiters,
+  iacSteps,
+  multAdapt,
+  addAdapt,
+  lambdaCorr,
+  targetLambda,
+  purgeRate,
+  altitudeFactor,
+  frlLoad,
+  calcLoad,
+  o2Volt,
+  o2Volt2,
+  roughRoad,
+  knockVolt,
+  mapKpa,
+  baroKpa,
+  boostKpa,
+  stft,
+  ltft,
+  oilTemp,
+  ambientTemp,
+  fuelLevel,
+  fuelPressureKpa,
+  enginePower,
+  engineTorque
+});
+
 function ExtraOrCustomWidget({ meta }: { meta: DashboardWidgetMeta }) {
   const prefs = unitPrefs.value;
   const readsCustomSensor = Boolean(meta.isCustom || meta.isExtendedObd);
-  const rawVal = readsCustomSensor
-    ? meta.customId
-      ? customSensors.value[meta.customId]
-      : undefined
-    : meta.field
-      ? (telemetryData.value as unknown as Record<string, unknown>)[meta.field]
-      : undefined;
+  let rawVal: unknown;
+  if (readsCustomSensor) {
+    rawVal = meta.customId ? customSensors.value[meta.customId] : undefined;
+  } else if (meta.field) {
+    const granularSig = GRANULAR_TELEMETRY_SIGNALS[meta.field];
+    rawVal = granularSig
+      ? granularSig.value
+      : (telemetryData.value as unknown as Record<string, unknown>)[meta.field];
+  }
 
   const baseUnit = meta.unit || '';
   const baseDec = Number.isFinite(meta.decimals) ? Number(meta.decimals) : 2;

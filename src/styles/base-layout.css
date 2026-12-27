@@ -1,0 +1,516 @@
+/* ==========================================================================
+   APPLE LIQUID GLASS DESIGN SYSTEM (2026 EDITION)
+   Истинный стиль Apple: глубокое преломление стекла, фаски со светорассеянием,
+   сбалансированная типографика San Francisco и нулевой визуальный мусор.
+   ========================================================================== */
+
+:root {
+  /* Базовые цвета холста */
+  --canvas-deep: #000000;
+  --canvas-surface: #0a0a0c;
+
+  /* Материалы жидкого стекла (Liquid Glass) */
+  --glass-bg: linear-gradient(135deg, rgba(255, 255, 255, 0.07) 0%, rgba(255, 255, 255, 0.02) 100%);
+  --glass-bg-hover: linear-gradient(135deg, rgba(255, 255, 255, 0.1) 0%, rgba(255, 255, 255, 0.04) 100%);
+  --glass-border: rgba(255, 255, 255, 0.11);
+  --glass-bevel-top: rgba(255, 255, 255, 0.26); /* Фаска стекла, ловящая верхний свет */
+  --glass-bevel-bottom: rgba(0, 0, 0, 0.4);
+
+  /* Системные акценты Apple */
+  --apple-blue: #0a84ff;
+  --apple-blue-pressed: #0071e3;
+  --apple-green: #30d158;
+  --apple-amber: #ffd60a;
+  --apple-rose: #ff453a;
+
+  /* Текст по стандартам Apple */
+  --text-primary: #ffffff;
+  --text-secondary: rgba(255, 255, 255, 0.65);
+  --text-tertiary: rgba(255, 255, 255, 0.42);
+
+  /* Типографика */
+  --font-apple: -apple-system, BlinkMacSystemFont, "SF Pro Display", "SF Pro Text", system-ui, sans-serif;
+  --font-mono: "SF Mono", Menlo, Monaco, Consolas, monospace;
+}
+
+* {
+  box-sizing: border-box;
+  margin: 0;
+  padding: 0;
+  -webkit-tap-highlight-color: transparent;
+  -webkit-user-select: none;
+  user-select: none;
+  -webkit-touch-callout: none;
+}
+
+/* iOS не даёт печатать в полях с user-select: none — явно разрешаем выделение в поле ввода и терминале */
+input, textarea, .terminal-display-glass, .terminal-display-glass * {
+  -webkit-user-select: text;
+  user-select: text;
+}
+
+/* Убираем 300-мс задержку и double-tap zoom WebKit на всех интерактивных кнопках iOS */
+button, .glass-btn, .dock-item, .history-link-btn, .flags-edit-btn, .modal-close-btn, .osc-tile-expand-btn, .glass-nav-icon-btn {
+  touch-action: manipulation;
+}
+
+/* Размер шрифта поля ввода 16px — иначе iOS при фокусе масштабирует страницу */
+input[type="text"], .glass-input {
+  font-size: 16px;
+}
+
+:root, html {
+  color-scheme: dark;
+  background-color: #000000;
+  height: 100%;
+  height: 100dvh;
+  overflow: hidden;
+}
+
+body {
+  background-color: #000000;
+  color-scheme: dark;
+  color: var(--text-primary);
+  font-family: var(--font-apple);
+  height: 100%;
+  height: 100dvh;
+  overflow: hidden;
+  position: relative;
+  -webkit-font-smoothing: antialiased;
+}
+
+html.native-ios-app,
+html.native-ios-app body,
+html.native-android-app,
+html.native-android-app body {
+  height: 100%;
+  height: 100vh;
+}
+
+#app {
+  height: 100%;
+  width: 100%;
+}
+
+.app-shell {
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+  max-width: 580px;
+  margin: 0 auto;
+  position: relative;
+  z-index: 1;
+}
+
+/* ==========================================================================
+   LIQUID GLASS NAVBAR (ВЕРХНЯЯ СТЕКЛЯННАЯ ПАНЕЛЬ ПОД DYNAMIC ISLAND)
+   ========================================================================== */
+.glass-navbar {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 6px;
+  padding: calc(env(safe-area-inset-top, 0px) + 6px) max(14px, env(safe-area-inset-right, 0px)) 6px max(14px, env(safe-area-inset-left, 0px));
+  min-height: calc(env(safe-area-inset-top, 0px) + 44px);
+  background: rgba(12, 12, 14, 0.82);
+  backdrop-filter: blur(35px) saturate(190%);
+  -webkit-backdrop-filter: blur(35px) saturate(190%);
+  border-bottom: 1px solid var(--glass-border);
+  box-shadow: 0 4px 20px rgba(0, 0, 0, 0.5);
+  z-index: 50;
+  box-sizing: border-box;
+}
+
+.navbar-brand {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  min-width: 0;
+  flex: 1 1 auto;
+}
+
+.brand-title-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  flex: 1 1 auto;
+}
+
+.brand-version-trigger {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 0;
+  margin: 0;
+  background: transparent;
+  border: none;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+  flex-shrink: 0;
+}
+
+.brand-version-trigger::after {
+  content: '';
+  position: absolute;
+  inset: -6px -4px;
+}
+
+.brand-version-trigger:active {
+  opacity: 0.78;
+}
+
+.brand-name {
+  font-size: 1.05rem;
+  font-weight: 700;
+  letter-spacing: -0.025em;
+  color: var(--text-primary);
+  line-height: 1;
+}
+
+.app-version-badge {
+  display: inline-flex;
+  align-items: center;
+  padding: 1px 5px;
+  font-size: 0.65rem;
+  font-weight: 700;
+  font-family: var(--font-mono);
+  color: var(--apple-blue);
+  background: rgba(10, 132, 255, 0.12);
+  border: 1px solid rgba(10, 132, 255, 0.28);
+  border-radius: 5px;
+  line-height: 1.2;
+  letter-spacing: 0.02em;
+}
+
+.app-version-badge.has-update {
+  color: var(--apple-green);
+  background: rgba(48, 209, 88, 0.16);
+  border-color: rgba(48, 209, 88, 0.45);
+  box-shadow: 0 0 8px rgba(48, 209, 88, 0.3);
+}
+
+.status-pulse {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background-color: var(--text-tertiary);
+  transition: all 0.3s cubic-bezier(0.4, 0, 0.2, 1);
+  flex-shrink: 0;
+}
+
+.status-pulse.connected {
+  background-color: var(--apple-green);
+  box-shadow: 0 0 8px var(--apple-green);
+}
+
+.status-pulse.reconnecting,
+.status-pulse.ecu-silent {
+  background-color: var(--apple-amber);
+  box-shadow: 0 0 10px rgba(255, 159, 10, 0.65);
+  animation: pulse-amber 0.9s infinite alternate cubic-bezier(0.4, 0, 0.2, 1);
+}
+
+.status-pulse.adapter-silent {
+  background-color: var(--apple-rose, #ff453a);
+  box-shadow: 0 0 10px rgba(255, 69, 58, 0.75);
+  animation: pulse-danger 0.8s infinite alternate cubic-bezier(0.4, 0, 0.2, 1);
+}
+
+@keyframes pulse-amber {
+  0% {
+    opacity: 0.35;
+    transform: scale(0.9);
+  }
+  100% {
+    opacity: 1;
+    transform: scale(1.2);
+  }
+}
+
+@keyframes pulse-danger {
+  0% {
+    opacity: 0.4;
+    transform: scale(0.9);
+  }
+  100% {
+    opacity: 1;
+    transform: scale(1.25);
+  }
+}
+
+.status-text {
+  display: none; /* v49: убираем обрезающийся текст, оставляя чистый неоновый индикатор */
+}
+
+/* Статусный баннер связи под шапкой (видим при реконнекте, отсутствии ответа ЭБУ или тесте) */
+.conn-alert-banner {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 5px 14px;
+  font-size: 0.74rem;
+  font-weight: 600;
+  letter-spacing: 0.01em;
+  text-align: center;
+  border-bottom: 1px solid rgba(255, 255, 255, 0.08);
+  flex-shrink: 0;
+  animation: fadeIn 0.22s ease;
+}
+
+.conn-alert-banner.level-warn {
+  background: rgba(255, 159, 10, 0.16);
+  color: var(--apple-amber);
+  border-bottom-color: rgba(255, 159, 10, 0.3);
+}
+
+.conn-alert-banner.level-info {
+  background: rgba(10, 132, 255, 0.16);
+  color: #64d2ff;
+  border-bottom-color: rgba(10, 132, 255, 0.3);
+}
+
+.conn-alert-banner.level-danger {
+  background: rgba(255, 69, 58, 0.18);
+  color: var(--apple-rose);
+  border-bottom-color: rgba(255, 69, 58, 0.32);
+}
+
+.navbar-right {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  flex-shrink: 0;
+}
+
+/* Капсула частоты в стиле Apple Watch / iOS */
+.cadence-pill {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  background: rgba(48, 209, 88, 0.09);
+  padding: 0 10px;
+  height: 30px;
+  box-sizing: border-box;
+  border-radius: 999px;
+  border: 1px solid rgba(48, 209, 88, 0.25);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.14);
+  flex-shrink: 0;
+}
+
+.cadence-dot {
+  width: 5px;
+  height: 5px;
+  border-radius: 50%;
+  background: var(--apple-green);
+  box-shadow: 0 0 6px rgba(48, 209, 88, 0.75);
+  flex-shrink: 0;
+}
+
+.cadence-num {
+  font-size: 0.84rem;
+  font-weight: 700;
+  color: #e9fbe9;
+  font-variant-numeric: tabular-nums;
+  line-height: 1;
+}
+
+.cadence-lbl {
+  font-size: 0.66rem;
+  font-weight: 600;
+  color: rgba(48, 209, 88, 0.85);
+  line-height: 1;
+}
+
+/* Кнопка настройки виджетов в шапке */
+.glass-nav-icon-btn {
+  position: relative;
+  width: 30px;
+  height: 30px;
+  min-width: 30px;
+  border-radius: 9px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  background: rgba(255, 255, 255, 0.06);
+  border: 1px solid var(--glass-border);
+  color: var(--text-secondary);
+  cursor: pointer;
+  transition: all 0.15s ease;
+  flex-shrink: 0;
+  padding: 0;
+}
+
+.glass-nav-icon-btn::after {
+  content: '';
+  position: absolute;
+  inset: -7px -4px;
+}
+
+.glass-nav-icon-btn:active {
+  background: rgba(255, 255, 255, 0.16);
+  transform: scale(0.94);
+}
+
+.glass-nav-icon-btn.active {
+  background: rgba(10, 132, 255, 0.25);
+  border-color: var(--apple-blue);
+  color: #fff;
+  box-shadow: 0 0 10px rgba(10, 132, 255, 0.45);
+}
+
+/* Компактная кнопка подключения */
+.btn-connect-compact {
+  position: relative;
+  height: 30px;
+  min-height: 30px !important;
+  padding: 0 12px !important;
+  border-radius: 9px !important;
+  font-size: 0.78rem !important;
+  font-weight: 600 !important;
+  letter-spacing: -0.01em;
+  white-space: nowrap;
+  flex-shrink: 0;
+  overflow: visible !important;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.25);
+  background: rgba(10, 132, 255, 0.24);
+  border: 1px solid rgba(10, 132, 255, 0.45);
+  color: #fff;
+  cursor: pointer;
+  transition: transform 0.12s ease, background 0.2s ease, border-color 0.2s ease;
+}
+
+.btn-connect-compact::after {
+  content: '';
+  position: absolute;
+  inset: -7px -4px;
+}
+
+.glass-btn.btn-connect-compact:active {
+  transform: scale(0.95);
+  background: rgba(10, 132, 255, 0.38);
+}
+
+.btn-connect-compact.connected {
+  background: rgba(255, 69, 58, 0.18);
+  border-color: rgba(255, 69, 58, 0.4);
+  color: #ff453a;
+}
+
+/* ==========================================================================
+   КНОПКИ ИЗ ЖИДКОГО СТЕКЛА (GLASS BUTTONS)
+   ========================================================================== */
+.glass-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  border-radius: 16px;
+  font-weight: 600;
+  font-size: 0.85rem;
+  cursor: pointer;
+  transition: transform 0.12s cubic-bezier(0.2, 0, 0, 1), background 0.2s ease, box-shadow 0.2s ease;
+  font-family: inherit;
+  padding: 10px 18px;
+  min-height: 48px;
+  position: relative;
+  overflow: hidden;
+}
+
+.glass-btn:active, .dock-item:active {
+  transform: scale(0.96);
+  transition: transform 0.12s cubic-bezier(0.2, 0, 0, 1);
+}
+
+/* Основная акцентная кнопка Apple */
+.btn-primary-glass {
+  background: linear-gradient(180deg, rgba(10, 132, 255, 0.9) 0%, rgba(0, 113, 227, 0.95) 100%);
+  color: #fff;
+  border: 1px solid rgba(255, 255, 255, 0.3);
+  border-top: 1px solid rgba(255, 255, 255, 0.55);
+  box-shadow: 
+    0 4px 18px rgba(10, 132, 255, 0.35),
+    inset 0 1px 1px rgba(255, 255, 255, 0.4);
+}
+
+.btn-primary-glass:disabled {
+  background: rgba(255, 255, 255, 0.06);
+  color: var(--text-tertiary);
+  border-color: rgba(255, 255, 255, 0.1);
+  border-top-color: rgba(255, 255, 255, 0.14);
+  box-shadow: none;
+  opacity: 0.6;
+}
+
+.btn-glass-secondary {
+  background: rgba(255, 255, 255, 0.06);
+  color: var(--text-primary);
+  border: 1px solid var(--glass-border);
+  border-top: 1px solid var(--glass-bevel-top);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.15);
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .btn-glass-secondary:hover {
+    background: rgba(255, 255, 255, 0.09);
+  }
+}
+
+.btn-glass-danger {
+  background: rgba(255, 69, 58, 0.12);
+  color: var(--apple-rose);
+  border: 1px solid rgba(255, 69, 58, 0.3);
+  border-top: 1px solid rgba(255, 69, 58, 0.5);
+}
+
+.btn-glass-danger.btn-danger-muted {
+  background: rgba(255, 69, 58, 0.06);
+  color: rgba(255, 118, 108, 0.78);
+  border-color: rgba(255, 69, 58, 0.18);
+  border-top-color: rgba(255, 69, 58, 0.28);
+}
+
+.btn-danger-fluid {
+  width: 100%;
+  padding: 13px;
+  background: linear-gradient(180deg, rgba(255, 69, 58, 0.85) 0%, rgba(215, 45, 36, 0.95) 100%);
+  color: #fff;
+  border: 1px solid rgba(255, 255, 255, 0.25);
+  border-top: 1px solid rgba(255, 255, 255, 0.5);
+  box-shadow: 0 6px 20px rgba(255, 69, 58, 0.35), inset 0 1px 1px rgba(255, 255, 255, 0.4);
+}
+
+.btn-sm {
+  padding: 5px 12px;
+  font-size: 0.75rem;
+  border-radius: 10px;
+  min-height: 36px;
+}
+
+/* ==========================================================================
+   ОСНОВНОЙ СКРОЛЛ-КОНТЕЙНЕР
+   ========================================================================== */
+.app-scroll-view {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  overflow-x: hidden;
+  padding: 8px max(12px, env(safe-area-inset-right, 0px)) calc(env(safe-area-inset-bottom, 0px) + 84px) max(12px, env(safe-area-inset-left, 0px));
+  -webkit-overflow-scrolling: touch;
+}
+
+.tab-pane {
+  display: none;
+}
+
+.tab-pane.active {
+  display: block;
+}
+

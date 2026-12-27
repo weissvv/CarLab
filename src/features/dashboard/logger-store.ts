@@ -93,6 +93,13 @@ export function setAutoRecordEnabled(enabled: boolean): void {
   }
 }
 
+export function reloadLoggerPrefsFromStorage(): void {
+  batch(() => {
+    autoRecordEnabled.value = readBoolStorage(AUTO_RECORD_STORAGE_KEY, true);
+    nativeBgAudioEnabled.value = readBoolStorage(NATIVE_BG_AUDIO_STORAGE_KEY, true);
+  });
+}
+
 export async function setNativeBgAudioEnabled(
   enabled: boolean,
   host: DashboardLoggerHost

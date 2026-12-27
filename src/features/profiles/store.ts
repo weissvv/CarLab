@@ -6,7 +6,7 @@
 import { batch, signal } from '@preact/signals';
 import { UnitConverter } from '../../core/formula-engine';
 import { normalizeFuelCalcConfig } from '../../core/fuel-calculator';
-import type { EngineParams } from '../../core/session-types';
+import { APP_VERSION, type EngineParams } from '../../core/session-types';
 import type {
   AdapterDiagnosticsSummary,
   ProfileCategory,
@@ -286,7 +286,7 @@ export function setEngineParamsAction(
 
 export async function exportSettingsBackupAction(host: ProfilesHost): Promise<void> {
   try {
-    const backup = exportSettingsBackup();
+    const backup = exportSettingsBackup(undefined, APP_VERSION);
     const count = Object.keys(backup.entries).length;
     const res = await downloadSettingsBackupFile(backup);
     host.showToast(

@@ -42,7 +42,10 @@ data class BackgroundSessionPayload(
     val tripStartedAt: Long,
     val pollCmd: String,
     val frames: List<BackgroundFrameRecord>,
-    val events: List<BackgroundEventRecord>
+    val events: List<BackgroundEventRecord>,
+    val totalFrames: Int = frames.size,
+    val hasMore: Boolean = false,
+    val nextOffset: Int = frames.size
 )
 
 class BackgroundLogStore(private val context: Context) {
@@ -51,6 +54,8 @@ class BackgroundLogStore(private val context: Context) {
         private const val MAX_FRAMES_PER_SESSION = 45_000
         private const val MAX_EVENTS_PER_SESSION = 500
         private const val MAX_SESSION_FILE_BYTES = 20L * 1024L * 1024L
+        private const val MAX_STORED_SESSION_FILES = 10
+        private const val MAX_TOTAL_SESSION_BYTES = 60L * 1024L * 1024L
         private val SAFE_SESSION_NAME_REGEX = Regex("^bg_[A-Za-z0-9_-]+\\.jsonl$")
     }
 
@@ -116,8 +121,21 @@ class BackgroundLogStore(private val context: Context) {
                 }
 
                 closeActiveHandleInternal()
+                pruneOldSessionsLocked(dir, keepFileName = fileName)
 
                 val isNew = !file.exists() || file.length() == 0L
+                val needsLeadingNewline = if (!isNew && file.length() > 0L) {
+                    try {
+                        java.io.RandomAccessFile(file, "r").use { raf ->
+                            raf.seek(file.length() - 1L)
+                            raf.read() != 0x0A
+                        }
+                    } catch (_: Exception) {
+                        false
+                    }
+                } else {
+                    false
+                }
                 val fos = FileOutputStream(file, true)
                 try {
                     if (isNew) {
@@ -135,6 +153,9 @@ class BackgroundLogStore(private val context: Context) {
                             fos.fd.sync()
                         } catch (_: Exception) {
                         }
+                    } else if (needsLeadingNewline) {
+                        fos.write(byteArrayOf(0x0A))
+                        fos.flush()
                     }
                 } catch (writeErr: Exception) {
                     try {
@@ -283,6 +304,54 @@ class BackgroundLogStore(private val context: Context) {
             null
         } catch (_: Exception) {
             null
+        }
+    }
+
+    fun readSessionPage(fileName: String, offset: Int, limit: Int): BackgroundSessionPayload? {
+        if (ioExecutor.isShutdown) return null
+        return try {
+            ioExecutor.submit<BackgroundSessionPayload?> {
+                val full = readSessionLocked(fileName) ?: return@submit null
+                val safeOffset = offset.coerceIn(0, full.frames.size)
+                val safeLimit = if (limit > 0) limit else full.frames.size
+                val end = (safeOffset + safeLimit).coerceAtMost(full.frames.size)
+                val pageFrames = if (safeOffset < end) full.frames.subList(safeOffset, end).toList() else emptyList()
+                val pageEvents = if (safeOffset == 0) full.events else emptyList()
+                BackgroundSessionPayload(
+                    sessionFile = full.sessionFile,
+                    tripId = full.tripId,
+                    tripStartedAt = full.tripStartedAt,
+                    pollCmd = full.pollCmd,
+                    frames = pageFrames,
+                    events = pageEvents,
+                    totalFrames = full.frames.size,
+                    hasMore = end < full.frames.size,
+                    nextOffset = end
+                )
+            }.get()
+        } catch (_: InterruptedException) {
+            Thread.currentThread().interrupt()
+            null
+        } catch (_: Exception) {
+            null
+        }
+    }
+
+    private fun pruneOldSessionsLocked(dir: File, keepFileName: String) {
+        val files = dir.listFiles { f ->
+            f.isFile && f.name != keepFileName && f.name != activeFileName && isSafeSessionFileName(f.name)
+        } ?: return
+        val sorted = files.sortedByDescending { it.lastModified() }
+        var keptCount = 1
+        var totalBytes = 0L
+        for (file in sorted) {
+            val size = file.length().coerceAtLeast(0L)
+            if (keptCount >= MAX_STORED_SESSION_FILES || totalBytes + size > MAX_TOTAL_SESSION_BYTES) {
+                file.delete()
+            } else {
+                keptCount += 1
+                totalBytes += size
+            }
         }
     }
 

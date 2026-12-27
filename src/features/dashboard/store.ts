@@ -87,6 +87,10 @@ let activeProtocolRef: DashboardProtocolHint | null = null;
 let hiddenByCapability: DashboardLayoutEntry[] = [];
 let removedCustomIds = loadRemovedCustomIds();
 
+export function reloadRemovedCustomIdsFromStorage(): void {
+  removedCustomIds = loadRemovedCustomIds();
+}
+
 function getObdFilterPredicate(
   group: ProfileGroup,
   protocol?: DashboardProtocolHint | null

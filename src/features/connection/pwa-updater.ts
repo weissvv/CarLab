@@ -7,7 +7,28 @@ import { APP_VERSION } from '../../core/session-types';
 import { openAlert, openConfirm } from '../../state/modals';
 import { M73Native } from '../../transports/native-bridge';
 import type { RegisterSwFn } from './platform-keepers';
-import type { ConnectionHost } from './store';
+
+export interface ConnectionHost {
+  isNativeApp(): boolean;
+  getNativePlatform(): string;
+  isNativeBgAudioEnabled(): boolean;
+  isConnected(): boolean;
+  isConnectingOrTransitioning(): boolean;
+  isRecordingOrUnsaved(): boolean;
+  isObd2Mode(): boolean;
+  getActiveProfileName(): string;
+  getActiveProfileBadge(): string;
+  getTransportLabel(): string;
+  getObdBusSummary(): { bus: string; pidCount: number };
+  getM73SuffixSupported(): boolean | null;
+  toggleConnection(): Promise<void>;
+  switchTab(tabId: string): void;
+  openVehicleProfileModal(): void;
+  openSpeedTestModal(): void;
+  openAllSensorsModal?(): void;
+  toggleDashboardEditMode(): void;
+  isDashboardEditMode(): boolean;
+}
 
 export const pwaUpdateReady = signal<boolean>(false);
 
@@ -89,7 +110,7 @@ export async function handleVersionBadgeClick(host: ConnectionHost): Promise<voi
   if (host.isNativeApp()) {
     const info = ((await M73Native.getAppInfo()) || {}) as Record<string, string>;
     const platform = info.platform || host.getNativePlatform() || 'ios';
-    const ver = info.version || APP_VERSION;
+    const ver = (info.version || APP_VERSION).replace(/^v/i, '');
     const build = info.build || '1';
     const bundleId = info.bundleId || 'io.github.weissvv.carlab';
     if (platform === 'android') {

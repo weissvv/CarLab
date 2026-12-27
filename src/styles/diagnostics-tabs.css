@@ -1,0 +1,743 @@
+/* ==========================================================================
+   ОШИБКИ, АЦП, ПРОПУСКИ, ТЕСТЫ
+   ========================================================================== */
+.panel-header {
+  display: flex;
+  justify-content: space-between;
+  align-items: baseline;
+  margin-bottom: 14px;
+}
+
+.panel-heading {
+  font-size: 1.1rem;
+  font-weight: 700;
+  letter-spacing: -0.02em;
+  color: #fff;
+}
+
+.panel-sub {
+  font-size: 0.75rem;
+  color: var(--text-secondary);
+  margin-top: 2px;
+}
+
+.panel-btns {
+  display: flex;
+  gap: 8px;
+}
+
+.dtc-panel-header {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  margin-bottom: 16px;
+}
+
+.dtc-panel-header .panel-btns {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 8px;
+  width: 100%;
+}
+
+.dtc-panel-header .panel-btns #btnEcuPassport {
+  grid-column: 1 / -1;
+}
+
+.dtc-panel-header .panel-btns .glass-btn {
+  width: 100%;
+  justify-content: center;
+  padding: 10px 12px;
+  font-size: 0.85rem;
+}
+
+.dtc-scroll-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  min-height: 110px;
+}
+
+.dtc-item {
+  background: rgba(255, 255, 255, 0.03);
+  border: 1px solid rgba(255, 214, 10, 0.25);
+  border-left: 4px solid var(--apple-amber);
+  border-radius: 12px;
+  padding: 12px 14px;
+}
+
+.dtc-code {
+  font-size: 1.05rem;
+  font-weight: 700;
+  color: var(--apple-amber);
+  font-family: var(--font-mono);
+}
+
+.dtc-desc {
+  font-size: 0.8rem;
+  color: var(--text-primary);
+  margin-top: 2px;
+  line-height: 1.35;
+}
+
+.dtc-ftb {
+  font-size: 0.74rem;
+  color: var(--text-secondary);
+  margin-top: 4px;
+  line-height: 1.3;
+}
+
+.empty-state-card {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  text-align: center;
+  text-wrap: balance;
+  color: var(--text-tertiary);
+  font-size: 0.85rem;
+  line-height: 1.4;
+  padding: 28px 16px;
+}
+
+.empty-state-icon {
+  opacity: 0.38;
+  color: var(--text-secondary);
+  flex-shrink: 0;
+}
+
+/* Матрица пропусков зажигания */
+.cyl-matrix {
+  display: grid;
+  grid-template-columns: repeat(4, 1fr);
+  gap: 8px;
+  margin-top: 8px;
+}
+
+.cyl-tile {
+  background: rgba(255, 255, 255, 0.03);
+  border: 1px solid var(--glass-border);
+  border-radius: 14px;
+  padding: 12px 6px;
+  text-align: center;
+}
+
+.cyl-lbl {
+  font-size: 0.68rem;
+  color: var(--text-secondary);
+  display: block;
+  font-weight: 500;
+  white-space: nowrap;
+}
+
+.cyl-val {
+  font-size: 1.5rem;
+  font-weight: 800;
+  color: var(--apple-green);
+  font-variant-numeric: tabular-nums;
+  margin-top: 2px;
+  display: block;
+}
+
+.cyl-val.has-misfires {
+  color: var(--apple-rose);
+}
+
+.misfire-cycle-summary {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  margin-top: 14px;
+  padding-top: 12px;
+  border-top: 1px solid rgba(255, 255, 255, 0.08);
+  font-size: 13px;
+  color: var(--text-secondary);
+}
+
+.misfire-cycle-summary .mono-badge {
+  font-weight: 700;
+  color: var(--text-primary);
+  font-size: 16px;
+  font-variant-numeric: tabular-nums;
+}
+
+/* Стек АЦП */
+.adc-stack-wrap {
+  margin-top: 10px;
+}
+
+.adc-stack {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin-top: 0;
+}
+
+.adc-row-glass {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 12px;
+  padding: 12px 14px;
+  min-height: 62px;
+  overflow: hidden;
+  background: rgba(255, 255, 255, 0.03);
+  border: 1px solid var(--glass-border);
+  border-radius: 14px;
+}
+
+.adc-row-glass.highlight-row {
+  border-color: rgba(10, 132, 255, 0.35);
+  border-top-color: rgba(10, 132, 255, 0.6);
+  background: rgba(10, 132, 255, 0.07);
+}
+
+.adc-info {
+  flex: 1;
+  min-width: 0;
+}
+
+.adc-info strong {
+  display: block;
+  font-size: 0.82rem;
+  color: #fff;
+  line-height: 1.3;
+}
+
+.adc-info span {
+  font-size: 0.7rem;
+  color: var(--text-tertiary);
+  margin-top: 2px;
+  display: block;
+}
+
+.adc-number {
+  font-size: 0.95rem;
+  font-weight: 700;
+  color: var(--apple-blue);
+  font-variant-numeric: tabular-nums;
+  font-family: var(--font-mono);
+  white-space: nowrap;
+  flex-shrink: 0;
+  text-align: right;
+  letter-spacing: -0.01em;
+}
+
+/* Диагностическая сводка здоровья цепей АЦП */
+.adc-overview-card {
+  padding: 14px 16px;
+  background: linear-gradient(135deg, rgba(255, 255, 255, 0.05), rgba(255, 255, 255, 0.02));
+  border: 1px solid var(--glass-border);
+}
+
+.adc-summary-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.adc-summary-lead {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+
+.adc-status-orb {
+  width: 14px;
+  height: 14px;
+  border-radius: 50%;
+  flex-shrink: 0;
+  transition: all 0.3s ease;
+}
+
+.adc-status-orb.status-orb-ok {
+  background: var(--apple-green);
+  box-shadow: 0 0 12px rgba(48, 209, 88, 0.8), 0 0 4px #30D158;
+}
+
+.adc-status-orb.status-orb-warn {
+  background: var(--apple-amber);
+  box-shadow: 0 0 12px rgba(255, 159, 10, 0.8), 0 0 4px #FF9F0A;
+}
+
+.adc-status-orb.status-orb-danger {
+  background: var(--apple-rose);
+  box-shadow: 0 0 14px rgba(255, 69, 58, 0.9), 0 0 4px #FF453A;
+  animation: orbDangerPulse 1.2s infinite alternate;
+}
+
+.adc-status-orb.status-orb-neutral {
+  background: rgba(255, 255, 255, 0.3);
+  box-shadow: none;
+}
+
+@keyframes orbDangerPulse {
+  0% { transform: scale(0.95); opacity: 0.8; }
+  100% { transform: scale(1.15); opacity: 1; }
+}
+
+.adc-summary-subtitle {
+  font-size: 0.72rem;
+  color: var(--text-secondary);
+  line-height: 1.3;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+
+.adc-health-counters {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-top: 12px;
+  flex-wrap: wrap;
+}
+
+.adc-counter-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 3px 9px;
+  border-radius: 20px;
+  font-size: 0.70rem;
+  font-weight: 600;
+  border: 1px solid transparent;
+}
+
+.adc-counter-chip .counter-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+}
+
+.adc-counter-chip.counter-ok {
+  background: rgba(48, 209, 88, 0.12);
+  border-color: rgba(48, 209, 88, 0.3);
+  color: #30D158;
+}
+.adc-counter-chip.counter-ok .counter-dot { background: #30D158; box-shadow: 0 0 6px rgba(48, 209, 88, 0.8); }
+
+.adc-counter-chip.counter-warn {
+  background: rgba(255, 159, 10, 0.12);
+  border-color: rgba(255, 159, 10, 0.3);
+  color: #FF9F0A;
+}
+.adc-counter-chip.counter-warn .counter-dot { background: #FF9F0A; }
+
+.adc-counter-chip.counter-danger {
+  background: rgba(255, 69, 58, 0.14);
+  border-color: rgba(255, 69, 58, 0.35);
+  color: #FF453A;
+}
+.adc-counter-chip.counter-danger .counter-dot { background: #FF453A; }
+
+/* Элементы строки АЦП */
+.adc-title-line {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: nowrap;
+  min-width: 0;
+  overflow: hidden;
+}
+
+.adc-title-line strong {
+  margin: 0;
+  display: block;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  min-width: 0;
+}
+
+.adc-subtext {
+  font-size: 0.69rem !important;
+  color: var(--text-tertiary) !important;
+  margin-top: 3px !important;
+  display: block;
+  line-height: 1.35;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+
+.badge-health {
+  display: inline-flex;
+  align-items: center;
+  flex-shrink: 0;
+  white-space: nowrap;
+  padding: 2px 7px;
+  border-radius: 8px;
+  font-size: 0.66rem;
+  font-weight: 600;
+  line-height: 1.2;
+  letter-spacing: -0.01em;
+  border: 1px solid transparent;
+  transition: background-color 0.2s ease, border-color 0.2s ease, color 0.2s ease;
+}
+
+.badge-health-ok {
+  background: rgba(48, 209, 88, 0.15);
+  border-color: rgba(48, 209, 88, 0.35);
+  color: #30D158;
+}
+
+.badge-health-warn {
+  background: rgba(255, 159, 10, 0.16);
+  border-color: rgba(255, 159, 10, 0.4);
+  color: #FF9F0A;
+}
+
+.badge-health-danger {
+  background: rgba(255, 69, 58, 0.18);
+  border-color: rgba(255, 69, 58, 0.45);
+  color: #FF453A;
+  box-shadow: 0 0 8px rgba(255, 69, 58, 0.25);
+}
+
+.badge-health-info {
+  background: rgba(10, 132, 255, 0.15);
+  border-color: rgba(10, 132, 255, 0.35);
+  color: #0A84FF;
+}
+
+.badge-health-neutral {
+  background: rgba(255, 255, 255, 0.08);
+  border-color: rgba(255, 255, 255, 0.15);
+  color: var(--text-secondary);
+}
+
+.adc-val-wrap {
+  text-align: right;
+  flex-shrink: 0;
+}
+
+/* Тесты исполнительных механизмов */
+.actuator-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.actuator-item-glass {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 12px;
+  padding: 12px 14px;
+  background: rgba(255, 255, 255, 0.03);
+  border: 1px solid var(--glass-border);
+  border-radius: 14px;
+}
+
+.actuator-item-glass .glass-btn {
+  flex-shrink: 0;
+}
+
+.act-details {
+  min-width: 0;
+}
+
+.act-details strong {
+  display: block;
+  font-size: 0.85rem;
+  color: #fff;
+}
+
+.act-details span {
+  font-size: 0.7rem;
+  color: var(--text-tertiary);
+}
+
+.glass-danger-zone {
+  margin-top: 18px;
+  padding: 16px;
+  border-radius: 16px;
+  background: rgba(255, 69, 58, 0.08);
+  border: 1px solid rgba(255, 69, 58, 0.28);
+  border-top: 1px solid rgba(255, 69, 58, 0.45);
+}
+
+.danger-heading {
+  font-size: 0.95rem;
+  font-weight: 700;
+  color: var(--apple-rose);
+}
+
+.danger-text {
+  font-size: 0.75rem;
+  color: var(--text-secondary);
+  margin: 6px 0 14px 0;
+  line-height: 1.4;
+}
+
+/* Вспомогательные отступы */
+.mb-3 {
+  margin-bottom: 12px;
+}
+
+/* Плавные регуляторы уставки (Block 1) */
+.regulators-container {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.regulator-card {
+  padding: 14px;
+  background: rgba(255, 255, 255, 0.035);
+  border: 1px solid var(--glass-border);
+  border-radius: 16px;
+  transition: all 0.25s cubic-bezier(0.2, 0.8, 0.2, 1);
+}
+
+.regulator-card.regulator-active {
+  background: rgba(48, 209, 88, 0.08);
+  border-color: rgba(48, 209, 88, 0.45);
+  box-shadow: 0 4px 20px rgba(48, 209, 88, 0.15);
+}
+
+.regulator-header {
+  display: flex;
+  justify-content: space-between;
+  align-items: flex-start;
+  margin-bottom: 12px;
+  gap: 8px;
+}
+
+.regulator-title {
+  font-size: 0.9rem;
+  font-weight: 700;
+  color: #fff;
+  letter-spacing: -0.01em;
+}
+
+.regulator-sub {
+  font-size: 0.7rem;
+  color: var(--text-tertiary);
+  margin-top: 2px;
+}
+
+.regulator-body {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.regulator-controls-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  background: rgba(0, 0, 0, 0.25);
+  padding: 6px 8px;
+  border-radius: 14px;
+  border: 1px solid rgba(255, 255, 255, 0.06);
+}
+
+.reg-step-btn {
+  min-width: 56px;
+  height: 42px;
+  min-height: 42px;
+  padding: 0 12px;
+  font-size: 0.88rem;
+  font-weight: 700;
+  color: var(--apple-blue);
+  background: rgba(255, 255, 255, 0.07);
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  border-radius: 10px;
+}
+
+.reg-step-btn:active {
+  background: rgba(255, 255, 255, 0.16);
+  transform: scale(0.95);
+}
+
+.reg-value-display {
+  font-size: 1.15rem;
+  font-weight: 800;
+  color: #fff;
+  font-variant-numeric: tabular-nums;
+  letter-spacing: -0.02em;
+  text-align: center;
+  flex: 1;
+}
+
+.regulator-actions-row {
+  display: flex;
+  gap: 8px;
+}
+
+.reg-action-btn {
+  flex: 1;
+  padding: 10px 8px;
+  font-size: 0.82rem;
+  font-weight: 600;
+  border-radius: 12px;
+}
+
+.regulator-card.regulator-active button[data-reg-release] {
+  background: rgba(255, 69, 58, 0.22);
+  border-color: rgba(255, 69, 58, 0.55);
+  border-top-color: rgba(255, 130, 122, 0.7);
+  color: #fff;
+  box-shadow: 0 4px 16px rgba(255, 69, 58, 0.28), inset 0 1px 0 rgba(255, 255, 255, 0.22);
+}
+
+/* Сетка форсунок и катушек зажигания (Block 3) */
+.actuator-grid-2col {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+  width: 100%;
+  box-sizing: border-box;
+}
+
+.actuator-card-compact {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  padding: 9px 10px;
+  background: rgba(255, 255, 255, 0.03);
+  border: 1px solid var(--glass-border);
+  border-radius: 14px;
+  gap: 6px;
+  min-width: 0;
+  box-sizing: border-box;
+}
+
+.act-compact-info {
+  min-width: 0;
+  flex: 1 1 auto;
+}
+
+.act-compact-info strong {
+  display: block;
+  font-size: 0.8rem;
+  color: #fff;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.act-compact-info span {
+  display: block;
+  font-size: 0.65rem;
+  color: var(--text-tertiary);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.actuator-card-compact .btn-sm {
+  flex-shrink: 0;
+  padding: 5px 9px;
+  min-height: 32px;
+  font-size: 0.74rem;
+}
+
+/* Состояние работающего теста на кнопке */
+.actuator-btn-running {
+  background: rgba(255, 159, 10, 0.25) !important;
+  color: var(--apple-amber) !important;
+  border-color: rgba(255, 159, 10, 0.5) !important;
+  animation: pulse-border 1.2s infinite ease-in-out;
+}
+
+@keyframes pulse-border {
+  0%, 100% { opacity: 1; }
+  50% { opacity: 0.6; }
+}
+
+/* Терминал */
+.terminal-card-glass {
+  display: flex;
+  flex-direction: column;
+  height: calc(100vh - 170px);
+  height: calc(100dvh - 170px - env(safe-area-inset-top, 0px) - env(safe-area-inset-bottom, 0px));
+  min-height: 260px;
+  margin-bottom: 0;
+}
+
+.terminal-panel-header {
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.terminal-header-text {
+  min-width: 0;
+  flex: 1 1 180px;
+}
+
+.terminal-actions {
+  display: flex;
+  align-items: center;
+  width: 100%;
+  gap: 6px;
+}
+
+.terminal-actions .glass-btn {
+  flex: 1 1 0;
+  min-width: 0;
+  justify-content: center;
+  white-space: nowrap;
+  padding: 6px 8px;
+}
+
+.terminal-display-glass {
+  flex: 1;
+  background: rgba(0, 0, 0, 0.6);
+  border: 1px solid var(--glass-border);
+  border-radius: 14px;
+  padding: 12px;
+  font-family: var(--font-mono);
+  font-size: 0.72rem;
+  line-height: 1.38;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  word-break: normal;
+  overflow-wrap: anywhere;
+}
+
+.log-entry.tx { color: #5ac8fa; }
+.log-entry.rx { color: var(--apple-green); }
+.log-entry.info { color: #94a3b8; }
+.log-entry.warn { color: var(--apple-amber); }
+.log-entry.err { color: var(--apple-rose); }
+.log-entry.sys { color: #bf5af2; }
+
+.terminal-input-bar {
+  display: flex;
+  gap: 8px;
+  margin-top: 10px;
+}
+
+.terminal-input-bar .glass-input {
+  flex: 1;
+  min-width: 0;
+}
+
+.terminal-input-bar button {
+  flex-shrink: 0;
+  white-space: nowrap;
+  padding: 0 16px;
+}
+
+.glass-input {
+  flex: 1;
+  background: rgba(255, 255, 255, 0.04);
+  border: 1px solid var(--glass-border);
+  border-radius: 12px;
+  padding: 10px 14px;
+  color: #fff;
+  font-size: 16px;
+  outline: none;
+  font-family: var(--font-mono);
+}
+
+.glass-input:focus {
+  border-color: var(--apple-blue);
+}
+

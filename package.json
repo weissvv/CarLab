@@ -1,17 +1,22 @@
 {
   "name": "carlab",
-  "version": "61.8.0",
+  "version": "61.9.0",
   "private": true,
+  "type": "module",
+  "engines": {
+    "node": ">=22.12.0"
+  },
   "description": "CarLab — PWA and native iOS/Android multi-protocol automotive diagnostic scanner (VAZ M73/Bosch/M74/M86, OBD-II/UDS, VAG TP 2.0, OBDb/Torque profiles) via ELM327 BLE, Bluetooth Classic SPP, and Wi-Fi TCP",
   "scripts": {
     "dev": "vite",
     "build": "vite build",
-    "build:native": "node -e \"process.env.CAPACITOR_BUILD='1'; import('vite').then(({ build }) => build())\"",
+    "build:native": "vite build --mode native",
     "typecheck": "tsc --noEmit",
     "lint": "biome check .",
     "arch:check": "depcruise src --config scripts/dependency-cruiser.cjs",
     "test": "vitest run",
     "check": "npm run typecheck && npm run lint && npm run arch:check && npm test",
+    "check:full": "npm run check && npm run build:native && npm run build",
     "prepare:ios": "node scripts/prepare-ios.mjs",
     "prepare:android": "node scripts/prepare-android.mjs"
   },

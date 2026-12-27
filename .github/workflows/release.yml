@@ -9,7 +9,7 @@ on:
   workflow_dispatch:
     inputs:
       version:
-        description: 'Версия сборки (например 61.8; пусто = из package.json)'
+        description: 'Версия сборки (например 61.9; пусто = из package.json)'
         required: false
         default: ''
       publish_release:
@@ -52,6 +52,7 @@ jobs:
         uses: actions/setup-node@v7
         with:
           node-version: '22'
+          cache: 'npm'
 
       - name: Resolve version and build metadata
         id: meta
@@ -60,7 +61,7 @@ jobs:
           REF_TYPE: ${{ github.ref_type }}
           INPUT_VERSION: ${{ inputs.version }}
           INPUT_PUBLISH: ${{ inputs.publish_release }}
-          HAS_KEYSTORE: ${{ secrets.ANDROID_KEYSTORE_BASE64 != '' }}
+          HAS_KEYSTORE: ${{ secrets.ANDROID_KEYSTORE_BASE64 != '' && secrets.ANDROID_KEYSTORE_PASSWORD != '' && secrets.ANDROID_KEY_ALIAS != '' }}
         run: |
           set -euo pipefail
           SHOULD_BUILD="true"
@@ -98,20 +99,38 @@ jobs:
             exit 1
           fi
 
-          if [[ "$EVENT_NAME" == "push" ]]; then
+          if [[ "$EVENT_NAME" == "push" || "$PUBLISH" == "true" ]]; then
             APP_VERSION="$APP_VERSION" node -e '
               const fs = require("fs");
               const ver = process.env.APP_VERSION;
+              const verEsc = ver.replace(/\./g, "\\.");
               const pkgVer = String(JSON.parse(fs.readFileSync("package.json", "utf8")).version || "");
               const pkgShort = pkgVer.replace(/\.0$/, "");
               const sessionTypes = fs.readFileSync("src/core/session-types.ts", "utf8");
+              const rawLogger = fs.readFileSync("src/storage/raw-logger.ts", "utf8");
+              const settingsBackup = fs.readFileSync("src/storage/settings-backup.ts", "utf8");
+              const trapezeYaml = fs.readFileSync("scripts/trapeze.yaml", "utf8");
               if (pkgVer !== ver && pkgShort !== ver) {
-                console.error(`ERROR: Tag version (${ver}) != package.json version (${pkgVer})`);
+                console.error(`ERROR: Release version (${ver}) != package.json version (${pkgVer})`);
                 process.exit(1);
               }
-              const verRe = new RegExp(`APP_VERSION\\s*=\\s*[\\x27"]v${ver.replace(/\./g, "\\.")}[\\x27"]`);
+              const verRe = new RegExp(`APP_VERSION\\s*=\\s*[\\x27"]v${verEsc}[\\x27"]`);
               if (!verRe.test(sessionTypes)) {
-                console.error(`ERROR: src/core/session-types.ts APP_VERSION does not match tag version v${ver}`);
+                console.error(`ERROR: src/core/session-types.ts APP_VERSION does not match v${ver}`);
+                process.exit(1);
+              }
+              if (!rawLogger.includes(`v${ver}`)) {
+                console.error(`ERROR: src/storage/raw-logger.ts fallback version does not match v${ver}`);
+                process.exit(1);
+              }
+              const backupRe = new RegExp(`appVersion\\s*=\\s*[\\x27"]${verEsc}(?:\\.0)?[\\x27"]`);
+              if (!backupRe.test(settingsBackup)) {
+                console.error(`ERROR: src/storage/settings-backup.ts default appVersion does not match ${ver}`);
+                process.exit(1);
+              }
+              const trapezeRe = new RegExp(`default:\\s*[\\x27"]${verEsc}[\\x27"]`);
+              if (!trapezeRe.test(trapezeYaml)) {
+                console.error(`ERROR: scripts/trapeze.yaml default APP_VERSION does not match ${ver}`);
                 process.exit(1);
               }
             '
@@ -180,6 +199,7 @@ jobs:
         uses: actions/setup-node@v7
         with:
           node-version: '22'
+          cache: 'npm'
 
       - name: Setup JDK 21
         uses: actions/setup-java@v6
@@ -298,6 +318,7 @@ jobs:
         uses: actions/setup-node@v7
         with:
           node-version: '22'
+          cache: 'npm'
 
       - name: Install Node dependencies and verify local iOS plugin
         run: |
@@ -410,6 +431,7 @@ jobs:
         uses: actions/setup-node@v7
         with:
           node-version: '22'
+          cache: 'npm'
 
       - name: Download Android .apk artifact
         uses: actions/download-artifact@v8
@@ -474,5 +496,14 @@ jobs:
           git add public/source.json
           if ! git diff --cached --quiet; then
             git commit -m "chore(ios): update source.json for ${TAG_NAME} [skip ci]"
-            git push origin main
+            for push_try in 1 2 3; do
+              if git push origin main; then
+                break
+              fi
+              if [[ "$push_try" -eq 3 ]]; then
+                echo "ERROR: Failed to push updated public/source.json to main after 3 attempts"
+                exit 1
+              fi
+              git pull --rebase origin main
+            done
           fi

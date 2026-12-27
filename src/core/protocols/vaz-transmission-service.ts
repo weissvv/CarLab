@@ -921,6 +921,20 @@ export async function runAmtKissPointAdaptation(
           };
         }
         await delayFn(pollIntervalMs);
+        if (options.signal?.aborted) {
+          await sendStopRoutine();
+          const msg = 'Процедура прервана пользователем (отправлена команда остановки 32 19).';
+          emit('aborted', 0, msg, { beforeLabel: formatKissPoint(before) });
+          return {
+            ok: false,
+            aborted: true,
+            phase: 'aborted',
+            message: msg,
+            before,
+            after: null,
+            sentCommands
+          };
+        }
         sentCommands.push('311901');
         rawResp = await elm.send('311901', 2500).catch(() => '');
         continue;

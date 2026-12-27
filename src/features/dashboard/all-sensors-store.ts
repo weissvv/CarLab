@@ -724,6 +724,10 @@ export async function exportAllSensorsSnapshotAction(
   return { text, copied, downloaded };
 }
 
+export function reloadAllSensorsPrefsFromStorage(): void {
+  allSensorsUpdateOnlyVisible.value = loadUpdateOnlyVisiblePref();
+}
+
 export function resetAllSensorsState(): void {
   batch(() => {
     allSensorsSearchQuery.value = '';

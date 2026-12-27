@@ -595,8 +595,11 @@ public actor BackgroundPoller {
                 tripStartedAt: cfg.tripStartedAt,
                 pollCmd: resolvedCmd
             )
-            if token == sessionToken {
+            if token == sessionToken && !stopRequested && !Task.isCancelled {
                 sessionFileName = openedFile
+            } else {
+                _ = logStoreBox.value.closeActiveSession()
+                return
             }
         } else {
             if token == sessionToken {

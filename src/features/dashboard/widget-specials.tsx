@@ -221,10 +221,27 @@ export function TempWidget() {
   );
 }
 
+function OscTileValueBadge({ displayUnit }: { displayUnit: string }) {
+  const hud = oscEngine.hudSignal.value;
+  return (
+    <div class="o2-mini-val-badge">
+      <span
+        class="tile-num-mini"
+        id="valO2Volt"
+        style={hud.tileColor ? { color: hud.tileColor } : undefined}
+      >
+        {hud.curr}
+      </span>
+      <span class="tile-unit-mini" id="unitOscTile">
+        {displayUnit}
+      </span>
+    </div>
+  );
+}
+
 export function OscTileWidget() {
   const channels = oscEngine.channelsSignal.value;
   const activeChannelId = oscEngine.activeChannelIdSignal.value;
-  const hud = oscEngine.hudSignal.value;
   const _unitVer = oscEngine.unitVersionSignal.value;
   void _unitVer;
 
@@ -280,18 +297,7 @@ export function OscTileWidget() {
             </svg>
           </button>
         </div>
-        <div class="o2-mini-val-badge">
-          <span
-            class="tile-num-mini"
-            id="valO2Volt"
-            style={hud.tileColor ? { color: hud.tileColor } : undefined}
-          >
-            {hud.curr}
-          </span>
-          <span class="tile-unit-mini" id="unitOscTile">
-            {displayUnit}
-          </span>
-        </div>
+        <OscTileValueBadge displayUnit={displayUnit} />
       </div>
       {/* biome-ignore lint/a11y/useSemanticElements: контейнер холста осциллографа с фиксированной flex-геометрией */}
       <div

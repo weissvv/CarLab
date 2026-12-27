@@ -502,7 +502,9 @@ export class ElmBusTracker implements ElmBusTrackerLike {
     return false;
   }
 
-  isOpenCanMask(): boolean {
+  isOpenCanMask(is29Bit?: boolean): boolean {
+    if (is29Bit === true) return this.canMask === '00000000';
+    if (is29Bit === false) return this.canMask === '000';
     return this.canMask === '000' || this.canMask === '00000000';
   }
 
@@ -683,7 +685,7 @@ export class ElmBusTracker implements ElmBusTrackerLike {
       !this.canMaskOptUnsupported;
 
     if (useAtcmOpt) {
-      if (this.isOpenCanMask()) {
+      if (this.isOpenCanMask(Boolean(options?.is29Bit))) {
         return 'OK';
       }
       const maskCmd = options?.is29Bit ? 'AT CM 00000000' : 'AT CM 000';

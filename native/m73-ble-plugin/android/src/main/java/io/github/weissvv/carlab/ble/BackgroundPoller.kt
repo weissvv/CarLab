@@ -216,10 +216,17 @@ class BackgroundPoller(
 
                         if (persistTrip) {
                             val openedFile = logStore.openOrAppendSession(cfg.tripId, cfg.tripStartedAt, resolvedCmd)
+                            var shouldCloseOrphan = false
                             synchronized(stateLock) {
-                                if (myToken == sessionToken) {
+                                if (myToken == sessionToken && !stopRequested) {
                                     sessionFileName = openedFile
+                                } else {
+                                    shouldCloseOrphan = true
                                 }
+                            }
+                            if (shouldCloseOrphan) {
+                                logStore.closeActiveSession()
+                                return@withLock
                             }
                         } else {
                             synchronized(stateLock) {

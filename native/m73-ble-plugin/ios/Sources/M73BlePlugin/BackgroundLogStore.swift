@@ -35,6 +35,32 @@ public struct BackgroundSessionPayload {
     public let pollCmd: String
     public let frames: [BackgroundFrameRecord]
     public let events: [BackgroundEventRecord]
+    public let totalFrames: Int
+    public let hasMore: Bool
+    public let nextOffset: Int
+
+    public init(
+        sessionFile: String,
+        tripId: Int64,
+        tripStartedAt: Int64,
+        pollCmd: String,
+        frames: [BackgroundFrameRecord],
+        events: [BackgroundEventRecord],
+        totalFrames: Int? = nil,
+        hasMore: Bool = false,
+        nextOffset: Int? = nil
+    ) {
+        self.sessionFile = sessionFile
+        self.tripId = tripId
+        self.tripStartedAt = tripStartedAt
+        self.pollCmd = pollCmd
+        self.frames = frames
+        self.events = events
+        let resolvedTotal = totalFrames ?? frames.count
+        self.totalFrames = resolvedTotal
+        self.hasMore = hasMore
+        self.nextOffset = nextOffset ?? frames.count
+    }
 }
 
 public final class BackgroundLogStore {
@@ -42,6 +68,8 @@ public final class BackgroundLogStore {
     private static let maxFramesPerSession = 45_000
     private static let maxEventsPerSession = 500
     private static let maxSessionFileBytes: UInt64 = 20 * 1024 * 1024
+    private static let maxStoredSessionFiles = 10
+    private static let maxTotalSessionBytes: UInt64 = 60 * 1024 * 1024
 
     private let ioQueue = DispatchQueue(label: "io.github.weissvv.carlab.bgstore", qos: .utility)
     private var activeHandle: FileHandle?
@@ -106,6 +134,7 @@ public final class BackgroundLogStore {
             }
 
             closeActiveHandleInternal()
+            pruneOldSessionsLocked(in: dir, excluding: fileName)
 
             let existingSize = (try? FileManager.default.attributesOfItem(atPath: url.path)[.size] as? UInt64) ?? 0
             let isNew = !FileManager.default.fileExists(atPath: url.path) || existingSize == 0
@@ -133,7 +162,25 @@ public final class BackgroundLogStore {
             guard let handle = try? FileHandle(forUpdating: url) else {
                 return nil
             }
-            let endPos = (try? handle.seekToEnd()) ?? existingSize
+            guard var endPos = try? handle.seekToEnd() else {
+                try? handle.close()
+                return nil
+            }
+            // Если предыдущая сессия оборвалась посреди строки без завершающего LF — дописываем '\n',
+            // чтобы первая новая запись не склеилась с битым хвостом JSONL.
+            if !isNew && endPos > 0 {
+                if (try? handle.seek(toOffset: endPos - 1)) != nil,
+                   let tail = try? handle.read(upToCount: 1),
+                   tail.first != 0x0A {
+                    _ = try? handle.seekToEnd()
+                    let lf = Data([0x0A])
+                    if (try? handle.write(contentsOf: lf)) != nil {
+                        endPos += 1
+                    }
+                } else {
+                    _ = try? handle.seekToEnd()
+                }
+            }
             activeHandle = handle
             activeFileName = fileName
             framesSinceSync = 0
@@ -143,6 +190,34 @@ public final class BackgroundLogStore {
             activeFileBytes = endPos
             limitReachedLogged = existingFrames >= Self.maxFramesPerSession || endPos >= Self.maxSessionFileBytes
             return fileName
+        }
+    }
+
+    private func pruneOldSessionsLocked(in dir: URL, excluding keepFileName: String) {
+        guard let files = try? FileManager.default.contentsOfDirectory(
+            at: dir,
+            includingPropertiesForKeys: [.contentModificationDateKey, .fileSizeKey],
+            options: [.skipsHiddenFiles]
+        ) else {
+            return
+        }
+        let candidates = files
+            .filter { $0.lastPathComponent != keepFileName && $0.lastPathComponent != activeFileName && isSafeSessionFileName($0.lastPathComponent) }
+            .sorted { a, b in
+                let da = (try? a.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate) ?? .distantPast
+                let db = (try? b.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate) ?? .distantPast
+                return da > db
+            }
+        var keptCount = 1
+        var totalBytes: UInt64 = 0
+        for url in candidates {
+            let size = UInt64((try? url.resourceValues(forKeys: [.fileSizeKey]).fileSize) ?? 0)
+            if keptCount >= Self.maxStoredSessionFiles || totalBytes + size > Self.maxTotalSessionBytes {
+                try? FileManager.default.removeItem(at: url)
+            } else {
+                keptCount += 1
+                totalBytes += size
+            }
         }
     }
 
@@ -172,13 +247,14 @@ public final class BackgroundLogStore {
                 "hex": hex
             ]
             if let data = self.encodeLine(obj) {
-                try? handle.write(contentsOf: data)
-                self.activeFrameCount += 1
-                self.activeFileBytes += UInt64(data.count)
-                self.framesSinceSync += 1
-                if self.framesSinceSync >= 10 {
-                    self.framesSinceSync = 0
-                    try? handle.synchronize()
+                if (try? handle.write(contentsOf: data)) != nil {
+                    self.activeFrameCount += 1
+                    self.activeFileBytes += UInt64(data.count)
+                    self.framesSinceSync += 1
+                    if self.framesSinceSync >= 10 {
+                        self.framesSinceSync = 0
+                        try? handle.synchronize()
+                    }
                 }
             }
         }
@@ -197,13 +273,14 @@ public final class BackgroundLogStore {
                 "msg": msg
             ]
             if let data = self.encodeLine(obj) {
-                try? handle.write(contentsOf: data)
-                self.activeEventCount += 1
-                self.activeFileBytes += UInt64(data.count)
-                self.eventsSinceSync += 1
-                if self.eventsSinceSync >= 5 || level == "error" || level == "err" {
-                    self.eventsSinceSync = 0
-                    try? handle.synchronize()
+                if (try? handle.write(contentsOf: data)) != nil {
+                    self.activeEventCount += 1
+                    self.activeFileBytes += UInt64(data.count)
+                    self.eventsSinceSync += 1
+                    if self.eventsSinceSync >= 5 || level == "error" || level == "err" {
+                        self.eventsSinceSync = 0
+                        try? handle.synchronize()
+                    }
                 }
             }
         }
@@ -220,6 +297,28 @@ public final class BackgroundLogStore {
     public func readSession(fileName: String) -> BackgroundSessionPayload? {
         return ioQueue.sync {
             return readSessionLocked(fileName: fileName)
+        }
+    }
+
+    public func readSessionPage(fileName: String, offset: Int, limit: Int) -> BackgroundSessionPayload? {
+        return ioQueue.sync {
+            guard let full = readSessionLocked(fileName: fileName) else { return nil }
+            let safeOffset = max(0, min(offset, full.frames.count))
+            let safeLimit = limit > 0 ? limit : full.frames.count
+            let end = min(full.frames.count, safeOffset + safeLimit)
+            let pageFrames = safeOffset < end ? Array(full.frames[safeOffset..<end]) : []
+            let pageEvents = safeOffset == 0 ? full.events : []
+            return BackgroundSessionPayload(
+                sessionFile: full.sessionFile,
+                tripId: full.tripId,
+                tripStartedAt: full.tripStartedAt,
+                pollCmd: full.pollCmd,
+                frames: pageFrames,
+                events: pageEvents,
+                totalFrames: full.frames.count,
+                hasMore: end < full.frames.count,
+                nextOffset: end
+            )
         }
     }
 

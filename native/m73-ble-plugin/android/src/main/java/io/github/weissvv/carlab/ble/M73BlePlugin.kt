@@ -378,32 +378,38 @@ class M73BlePlugin : Plugin() {
             lifecycleGen.incrementAndGet()
         }
         launchSession {
-            if (!activityStopped || lifecycleGen.get() != myGen) {
+            val stillStoppedBeforeStart = synchronized(lifecycleEmitLock) {
+                activityStopped && lifecycleGen.get() == myGen
+            }
+            if (!stillStoppedBeforeStart) {
                 return@launchSession
             }
             bgPoller.startIfArmed("didEnterBackground")
-            var shouldAbortPoller = false
-            synchronized(lifecycleEmitLock) {
-                if (!activityStopped || lifecycleGen.get() != myGen) {
-                    shouldAbortPoller = true
-                } else {
-                    val data = JSObject().apply {
-                        put("bgPollerRunning", bgPoller.isRunning)
-                    }
-                    notifyListeners("appBackground", data)
-                }
+            val shouldEmitBackground = synchronized(lifecycleEmitLock) {
+                activityStopped && lifecycleGen.get() == myGen
             }
-            if (shouldAbortPoller) {
-                bgPoller.stopWithoutCollect()
+            if (shouldEmitBackground) {
+                val data = JSObject().apply {
+                    put("bgPollerRunning", bgPoller.isRunning)
+                }
+                notifyListeners("appBackground", data)
             }
         }
     }
 
     override fun handleOnStart() {
         super.handleOnStart()
-        synchronized(lifecycleEmitLock) {
+        val myGen = synchronized(lifecycleEmitLock) {
             activityStopped = false
             lifecycleGen.incrementAndGet()
+        }
+        launchSession {
+            val stillForeground = synchronized(lifecycleEmitLock) {
+                !activityStopped && lifecycleGen.get() == myGen
+            }
+            if (!stillForeground) {
+                return@launchSession
+            }
             val kind = activeTransportKind
             val data = JSObject().apply {
                 put("bgPollerRunning", bgPoller.isRunning)
@@ -1083,8 +1089,29 @@ class M73BlePlugin : Plugin() {
 
     @PluginMethod
     fun stopBackgroundPolling(call: PluginCall) {
+        val maxInlineFrames = call.getInt("maxInlineFrames", 0) ?: 0
         launchSession(call) {
             val result = bgPoller.stopAndCollect()
+            if (maxInlineFrames > 0) {
+                val sessionFile = result.optString("sessionFile", "")
+                val framesArr = result.optJSONArray("frames")
+                if (sessionFile.isNotEmpty() && framesArr != null) {
+                    val total = framesArr.length()
+                    result.put("totalFrames", total)
+                    if (total > maxInlineFrames) {
+                        val sliced = JSArray()
+                        for (i in 0 until maxInlineFrames) {
+                            sliced.put(framesArr.get(i))
+                        }
+                        result.put("frames", sliced)
+                        result.put("hasMore", true)
+                        result.put("nextOffset", maxInlineFrames)
+                    } else {
+                        result.put("hasMore", false)
+                        result.put("nextOffset", total)
+                    }
+                }
+            }
             val kind = activeTransportKind
             val connectedNow = transportForKind(kind).isConnected
             result.put("transport", kind)
@@ -1099,9 +1126,35 @@ class M73BlePlugin : Plugin() {
 
     @PluginMethod
     fun getPendingBackgroundLog(call: PluginCall) {
+        val requestedFile = call.getString("sessionFile")?.trim()
+        val offset = (call.getInt("offset", 0) ?: 0).coerceAtLeast(0)
+        val limit = (call.getInt("limit", 0) ?: 0).coerceAtLeast(0)
         launchIo(call) {
-            val payload = logStore.findPendingSession()
-            if (payload == null || payload.frames.isEmpty()) {
+            val payload = if (!requestedFile.isNullOrEmpty()) {
+                logStore.readSessionPage(requestedFile, offset, limit)
+            } else {
+                val pending = logStore.findPendingSession()
+                if (pending != null && (limit > 0 || offset > 0)) {
+                    val safeOffset = offset.coerceIn(0, pending.frames.size)
+                    val safeLimit = if (limit > 0) limit else pending.frames.size
+                    val end = (safeOffset + safeLimit).coerceAtMost(pending.frames.size)
+                    val slice = if (safeOffset < end) pending.frames.subList(safeOffset, end).toList() else emptyList()
+                    BackgroundSessionPayload(
+                        sessionFile = pending.sessionFile,
+                        tripId = pending.tripId,
+                        tripStartedAt = pending.tripStartedAt,
+                        pollCmd = pending.pollCmd,
+                        frames = slice,
+                        events = if (safeOffset == 0) pending.events else emptyList(),
+                        totalFrames = pending.frames.size,
+                        hasMore = end < pending.frames.size,
+                        nextOffset = end
+                    )
+                } else {
+                    pending
+                }
+            }
+            if (payload == null || payload.totalFrames == 0) {
                 call.resolve(JSObject().put("hasPending", false))
                 return@launchIo
             }
@@ -1118,6 +1171,9 @@ class M73BlePlugin : Plugin() {
                 put("pollCmd", payload.pollCmd)
                 put("frames", framesArr)
                 put("events", eventsArr)
+                put("totalFrames", payload.totalFrames)
+                put("hasMore", payload.hasMore)
+                put("nextOffset", payload.nextOffset)
             }
             call.resolve(out)
         }

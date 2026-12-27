@@ -3,6 +3,7 @@
  * Построены напрямую поверх TypeScript `SessionController` и Preact-срезов (`src/features/*`).
  */
 
+import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import vm from 'node:vm';
@@ -57,6 +58,16 @@ import { Elm327BLE } from '../../src/transports/web-ble.ts';
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 export const ROOT = path.resolve(__dirname, '../..');
+
+export function readStylesCss() {
+  const entryPath = path.join(ROOT, 'src', 'styles.css');
+  const entryDir = path.dirname(entryPath);
+  const entrySrc = fs.readFileSync(entryPath, 'utf8');
+  return entrySrc.replace(
+    /@import\s+['"]([^'"]+)['"]\s*;/g,
+    (_, relPath) => fs.readFileSync(path.resolve(entryDir, relPath), 'utf8')
+  );
+}
 
 function createTestSessionFacade(env) {
   const { ctx, doc, win } = env;

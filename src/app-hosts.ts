@@ -16,10 +16,14 @@ import {
 import {
   type DashboardLoggerHost,
   isEditMode,
+  nativeBgAudioEnabled,
   openAllSensorsModal,
   oscEngine,
   refreshDashboardUnits,
+  reloadAllSensorsPrefsFromStorage,
   reloadFlagsLayoutFromStorage,
+  reloadLoggerPrefsFromStorage,
+  reloadRemovedCustomIdsFromStorage,
   toggleEditMode
 } from './features/dashboard/index';
 import type { DtcHost, DtcProtocolLike } from './features/dtc/index';
@@ -162,6 +166,7 @@ export function createCarLabHosts(session: SessionController): CarLabHosts {
       dtcCount.value = Math.max(0, Number(count) || 0);
     },
     openEcuPassportModal: openPassport,
+    switchTab: (tabId) => session.switchTab(tabId),
     logSys: (type, msg) => session.logSys(type, msg),
     showToast: (msg, durationMs) => showToast(msg, durationMs),
     showConfirm: showConfirmBool,
@@ -385,9 +390,14 @@ export function createCarLabHosts(session: SessionController): CarLabHosts {
       const eng = loadEngineParams();
       session.setEngineParams(eng);
       reloadFlagsLayoutFromStorage();
+      reloadLoggerPrefsFromStorage();
+      session.setNativeBgAudioEnabled(nativeBgAudioEnabled.value);
+      reloadRemovedCustomIdsFromStorage();
+      reloadAllSensorsPrefsFromStorage();
       initEuro2Mode();
       speedTestEngine.reloadFromStorage();
       speedTestSnapshot.value = speedTestEngine.getSnapshot();
+      oscEngine.reloadFromStorage();
       if (session.profileManager) {
         const restoredProfile = session.profileManager.reloadFromStorage();
         await session.selectVehicleProfile(restoredProfile.id);

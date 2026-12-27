@@ -12,6 +12,7 @@ export function canUseNativeStream(ctx: SessionInternalContext): boolean {
   const activeM73 = ctx.protocol?._m73Delegate || ctx.m73;
   return Boolean(
     ctx.isNativeApp &&
+      !ctx._nativeStreamUnsupported &&
       ctx.elm &&
       typeof ctx.elm.supportsPollingStream === 'function' &&
       ctx.elm.supportsPollingStream() &&
@@ -116,7 +117,12 @@ export async function runNativeStreamSession(
         ctx.protocol._lastFrame2101At = activeM73._lastFrame2101At;
       }
       if (tabId === 'tab-dashboard') {
-        ctx.dispatchDashboardFrame(parsed);
+        try {
+          ctx.dispatchDashboardFrame(parsed);
+        } catch (uiErr) {
+          const msg = uiErr instanceof Error ? uiErr.message : String(uiErr);
+          ctx.logSys('err', `UI_DASHBOARD_ERROR: ${msg}`);
+        }
         try {
           ctx.logger.addPoint(
             parsed as unknown as import('../storage/trip-logger').TripTelemetryParams
@@ -127,7 +133,12 @@ export async function runNativeStreamSession(
         }
       } else if (tabId === 'tab-adc') {
         if (target === '2103') {
-          ctx.dispatchAdcFrame(parsed);
+          try {
+            ctx.dispatchAdcFrame(parsed);
+          } catch (uiErr) {
+            const msg = uiErr instanceof Error ? uiErr.message : String(uiErr);
+            ctx.logSys('err', `UI_ADC_ERROR: ${msg}`);
+          }
         }
         try {
           ctx.logger.updateCadenceOnly();

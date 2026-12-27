@@ -23,13 +23,30 @@ export interface NavbarHeaderProps {
   isEditMode: boolean;
 }
 
+function PollHzPill({ host }: { host: ConnectionHost }) {
+  const hzText = pollHzText.value;
+  return (
+    <button
+      type="button"
+      class="cadence-pill"
+      title={`Частота опроса K-Line: Турбо + Конвейер ${APP_VERSION}`}
+      onClick={() => showCadenceInfo(host)}
+    >
+      <span class="cadence-dot" aria-hidden="true" />
+      <span class="cadence-num" id="hzValue">
+        {hzText}
+      </span>
+      <span class="cadence-lbl">Гц</span>
+    </button>
+  );
+}
+
 export function NavbarHeader({ host, isEditMode }: NavbarHeaderProps) {
   const health = linkHealth.value;
   const connected = isConnected.value;
   const profile = activeProfile.value;
   const obd2 = isObd2Mode.value;
   const linkView = connectionLinkStatus.value;
-  const hzText = pollHzText.value;
   const showCustomize = isDashboardTabActive.value;
   const hasUpdate = pwaUpdateReady.value;
   const btnLabel = connectButtonLabel.value;
@@ -86,18 +103,7 @@ export function NavbarHeader({ host, isEditMode }: NavbarHeaderProps) {
         </div>
 
         <div class="navbar-right">
-          <button
-            type="button"
-            class="cadence-pill"
-            title={`Частота опроса K-Line: Турбо + Конвейер ${APP_VERSION}`}
-            onClick={() => showCadenceInfo(host)}
-          >
-            <span class="cadence-dot" aria-hidden="true" />
-            <span class="cadence-num" id="hzValue">
-              {hzText}
-            </span>
-            <span class="cadence-lbl">Гц</span>
-          </button>
+          <PollHzPill host={host} />
 
           <button
             id="btnAllSensors"

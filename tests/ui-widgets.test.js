@@ -47,6 +47,7 @@ import {
 } from '../src/features/adc/channels.ts';
 import {
   ROOT,
+  readStylesCss,
   loadAppContext,
   makeTestApp,
   makeFakeElm,
@@ -154,10 +155,10 @@ test('Actuators vibro-tap handler fires releaseRegulator on <=18px jitter, dedup
 
 // 49. v57.4: Монохромный док, полировка осциллографа/виджетов/терминала, тост (.visible) и режим уведомлений (confirmDialogMono)
 test('v57.4 UI polish: monochrome dock, SVG resize, toast, alert monoText, and purge unit format', async () => {
-  const cssSrc = fs.readFileSync(path.join(ROOT, 'src', 'styles.css'), 'utf8');
+  const cssSrc = readStylesCss();
   const dashTabSrc = fs.readFileSync(path.join(ROOT, 'src', 'features', 'dashboard', 'DashboardTab.tsx'), 'utf8');
   const dialogsSrc = fs.readFileSync(path.join(ROOT, 'src', 'features', 'connection', 'GlobalDialogs.tsx'), 'utf8');
-  const sensorsSrc = fs.readFileSync(path.join(ROOT, 'src', 'core', 'sensors.ts'), 'utf8');
+  const sensorsSrc = fs.readFileSync(path.join(ROOT, 'src', 'core', 'sensor-definitions.ts'), 'utf8');
 
   assert.ok(!cssSrc.includes('.dock-glider::after'), 'Monochrome dock must remove .dock-glider::after blue indicator');
   assert.ok(cssSrc.includes('.app-toast.visible'), 'styles.css must define .app-toast.visible matching showToast()');
@@ -208,7 +209,7 @@ test('v57.4 UI polish: monochrome dock, SVG resize, toast, alert monoText, and p
 // 82. v60.2: Полное удаление #obdExtendedPanel, .obd-ext-* и legacy OBD extended panel методов
 test('v60.2: #obdExtendedPanel, .obd-ext-* styles, and legacy OBD extended panel methods are completely removed', () => {
   const html = fs.readFileSync(path.join(ROOT, 'index.html'), 'utf8');
-  const css = fs.readFileSync(path.join(ROOT, 'src', 'styles.css'), 'utf8');
+  const css = readStylesCss();
   const runtimeSrc = fs.readFileSync(path.join(ROOT, 'src', 'app-runtime.ts'), 'utf8');
   const dashSrc = fs.readFileSync(path.join(ROOT, 'src', 'features', 'dashboard', 'DashboardTab.tsx'), 'utf8');
   const ktSrc = fs.readFileSync(

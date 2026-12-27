@@ -17,7 +17,7 @@ import type {
 } from './types';
 import type { VehicleProfileManager } from './vehicle-profiles';
 
-export const APP_VERSION = 'v61.8';
+export const APP_VERSION = 'v61.9';
 
 export type SessionTabId =
   'tab-dashboard' | 'tab-dtc' | 'tab-adc' | 'tab-actuators' | 'tab-terminal';
@@ -102,6 +102,9 @@ export interface NativeBgStopResult {
   pollCmd?: string;
   frames?: NativeBgFrame[];
   events?: NativeBgEvent[];
+  totalFrames?: number;
+  hasMore?: boolean;
+  nextOffset?: number;
   releasedRegulatorId?: string;
   busDirty?: boolean;
   bleConnected?: boolean;
@@ -115,8 +118,12 @@ export interface NativeBridgeAdapter {
   setAudioKeepAlive(enabled: boolean): Promise<void>;
   configureBackgroundPolling(config: Record<string, unknown>): Promise<void>;
   startBackgroundPolling(): Promise<void>;
-  stopBackgroundPolling(): Promise<unknown>;
-  getPendingBackgroundLog(): Promise<unknown>;
+  stopBackgroundPolling(options?: { maxInlineFrames?: number }): Promise<unknown>;
+  getPendingBackgroundLog(options?: {
+    sessionFile?: string;
+    offset?: number;
+    limit?: number;
+  }): Promise<unknown>;
   clearPendingBackgroundLog(sessionFile?: string | null): Promise<void>;
 }
 
@@ -186,7 +193,7 @@ export interface SessionProtocolLike {
   setActuatorSetpoint?(
     idHex: string,
     rawByte: number,
-    options?: { keepBusConfig?: boolean; isCancelled?: () => boolean }
+    options?: { keepBusConfig?: boolean; isCancelled?: () => boolean; forceSafetyRead?: boolean }
   ): Promise<boolean | undefined>;
   releaseActuatorControl?(idHex: string): Promise<boolean | undefined>;
   runActuatorTest?(testType: string): Promise<unknown>;
@@ -291,6 +298,7 @@ export interface SessionInternalContext {
   _pollWasInNativeBg: boolean;
   _bgPauseWaitResolve: (() => void) | null;
   _nativeStreamWake: ((payload?: unknown) => void) | null;
+  _nativeStreamUnsupported: boolean;
   isActuatorBusy: boolean;
   _cancelRegulatorRequested: boolean;
   _forceRegulatorSend: boolean;

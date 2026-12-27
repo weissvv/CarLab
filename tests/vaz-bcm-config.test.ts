@@ -97,7 +97,8 @@ function makeMockElm(handler: (cmd: string) => string): ElmTransportLike & { sen
 
 function makeMockHost(
   elm: ElmTransportLike,
-  confirmResult = true
+  confirmResult = true,
+  safetyReader: DtcHost['readFresh2101ForSafety'] | null = async () => ({ speed: 0, rpm: 0 })
 ): {
   host: DtcHost;
   confirmCalls: Array<{ message: string; title?: string }>;
@@ -125,6 +126,7 @@ function makeMockHost(
     beginBusyOperation: () => {},
     stopPolling: async () => {},
     finishBusy: async () => {},
+    ...(safetyReader ? { readFresh2101ForSafety: safetyReader } : {}),
     updateDockDtcBadge: () => {},
     openEcuPassportModal: () => {},
     logSys: () => {},
@@ -701,5 +703,143 @@ describe('Backup snapshot persistence, confirm dialog & rollback via DTC store',
     });
     expect(bcmConfigOriginalRaw.value?.frame_2130[0]).toBe(0x01);
     expect(bcmConfigOriginalRaw.value?.frame_2130[9]).toBe(0x08);
+  });
+
+  test('writeBcmConfigAction and restoreBcmConfigBackupAction block when speed > 0 or safety read unavailable (H2)', async () => {
+    const noDelay = async () => {};
+    let writeSent = false;
+    const elm = makeMockElm((cmd) => {
+      if (cmd === '81') return 'C1EF8F';
+      if (cmd === '2130') return makeKalina2130Response(0x01, 0x08);
+      if (cmd === '3E') return '7E';
+      if (cmd.startsWith('3B')) {
+        writeSent = true;
+        return '7B31';
+      }
+      return 'NO DATA';
+    });
+
+    const { host: readHost } = makeMockHost(elm, true);
+    expect(await readBcmConfigAction(readHost, 'bcm_kalina_norma', { delayFn: noDelay })).toBe(
+      true
+    );
+    setBcmConfigDraftValueAction('siren_enabled', false);
+
+    // 1) Скорость > 0 км/ч -> блокировка записи до отправки команд на шину
+    const { host: movingHost, alerts: movingAlerts } = makeMockHost(elm, true, async () => ({
+      speed: 25,
+      rpm: 1800
+    }));
+    const movingRes = await writeBcmConfigAction(movingHost, 'bcm_kalina_norma', {
+      delayFn: noDelay,
+      verifyDelayMs: 0
+    });
+    expect(movingRes).toBeNull();
+    expect(writeSent).toBe(false);
+    expect(movingAlerts[0]).toMatch(/движении|25 км\/ч/i);
+
+    // 2) Отсутствует readFresh2101ForSafety -> fail-closed блокировка
+    const { host: noSafetyHost, alerts: noSafetyAlerts } = makeMockHost(elm, true, null);
+    const noSafetyRes = await writeBcmConfigAction(noSafetyHost, 'bcm_kalina_norma', {
+      delayFn: noDelay,
+      verifyDelayMs: 0
+    });
+    expect(noSafetyRes).toBeNull();
+    expect(writeSent).toBe(false);
+    expect(noSafetyAlerts[0]).toMatch(/Невозможно проверить текущую скорость/i);
+  });
+
+  test('bcm_granta_can handles 7F 31 78 Response Pending on read (3103) and write (3101) without failing on 7E00 (H6)', async () => {
+    const noDelay = async () => {};
+    const slotBytes: Record<string, string> = {
+      '0001': '05',
+      '0002': '01',
+      '0003': '0000',
+      '0004': '0000',
+      '0005': '00',
+      '0006': '00',
+      '0007': '00'
+    };
+    let read01PendingCount = 0;
+    let write01PendingCount = 0;
+    const elm = makeMockElm((cmd) => {
+      if (cmd === '1003' || cmd === '1081') return makeCanFrame('7EF', '5003');
+      if (cmd === '3E00') return makeCanFrame('7EF', '7E00');
+      if (cmd.startsWith('3103')) {
+        const rid = cmd.slice(4, 8);
+        if (rid === '0001' && read01PendingCount === 0) {
+          read01PendingCount += 1;
+          return makeCanFrame('7EF', '7F3178');
+        }
+        return makeCanFrame('7EF', `7103${rid}${slotBytes[rid] || '00'}`);
+      }
+      if (cmd.startsWith('3101')) {
+        const rid = cmd.slice(4, 8);
+        const data = cmd.slice(8);
+        if (rid === '0001' && write01PendingCount === 0) {
+          write01PendingCount += 1;
+          return makeCanFrame('7EF', '7F3178');
+        }
+        slotBytes[rid] = data;
+        return makeCanFrame('7EF', `7101${rid}`);
+      }
+      return 'NO DATA';
+    });
+
+    const initial = await readBcmConfig(elm, 'bcm_granta_can', {
+      delayFn: noDelay,
+      pendingDelayMs: 0
+    });
+    expect(read01PendingCount).toBe(1);
+    expect(initial.rawHexSlots.r01).toBe('05');
+
+    const nextValues = { ...initial.values, wiper_washer_delay: 0.5 };
+    const written = await writeBcmConfig(elm, 'bcm_granta_can', initial.rawSlots, nextValues, {
+      delayFn: noDelay,
+      pendingDelayMs: 0,
+      verifyDelayMs: 0
+    });
+    expect(write01PendingCount).toBe(1);
+    expect(written.verified).toBe(true);
+    expect(written.verifiedValues?.wiper_washer_delay).toBe(0.5);
+  });
+
+  test('restoreBcmConfigBackupAction reads current ECU state first when bcmConfigOriginalRaw is null (M6)', async () => {
+    const noDelay = async () => {};
+    // ЭБУ сейчас в изменённом состоянии (siren_enabled = false), но в localStorage есть снимок исходного (siren_enabled = true)
+    const b0 = 0x01;
+    let b9 = 0x00; // siren_enabled = false
+    const elm = makeMockElm((cmd) => {
+      if (cmd === '81') return 'C1EF8F';
+      if (cmd === '2130') return makeKalina2130Response(b0, b9);
+      if (cmd === '3E') return '7E';
+      if (cmd === '3B310F') {
+        b9 |= 0x08;
+        return '7B31';
+      }
+      return 'NO DATA';
+    });
+
+    ensureInitialBcmConfigBackup(
+      {
+        moduleId: 'bcm_kalina_norma',
+        moduleName: 'ЦБКЭ Калина НОРМА',
+        rawSlots: { frame_2130: new Uint8Array([0x01, 0, 0, 0, 0, 0, 0, 0, 0, 0x08]) },
+        values: { siren_enabled: true, step_unlock: false, auto_relock: false }
+      },
+      memStorage
+    );
+    resetDtcFeatureState();
+    expect(bcmConfigOriginalRaw.value).toBeNull();
+
+    const { host, confirmCalls } = makeMockHost(elm, true);
+    const restored = await restoreBcmConfigBackupAction(host, 'bcm_kalina_norma', {
+      delayFn: noDelay,
+      verifyDelayMs: 0
+    });
+    expect(restored?.verified).toBe(true);
+    expect(confirmCalls).toHaveLength(1);
+    expect(bcmConfigCurrentValues.value?.siren_enabled).toBe(true);
+    expect(b9 & 0x08).toBe(0x08);
   });
 });

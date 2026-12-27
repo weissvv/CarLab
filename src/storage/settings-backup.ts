@@ -57,7 +57,7 @@ const JSON_ENCODED_KEYS = new Set<string>([
   'carlab_flags_layout_v1',
   'carlab_speedtest_history_v1',
   'carlab_wifi_elm_addr',
-  'carlab_obd_mode22_lengths_v1'
+  'carlab_uds_did_lengths_v1'
 ]);
 
 const FORBIDDEN_KEYS = new Set<string>(['__proto__', 'constructor', 'prototype']);
@@ -100,7 +100,7 @@ function resolveStorage(storage?: KeyValueStorage | null): KeyValueStorage | nul
  */
 export function exportSettingsBackup(
   storage?: KeyValueStorage | null,
-  appVersion = '61.8.0'
+  appVersion = '61.9.0'
 ): CarLabSettingsBackup {
   const st = resolveStorage(storage);
   const entries: Record<string, string> = {};
@@ -196,7 +196,8 @@ export function parseSettingsBackup(rawText: string): CarLabSettingsBackup {
  */
 export function restoreSettingsBackup(
   backup: CarLabSettingsBackup,
-  storage?: KeyValueStorage | null
+  storage?: KeyValueStorage | null,
+  options?: { clearMissing?: boolean } | null
 ): RestoreBackupResult {
   const st = resolveStorage(storage);
   if (!st) {
@@ -204,6 +205,7 @@ export function restoreSettingsBackup(
   }
   const restoredKeys: string[] = [];
   const skippedKeys: string[] = [];
+  const restoredSet = new Set<string>();
 
   for (const [key, val] of Object.entries(backup.entries || {})) {
     if (FORBIDDEN_KEYS.has(key) || !ALLOWED_BACKUP_KEY_SET.has(key) || typeof val !== 'string') {
@@ -221,8 +223,21 @@ export function restoreSettingsBackup(
     try {
       st.setItem(key, val);
       restoredKeys.push(key);
+      restoredSet.add(key);
     } catch {
       skippedKeys.push(key);
+    }
+  }
+
+  if (options?.clearMissing !== false && typeof st.removeItem === 'function') {
+    for (const key of CARLAB_BACKUP_KEYS) {
+      if (!restoredSet.has(key)) {
+        try {
+          st.removeItem(key);
+        } catch {
+          // ignore per-key remove errors
+        }
+      }
     }
   }
 

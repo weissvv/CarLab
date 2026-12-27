@@ -43,8 +43,7 @@ import {
   unitPrefs
 } from './store';
 
-export function AllSensorsModal() {
-  const isOpen = isModalOpen('allSensors');
+function AllSensorsModalContent() {
   const profile = activeProfile.value;
   const connected = isConnected.value;
   const query = allSensorsSearchQuery.value;
@@ -90,18 +89,11 @@ export function AllSensorsModal() {
 
   // Синхронизируем отфильтрованный список ID в стор для планировщика опроса
   useEffect(() => {
-    if (!isOpen) return;
     setAllSensorsFilteredIds(filteredPollIds);
-  }, [isOpen, filteredIdsKey]);
+  }, [filteredIdsKey]);
 
   // Отслеживаем видимые в viewport строки через IntersectionObserver + debounce 300 мс
   useEffect(() => {
-    if (!isOpen) {
-      trackerRef.current?.destroy();
-      trackerRef.current = null;
-      return;
-    }
-
     const container = listRef.current;
     if (!container) return;
 
@@ -143,8 +135,9 @@ export function AllSensorsModal() {
       observer.disconnect();
       tracker.destroy();
       if (trackerRef.current === tracker) trackerRef.current = null;
+      setAllSensorsVisibleIds([]);
     };
-  }, [isOpen, updateOnlyVisible, filteredIdsKey]);
+  }, [updateOnlyVisible, filteredIdsKey]);
 
   const visibleCount = updateOnlyVisible
     ? visibleIds.length > 0
@@ -167,6 +160,152 @@ export function AllSensorsModal() {
   };
 
   return (
+    <div class="glass-modal all-sensors-modal-sheet">
+      <div class="modal-header">
+        <div class="all-sensors-title-wrap">
+          <div class="modal-title" id="allSensorsModalTitle">
+            Все датчики
+          </div>
+          <div class="all-sensors-subtitle" id="allSensorsCountLabel">
+            {statusSummary}
+          </div>
+        </div>
+        <div class="all-sensors-header-actions">
+          <button
+            id="btnExportAllSensors"
+            class="glass-btn btn-glass-secondary btn-compact"
+            type="button"
+            title="Экспортировать снимок датчиков в текст"
+            onClick={handleExport}
+          >
+            Снимок
+          </button>
+          <button
+            id="btnCloseAllSensors"
+            class="modal-close-btn"
+            type="button"
+            aria-label="Закрыть"
+            onClick={() => closeAllSensorsModal()}
+          >
+            &times;
+          </button>
+        </div>
+      </div>
+
+      <div class="all-sensors-toolbar">
+        <input
+          type="text"
+          id="allSensorsSearchInput"
+          class="gallery-search-input"
+          placeholder="Поиск по названию или PID (например 5C, EGR, DPF)..."
+          autoComplete="off"
+          aria-label="Поиск датчиков"
+          value={query}
+          onInput={(e) => {
+            allSensorsSearchQuery.value = e.currentTarget.value;
+          }}
+        />
+        <div class="all-sensors-controls-row">
+          <label class="all-sensors-poll-toggle" htmlFor="chkPollAllSensors">
+            <input
+              id="chkPollAllSensors"
+              type="checkbox"
+              checked={!updateOnlyVisible}
+              onChange={(e) => {
+                setAllSensorsUpdateOnlyVisible(!e.currentTarget.checked);
+              }}
+            />
+            <span>Опрашивать все</span>
+          </label>
+          {activeFuelMethod !== 'none' && (
+            <span class="all-sensors-fuel-chip" title="Активный метод расчёта расхода топлива">
+              Расход: {FUEL_METHOD_LABELS[activeFuelMethod]}
+            </span>
+          )}
+        </div>
+      </div>
+
+      <div ref={listRef} class="modal-body all-sensors-list" id="allSensorsList">
+        {!connected && (
+          <div class="all-sensors-hint">
+            Нет активного подключения — показан доступный каталог профиля ({allRows.length}{' '}
+            датчиков). После подключения останутся только поддержанные ЭБУ параметры.
+          </div>
+        )}
+        {filteredRows.length === 0 ? (
+          <div class="empty-state-card">Датчики по запросу «{query}» не найдены.</div>
+        ) : (
+          filteredRows.map((item) => {
+            const isPolledNow =
+              !updateOnlyVisible || visibleIds.length === 0 || visibleIds.includes(item.pollId);
+            const wid = item.widgetId ?? null;
+            const isOnDashboard = Boolean(wid && activeWidgetIds.has(wid));
+            const canToggleDashboard = Boolean(
+              wid && wid !== 'logger-card' && (isOnDashboard || supportedWidgetIds.has(wid))
+            );
+            return (
+              <div
+                key={item.id}
+                class={
+                  isPolledNow
+                    ? 'all-sensor-row all-sensor-row-active'
+                    : 'all-sensor-row all-sensor-row-idle'
+                }
+                data-sensor-id={item.pollId}
+              >
+                <div class="all-sensor-meta">
+                  <div class="all-sensor-title">{item.title}</div>
+                  <div class="all-sensor-sub">
+                    <span class="all-sensor-pid-badge">{item.codeBadge}</span>
+                    <span class="all-sensor-id-text">{item.id}</span>
+                  </div>
+                </div>
+                <div class="all-sensor-right">
+                  <div class="all-sensor-val-wrap">
+                    <span class="all-sensor-val">{item.displayValue}</span>
+                    {item.displayUnit && <span class="all-sensor-unit">{item.displayUnit}</span>}
+                  </div>
+                  {canToggleDashboard && wid && (
+                    <button
+                      type="button"
+                      class={
+                        isOnDashboard
+                          ? 'glass-btn btn-compact all-sensor-pin-btn is-pinned'
+                          : 'glass-btn btn-compact all-sensor-pin-btn'
+                      }
+                      data-widget-id={wid}
+                      aria-pressed={isOnDashboard}
+                      title={
+                        isOnDashboard
+                          ? 'Убрать датчик с приборной панели'
+                          : 'Вынести датчик на приборную панель'
+                      }
+                      onClick={() => {
+                        if (isOnDashboard) removeWidget(wid);
+                        else addWidget(wid);
+                      }}
+                    >
+                      {isOnDashboard ? '✓ На панели' : '＋ На панель'}
+                    </button>
+                  )}
+                </div>
+              </div>
+            );
+          })
+        )}
+      </div>
+    </div>
+  );
+}
+
+export function AllSensorsModal() {
+  const isOpen = isModalOpen('allSensors');
+  useEffect(() => {
+    if (!isOpen && allSensorsVisibleIds.peek().length > 0) {
+      setAllSensorsVisibleIds([]);
+    }
+  }, [isOpen]);
+  return (
     // biome-ignore lint/a11y/useKeyWithClickEvents: Escape обрабатывается централизованно в GlobalDialogs
     <div
       id="modalAllSensors"
@@ -178,141 +317,7 @@ export function AllSensorsModal() {
         if (e.target === e.currentTarget) closeAllSensorsModal();
       }}
     >
-      <div class="glass-modal all-sensors-modal-sheet">
-        <div class="modal-header">
-          <div class="all-sensors-title-wrap">
-            <div class="modal-title" id="allSensorsModalTitle">
-              Все датчики
-            </div>
-            <div class="all-sensors-subtitle" id="allSensorsCountLabel">
-              {statusSummary}
-            </div>
-          </div>
-          <div class="all-sensors-header-actions">
-            <button
-              id="btnExportAllSensors"
-              class="glass-btn btn-glass-secondary btn-compact"
-              type="button"
-              title="Экспортировать снимок датчиков в текст"
-              onClick={handleExport}
-            >
-              Снимок
-            </button>
-            <button
-              id="btnCloseAllSensors"
-              class="modal-close-btn"
-              type="button"
-              aria-label="Закрыть"
-              onClick={() => closeAllSensorsModal()}
-            >
-              &times;
-            </button>
-          </div>
-        </div>
-
-        <div class="all-sensors-toolbar">
-          <input
-            type="text"
-            id="allSensorsSearchInput"
-            class="gallery-search-input"
-            placeholder="Поиск по названию или PID (например 5C, EGR, DPF)..."
-            autoComplete="off"
-            aria-label="Поиск датчиков"
-            value={query}
-            onInput={(e) => {
-              allSensorsSearchQuery.value = e.currentTarget.value;
-            }}
-          />
-          <div class="all-sensors-controls-row">
-            <label class="all-sensors-poll-toggle" htmlFor="chkPollAllSensors">
-              <input
-                id="chkPollAllSensors"
-                type="checkbox"
-                checked={!updateOnlyVisible}
-                onChange={(e) => {
-                  setAllSensorsUpdateOnlyVisible(!e.currentTarget.checked);
-                }}
-              />
-              <span>Опрашивать все</span>
-            </label>
-            {activeFuelMethod !== 'none' && (
-              <span class="all-sensors-fuel-chip" title="Активный метод расчёта расхода топлива">
-                Расход: {FUEL_METHOD_LABELS[activeFuelMethod]}
-              </span>
-            )}
-          </div>
-        </div>
-
-        <div ref={listRef} class="modal-body all-sensors-list" id="allSensorsList">
-          {!connected && (
-            <div class="all-sensors-hint">
-              Нет активного подключения — показан доступный каталог профиля ({allRows.length}{' '}
-              датчиков). После подключения останутся только поддержанные ЭБУ параметры.
-            </div>
-          )}
-          {filteredRows.length === 0 ? (
-            <div class="empty-state-card">Датчики по запросу «{query}» не найдены.</div>
-          ) : (
-            filteredRows.map((item) => {
-              const isPolledNow =
-                !updateOnlyVisible || visibleIds.length === 0 || visibleIds.includes(item.pollId);
-              const wid = item.widgetId ?? null;
-              const isOnDashboard = Boolean(wid && activeWidgetIds.has(wid));
-              const canToggleDashboard = Boolean(
-                wid && wid !== 'logger-card' && (isOnDashboard || supportedWidgetIds.has(wid))
-              );
-              return (
-                <div
-                  key={item.id}
-                  class={
-                    isPolledNow
-                      ? 'all-sensor-row all-sensor-row-active'
-                      : 'all-sensor-row all-sensor-row-idle'
-                  }
-                  data-sensor-id={item.pollId}
-                >
-                  <div class="all-sensor-meta">
-                    <div class="all-sensor-title">{item.title}</div>
-                    <div class="all-sensor-sub">
-                      <span class="all-sensor-pid-badge">{item.codeBadge}</span>
-                      <span class="all-sensor-id-text">{item.id}</span>
-                    </div>
-                  </div>
-                  <div class="all-sensor-right">
-                    <div class="all-sensor-val-wrap">
-                      <span class="all-sensor-val">{item.displayValue}</span>
-                      {item.displayUnit && <span class="all-sensor-unit">{item.displayUnit}</span>}
-                    </div>
-                    {canToggleDashboard && wid && (
-                      <button
-                        type="button"
-                        class={
-                          isOnDashboard
-                            ? 'glass-btn btn-compact all-sensor-pin-btn is-pinned'
-                            : 'glass-btn btn-compact all-sensor-pin-btn'
-                        }
-                        data-widget-id={wid}
-                        aria-pressed={isOnDashboard}
-                        title={
-                          isOnDashboard
-                            ? 'Убрать датчик с приборной панели'
-                            : 'Вынести датчик на приборную панель'
-                        }
-                        onClick={() => {
-                          if (isOnDashboard) removeWidget(wid);
-                          else addWidget(wid);
-                        }}
-                      >
-                        {isOnDashboard ? '✓ На панели' : '＋ На панель'}
-                      </button>
-                    )}
-                  </div>
-                </div>
-              );
-            })
-          )}
-        </div>
-      </div>
+      {isOpen ? <AllSensorsModalContent /> : null}
     </div>
   );
 }

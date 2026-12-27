@@ -55,8 +55,7 @@ function getVisibleWindow(
   return { startIdx, endIdx };
 }
 
-export function TripViewerModal({ host }: TripViewerModalProps) {
-  const isOpen = isModalOpen('tripViewer');
+function TripViewerModalContent({ host }: TripViewerModalProps) {
   const parsed = tripViewerData.value;
   const loading = tripViewerLoading.value;
   const errorText = tripViewerError.value;
@@ -86,7 +85,7 @@ export function TripViewerModal({ host }: TripViewerModalProps) {
 
   // Перерисовка графика при смене данных, каналов, масштаба, окна или курсора
   useEffect(() => {
-    if (!isOpen || !parsed || parsed.pointCount === 0) return;
+    if (!parsed || parsed.pointCount === 0) return;
     const canvas = canvasRef.current;
     if (!canvas) return;
     const ctx = canvas.getContext('2d');
@@ -259,7 +258,7 @@ export function TripViewerModal({ host }: TripViewerModalProps) {
     }
 
     ctx.restore();
-  }, [isOpen, parsed, selectedCols, zoom, offsetRatio, cursorIdx, startIdx, endIdx]);
+  }, [parsed, selectedCols, zoom, offsetRatio, cursorIdx, startIdx, endIdx]);
 
   const updateCursorFromClientX = (clientX: number): void => {
     const canvas = canvasRef.current;
@@ -285,6 +284,216 @@ export function TripViewerModal({ host }: TripViewerModalProps) {
     : [];
 
   return (
+    <div class="glass-modal gallery-modal-sheet trip-viewer-sheet">
+      <div class="modal-header">
+        <div>
+          <div class="modal-title" id="tripViewerModalTitle">
+            График поездки
+          </div>
+          {parsed ? (
+            <div class="trip-viewer-sub">
+              {parsed.dateStr} • {parsed.pointCount} точек • {formatTripTime(parsed.durationSec)} •
+              Пик {parsed.maxRpm} об/мин
+            </div>
+          ) : null}
+        </div>
+        <button
+          id="btnCloseTripViewer"
+          class="modal-close-btn"
+          type="button"
+          aria-label="Закрыть"
+          onClick={() => closeTripViewerAction()}
+        >
+          &times;
+        </button>
+      </div>
+
+      <div class="modal-body trip-viewer-body">
+        {loading ? (
+          <div class="empty-state-card">Загрузка поездки из памяти…</div>
+        ) : errorText ? (
+          <div class="empty-state-card" style={{ color: 'var(--apple-rose)' }}>
+            {errorText}
+          </div>
+        ) : parsed ? (
+          <>
+            <div class="trip-viewer-presets">
+              {TRIP_VIEWER_PRESETS.map((preset) => (
+                <button
+                  key={preset.id}
+                  type="button"
+                  class="glass-btn btn-glass-secondary btn-compact trip-viewer-preset-btn"
+                  onClick={() => applyTripViewerPreset(preset.id)}
+                >
+                  {preset.label}
+                </button>
+              ))}
+            </div>
+
+            <div class="trip-viewer-canvas-wrap">
+              <canvas
+                ref={canvasRef}
+                id="tripViewerCanvas"
+                class="trip-viewer-canvas"
+                onPointerDown={(e) => {
+                  draggingRef.current = true;
+                  e.currentTarget.setPointerCapture?.(e.pointerId);
+                  updateCursorFromClientX(e.clientX);
+                }}
+                onPointerMove={(e) => {
+                  if (draggingRef.current) {
+                    updateCursorFromClientX(e.clientX);
+                  }
+                }}
+                onPointerUp={() => {
+                  draggingRef.current = false;
+                }}
+                onPointerCancel={() => {
+                  draggingRef.current = false;
+                }}
+              />
+            </div>
+
+            <div class="trip-viewer-readout">
+              {cursorIdx !== null ? (
+                <>
+                  <div class="trip-viewer-readout-time">
+                    t = {formatTripTime(parsed.timestamps[cursorIdx] || 0)}
+                    {activeFlagsAtCursor.length > 0 ? (
+                      <span class="trip-viewer-flag-pills">
+                        {' • '}
+                        {activeFlagsAtCursor.join(', ')}
+                      </span>
+                    ) : null}
+                  </div>
+                  <div class="trip-viewer-readout-values">
+                    {selectedChannels.map((ch) => (
+                      <span key={ch.colIndex} class="trip-viewer-readout-chip">
+                        <span class="trip-viewer-dot" style={{ backgroundColor: ch.color }} />
+                        {ch.shortTitle}:{' '}
+                        <strong>{formatTripMetricValue(ch.values[cursorIdx])}</strong>
+                        {ch.unit ? ` ${ch.unit}` : ''}
+                      </span>
+                    ))}
+                  </div>
+                </>
+              ) : (
+                <div class="trip-viewer-readout-hint">
+                  Коснитесь графика или проведите по нему, чтобы посмотреть значения в любой точке
+                </div>
+              )}
+            </div>
+
+            <div class="trip-viewer-zoom-bar">
+              <div class="trip-viewer-zoom-btns">
+                {TRIP_VIEWER_ZOOM_LEVELS.map((z) => (
+                  <button
+                    key={z}
+                    type="button"
+                    class={
+                      zoom === z
+                        ? 'glass-btn btn-primary-glass btn-compact'
+                        : 'glass-btn btn-glass-secondary btn-compact'
+                    }
+                    onClick={() => setTripViewerZoom(z)}
+                  >
+                    {z === 1 ? 'Весь' : `${z}×`}
+                  </button>
+                ))}
+              </div>
+              {zoom > 1 ? (
+                <input
+                  type="range"
+                  class="trip-viewer-pan-slider"
+                  min={0}
+                  max={1000}
+                  value={Math.round(offsetRatio * 1000)}
+                  aria-label="Позиция окна графика"
+                  onInput={(e) => {
+                    const v = Number((e.currentTarget as HTMLInputElement).value);
+                    setTripViewerOffset(v / 1000);
+                  }}
+                />
+              ) : null}
+            </div>
+
+            <div class="trip-viewer-stats-grid">
+              {rangeStats.map(({ channel, stats }) => (
+                <div key={channel.colIndex} class="trip-viewer-stat-row">
+                  <span class="trip-viewer-stat-name">
+                    <span class="trip-viewer-dot" style={{ backgroundColor: channel.color }} />
+                    {channel.shortTitle}
+                    {channel.unit ? ` (${channel.unit})` : ''}
+                  </span>
+                  <span class="trip-viewer-stat-vals">
+                    мин {formatTripMetricValue(stats.min)} • ср {formatTripMetricValue(stats.avg)} •
+                    макс {formatTripMetricValue(stats.max)}
+                  </span>
+                </div>
+              ))}
+            </div>
+
+            <div class="trip-viewer-channels-label">Каналы на графике (до 4 одновременно):</div>
+            <div class="trip-viewer-channels-list">
+              {availableChannels.map((ch) => {
+                const selIdx = selectedCols.indexOf(ch.colIndex);
+                const active = selIdx >= 0;
+                const dotColor = active
+                  ? TRIP_VIEWER_COLORS[selIdx % TRIP_VIEWER_COLORS.length]
+                  : 'rgba(255,255,255,0.28)';
+                return (
+                  <button
+                    key={ch.colIndex}
+                    type="button"
+                    class={active ? 'trip-viewer-ch-chip active' : 'trip-viewer-ch-chip'}
+                    title={ch.title}
+                    onClick={() => toggleTripViewerChannel(ch.colIndex)}
+                  >
+                    <span class="trip-viewer-dot" style={{ backgroundColor: dotColor }} />
+                    {ch.shortTitle}
+                  </button>
+                );
+              })}
+            </div>
+          </>
+        ) : null}
+      </div>
+
+      <div class="modal-footer flags-modal-footer">
+        <button
+          type="button"
+          class="glass-btn btn-glass-secondary btn-compact"
+          onClick={() => closeTripViewerAction()}
+        >
+          Закрыть
+        </button>
+        {parsed ? (
+          <button
+            type="button"
+            class="glass-btn btn-primary-glass btn-compact"
+            onClick={() => {
+              void exportViewingTripCsvAction(host);
+            }}
+          >
+            Экспорт CSV
+          </button>
+        ) : null}
+      </div>
+    </div>
+  );
+}
+
+export function TripViewerModal({ host }: TripViewerModalProps) {
+  const isOpen = isModalOpen('tripViewer');
+
+  // При закрытии модалки через Escape/closeTopModal гарантированно освобождаем буфер поездки (~24 МБ)
+  useEffect(() => {
+    if (!isOpen && tripViewerData.peek()) {
+      closeTripViewerAction();
+    }
+  }, [isOpen]);
+
+  return (
     // biome-ignore lint/a11y/useKeyWithClickEvents: Escape обрабатывается централизованно в GlobalDialogs
     <div
       id="tripViewerModal"
@@ -296,202 +505,7 @@ export function TripViewerModal({ host }: TripViewerModalProps) {
         if (e.target === e.currentTarget) closeTripViewerAction();
       }}
     >
-      <div class="glass-modal gallery-modal-sheet trip-viewer-sheet">
-        <div class="modal-header">
-          <div>
-            <div class="modal-title" id="tripViewerModalTitle">
-              График поездки
-            </div>
-            {parsed ? (
-              <div class="trip-viewer-sub">
-                {parsed.dateStr} • {parsed.pointCount} точек • {formatTripTime(parsed.durationSec)}{' '}
-                • Пик {parsed.maxRpm} об/мин
-              </div>
-            ) : null}
-          </div>
-          <button
-            id="btnCloseTripViewer"
-            class="modal-close-btn"
-            type="button"
-            aria-label="Закрыть"
-            onClick={() => closeTripViewerAction()}
-          >
-            &times;
-          </button>
-        </div>
-
-        <div class="modal-body trip-viewer-body">
-          {loading ? (
-            <div class="empty-state-card">Загрузка поездки из памяти…</div>
-          ) : errorText ? (
-            <div class="empty-state-card" style={{ color: 'var(--apple-rose)' }}>
-              {errorText}
-            </div>
-          ) : parsed ? (
-            <>
-              <div class="trip-viewer-presets">
-                {TRIP_VIEWER_PRESETS.map((preset) => (
-                  <button
-                    key={preset.id}
-                    type="button"
-                    class="glass-btn btn-glass-secondary btn-compact trip-viewer-preset-btn"
-                    onClick={() => applyTripViewerPreset(preset.id)}
-                  >
-                    {preset.label}
-                  </button>
-                ))}
-              </div>
-
-              <div class="trip-viewer-canvas-wrap">
-                <canvas
-                  ref={canvasRef}
-                  id="tripViewerCanvas"
-                  class="trip-viewer-canvas"
-                  onPointerDown={(e) => {
-                    draggingRef.current = true;
-                    e.currentTarget.setPointerCapture?.(e.pointerId);
-                    updateCursorFromClientX(e.clientX);
-                  }}
-                  onPointerMove={(e) => {
-                    if (draggingRef.current) {
-                      updateCursorFromClientX(e.clientX);
-                    }
-                  }}
-                  onPointerUp={() => {
-                    draggingRef.current = false;
-                  }}
-                  onPointerCancel={() => {
-                    draggingRef.current = false;
-                  }}
-                />
-              </div>
-
-              <div class="trip-viewer-readout">
-                {cursorIdx !== null ? (
-                  <>
-                    <div class="trip-viewer-readout-time">
-                      t = {formatTripTime(parsed.timestamps[cursorIdx] || 0)}
-                      {activeFlagsAtCursor.length > 0 ? (
-                        <span class="trip-viewer-flag-pills">
-                          {' • '}
-                          {activeFlagsAtCursor.join(', ')}
-                        </span>
-                      ) : null}
-                    </div>
-                    <div class="trip-viewer-readout-values">
-                      {selectedChannels.map((ch) => (
-                        <span key={ch.colIndex} class="trip-viewer-readout-chip">
-                          <span class="trip-viewer-dot" style={{ backgroundColor: ch.color }} />
-                          {ch.shortTitle}:{' '}
-                          <strong>{formatTripMetricValue(ch.values[cursorIdx])}</strong>
-                          {ch.unit ? ` ${ch.unit}` : ''}
-                        </span>
-                      ))}
-                    </div>
-                  </>
-                ) : (
-                  <div class="trip-viewer-readout-hint">
-                    Коснитесь графика или проведите по нему, чтобы посмотреть значения в любой точке
-                  </div>
-                )}
-              </div>
-
-              <div class="trip-viewer-zoom-bar">
-                <div class="trip-viewer-zoom-btns">
-                  {TRIP_VIEWER_ZOOM_LEVELS.map((z) => (
-                    <button
-                      key={z}
-                      type="button"
-                      class={
-                        zoom === z
-                          ? 'glass-btn btn-primary-glass btn-compact'
-                          : 'glass-btn btn-glass-secondary btn-compact'
-                      }
-                      onClick={() => setTripViewerZoom(z)}
-                    >
-                      {z === 1 ? 'Весь' : `${z}×`}
-                    </button>
-                  ))}
-                </div>
-                {zoom > 1 ? (
-                  <input
-                    type="range"
-                    class="trip-viewer-pan-slider"
-                    min={0}
-                    max={1000}
-                    value={Math.round(offsetRatio * 1000)}
-                    aria-label="Позиция окна графика"
-                    onInput={(e) => {
-                      const v = Number((e.currentTarget as HTMLInputElement).value);
-                      setTripViewerOffset(v / 1000);
-                    }}
-                  />
-                ) : null}
-              </div>
-
-              <div class="trip-viewer-stats-grid">
-                {rangeStats.map(({ channel, stats }) => (
-                  <div key={channel.colIndex} class="trip-viewer-stat-row">
-                    <span class="trip-viewer-stat-name">
-                      <span class="trip-viewer-dot" style={{ backgroundColor: channel.color }} />
-                      {channel.shortTitle}
-                      {channel.unit ? ` (${channel.unit})` : ''}
-                    </span>
-                    <span class="trip-viewer-stat-vals">
-                      мин {formatTripMetricValue(stats.min)} • ср {formatTripMetricValue(stats.avg)}{' '}
-                      • макс {formatTripMetricValue(stats.max)}
-                    </span>
-                  </div>
-                ))}
-              </div>
-
-              <div class="trip-viewer-channels-label">Каналы на графике (до 4 одновременно):</div>
-              <div class="trip-viewer-channels-list">
-                {availableChannels.map((ch) => {
-                  const selIdx = selectedCols.indexOf(ch.colIndex);
-                  const active = selIdx >= 0;
-                  const dotColor = active
-                    ? TRIP_VIEWER_COLORS[selIdx % TRIP_VIEWER_COLORS.length]
-                    : 'rgba(255,255,255,0.28)';
-                  return (
-                    <button
-                      key={ch.colIndex}
-                      type="button"
-                      class={active ? 'trip-viewer-ch-chip active' : 'trip-viewer-ch-chip'}
-                      title={ch.title}
-                      onClick={() => toggleTripViewerChannel(ch.colIndex)}
-                    >
-                      <span class="trip-viewer-dot" style={{ backgroundColor: dotColor }} />
-                      {ch.shortTitle}
-                    </button>
-                  );
-                })}
-              </div>
-            </>
-          ) : null}
-        </div>
-
-        <div class="modal-footer flags-modal-footer">
-          <button
-            type="button"
-            class="glass-btn btn-glass-secondary btn-compact"
-            onClick={() => closeTripViewerAction()}
-          >
-            Закрыть
-          </button>
-          {parsed ? (
-            <button
-              type="button"
-              class="glass-btn btn-primary-glass btn-compact"
-              onClick={() => {
-                void exportViewingTripCsvAction(host);
-              }}
-            >
-              Экспорт CSV
-            </button>
-          ) : null}
-        </div>
-      </div>
+      {isOpen ? <TripViewerModalContent host={host} /> : null}
     </div>
   );
 }

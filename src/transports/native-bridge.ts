@@ -100,6 +100,7 @@ export interface M73BlePlugin {
     timeoutMs: number;
   }): Promise<NativeConnectResult>;
   disconnect(): Promise<void>;
+  isConnected?(): Promise<{ connected?: boolean; transport?: string }>;
   send(options: { cmd: string; timeoutMs: number }): Promise<NativeSendResult>;
   waitResponse?(options: { timeoutMs: number }): Promise<NativeSendResult>;
   startPollingStream?(config: Record<string, unknown>): Promise<unknown>;
@@ -108,8 +109,12 @@ export interface M73BlePlugin {
   setAudioKeepAlive(options: { enabled: boolean }): Promise<void>;
   configureBackgroundPolling(config: Record<string, unknown>): Promise<void>;
   startBackgroundPolling(): Promise<void>;
-  stopBackgroundPolling(): Promise<unknown>;
-  getPendingBackgroundLog(): Promise<unknown>;
+  stopBackgroundPolling(options?: { maxInlineFrames?: number }): Promise<unknown>;
+  getPendingBackgroundLog(options?: {
+    sessionFile?: string;
+    offset?: number;
+    limit?: number;
+  }): Promise<unknown>;
   clearPendingBackgroundLog(options: { sessionFile?: string }): Promise<void>;
   saveAndShareFile(options: {
     fileName: string;
@@ -347,16 +352,20 @@ export const M73Native = {
     return p.startBackgroundPolling().catch(() => {});
   },
 
-  async stopBackgroundPolling(): Promise<unknown> {
+  async stopBackgroundPolling(options?: { maxInlineFrames?: number }): Promise<unknown> {
     const p = getPlugin();
     if (!p) return null;
-    return p.stopBackgroundPolling();
+    return options ? p.stopBackgroundPolling(options) : p.stopBackgroundPolling();
   },
 
-  async getPendingBackgroundLog(): Promise<unknown> {
+  async getPendingBackgroundLog(options?: {
+    sessionFile?: string;
+    offset?: number;
+    limit?: number;
+  }): Promise<unknown> {
     const p = getPlugin();
     if (!p) return { hasPending: false };
-    return p.getPendingBackgroundLog();
+    return options ? p.getPendingBackgroundLog(options) : p.getPendingBackgroundLog();
   },
 
   async clearPendingBackgroundLog(sessionFile: string | null = null): Promise<void> {

@@ -4,7 +4,7 @@
  */
 
 import type { AdcProfileKind } from '../../core/adc-evaluator';
-import { activeProfile, connectionState } from '../../state/session';
+import { activeProfile, activeTab, connectionState } from '../../state/session';
 import {
   adcAirTemp,
   adcHealth,
@@ -204,7 +204,7 @@ function ExtendedAdcRow({ meta, value }: { meta: ExtendedAdcChannelMeta; value: 
   );
 }
 
-export function AdcTab({ host }: AdcTabProps) {
+function AdcTabContent({ host }: AdcTabProps) {
   const canReadAdc = supportsAdc.value;
   const hasFrame = hasAdcFrame.value;
   const awaitingFrame = adcPendingAwaitingFrame.value;
@@ -403,4 +403,9 @@ export function AdcTab({ host }: AdcTabProps) {
       <AdcReferenceModal />
     </>
   );
+}
+
+export function AdcTab({ host }: AdcTabProps) {
+  if (activeTab.value !== 'tab-adc') return null;
+  return <AdcTabContent host={host} />;
 }
