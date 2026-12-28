@@ -5,6 +5,7 @@
 import { formatDtcWithSymptom, lookupFtbSymptom, normalizeFtbHex } from '../../dtc-catalog/index';
 import type { CatalystWearInfo, DtcCode, TelemetryData } from '../../types';
 import { BaseProtocol } from '../base';
+import { isUazMe17CanFamily, isUazMe17Vs35Family } from '../vaz-firmware-registry';
 import {
   _extractUdsPayload,
   _formatDtc2Bytes,
@@ -31,18 +32,30 @@ export function parseFrame22000B(
   const d = target || null;
   if (d && !d.customSensors) d.customSensors = {};
 
-  const isMe17 = opts?.familyId === 'uaz_me1797' && p.length < 22;
+  const isMe17 = isUazMe17CanFamily(opts?.familyId) && p.length < 22;
 
   if (isMe17) {
     const me17StatusFlags = p[2];
+    const me17CruiseState = p.length > 3 ? p[3] & 0x03 : null;
+    const me17CruiseMode = p.length > 3 ? (p[3] >> 2) & 0x03 : null;
+    const me17CruiseFlag = p.length > 3 ? (p[3] & 0x10) !== 0 : null;
     const me17Counter = p.length > 4 ? p[4] : null;
     const me17CatDelta = p.length > 6 ? _round3(_u16be(p[5], p[6]) * 7.629e-4 - 25) : null;
     if (d?.customSensors) {
       d.customSensors.me17StatusFlags = me17StatusFlags;
+      if (me17CruiseState !== null) d.customSensors.me17CruiseState = me17CruiseState;
+      if (me17CruiseMode !== null) d.customSensors.me17CruiseMode = me17CruiseMode;
       if (me17Counter !== null) d.customSensors.me17CatCounter = me17Counter;
       if (me17CatDelta !== null) d.customSensors.me17CatDelta = me17CatDelta;
     }
-    return { me17StatusFlags, me17Counter, me17CatDelta };
+    return {
+      me17StatusFlags,
+      me17CruiseState,
+      me17CruiseMode,
+      me17CruiseFlag,
+      me17Counter,
+      me17CatDelta
+    };
   }
 
   const oscRatios: number[] = [];
@@ -143,24 +156,30 @@ export function parseFrame22000CCng(
 }
 
 /**
- * Разбирает доп. кадр Bosch ME17.9.7 / ME17.9.71 CAN `22 00 06` -> `62 00 06 ...`.
+ * Разбирает доп. кадр УАЗ Bosch ME17.9.71 CAN `22 00 06` -> `62 00 06 ...` (`wf.java` M1).
+ * Для VS35 (`uaz_me17971_can_vs35`, ID 39, `wf.java:2914`) байты `p[6..10]` (АКБ, воздух ХХ, генератор) исключены.
  */
 export function parseFrame220006Me17(
   rawOrBytes: string | Uint8Array,
-  target?: TelemetryData | null
+  target?: TelemetryData | null,
+  opts?: { familyId?: string } | null
 ): TelemetryData | null {
   const raw = _extractUdsPayload(rawOrBytes, '22', 0x62, 0x00, 0x06);
-  if (!raw || raw.length < 12) return null;
+  if (!raw || raw.length < 7) return null;
   const p = raw.subarray(1);
   const d = target || BaseProtocol.createEmptyData();
   if (!d.customSensors) d.customSensors = {};
 
-  d.customSensors.me17Flags06 = p[2];
+  const f06 = p[2];
+  d.customSensors.me17Flags06 = f06;
+  d.customSensors.me17TransferCaseMode = (f06 >> 4) & 0x07;
   d.customSensors.me17FuelRate06 = _round2(_u16be(p[3], p[4]) * 0.00214577);
   d.customSensors.me17Gear = p[5];
-  d.customSensors.me17BatteryChargePct = _round1(p[6] / 2.55);
-  d.customSensors.me17AirTargetIdle = _round2(_u16be(p[7], p[8]) / 640);
-  d.customSensors.me17AltLoad = _round2((_u16be(p[9], p[10]) * 10) / 8192);
+  if (!isUazMe17Vs35Family(opts?.familyId)) {
+    if (p.length > 6) d.customSensors.me17BatteryChargePct = _round1(p[6] / 2.55);
+    if (p.length > 8) d.customSensors.me17AirTargetIdle = _round2(_u16be(p[7], p[8]) / 640);
+    if (p.length > 10) d.customSensors.me17AltLoad = _round2((_u16be(p[9], p[10]) * 10) / 8192);
+  }
   d.timestamp = Date.now();
   return d;
 }

@@ -56,6 +56,7 @@ import {
   VAZ_CAN_220002_CUSTOM_PIDS,
   VAZ_CAN_220002_UAZ_ME17_CUSTOM_PIDS,
   VAZ_CAN_220006_ME17_CUSTOM_PIDS,
+  VAZ_CAN_220006_ME17_VS35_CUSTOM_PIDS,
   VAZ_CAN_220007_CUSTOM_PIDS,
   VAZ_CAN_NATIVE_EXTRA_SENSOR_IDS,
   type VazCanActuatorRunOptions,
@@ -73,7 +74,13 @@ import {
   _isBgHandoffError
 } from './vaz-can/codec';
 import { VazCanFrameParsers } from './vaz-can/parsers';
-import { identifyEcuFirmware, VAZ_ECU_FAMILIES } from './vaz-firmware-registry';
+import {
+  identifyEcuFirmware,
+  isUazMe17CanFamily,
+  isUazMe17Vs35Family,
+  isVazMe17Family,
+  VAZ_ECU_FAMILIES
+} from './vaz-firmware-registry';
 
 export type {
   VazCanActuatorRunOptions,
@@ -90,6 +97,7 @@ export {
   VAZ_CAN_220002_CUSTOM_PIDS,
   VAZ_CAN_220002_UAZ_ME17_CUSTOM_PIDS,
   VAZ_CAN_220006_ME17_CUSTOM_PIDS,
+  VAZ_CAN_220006_ME17_VS35_CUSTOM_PIDS,
   VAZ_CAN_220007_CUSTOM_PIDS,
   VAZ_CAN_NATIVE_EXTRA_SENSOR_IDS,
   VazCanFrameParsers
@@ -204,7 +212,11 @@ export class VazCanUdsProtocol extends BaseProtocol {
       builtIn.push(...VAZ_CAN_22000C_CNG_CUSTOM_PIDS);
     }
     if (this.isUazMe1797 && this._supports220006 !== false) {
-      builtIn.push(...VAZ_CAN_220006_ME17_CUSTOM_PIDS);
+      builtIn.push(
+        ...(this.isUazMe17Vs35
+          ? VAZ_CAN_220006_ME17_VS35_CUSTOM_PIDS
+          : VAZ_CAN_220006_ME17_CUSTOM_PIDS)
+      );
     }
     if (userPids.length === 0) return builtIn;
     const byId = new Map<string, number>();
@@ -263,11 +275,15 @@ export class VazCanUdsProtocol extends BaseProtocol {
   }
 
   get isVazMe1797(): boolean {
-    return this.ecuFamily === 'vaz_me1797';
+    return isVazMe17Family(this.ecuFamily);
   }
 
   get isUazMe1797(): boolean {
-    return this.ecuFamily === 'uaz_me1797';
+    return isUazMe17CanFamily(this.ecuFamily);
+  }
+
+  get isUazMe17Vs35(): boolean {
+    return isUazMe17Vs35Family(this.ecuFamily);
   }
 
   get isMe1797(): boolean {
@@ -275,8 +291,21 @@ export class VazCanUdsProtocol extends BaseProtocol {
   }
 
   getAdcProfile(): AdcProfileKind {
-    if (this.isMapVariant || this.ecuFamily === 'vaz_m74_can_map' || this.isM86) {
+    if (
+      this.isMapVariant ||
+      this.ecuFamily === 'vaz_m74_can_map' ||
+      this.isM86 ||
+      this.isUazMe1797
+    ) {
       return 'vaz_can_map';
+    }
+    if (
+      this.isVazMe1797 ||
+      this.ecuFamily === 'vaz_m74_can' ||
+      this.ecuFamily === 'vaz_m74m' ||
+      this.ecuFamily === 'vaz_m75'
+    ) {
+      return 'vaz_can_freq_maf';
     }
     return 'vaz_can_uds';
   }
@@ -675,7 +704,11 @@ export class VazCanUdsProtocol extends BaseProtocol {
     // Для УАЗ Bosch ME17.9.71 CAN (`wf.java`): раз в 8 циклов читаем `22 00 06` (у ВАЗ ME17.9.7 CAN `se.java` его нет)
     if (this.isUazMe1797 && this._supports220006 !== false && this._pollTick % 8 === 0) {
       const raw06 = await this.elm.send('220006', 1100).catch(() => '');
-      if (VazCanFrameParsers.parseFrame220006Me17(raw06, this.latestData)) {
+      if (
+        VazCanFrameParsers.parseFrame220006Me17(raw06, this.latestData, {
+          familyId: this.ecuFamily
+        })
+      ) {
         this._supports220006 = true;
       } else if (_extractNegativeResponse(raw06, '22')) {
         this._supports220006 = false;
@@ -853,7 +886,7 @@ export class VazCanUdsProtocol extends BaseProtocol {
       const ecuLabel = this.detectedMatch?.name || this.protocolName || 'ВАЗ CAN ЭБУ';
       const brand = this.detectedMatch?.brand || 'vaz';
 
-      for (const cmd of ['1902FF', '190209']) {
+      for (const cmd of ['1902AF', '1902FF', '190209']) {
         const raw = await this.elm.send(cmd, 2200).catch(() => '');
         if (/CAN\s*ERROR|BUS\s*ERROR|UNABLE\s*TO\s*CONNECT|FB\s*ERROR/i.test(String(raw || ''))) {
           throw new Error(`Ошибка шины CAN при чтении DTC (${String(raw).trim().slice(0, 40)})`);
@@ -862,8 +895,6 @@ export class VazCanUdsProtocol extends BaseProtocol {
         if (payload) {
           return VazCanFrameParsers.parseUdsDtcs5902(payload, ecuLabel, brand);
         }
-        const neg = _extractNegativeResponse(raw, '19');
-        if (!neg) break;
       }
 
       // Резервное чтение через стандартный OBD-II Mode 03/07
@@ -908,9 +939,25 @@ export class VazCanUdsProtocol extends BaseProtocol {
     }
     const st = this.elm?.state ? this.elm.state.getSummary() : null;
     let recorder: Recorder2105Data | undefined;
+    let me17Service04: EcuInfo['me17Service04'];
     if (this.isUazMe1797) {
       // У УАЗ ME17.9.71 CAN (`wf.java`) нет кадра `22 00 05` — вместо него читается сервисный кадр `22 00 04`
-      await this.readService220004Me17().catch(() => null);
+      const s04 = await this.readService220004Me17().catch(() => null);
+      if (s04?.customSensors && s04.customSensors.me17Frame04Total !== undefined) {
+        const cs = s04.customSensors;
+        const counters: number[] = [];
+        for (let idx = 1; idx <= 12; idx++) {
+          if (cs[`me17Counter${idx}`] !== undefined) counters.push(cs[`me17Counter${idx}`]);
+        }
+        me17Service04 = {
+          sourceCmd: '220004',
+          total: cs.me17Frame04Total,
+          time: cs.me17Frame04Time ?? 0,
+          flag: cs.me17Frame04Flag ?? 0,
+          counters,
+          tail: cs.me17Frame04Tail
+        };
+      }
     } else {
       try {
         recorder = await this.readRecorder220005();
@@ -943,18 +990,27 @@ export class VazCanUdsProtocol extends BaseProtocol {
         }
       }
     }
+    // OpenDiag `s8.java`/`u8.java`: `22 00 91` — каталожный номер (Hardware), `22 00 9A`/`94`/`9C`/`9D` — код ПО
+    if (!hardwareId) {
+      for (const did of ['0091', '0092', 'F187']) {
+        const hw = await readAsciiDid(did);
+        if (hw.length >= 3) {
+          hardwareId = hw;
+          break;
+        }
+      }
+    }
     if (!calibrationId) {
-      for (const did of ['0091', '009A', 'F195']) {
+      const swDids = this.isUazMe1797
+        ? ['0094', '009C', '009D', '009A', 'F195', '0091']
+        : ['009A', '0094', 'F195', '0091'];
+      for (const did of swDids) {
         const fw = await readAsciiDid(did);
         if (fw.length >= 3) {
           calibrationId = fw;
           break;
         }
       }
-    }
-    if (!hardwareId) {
-      const hw = await readAsciiDid('0092');
-      if (hw.length >= 3) hardwareId = hw;
     }
 
     const fam = VAZ_ECU_FAMILIES[this.ecuFamily];
@@ -999,6 +1055,7 @@ export class VazCanUdsProtocol extends BaseProtocol {
       engineCode: recorder?.engineCode || undefined,
       programDate: recorder?.programDate || undefined,
       recorder,
+      me17Service04,
       catalystWear,
       adapter: st
     };
@@ -1339,6 +1396,10 @@ export class VazCanUdsProtocol extends BaseProtocol {
         this._busConfigDirty = true;
         await this.elm.send('AT AT 0', 500).catch(() => '');
         await this.elm.send('AT ST 40', 500).catch(() => '');
+        // OpenDiag `FragmentParams.java:533-584`: предварительный захват `01` перед уставкой `07` (для 2F00/30)
+        if (this.ioControlPrefix !== '2FA8') {
+          await this._sendIoControl(idHex, '01', 900).catch(() => {});
+        }
         this._regulatorBusActive = true;
       }
       if (isCancelled?.()) {
@@ -1376,7 +1437,7 @@ export class VazCanUdsProtocol extends BaseProtocol {
    * Внутренний исполнитель сервисного сброса UDS `11 <subFn>` строго при `speed === 0 && rpm === 0`.
    */
   private async _executeUdsReset(
-    subFnHex: '01' | '90' | 'C1',
+    subFnHex: '01' | '90' | '91',
     label: string
   ): Promise<VazCanResetResult> {
     if (!this.nativeUdsActive) {
@@ -1460,10 +1521,10 @@ export class VazCanUdsProtocol extends BaseProtocol {
   }
 
   /**
-   * Сброс конфигурации ЭБУ M86CAN (UDS ECUReset `11 C1`, строго при `speed === 0 && rpm === 0`).
+   * Сброс конфигурации ЭБУ M86CAN (OpenDiag `l1.java` `k0[8]`: UDS ECUReset `11 91`, строго при `speed === 0 && rpm === 0`).
    */
   async resetConfiguration(): Promise<VazCanResetResult> {
-    return this._executeUdsReset('C1', 'Сброс конфигурации ЭБУ (M86)');
+    return this._executeUdsReset('91', 'Сброс конфигурации ЭБУ (M86)');
   }
 
   async readReadinessMonitors(): Promise<ReadinessResult> {

@@ -60,7 +60,7 @@ function makeFakeElm(handler: (cmd: string) => string): ElmTransportLike {
 
 describe('Bosch ME17.9.7 / ME17.9.71 OpenDiag 2.17.27 reference vectors', () => {
   it('1) VAZ ME17.9.7(1) K-Line (kl.java): 61 01/02/03/07, 1-byte roughRoad, MAF scale, and 1-2-3-4 IM + starter 0E', async () => {
-    // 61 01 (M74/ME17 K-Line)
+    // 61 01 (M74/ME17 K-Line, OpenDiag kl.java G1)
     const b01 = new Uint8Array(61);
     b01[0] = 0x61;
     b01[1] = 0x01;
@@ -74,63 +74,92 @@ describe('Bosch ME17.9.7 / ME17.9.71 OpenDiag 2.17.27 reference vectors', () => 
     writeU16BE(b01, 12, 205); // ~5.0 %
     writeU16BE(b01, 14, 16384); // pedalPos = 25.0 %
     writeU16BE(b01, 16, 1280); // frlLoad = 30.0 %
-    writeU16BE(b01, 18, 1055); // cycleAir = 105.5 mg/stroke
-    b01[20] = 128; // lambdaCorr = 1.000
+    writeU16BE(b01, 18, 110); // maf = 11.0 kg/h (param_129)
+    b01[20] = 128; // targetLambda = 1.000 (param_205)
     b01[21] = 150; // o2Volt = 0.75 V
     b01[22] = 45; // o2Period = 0.45 s
     b01[23] = 120; // o2Volt2 = 0.60 V
-    writeU16BE(b01, 24, 32768); // multAdapt = 1.000
+    writeU16BE(b01, 24, 32768); // lambdaCorr = 1.000 / stft = 0% (param_209)
     b01[26] = 64; // altitudeFactor = 1.000
     writeS16BE(b01, 27, -250); // addAdapt = -0.100
-    writeU16BE(b01, 29, 32768); // targetLambda = 1.000
-    b01[31] = 0xf0; // -16 / 4096 = -0.004
-    b01[32] = 64; // knockVolt = 0.250 V
+    writeU16BE(b01, 29, 32768); // multAdapt = 1.000 / ltft = 0% (param_211)
+    b01[31] = 0xf0; // o2RegI = -16 / 4096 = -0.004 (param_212)
+    b01[32] = 64; // catAgingFactor = 64 / 256 = 0.250 (param_213)
     writeU16BE(b01, 33, 400); // fuelRate = 0.86 l/h
     b01[35] = 104; // intakeTemp = 30.0 C
     writeU16BE(b01, 36, 32768); // purgeRate = 50.0 %
-    writeU16BE(b01, 38, 4096); // calcLoad = 25.0 % (0.25 * 100)
+    writeU16BE(b01, 38, 4096); // purgeFuelConc = 4096 / 16384 = 0.250 (param_217)
     b01[44] = 0x00;
-    b01[45] = 0x6e; // maf = 11.0 kg/h
-    b01[54] = 0x11; // idle + fuelPump
-    b01[55] = 0x28; // lambda + o2Ready
-    b01[60] = 0x0f; // misfirePaused + roughRoadFlag + o2_2_loop + o2_2_ready
+    b01[45] = 0x69; // throttleAirLeak = 10.5 kg/h (param_220)
+    b01[53] = 0x41; // fuelPump (0x01) + fan1 (0x40)
+    b01[54] = 0x79; // idle (0x01) + o2Ready (0x08) + lambda (0x10) + o2_2_ready (0x20) + o2_2_loop (0x40)
+    b01[55] = 0x98; // misfirePaused (0x08) + roughRoadFlag (0x10) + mil (0x80)
+    b01[60] = 0xff; // trailing byte must NOT overwrite flags
 
     const parsed01 = VazFrameParsers.parseM74KlineFrame2101(toHex(b01));
     expect(parsed01).not.toBeNull();
     expect(parsed01?.customSensors.pedalPos).toBe(25);
-    expect(parsed01?.cycleAir).toBe(105.5);
+    expect(parsed01?.maf).toBe(11);
+    expect(parsed01?.targetLambda).toBe(1);
+    expect(parsed01?.lambdaCorr).toBe(1);
+    expect(parsed01?.stft).toBe(0);
+    expect(parsed01?.multAdapt).toBe(1);
+    expect(parsed01?.ltft).toBe(0);
     expect(parsed01?.o2Period).toBe(0.45);
     expect(parsed01?.addAdapt).toBe(-0.1);
-    expect(parsed01?.unbalanceRpm).toBe(-0.004);
-    expect(parsed01?.knockVolt).toBe(0.25);
+    expect(parsed01?.customSensors.o2RegI).toBe(-0.004);
+    expect(parsed01?.customSensors.catAgingFactor).toBe(0.25);
     expect(parsed01?.purgeRate).toBe(50);
-    expect(parsed01?.calcLoad).toBe(25);
+    expect(parsed01?.customSensors.purgeFuelConc).toBe(0.25);
+    expect(parsed01?.customSensors.throttleAirLeak).toBe(10.5);
+    expect(parsed01?.flags.fuelPump).toBe(true);
+    expect(parsed01?.flags.fan1).toBe(true);
+    expect(parsed01?.flags.idle).toBe(true);
+    expect(parsed01?.flags.o2Ready).toBe(true);
+    expect(parsed01?.flags.lambda).toBe(true);
     expect(parsed01?.flags.misfirePaused).toBe(true);
     expect(parsed01?.flags.roughRoadFlag).toBe(true);
     expect(parsed01?.flags.o2_2_loop).toBe(true);
     expect(parsed01?.flags.o2_2_ready).toBe(true);
+    expect(parsed01?.flags.mil).toBe(true);
 
-    // 61 03: MAF voltage for vaz_me1797/vaz_m74k vs frequency / 10 for vaz_m74/vaz_m75 (even when raw <= 1023!)
-    // plus 1-byte roughRoad (b[21] * 5 / 256)
+    // 61 03: MAF voltage for vaz_me1797/vaz_m74k vs period / 10 for vaz_m74/vaz_m75 (even when raw <= 1023!)
+    // TPS1/2 at b[7..10], Pedal1/2 at b[11..14], O2_1 at b[15], O2_2 at b[18], KnockBg at b[21] (no roughRoad!)
     const b03 = new Uint8Array(26);
     b03[0] = 0x61;
     b03[1] = 0x03;
     b03[2] = 148;
     writeU16BE(b03, 5, 205); // raw <= 1023: ~1.002 V on ME17/M74K, 20.5 on M74/M75
-    b03[21] = 128; // 128 * 5 / 256 = 2.500 V (1-byte K-Line!)
-    b03[22] = 0xff; // trailing byte must NOT corrupt roughRoad
+    writeU16BE(b03, 7, Math.round((0.75 * 1024) / 1.25)); // TPS1 = 0.75 V
+    writeU16BE(b03, 11, Math.round(0.95 * 310.3)); // Pedal1 = 0.95 V
+    b03[15] = 18; // O2_1 = 0.45 V
+    b03[18] = 24; // O2_2 = 0.60 V
+    b03[21] = 128; // adcKnockBg = 128 * 5 / 256 = 2.500 V (1-byte K-Line!)
+    b03[22] = 0xff;
+    b03[23] = 128; // adcFanMidpointV (only M74/M75, NOT VAZ ME17 K-Line kl.java ID 14)
+    b03[24] = 42; // adcAltSignal (only M74/M75)
 
     const adcMe17 = VazFrameParsers.parseM74KlineFrame2103(toHex(b03), null, {
       familyId: 'vaz_me1797'
     });
     expect(adcMe17?.adc.maf).toBeCloseTo(1.002, 3);
-    expect(adcMe17?.adc.roughRoad).toBe(2.5);
+    expect(adcMe17?.adc.tps).toBeCloseTo(0.75, 2);
+    expect(adcMe17?.customSensors.adcPedal1).toBeCloseTo(0.95, 2);
+    expect(adcMe17?.adc.o2).toBe(0.45);
+    expect(adcMe17?.adc.o2_2).toBe(0.6);
+    expect(adcMe17?.customSensors.adcKnockBg).toBe(2.5);
+    expect(adcMe17?.adc.roughRoad).toBeNull();
+    expect(adcMe17?.customSensors.adcFanMidpointV).toBeUndefined();
+    expect(adcMe17?.customSensors.adcAltSignal).toBeUndefined();
 
     const adcM74 = VazFrameParsers.parseM74KlineFrame2103(toHex(b03), null, {
       familyId: 'vaz_m74'
     });
     expect(adcM74?.adc.maf).toBe(20.5);
-    expect(adcM74?.adc.roughRoad).toBe(2.5);
+    expect(adcM74?.customSensors.adcKnockBg).toBe(2.5);
+    expect(adcM74?.adc.roughRoad).toBeNull();
+    expect(adcM74?.customSensors.adcFanMidpointV).toBeCloseTo(12.058, 2);
+    expect(adcM74?.customSensors.adcAltSignal).toBe(42);
 
     // Polling 21 01 + 21 02 (tick 4) + 21 07 (tick 6) and IM 1-2-3-4 + 0E on vaz_me1797 K-Line
     const b02 = new Uint8Array(46);
@@ -243,14 +272,34 @@ describe('Bosch ME17.9.7 / ME17.9.71 OpenDiag 2.17.27 reference vectors', () => 
       if (up.startsWith('2F00')) return `7E8 04 6F 00 ${up.slice(4, 6)} ${up.slice(6, 8)}`;
       return 'OK';
     });
-    const proto = new VazCanUdsProtocol(elm, { id: 'vaz_me1797', ecuFamily: 'vaz_me1797' });
+    const proto = new VazCanUdsProtocol(elm, { id: 'vaz_me1797_can', ecuFamily: 'vaz_me1797_can' });
     proto.delay = async () => {};
     await proto.initEcu();
     expect(proto.isMapVariant).toBe(false);
+    expect(proto.getAdcProfile()).toBe('vaz_can_freq_maf');
     for (let i = 0; i < 8; i++) await proto.pollCycle();
     expect(sent).not.toContain('220006');
     await proto.readEcuInfo();
     expect(sent).not.toContain('22000B');
+
+    // CAN 22 00 05: j72 schema + starterDriveBefore5KmSec / starterDriveAfter5KmSec (BE bytes 82..85)
+    const b05 = new Uint8Array(87);
+    b05.set([0x62, 0x00, 0x05], 0);
+    const p5 = b05.subarray(1);
+    p5.set(Buffer.from('XTA212140G0000001'), 2);
+    p5.set(Buffer.from('2016-05-12'), 19);
+    p5.set(Buffer.from('B515HJ4'), 29);
+    p5.set(Buffer.from('2121401'), 36);
+    p5[43] = 0x10; // mileage = 1.6 km
+    writeU16BE(p5, 82, 45); // starterDriveBefore5KmSec = 45 s (BE)
+    writeU16BE(p5, 84, 120); // starterDriveAfter5KmSec = 120 s (BE)
+    const rec05 = VazCanFrameParsers.parseFrame220005(b05);
+    expect(rec05?.schema).toBe('j72');
+    expect(rec05?.manufactureDate).toBe('2016-05-12');
+    expect(rec05?.sparePartCode).toBe('B515HJ4');
+    expect(rec05?.engineSerial).toBe('2121401');
+    expect(rec05?.starterDriveBefore5KmSec).toBe(45);
+    expect(rec05?.starterDriveAfter5KmSec).toBe(120);
 
     sent.length = 0;
     expect(await proto.runActuatorTest('inj3_test', { durationMs: 10 })).toBe(true);
@@ -262,8 +311,8 @@ describe('Bosch ME17.9.7 / ME17.9.71 OpenDiag 2.17.27 reference vectors', () => 
     );
   });
 
-  it('3) UAZ ME17.9.71 CAN (wf.java): -1 flag/tail offsets, 220002/03/04/07 layouts, and 1-3-4-2 IM + 50/55/60', async () => {
-    // 62 00 01 (wf.java): p[4]=0 still uses UAZ layout, no dtcCount from p[2], flags at p[53..54], checksum p[57..58], no MAP at p[62..63]
+  it('3) UAZ ME17.9.71 CAN (wf.java): VS35 vs VS36, MAP p[62..63]/256, 220002/03/04/06/07/0B, and 1-3-4-2 IM', async () => {
+    // 62 00 01 (wf.java): p[4]=0 still uses UAZ layout, no dtcCount from p[2], flags at p[52..54], MAP p[62..63]/256
     const b01 = new Uint8Array(67);
     b01.set([0x62, 0x00, 0x01], 0);
     const p1 = b01.subarray(1);
@@ -272,31 +321,47 @@ describe('Bosch ME17.9.7 / ME17.9.71 OpenDiag 2.17.27 reference vectors', () => 
     p1[4] = 0; // -48.0 C — must STILL use wf.java layout!
     writeU16BE(p1, 5, 3200); // 800 rpm
     p1[7] = 0; // 0 km/h
-    p1[32] = 0x10; // unbalanceRpm = 16 / 4096 = 0.004
-    p1[33] = 128; // knockVolt = 0.500 V
-    writeS16BE(p1, 39, -4096); // signed calcLoad = -25.0 %
+    writeU16BE(p1, 17, 115); // maf = 11.5 kg/h (param_129)
+    p1[19] = 128; // targetLambda = 1.000
+    writeU16BE(p1, 25, 32768); // lambdaCorr = 1.000 / stft = 0%
+    writeU16BE(p1, 30, 32768); // multAdapt = 1.000 / ltft = 0%
+    p1[32] = 0x10; // o2RegI = 16 / 4096 = 0.004 (param_212)
+    p1[33] = 128; // catAgingFactor = 128 / 256 = 0.500 (param_213)
+    writeS16BE(p1, 39, -4096); // purgeFuelConc = -4096 / 16384 = -0.250 (param_217)
+    writeU16BE(p1, 44, 120); // throttleAirLeak = 12.0 kg/h (param_220)
     p1[51] = 0x61; // cat + o2 + o2Heater
-    p1[53] = 0x95; // idle (0x01) + acRequest (0x04) + fuelPump (0x10) + mil (0x80)
-    p1[54] = 0xa9; // knock (0x01) + lambda (0x08) + o2Ready (0x20) + purgeActive (0x80)
+    p1[52] = 0x49; // fuelPump (0x01) + acRequest (0x08) + fan1 (0x40)
+    p1[53] = 0x1d; // idle (0x01) + purgeActive (0x04) + o2Ready (0x08) + lambda (0x10)
+    p1[54] = 0x82; // knock (0x02) + mil (0x80)
     writeU16BE(p1, 55, 100); // timeSinceReset = 600 min, hours = 10.0
     writeU16BE(p1, 57, 0xabcd); // ecuChecksum = 0xABCD
     p1[60] = 0xff; // NOT f60 flags!
-    writeU16BE(p1, 62, 1600); // NOT mapKpa!
+    writeU16BE(p1, 62, 25600); // mapKpa = 25600 / 256 = 100.0 kPa (wf.java case 66!)
 
-    expect(VazCanFrameParsers.detectMapFrom220001(b01, { familyId: 'uaz_me1797' })).toBe(false);
-    const d01 = VazCanFrameParsers.parseFrame220001(b01, null, { familyId: 'uaz_me1797' });
+    expect(VazCanFrameParsers.detectMapFrom220001(b01, { familyId: 'uaz_me17971_can_vs36' })).toBe(
+      true
+    );
+    const d01 = VazCanFrameParsers.parseFrame220001(b01, null, {
+      familyId: 'uaz_me17971_can_vs36'
+    });
     expect(d01?.dtcCount).toBe(0);
     expect(d01?.temp).toBe(-48);
     expect(d01?.rpm).toBe(800);
-    expect(d01?.unbalanceRpm).toBe(0.004);
-    expect(d01?.knockVolt).toBe(0.5);
-    expect(d01?.calcLoad).toBe(-25);
+    expect(d01?.maf).toBe(11.5);
+    expect(d01?.targetLambda).toBe(1);
+    expect(d01?.lambdaCorr).toBe(1);
+    expect(d01?.multAdapt).toBe(1);
+    expect(d01?.customSensors.o2RegI).toBe(0.004);
+    expect(d01?.customSensors.catAgingFactor).toBe(0.5);
+    expect(d01?.customSensors.purgeFuelConc).toBe(-0.25);
+    expect(d01?.customSensors.throttleAirLeak).toBe(12);
     expect(d01?.readiness.cat).toBe(true);
     expect(d01?.readiness.o2).toBe(true);
     expect(d01?.readiness.o2Heater).toBe(true);
     expect(d01?.flags.idle).toBe(true);
     expect(d01?.flags.acRequest).toBe(true);
     expect(d01?.flags.fuelPump).toBe(true);
+    expect(d01?.flags.fan1).toBe(true);
     expect(d01?.flags.mil).toBe(true);
     expect(d01?.flags.knock).toBe(true);
     expect(d01?.flags.lambda).toBe(true);
@@ -306,7 +371,8 @@ describe('Bosch ME17.9.7 / ME17.9.71 OpenDiag 2.17.27 reference vectors', () => 
     expect(d01?.timeSinceReset).toBe(600);
     expect(d01?.timeSinceResetHours).toBe(10);
     expect(d01?.ecuChecksum).toBe(0xabcd);
-    expect(d01?.mapKpa).toBe(0);
+    expect(d01?.mapKpa).toBe(100);
+    expect(d01?.boostKpa).toBe(-1.3);
 
     // 62 00 02 (wf.java J1): offsets 17..45
     const b02 = new Uint8Array(47);
@@ -326,7 +392,9 @@ describe('Bosch ME17.9.7 / ME17.9.71 OpenDiag 2.17.27 reference vectors', () => 
     writeU16BE(p2, 40, 6);
     writeU16BE(p2, 42, 7);
     writeU16BE(p2, 44, 8);
-    const d02 = VazCanFrameParsers.parseFrame220002(b02, null, { familyId: 'uaz_me1797' });
+    const d02 = VazCanFrameParsers.parseFrame220002(b02, null, {
+      familyId: 'uaz_me17971_can_vs36'
+    });
     expect(d02?.customSensors.roughRef).toBe(-2.812);
     expect(d02?.customSensors.roughCyl1).toBe(0.711);
     expect(d02?.customSensors.roughCyl2).toBe(-0.711);
@@ -335,26 +403,61 @@ describe('Bosch ME17.9.7 / ME17.9.71 OpenDiag 2.17.27 reference vectors', () => 
     expect(d02?.misfires.total).toBe(10);
     expect(d02?.misfires.cycle).toBe(26);
 
-    // 62 00 03 (wf.java K1): 2-byte p[15..26]
+    // 62 00 03 (wf.java K1): TPS1/2 p[7..10], Pedal1/2 p[11..14], O2_1/2 p[15..16]/p[19..20], KnockBg p[23..24] (no roughRoad!)
     const b03 = new Uint8Array(28);
     b03.set([0x62, 0x00, 0x03], 0);
     const p3 = b03.subarray(1);
-    writeU16BE(p3, 5, 512); // maf = 512 * 5 / 1024 = 2.500 V
-    writeU16BE(p3, 15, 200); // adcPedal1 = 1.000 V
+    writeU16BE(p3, 5, 512); // MAP ADC = 512 * 5 / 1024 = 2.500 V
+    writeU16BE(p3, 7, Math.round((0.7 * 1024) / 1.25)); // tps1 = 0.700 V
+    writeU16BE(p3, 11, Math.round(1.0 * 310.3)); // adcPedal1 = 1.000 V
+    writeU16BE(p3, 13, Math.round(0.5 * 310.3)); // adcPedal2 = 0.500 V
+    writeU16BE(p3, 15, 100); // o2 = 0.500 V
     writeU16BE(p3, 17, 10); // o2Resist1 = 20 Ohm
-    writeU16BE(p3, 19, 100); // adcPedal2 = 0.500 V
+    writeU16BE(p3, 19, 140); // o2_2 = 0.700 V
     writeU16BE(p3, 21, 12); // o2Resist2 = 24 Ohm
-    writeU16BE(p3, 23, 4096); // roughRoad = 4096 * 5 / 8192 = 2.500 V
+    writeU16BE(p3, 23, 4096); // adcKnockBg = 4096 * 5 / 8192 = 2.500 V
     writeU16BE(p3, 25, 256); // adcHumidityV = 256 * 5 / 1024 = 1.250 V
-    const d03 = VazCanFrameParsers.parseFrame220003(b03, null, { familyId: 'uaz_me1797' });
+    const d03 = VazCanFrameParsers.parseFrame220003(b03, null, {
+      familyId: 'uaz_me17971_can_vs36'
+    });
     expect(d03?.adc.maf).toBe(2.5);
-    expect(d03?.customSensors.adcPedal1).toBe(1);
+    expect(d03?.adc.tps).toBeCloseTo(0.7, 2);
+    expect(d03?.customSensors.adcPedal1).toBeCloseTo(1, 2);
+    expect(d03?.customSensors.adcPedal2).toBeCloseTo(0.5, 2);
+    expect(d03?.adc.o2).toBe(0.5);
     expect(d03?.adc.o2Resist1).toBe(20);
-    expect(d03?.customSensors.adcPedal2).toBe(0.5);
+    expect(d03?.adc.o2_2).toBe(0.7);
     expect(d03?.adc.o2Resist2).toBe(24);
-    expect(d03?.adc.roughRoad).toBe(2.5);
+    expect(d03?.customSensors.adcKnockBg).toBe(2.5);
+    expect(d03?.adc.roughRoad).toBeNull();
     expect(d03?.customSensors.adcHumidityV).toBe(1.25);
     expect(d03?.customSensors.adcBrakeSwitch1).toBeUndefined();
+
+    // 62 00 06 (wf.java M1): VS35 (ID 39) omits p[6..10], VS36 (ID 41) includes them + me17TransferCaseMode
+    const b06 = new Uint8Array([
+      0x62, 0x00, 0x06, 0x33, 0x01, 0xf4, 0x02, 204, 0x05, 0x00, 0x04, 0x00
+    ]);
+    const d06Vs35 = VazCanFrameParsers.parseFrame220006Me17(b06, null, {
+      familyId: 'uaz_me17971_can_vs35'
+    });
+    const d06Vs36 = VazCanFrameParsers.parseFrame220006Me17(b06, null, {
+      familyId: 'uaz_me17971_can_vs36'
+    });
+    expect(d06Vs35?.customSensors.me17TransferCaseMode).toBe(3); // (0x33 >> 4) & 7
+    expect(d06Vs35?.customSensors.me17Gear).toBe(2);
+    expect(d06Vs35?.customSensors.me17BatteryChargePct).toBeUndefined();
+    expect(d06Vs36?.customSensors.me17TransferCaseMode).toBe(3);
+    expect(d06Vs36?.customSensors.me17BatteryChargePct).toBe(80);
+    expect(d06Vs36?.customSensors.me17AirTargetIdle).toBeCloseTo(2, 1);
+
+    // 62 00 0B (wf.java O1): cruise-control / speed-limiter state in p[3]
+    const b0b = new Uint8Array([0x62, 0x00, 0x0b, 0x05, 0x1b, 12, 0x80, 0x00]); // p[3]=0x1B: state=3, mode=2, flag=true
+    const cat0b = VazCanFrameParsers.parseFrame22000B(b0b, null, {
+      familyId: 'uaz_me17971_can_vs36'
+    });
+    expect(cat0b?.me17CruiseMode).toBe(2);
+    expect(cat0b?.me17CruiseState).toBe(3);
+    expect(cat0b?.me17CruiseFlag).toBe(true);
 
     // 62 00 07 (wf.java N1): p[17..24] * 5 / 8192, p[25..30] * 0.75
     const b07 = new Uint8Array(32);
@@ -370,7 +473,9 @@ describe('Bosch ME17.9.7 / ME17.9.71 OpenDiag 2.17.27 reference vectors', () => 
     p7[28] = 8; // 6.00 deg
     p7[29] = 10; // 7.50 deg
     p7[30] = 12; // 9.00 deg
-    const d07 = VazCanFrameParsers.parseFrame220007(b07, null, { familyId: 'uaz_me1797' });
+    const d07 = VazCanFrameParsers.parseFrame220007(b07, null, {
+      familyId: 'uaz_me17971_can_vs36'
+    });
     expect(d07?.customSensors.knockLevelCyl1).toBe(2.5);
     expect(d07?.customSensors.knockLevelCyl2).toBe(1.25);
     expect(d07?.customSensors.sparkRetardCyl1).toBe(1.5);
@@ -398,23 +503,52 @@ describe('Bosch ME17.9.7 / ME17.9.71 OpenDiag 2.17.27 reference vectors', () => 
     expect(d04?.customSensors.me17Counter12).toBe(111);
     expect(d04?.customSensors.me17Frame04Tail).toBe(42);
 
-    // readEcuInfo uses 220004 (NOT 220005), IM uses 1-3-4-2 (inj3 -> ID 02)
+    // readEcuInfo uses 220004 (NOT 220005), IM uses 1-3-4-2 (inj3 -> ID 02), _tryCanIdent reads both SW & HW
     writeU16BE(p1, 5, 0); // rpm = 0 for IM
     const sent: string[] = [];
     const elm = makeFakeElm((cmd) => {
       const up = cmd.replace(/\s+/g, '').toUpperCase();
       sent.push(up);
+      if (up === '220091') {
+        return encodeCan11IsoTp(
+          new Uint8Array([0x62, 0x00, 0x91, ...Buffer.from('316300-3763015-00')])
+        );
+      }
+      if (up === '22009A') {
+        return encodeCan11IsoTp(new Uint8Array([0x62, 0x00, 0x9a, ...Buffer.from('10SW005072')]));
+      }
       if (up === '220001') return encodeCan11IsoTp(b01);
       if (up === '220004') return encodeCan11IsoTp(b04);
       if (up.startsWith('2F00')) return `7E8 04 6F 00 ${up.slice(4, 6)} ${up.slice(6, 8)}`;
       return 'OK';
     });
-    const proto = new VazCanUdsProtocol(elm, { id: 'uaz_me1797', ecuFamily: 'uaz_me1797' });
+    const autoProto = new VazExtendedProtocol(elm, { id: 'vaz_auto', ecuFamily: 'auto' });
+    autoProto.delay = async () => {};
+    const ident = await autoProto._tryCanIdent();
+    expect(ident?.firmware).toBe('10SW005072');
+    expect(ident?.hardwareId).toBe('316300-3763015-00');
+    const identMatch = identifyEcuFirmware({
+      softwareId: ident?.firmware,
+      hardwareId: ident?.hardwareId,
+      busHint: 'CAN'
+    });
+    expect(identMatch?.familyId).toBe('uaz_me17971_can_vs35');
+    expect(identMatch?.brand).toBe('uaz');
+
+    const proto = new VazCanUdsProtocol(elm, {
+      id: 'uaz_me17971_can_vs35',
+      ecuFamily: 'uaz_me17971_can_vs35'
+    });
     proto.delay = async () => {};
     await proto.initEcu();
-    await proto.readEcuInfo();
+    expect(proto.getAdcProfile()).toBe('vaz_can_map');
+    expect(proto.customPids.some((p) => p.id === 'me17BatteryChargePct')).toBe(false);
+    const info = await proto.readEcuInfo();
     expect(sent).toContain('220004');
     expect(sent).not.toContain('220005');
+    expect(info.hardwareId).toBe('316300-3763015-00');
+    expect(info.calibrationId).toBe('10SW005072');
+    expect(info.me17Service04?.counters[11]).toBe(111);
     expect(proto.latestData.customSensors.me17Counter12).toBe(111);
 
     sent.length = 0;
@@ -422,10 +556,29 @@ describe('Bosch ME17.9.7 / ME17.9.71 OpenDiag 2.17.27 reference vectors', () => 
     expect(sent).toContain('2F000206FF'); // 1-3-4-2 order: cyl 3 -> ID 02
   });
 
-  it('4) UAZ ME17.9.7 / ME17.9.71 K-Line (hf/lg/ah.java): v1=0 & v1=2 shift, embedded ADC, 1-2-3-4 IM, and 316300-3763015 registry', () => {
-    // Registry check: 316300-3763015 must identify as uaz_me1797 (NOT uaz_m86)
-    const hwMatch = identifyEcuFirmware({ hardwareId: '316300-3763015-00' });
-    expect(hwMatch?.familyId).toBe('uaz_me1797');
+  it('4) UAZ ME17.9.7 / ME17.9.71 K-Line (hf/lg/ah.java): MT/ET/MAP/ME17.9.71 MAP, v1=0 & v1=2, 2104 recorder, and registry', async () => {
+    // Registry check: 316300-3763015 -> uaz_me17971_map (K-Line) / uaz_me17971_can_vs35 (CAN)
+    expect(identifyEcuFirmware({ hardwareId: '316300-3763015-00' })?.familyId).toBe(
+      'uaz_me17971_map'
+    );
+    expect(identifyEcuFirmware({ hardwareId: '316300-3763015-00', busHint: 'CAN' })?.familyId).toBe(
+      'uaz_me17971_can_vs35'
+    );
+    expect(identifyEcuFirmware({ softwareId: 'VM32B187', busHint: 'KLINE' })?.familyId).toBe(
+      'uaz_me1797_mt'
+    );
+    expect(identifyEcuFirmware({ softwareId: 'VM35B292', busHint: 'KLINE' })?.familyId).toBe(
+      'uaz_me1797_et'
+    );
+    expect(identifyEcuFirmware({ softwareId: 'VM36B390', busHint: 'KLINE' })?.familyId).toBe(
+      'uaz_me1797_map'
+    );
+    expect(identifyEcuFirmware({ softwareId: 'VS35B571', busHint: 'KLINE' })?.familyId).toBe(
+      'uaz_me17971_map'
+    );
+    expect(identifyEcuFirmware({ softwareId: 'VS36B580', busHint: 'CAN' })?.familyId).toBe(
+      'uaz_me17971_can_vs36'
+    );
 
     // K-Line 61 01 with v1 = 0 (ME17.9.7 MT/ET/MAP)
     const b0 = new Uint8Array(120);
@@ -467,7 +620,16 @@ describe('Bosch ME17.9.7 / ME17.9.71 OpenDiag 2.17.27 reference vectors', () => 
     expect(d0?.misfires.cyl1).toBe(5);
     expect(d0?.speed).toBe(60);
 
-    // K-Line 61 01 with v1 = 2 (UAZ ME17.9.71 MAP, ID 38, ah.java) — detected via hardwareId or length >= 133
+    // MT (hf.java ID 35) skips pedalPos & adcPedal1..2
+    const d0Mt = VazFrameParsers.parseMe1797KlineFrame2101(toHex(b0), null, {
+      familyId: 'uaz_me1797_mt'
+    });
+    expect(d0Mt?.customSensors.pedalPos).toBeUndefined();
+    expect(d0Mt?.customSensors.adcPedal1).toBeUndefined();
+    expect(d0Mt?.customSensors.adcPedal2).toBeUndefined();
+    expect(d0Mt?.adc.maf).toBeCloseTo(1.001, 3);
+
+    // K-Line 61 01 with v1 = 2 (UAZ ME17.9.71 MAP, ID 38, ah.java) — MAP tail b[v1+127..130]
     const b2 = new Uint8Array(133);
     b2[0] = 0x61;
     b2[1] = 0x01;
@@ -475,6 +637,7 @@ describe('Bosch ME17.9.7 / ME17.9.71 OpenDiag 2.17.27 reference vectors', () => 
     writeU16BE(b2, 48, 7680); // v1+46: airTargetIdle = 12.0 kg/h
     b2[50] = 0x03; // v1+48: lambda + o2Ready
     b2[51] = 138; // v1+49: 13.8 V
+    writeU16BE(b2, 52, 999); // v1+50: decoy MAF word — skipped on MAP!
     writeU16BE(b2, 54, 250); // v1+52: tps1 = 0.807 V
     b2[62] = 100; // v1+60: o2 = 0.500 V
     writeU16BE(b2, 68, 7); // v1+66: misfires cyl1 = 7
@@ -482,10 +645,16 @@ describe('Bosch ME17.9.7 / ME17.9.71 OpenDiag 2.17.27 reference vectors', () => 
     b2[109] = 0x08; // v1+107: idle
     writeU16BE(b2, 110, 10240); // v1+108: speed = 80 km/h
     b2[118] = 0x09; // v1+116: fuelPump + mil
+    writeU16BE(b2, 129, 819); // v1+127: MAP ADC = 819 * 5 / 1024 = 3.999 V
+    writeU16BE(b2, 131, 25088); // v1+129: mapKpa = 25088 / 256 = 98.0 kPa
 
-    const d2ByLen = VazFrameParsers.parseMe1797KlineFrame2101(toHex(b2));
+    const d2ByLen = VazFrameParsers.parseMe1797KlineFrame2101(toHex(b2), null, {
+      familyId: 'uaz_me17971_map'
+    });
     expect(d2ByLen?.airTargetIdle).toBe(12);
     expect(d2ByLen?.voltage).toBe(13.8);
+    expect(d2ByLen?.adc.maf).toBeCloseTo(3.999, 2);
+    expect(d2ByLen?.mapKpa).toBe(98);
     expect(d2ByLen?.adc.tps).toBe(0.807);
     expect(d2ByLen?.adc.o2).toBe(0.5);
     expect(d2ByLen?.misfires.cyl1).toBe(7);
@@ -501,8 +670,50 @@ describe('Bosch ME17.9.7 / ME17.9.71 OpenDiag 2.17.27 reference vectors', () => 
     expect(d2ByHw?.voltage).toBe(13.8);
     expect(d2ByHw?.speed).toBe(80);
 
+    // K-Line 21 04 service recorder (34 bytes BE, no v1 shift)
+    const b04Kline = new Uint8Array(34);
+    b04Kline[0] = 0x61;
+    b04Kline[1] = 0x04;
+    b04Kline[2] = 0x00;
+    b04Kline[3] = 0x01;
+    b04Kline[4] = 0x86;
+    b04Kline[5] = 0xa0; // 100000
+    writeU16BE(b04Kline, 6, 50); // 300
+    b04Kline[8] = 3;
+    for (let i = 0; i < 12; i++) writeU16BE(b04Kline, 9 + i * 2, 200 + i);
+    b04Kline[33] = 19;
+    const rec04Kline = VazFrameParsers.parseMe1797KlineFrame2104(toHex(b04Kline));
+    expect(rec04Kline?.total).toBe(100000);
+    expect(rec04Kline?.time).toBe(5);
+    expect(rec04Kline?.flag).toBe(3);
+    expect(rec04Kline?.counters[0]).toBe(20);
+    expect(rec04Kline?.counters[11]).toBe(21);
+    expect(rec04Kline?.tail).toBe(19);
+
+    const klineSent: string[] = [];
+    const klineElm = makeFakeElm((cmd) => {
+      const up = cmd.replace(/\s+/g, '').toUpperCase();
+      klineSent.push(up);
+      if (up === '2104') return toHex(b04Kline);
+      return 'OK';
+    });
+    const klineMapProto = new VazExtendedProtocol(klineElm, {
+      id: 'uaz_me17971_map',
+      ecuFamily: 'uaz_me17971_map'
+    });
+    klineMapProto.delay = async () => {};
+    klineMapProto.detectedBus = 'KLINE';
+    klineMapProto.detectedFamily = VAZ_ECU_FAMILIES.uaz_me17971_map;
+    klineMapProto.isInitialized = true;
+    expect(klineMapProto.getAdcProfile()).toBe('vaz_can_map');
+    expect(klineMapProto.capabilities.recorder2105).toBe(false);
+    const klineInfo = await klineMapProto.readEcuInfo();
+    expect(klineSent).toContain('2104');
+    expect(klineSent).not.toContain('2105');
+    expect(klineInfo.me17Service04?.counters[11]).toBe(21);
+
     // Actuator catalog for UAZ ME17.9.7 K-Line (b18_im_menu.xml): no 0E, no 50, no 55, no 60
-    const catUazKline = getActuatorCatalogForFamily('uaz_me1797', { bus: 'KLINE' });
+    const catUazKline = getActuatorCatalogForFamily('uaz_me1797_et', { bus: 'KLINE' });
     expect(catUazKline.relays.some((r) => r.id === 'starter_on')).toBe(false);
     expect(catUazKline.relays.some((r) => r.id === 'adapt_throttle')).toBe(false);
     expect(catUazKline.relays.some((r) => r.id === 'diff_lock_on')).toBe(false);

@@ -42,7 +42,15 @@ const ME17_GEAR_VALUE_MAP = Object.freeze({
   '6': '6'
 });
 
-/** Пользовательские параметры из основного кадра `22 00 01`. */
+const ME17_TRANSFER_CASE_VALUE_MAP = Object.freeze({
+  '0': '4×2 High',
+  '1': '4×4 High',
+  '2': '4×4 Low',
+  '3': 'Не исп.',
+  '4': 'Неисправность'
+});
+
+/** Пользовательские параметры из основного кадра `22 00 01` / `21 01` (М74 / М75 / М86 / ME17.9.7). */
 export const VAZ_CAN_220001_CUSTOM_PIDS: readonly CustomPidDef[] = Object.freeze([
   {
     id: 'pedalPos',
@@ -51,6 +59,38 @@ export const VAZ_CAN_220001_CUSTOM_PIDS: readonly CustomPidDef[] = Object.freeze
     cmd: '220001',
     unit: '%',
     decimals: 1
+  },
+  {
+    id: 'throttleAirLeak',
+    title: 'Утечка воздуха через дроссель',
+    shortTitle: 'Утечка ДЗ',
+    cmd: '220001',
+    unit: 'кг/ч',
+    decimals: 1
+  },
+  {
+    id: 'o2RegI',
+    title: 'I-часть регулирования по ДК',
+    shortTitle: 'I-часть ДК',
+    cmd: '220001',
+    unit: '',
+    decimals: 3
+  },
+  {
+    id: 'catAgingFactor',
+    title: 'Фактор старения нейтрализатора',
+    shortTitle: 'Стар. кат.',
+    cmd: '220001',
+    unit: '',
+    decimals: 3
+  },
+  {
+    id: 'purgeFuelConc',
+    title: 'Концентрация топлива в адсорбере',
+    shortTitle: 'Конц. адс.',
+    cmd: '220001',
+    unit: '',
+    decimals: 3
   }
 ]);
 
@@ -394,8 +434,8 @@ export const VAZ_CAN_22000C_CNG_CUSTOM_PIDS: readonly CustomPidDef[] = Object.fr
   }
 ]);
 
-/** Дополнительные параметры Bosch ME17.9.7 / ME17.9.71 CAN из кадра `22 00 06`. */
-export const VAZ_CAN_220006_ME17_CUSTOM_PIDS: readonly CustomPidDef[] = Object.freeze([
+/** Базовые доп. параметры УАЗ Bosch ME17.9.71 CAN VS35 (`wf.java`, `22 00 06`, без `p[6..10]`). */
+export const VAZ_CAN_220006_ME17_VS35_CUSTOM_PIDS: readonly CustomPidDef[] = Object.freeze([
   {
     id: 'me17Gear',
     title: 'Передача',
@@ -405,6 +445,36 @@ export const VAZ_CAN_220006_ME17_CUSTOM_PIDS: readonly CustomPidDef[] = Object.f
     decimals: 0,
     valueMap: ME17_GEAR_VALUE_MAP
   },
+  {
+    id: 'me17TransferCaseMode',
+    title: 'Режим раздаточной коробки',
+    shortTitle: 'Раздатка',
+    cmd: '220006',
+    unit: '',
+    decimals: 0,
+    valueMap: ME17_TRANSFER_CASE_VALUE_MAP
+  },
+  {
+    id: 'me17FuelRate06',
+    title: 'Расход топлива (доп.)',
+    shortTitle: 'Расход доп.',
+    cmd: '220006',
+    unit: 'л/ч',
+    decimals: 2
+  },
+  {
+    id: 'me17Flags06',
+    title: 'Дополнительные статусы',
+    shortTitle: 'Статусы',
+    cmd: '220006',
+    unit: '',
+    decimals: 0
+  }
+]);
+
+/** Дополнительные параметры УАЗ Bosch ME17.9.71 CAN VS36 (`wf.java`, `22 00 06`, полный набор включая `p[6..10]`). */
+export const VAZ_CAN_220006_ME17_CUSTOM_PIDS: readonly CustomPidDef[] = Object.freeze([
+  ...VAZ_CAN_220006_ME17_VS35_CUSTOM_PIDS,
   {
     id: 'me17BatteryChargePct',
     title: 'Заряд аккумулятора',
@@ -422,28 +492,12 @@ export const VAZ_CAN_220006_ME17_CUSTOM_PIDS: readonly CustomPidDef[] = Object.f
     decimals: 2
   },
   {
-    id: 'me17FuelRate06',
-    title: 'Расход топлива (доп.)',
-    shortTitle: 'Расход доп.',
-    cmd: '220006',
-    unit: 'л/ч',
-    decimals: 2
-  },
-  {
     id: 'me17AirTargetIdle',
     title: 'Желаемый воздух на холостых',
     shortTitle: 'Воздух хол.',
     cmd: '220006',
     unit: 'кг/ч',
     decimals: 2
-  },
-  {
-    id: 'me17Flags06',
-    title: 'Дополнительные статусы',
-    shortTitle: 'Статусы',
-    cmd: '220006',
-    unit: '',
-    decimals: 0
   }
 ]);
 

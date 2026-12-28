@@ -311,4 +311,35 @@ describe('evaluateAdcHealth', () => {
       'Цепь исправна'
     );
   });
+
+  test('evaluates frequency MAF period in vaz_can_freq_maf profile without false >4.9V danger', () => {
+    const okFreq = evaluateAdcHealth({
+      adc: { maf: 450, volt: 14.1 },
+      latestData: { rpm: 850 },
+      lastFrame2101At: 1000,
+      adcProfile: 'vaz_can_freq_maf',
+      options: { nowMs: 1200 }
+    });
+    expect(okFreq?.channels.maf.status).toBe('ok');
+    expect(okFreq?.channels.maf.badgeText).toBe('Активен');
+
+    const zeroFreq = evaluateAdcHealth({
+      adc: { maf: 0, volt: 14.1 },
+      latestData: { rpm: 850 },
+      lastFrame2101At: 1000,
+      adcProfile: 'vaz_can_freq_maf',
+      options: { nowMs: 1200 }
+    });
+    expect(zeroFreq?.channels.maf.status).toBe('danger');
+    expect(zeroFreq?.channels.maf.badgeText).toBe('Нет сигнала');
+
+    const highPeriod = evaluateAdcHealth({
+      adc: { maf: 3000, volt: 14.1 },
+      latestData: { rpm: 850 },
+      lastFrame2101At: 1000,
+      adcProfile: 'vaz_can_freq_maf',
+      options: { nowMs: 1200 }
+    });
+    expect(highPeriod?.channels.maf.status).toBe('warn');
+  });
 });

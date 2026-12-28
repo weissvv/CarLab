@@ -17,7 +17,7 @@ import type {
 } from './types';
 import type { VehicleProfileManager } from './vehicle-profiles';
 
-export const APP_VERSION = 'v70.0';
+export const APP_VERSION = 'v70.1';
 
 export type SessionTabId =
   'tab-dashboard' | 'tab-dtc' | 'tab-adc' | 'tab-actuators' | 'tab-terminal';

@@ -874,7 +874,13 @@ describe('Step 7.2: Per-ECU-family sensor & customSensors UI coverage invariants
       protocol: vazUaz,
       parsed: uazData,
       documentedInternalCustomKeys: new Set(['egasCh1', 'egasCh2', 'egasCh3', 'egasCh4']),
-      passportCustomKeys: new Set(['me17StatusFlags', 'me17CatCounter', 'me17CatDelta'])
+      passportCustomKeys: new Set([
+        'me17StatusFlags',
+        'me17CatCounter',
+        'me17CatDelta',
+        'me17CruiseState',
+        'me17CruiseMode'
+      ])
     });
 
     // ВАЗ Bosch ME17.9.7(1) CAN (`se.java`): 22 00 01/02/03/07 (без 22 00 06 и 22 00 0B)

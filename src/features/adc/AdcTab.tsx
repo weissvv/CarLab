@@ -85,11 +85,26 @@ function getEffectiveChannelTitle(meta: AdcChannelMeta, adcProfile: AdcProfileKi
   if (adcProfile === 'vaz_can_map') {
     if (meta.key === 'maf') return 'Давление во впуске';
     if (meta.key === 'tps') return 'Электронный дроссель';
+  } else if (adcProfile === 'vaz_can_freq_maf') {
+    if (meta.key === 'maf') return 'ДМРВ (период сигнала)';
+    if (meta.key === 'tps') return 'Электронный дроссель';
   } else if (adcProfile === 'vaz_can_uds') {
     if (meta.key === 'maf') return 'Датчик расхода воздуха';
     if (meta.key === 'tps') return 'Электронный дроссель';
   }
   return meta.title;
+}
+
+function formatAdcValueForProfile(
+  meta: AdcChannelMeta,
+  value: number | null,
+  adcProfile: AdcProfileKind
+): string {
+  if (meta.key === 'maf' && adcProfile === 'vaz_can_freq_maf') {
+    if (value === null || !Number.isFinite(value)) return '—';
+    return `${value.toFixed(1)} мкс`;
+  }
+  return formatAdcChannelValue(meta, value);
 }
 
 function AdcChannelRow({ meta, adcProfile, hasFrame, awaitingFrame, euro2 }: AdcChannelRowProps) {
@@ -101,9 +116,9 @@ function AdcChannelRow({ meta, adcProfile, hasFrame, awaitingFrame, euro2 }: Adc
 
   let displayValue: string;
   if (ch) {
-    displayValue = formatAdcChannelValue(meta, ch.value);
+    displayValue = formatAdcValueForProfile(meta, ch.value, adcProfile);
   } else if (hasFrame) {
-    displayValue = formatAdcChannelValue(meta, rawValue);
+    displayValue = formatAdcValueForProfile(meta, rawValue, adcProfile);
   } else if (awaitingFrame) {
     displayValue = '—';
   } else {

@@ -149,6 +149,8 @@ function VehicleProfileModalContent({ host }: VehicleProfileModalProps) {
     (p) => getProfileCategory(p) === 'vaz' && LEGACY_VAZ_PROFILE_IDS.has(p.id)
   );
   const gazProfiles = builtinProfiles.filter((p) => getProfileCategory(p) === 'gaz');
+  const gazMe17Profiles = gazProfiles.filter((p) => p.protocolType === 'vaz_ext');
+  const gazMikasProfiles = gazProfiles.filter((p) => p.protocolType !== 'vaz_ext');
   const universalForeignProfiles = builtinProfiles.filter(
     (p) => getProfileCategory(p) === 'foreign'
   );
@@ -549,11 +551,22 @@ function VehicleProfileModalContent({ host }: VehicleProfileModalProps) {
                     </>
                   )}
 
-                  {gazProfiles.length > 0 && (
+                  {gazMe17Profiles.length > 0 && (
+                    <>
+                      <div class="profile-section-label">
+                        ГАЗ / УАЗ (Bosch ME17.9.7 / ME17.9.71)
+                      </div>
+                      <div class="profile-cat-list">
+                        {gazMe17Profiles.map((prof) => renderVehicleCard(prof))}
+                      </div>
+                    </>
+                  )}
+
+                  {gazMikasProfiles.length > 0 && (
                     <>
                       <div class="profile-section-label">ГАЗ / УАЗ / ЗАЗ (Микас)</div>
                       <div class="profile-cat-list">
-                        {gazProfiles.map((prof) => renderVehicleCard(prof))}
+                        {gazMikasProfiles.map((prof) => renderVehicleCard(prof))}
                       </div>
                     </>
                   )}

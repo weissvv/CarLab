@@ -415,10 +415,10 @@ describe('Knock frames (K-Line 21 07 & CAN 22 00 07) and extended ADC (up to 24 
     expect(sent.filter((c) => c === '2107')).toHaveLength(1);
   });
 
-  it('parses extended CAN ADC channels up to 29 and preserves 11-channel core ADC_CHANNELS', () => {
+  it('parses extended CAN ADC channels up to 31 and preserves 11-channel core ADC_CHANNELS', () => {
     expect(ADC_CHANNELS).toHaveLength(11);
-    expect(EXTENDED_ADC_CHANNELS).toHaveLength(18);
-    expect(ADC_CHANNELS.length + EXTENDED_ADC_CHANNELS.length).toBe(29);
+    expect(EXTENDED_ADC_CHANNELS).toHaveLength(20);
+    expect(ADC_CHANNELS.length + EXTENDED_ADC_CHANNELS.length).toBe(31);
     expect(CNG_ADC_CHANNELS).toHaveLength(8);
     expect(CNG_ADC_CHANNELS.some((c) => c.key === 'cngAdcRefuelSwitch')).toBe(true);
 
@@ -431,13 +431,18 @@ describe('Knock frames (K-Line 21 07 & CAN 22 00 07) and extended ADC (up to 24 
     b03[5] = 128; // airTemp
     b03[6] = 0x01;
     b03[7] = 0x00; // maf/map
+    b03[8] = 0x02;
+    b03[9] = 0x50; // tps1
+    b03[10] = 0x0d;
+    b03[11] = 0x80; // tps2
     b03[12] = 0x00;
-    b03[13] = 155; // tps1
-    b03[14] = 0x05;
-    b03[15] = 0x70; // tps2
-    b03[16] = 30; // pedal1 = 0.75 V
-    b03[19] = 15; // pedal2 = 0.375 V
-    b03[25] = 0x05; // p[24] = adcIgnDiag
+    b03[13] = 155; // pedal1
+    b03[14] = 0x00;
+    b03[15] = 78; // pedal2
+    b03[16] = 18; // o2 = 0.45 V
+    b03[19] = 24; // o2_2 = 0.60 V
+    b03[24] = 128; // p[23] = adcFanMidpointV (~12.058 V)
+    b03[25] = 0x05; // p[24] = adcAltSignal
     b03[26] = 0x3d; // p[25] = brake1(1) + clutch(4) + ac(8) + diagFlag4(16) + diagFlag5(32)
     b03[27] = 128; // p[26] = adcAcPressureV = 2.500 V
     b03[28] = 125; // p[27] = adcAcPressureBar = 12.50 bar
@@ -447,7 +452,8 @@ describe('Knock frames (K-Line 21 07 & CAN 22 00 07) and extended ADC (up to 24 
 
     const parsed = VazCanFrameParsers.parseFrame220003(b03, null, { familyId: 'vaz_m86' });
     expect(parsed).not.toBeNull();
-    expect(parsed?.customSensors.adcIgnDiag).toBe(5);
+    expect(parsed?.customSensors.adcFanMidpointV).toBeCloseTo(12.058, 2);
+    expect(parsed?.customSensors.adcAltSignal).toBe(5);
     expect(parsed?.customSensors.adcBrakeSwitch1).toBe(1);
     expect(parsed?.customSensors.adcBrakeSwitch2).toBe(0);
     expect(parsed?.customSensors.adcClutchSwitch).toBe(1);
@@ -933,14 +939,37 @@ describe('VAZ K-Line M74/M75/ME17.9.7 extra sensors, flags, customPids & readine
       expect(proto.customPids.map((p) => p.id)).not.toContain('sparkRetardCyl1');
     }
 
-    // 2) УАЗ Bosch ME17.9.7 K-Line: 10 extra sensors, o2Ready flag, pedalPos only (no M74 2102/2107 customPids)
-    const uazMe17 = new VazExtendedProtocol(elm, { id: 'uaz_me1797', ecuFamily: 'uaz_me1797' });
+    // 2) УАЗ Bosch ME17.9.7 K-Line: extra sensors, o2Ready flag, pedalPos + встроенные каналы детонации из 21 01
+    const uazMe17 = new VazExtendedProtocol(elm, {
+      id: 'uaz_me1797_et',
+      ecuFamily: 'uaz_me1797_et'
+    });
     uazMe17.detectedBus = 'KLINE';
-    uazMe17.detectedFamily = VAZ_ECU_FAMILIES.uaz_me1797;
+    uazMe17.detectedFamily = VAZ_ECU_FAMILIES.uaz_me1797_et;
     uazMe17.isInitialized = true;
     expect(uazMe17.getExtraSupportedSensorIds()).toEqual([...VAZ_ME1797_KLINE_EXTRA_SENSOR_IDS]);
     expect(uazMe17.getExtraSupportedFlagKeys()).toEqual([...VAZ_ME1797_KLINE_EXTRA_FLAG_KEYS]);
-    expect(uazMe17.customPids.map((p) => p.id)).toEqual(['pedalPos']);
+    expect(uazMe17.customPids.map((p) => p.id)).toEqual([
+      'pedalPos',
+      'knockLevelCyl1',
+      'knockLevelCyl2',
+      'knockLevelCyl3',
+      'knockLevelCyl4',
+      'knockNoiseAvg',
+      'sparkRetardCyl1',
+      'sparkRetardCyl2',
+      'sparkRetardCyl3',
+      'sparkRetardCyl4'
+    ]);
+    // УАЗ ME17.9.7 MT (механический дроссель): без pedalPos
+    const uazMe17Mt = new VazExtendedProtocol(elm, {
+      id: 'uaz_me1797_mt',
+      ecuFamily: 'uaz_me1797_mt'
+    });
+    uazMe17Mt.detectedBus = 'KLINE';
+    uazMe17Mt.detectedFamily = VAZ_ECU_FAMILIES.uaz_me1797_mt;
+    uazMe17Mt.isInitialized = true;
+    expect(uazMe17Mt.customPids.map((p) => p.id)).not.toContain('pedalPos');
   });
 
   it('implements K-Line readReadinessMonitors() for M74/M75 K-Line and forwards M73/B797 via _m73Delegate', async () => {

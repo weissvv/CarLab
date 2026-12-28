@@ -878,7 +878,7 @@ test('VAZ CAN UDS UI exposes standard extra sensors, frame customPids, and exten
   for (const k of ['adcIgnDiag', 'adcDiagFlag4', 'adcDiagFlag5', 'adcExtraTemp', 'adcExtraRpm']) {
     assert.ok(extAdcKeys.includes(k), `EXTENDED_ADC_CHANNELS must include ${k}`);
   }
-  assert.strictEqual(ADC_CHANNELS.length + EXTENDED_ADC_CHANNELS.length, 29);
+  assert.strictEqual(ADC_CHANNELS.length + EXTENDED_ADC_CHANNELS.length, 31);
   assert.strictEqual(CNG_ADC_CHANNELS.length, 8);
   assert.ok(
     CNG_ADC_CHANNELS.some((c) => c.key === 'cngAdcRefuelSwitch'),

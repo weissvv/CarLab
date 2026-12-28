@@ -309,9 +309,9 @@ export const VAZ_ECU_FAMILIES: Record<string, VazEcuFamily> = {
   vaz_me1797: {
     id: 'vaz_me1797',
     brand: 'vaz',
-    name: 'Bosch ME17.9.7 / ME17.9.71',
+    name: 'Bosch ME17.9.7 / ME17.9.71 (K-Line)',
     shortBadge: 'ME17',
-    bus: 'CAN_OR_KLINE',
+    bus: 'KLINE',
     euroClass: 'E4/E5',
     throttleType: 'electronic',
     radr: '10',
@@ -319,6 +319,25 @@ export const VAZ_ECU_FAMILIES: Record<string, VazEcuFamily> = {
     txHeader: '7E0',
     rxHeader: '7E8',
     protocolCode: '5',
+    fwPatterns: [
+      /\bB5(?:14|15|63|64|74|75|76)\w*/i,
+      /\b2123B\w*/i,
+      /\b1037[35]\d+\b/i,
+      /\b10SW\w*/i,
+      /ME17\.9\.71?/i
+    ]
+  },
+  vaz_me1797_can: {
+    id: 'vaz_me1797_can',
+    brand: 'vaz',
+    name: 'Bosch ME17.9.7 / ME17.9.71 (CAN)',
+    shortBadge: 'ME17C',
+    bus: 'CAN',
+    euroClass: 'E4/E5',
+    throttleType: 'electronic',
+    txHeader: '7E0',
+    rxHeader: '7E8',
+    protocolCode: '6',
     fwPatterns: [
       /\bB5(?:14|15|63|64|74|75|76)\w*/i,
       /\b2123B\w*/i,
@@ -348,7 +367,7 @@ export const VAZ_ECU_FAMILIES: Record<string, VazEcuFamily> = {
     ]
   },
 
-  // === УАЗ Bosch ME17.9.7 / ME17.9.71 и Итэлма М86 ===
+  // === УАЗ / ГАЗ Bosch ME17.9.7 / ME17.9.71 (6 модификаций OpenDiag + общий алиас) и Итэлма М86 ===
   uaz_me1797: {
     id: 'uaz_me1797',
     brand: 'uaz',
@@ -363,6 +382,84 @@ export const VAZ_ECU_FAMILIES: Record<string, VazEcuFamily> = {
     rxHeader: '7E8',
     protocolCode: '5',
     fwPatterns: [/\bV[MS]3[1-8]B\w*/i]
+  },
+  uaz_me1797_mt: {
+    id: 'uaz_me1797_mt',
+    brand: 'uaz',
+    name: 'Bosch ME17.9.7 MT (ГАЗ / УАЗ)',
+    shortBadge: 'ME17 MT',
+    bus: 'KLINE',
+    euroClass: 'E3/E4',
+    throttleType: 'mechanical',
+    radr: '10',
+    tadr: 'F1',
+    protocolCode: '5',
+    fwPatterns: [/\bVM32B\w*/i]
+  },
+  uaz_me1797_et: {
+    id: 'uaz_me1797_et',
+    brand: 'uaz',
+    name: 'Bosch ME17.9.7 ET (УАЗ)',
+    shortBadge: 'ME17 ET',
+    bus: 'KLINE',
+    euroClass: 'E3/E4',
+    throttleType: 'electronic',
+    radr: '10',
+    tadr: 'F1',
+    protocolCode: '5',
+    fwPatterns: [/\bVM3[15]B\w*/i]
+  },
+  uaz_me1797_map: {
+    id: 'uaz_me1797_map',
+    brand: 'uaz',
+    name: 'Bosch ME17.9.7 MAP (УАЗ)',
+    shortBadge: 'ME17 MAP',
+    bus: 'KLINE',
+    euroClass: 'E4',
+    throttleType: 'electronic',
+    radr: '10',
+    tadr: 'F1',
+    protocolCode: '5',
+    fwPatterns: [/\bVM3[67]B\w*/i]
+  },
+  uaz_me17971_map: {
+    id: 'uaz_me17971_map',
+    brand: 'uaz',
+    name: 'Bosch ME17.9.71 MAP (УАЗ, K-Line)',
+    shortBadge: 'ME17.71M',
+    bus: 'KLINE',
+    euroClass: 'E4/E5',
+    throttleType: 'electronic',
+    radr: '10',
+    tadr: 'F1',
+    protocolCode: '5',
+    fwPatterns: [/\bVS3[5-8]B\w*/i]
+  },
+  uaz_me17971_can_vs35: {
+    id: 'uaz_me17971_can_vs35',
+    brand: 'uaz',
+    name: 'Bosch ME17.9.71 CAN VS35 (УАЗ)',
+    shortBadge: 'ME17 VS35',
+    bus: 'CAN',
+    euroClass: 'E4/E5',
+    throttleType: 'electronic',
+    txHeader: '7E0',
+    rxHeader: '7E8',
+    protocolCode: '6',
+    fwPatterns: [/\bVS35B\w*/i]
+  },
+  uaz_me17971_can_vs36: {
+    id: 'uaz_me17971_can_vs36',
+    brand: 'uaz',
+    name: 'Bosch ME17.9.71 CAN VS36 (УАЗ)',
+    shortBadge: 'ME17 VS36',
+    bus: 'CAN',
+    euroClass: 'E4/E5',
+    throttleType: 'electronic',
+    txHeader: '7E0',
+    rxHeader: '7E8',
+    protocolCode: '6',
+    fwPatterns: [/\bVS3[67]B\w*/i]
   },
   uaz_m86: {
     id: 'uaz_m86',
@@ -779,7 +876,63 @@ export const FIRMWARE_IDENT_RULES: FirmwareRule[] = [
     patterns: [/\bZU\d{5}_\d+\b/i, /\b2[34]0(?:0[789]|1\d)_\d+\b/i]
   },
 
-  // --- Bosch ME17.9.7 / ME17.9.71 (УАЗ и ВАЗ, K-Line / CAN) ---
+  // --- Bosch ME17.9.7 / ME17.9.71 (УАЗ/ГАЗ и ВАЗ, 8 версий OpenDiag) ---
+  {
+    familyId: 'uaz_me17971_can_vs36',
+    brand: 'uaz',
+    name: 'Bosch ME17.9.71 CAN VS36 (УАЗ)',
+    bus: 'CAN',
+    euroClass: 'E4/E5',
+    throttleType: 'electronic',
+    busFilter: 'CAN',
+    patterns: [/\bVS3[67]B\w*/i]
+  },
+  {
+    familyId: 'uaz_me17971_can_vs35',
+    brand: 'uaz',
+    name: 'Bosch ME17.9.71 CAN VS35 (УАЗ)',
+    bus: 'CAN',
+    euroClass: 'E4/E5',
+    throttleType: 'electronic',
+    busFilter: 'CAN',
+    patterns: [/\bVS35B\w*/i, /\bVM3[1-8]B\w*/i]
+  },
+  {
+    familyId: 'uaz_me17971_map',
+    brand: 'uaz',
+    name: 'Bosch ME17.9.71 MAP (УАЗ, K-Line)',
+    bus: 'KLINE',
+    euroClass: 'E4/E5',
+    throttleType: 'electronic',
+    patterns: [/\bVS3[5-8]B\w*/i]
+  },
+  {
+    familyId: 'uaz_me1797_mt',
+    brand: 'uaz',
+    name: 'Bosch ME17.9.7 MT (ГАЗ / УАЗ)',
+    bus: 'KLINE',
+    euroClass: 'E3/E4',
+    throttleType: 'mechanical',
+    patterns: [/\bVM32B\w*/i]
+  },
+  {
+    familyId: 'uaz_me1797_et',
+    brand: 'uaz',
+    name: 'Bosch ME17.9.7 ET (УАЗ)',
+    bus: 'KLINE',
+    euroClass: 'E3/E4',
+    throttleType: 'electronic',
+    patterns: [/\bVM3[15]B\w*/i]
+  },
+  {
+    familyId: 'uaz_me1797_map',
+    brand: 'uaz',
+    name: 'Bosch ME17.9.7 MAP (УАЗ)',
+    bus: 'KLINE',
+    euroClass: 'E4',
+    throttleType: 'electronic',
+    patterns: [/\bVM3[67]B\w*/i]
+  },
   {
     familyId: 'uaz_me1797',
     brand: 'uaz',
@@ -790,7 +943,7 @@ export const FIRMWARE_IDENT_RULES: FirmwareRule[] = [
     patterns: [/\bV[MS]3[1-8]B\w*/i]
   },
   {
-    familyId: 'vaz_me1797',
+    familyId: 'vaz_me1797_can',
     brand: 'vaz',
     name: 'Bosch ME17.9.71 (CAN)',
     bus: 'CAN',
@@ -800,7 +953,7 @@ export const FIRMWARE_IDENT_RULES: FirmwareRule[] = [
     patterns: [/\b2123B\w*/i, /\b10SW\w*/i]
   },
   {
-    familyId: 'vaz_me1797',
+    familyId: 'vaz_me1797_can',
     brand: 'vaz',
     name: 'Bosch ME17.9.7 / ME17.9.71 (CAN)',
     bus: 'CAN',
@@ -828,8 +981,8 @@ export const FIRMWARE_IDENT_RULES: FirmwareRule[] = [
   {
     familyId: 'vaz_me1797',
     brand: 'vaz',
-    name: 'Bosch ME17.9.7 / ME17.9.71',
-    bus: 'CAN_OR_KLINE',
+    name: 'Bosch ME17.9.7 / ME17.9.71 (K-Line)',
+    bus: 'KLINE',
     euroClass: 'E4/E5',
     throttleType: 'electronic',
     patterns: [
@@ -1367,6 +1520,51 @@ export const HARDWARE_IDENT_RULES: HardwareRule[] = [
     patterns: [/\b(?:236021-?3763015|330300-3763010)(?:-\d{2})?\b/i]
   },
   {
+    familyId: 'uaz_me1797_mt',
+    brand: 'uaz',
+    name: 'Bosch ME17.9.7 MT (ГАЗ / УАЗ)',
+    bus: 'KLINE',
+    euroClass: 'E3/E4',
+    throttleType: 'mechanical',
+    patterns: [/\b220695-3763013(?:-\d{2})?\b/i, /\b220695-3763014-00\b/i]
+  },
+  {
+    familyId: 'uaz_me1797_et',
+    brand: 'uaz',
+    name: 'Bosch ME17.9.7 ET (УАЗ)',
+    bus: 'KLINE',
+    euroClass: 'E3/E4',
+    throttleType: 'electronic',
+    patterns: [
+      /\b3163-3763013-00\b/i,
+      /\b3163-00-3763013(?:-\d{2})?\b/i,
+      /\b3163-00-3763014(?:-\d{2})?\b/i
+    ]
+  },
+  {
+    familyId: 'uaz_me1797_map',
+    brand: 'uaz',
+    name: 'Bosch ME17.9.7 MAP (УАЗ)',
+    bus: 'KLINE',
+    euroClass: 'E4',
+    throttleType: 'electronic',
+    patterns: [/\b(?:3163|220695|315195)-3763014-20\b/i]
+  },
+  {
+    familyId: 'uaz_me17971_map',
+    brand: 'uaz',
+    name: 'Bosch ME17.9.71 MAP (УАЗ, K-Line)',
+    bus: 'KLINE',
+    euroClass: 'E4/E5',
+    throttleType: 'electronic',
+    patterns: [
+      /\b3163-3763014-30\b/i,
+      /\b316300?-3763015(?:-\d{2})?\b/i,
+      /\b(?:220695|315195)-3763014-30\b/i,
+      /\b(?:220695|315195)-3763015(?:-\d{2})?\b/i
+    ]
+  },
+  {
     familyId: 'uaz_me1797',
     brand: 'uaz',
     name: 'Bosch ME17.9.7 / ME17.9.71 (УАЗ)',
@@ -1499,8 +1697,45 @@ const _CYRILLIC_LOOKALIKES: Record<string, string> = {
   Х: 'X'
 };
 
-const _UAZ_ME17_HW_RE = /\b(?:3163(?:-00)?|220695|315195)-376301[345](?:-\d{2})?\b/i;
+const _UAZ_ME17_HW_RE = /\b(?:3163(?:-00|00)?|220695|315195)-376301[345](?:-\d{2})?\b/i;
+const _UAZ_ME17_VS36_HW_RE = /\b(?:220695|315195)-376301(?:4-30|5(?:-\d{2})?)\b/i;
 const _BOSCH_GENERIC_SWNUM_RE = /\b(?:1037[35]\d+|10SW\w+)\b/i;
+
+export function isVazMe17Family(familyId?: string | null): boolean {
+  return familyId === 'vaz_me1797' || familyId === 'vaz_me1797_can';
+}
+
+export function isUazMe17Family(familyId?: string | null): boolean {
+  return (
+    familyId === 'uaz_me1797' ||
+    familyId === 'uaz_me1797_mt' ||
+    familyId === 'uaz_me1797_et' ||
+    familyId === 'uaz_me1797_map' ||
+    familyId === 'uaz_me17971_map' ||
+    familyId === 'uaz_me17971_can_vs35' ||
+    familyId === 'uaz_me17971_can_vs36'
+  );
+}
+
+export function isUazMe17CanFamily(familyId?: string | null): boolean {
+  return (
+    familyId === 'uaz_me1797' ||
+    familyId === 'uaz_me17971_can_vs35' ||
+    familyId === 'uaz_me17971_can_vs36'
+  );
+}
+
+export function isUazMe17KlineMapFamily(familyId?: string | null): boolean {
+  return familyId === 'uaz_me1797_map' || familyId === 'uaz_me17971_map';
+}
+
+export function isUazMe17Shift2Family(familyId?: string | null): boolean {
+  return familyId === 'uaz_me17971_map';
+}
+
+export function isUazMe17Vs35Family(familyId?: string | null): boolean {
+  return familyId === 'uaz_me17971_can_vs35';
+}
 
 function _normalizeIdentText(raw?: string | null): string {
   if (!raw) return '';
@@ -1548,20 +1783,25 @@ function _matchFirmwareText(
       throttleType = VAZ_ECU_FAMILIES.vaz_m74_can.throttleType;
     }
 
-    // Если совпал общий Bosch SoftwareNum (1037*/10SW*), но каталожный номер — УАЗ ME17.9.7, уточняем до uaz_me1797
+    // Если совпал общий Bosch SoftwareNum (1037*/10SW*), но каталожный номер — УАЗ ME17.9.7, уточняем до точного подтипа УАЗ
     if (
-      familyId === 'vaz_me1797' &&
+      isVazMe17Family(familyId) &&
       hwText &&
       _BOSCH_GENERIC_SWNUM_RE.test(text) &&
       _UAZ_ME17_HW_RE.test(hwText)
     ) {
-      const uazFam = VAZ_ECU_FAMILIES.uaz_me1797;
+      const hwUaz = _matchHardware(hwText, busHint);
+      const uazFam =
+        (hwUaz && VAZ_ECU_FAMILIES[hwUaz.familyId]) ||
+        (busHint === 'CAN'
+          ? VAZ_ECU_FAMILIES.uaz_me17971_can_vs35
+          : VAZ_ECU_FAMILIES.uaz_me17971_map);
       familyId = uazFam.id;
       brand = uazFam.brand;
-      name = uazFam.name;
+      name = hwUaz?.name || uazFam.name;
       bus = _resolveBus(uazFam.bus, busHint);
-      euroClass = uazFam.euroClass;
-      throttleType = uazFam.throttleType;
+      euroClass = hwUaz?.euroClass || uazFam.euroClass;
+      throttleType = hwUaz?.throttleType || uazFam.throttleType;
     }
 
     return {
@@ -1604,6 +1844,18 @@ function _matchHardware(
       familyId = 'vaz_m74';
       name = VAZ_ECU_FAMILIES.vaz_m74.name;
       bus = 'KLINE';
+    } else if (familyId === 'vaz_me1797' && busHint === 'CAN') {
+      familyId = 'vaz_me1797_can';
+      name = VAZ_ECU_FAMILIES.vaz_me1797_can.name;
+      bus = 'CAN';
+    } else if (isUazMe17Family(familyId) && busHint === 'CAN') {
+      const isVs36 = _UAZ_ME17_VS36_HW_RE.test(text);
+      const canFam = isVs36
+        ? VAZ_ECU_FAMILIES.uaz_me17971_can_vs36
+        : VAZ_ECU_FAMILIES.uaz_me17971_can_vs35;
+      familyId = canFam.id;
+      name = canFam.name;
+      bus = 'CAN';
     }
 
     return {

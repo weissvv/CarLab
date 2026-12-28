@@ -40,6 +40,13 @@ function _readU16LE(bytes: Uint8Array, offset: number, maxLen = bytes.length): n
   return val === 0xffff ? null : val;
 }
 
+function _readU16BE(bytes: Uint8Array, offset: number, maxLen = bytes.length): number | null {
+  const limit = Math.min(bytes.length, maxLen);
+  if (offset + 1 >= limit) return null;
+  const val = ((bytes[offset] << 8) | bytes[offset + 1]) & 0xffff;
+  return val === 0xffff ? null : val;
+}
+
 function _hexToBytes(hex: string, startIndex = 0, maxBytes = 96): Uint8Array {
   const available = Math.floor((hex.length - startIndex) / 2);
   const len = Math.min(Math.max(0, available), maxBytes);
@@ -96,6 +103,9 @@ export function parseRecorder2105Bytes(
     const noKnockSensorMin = len >= 77 ? _readU16LE(bytes, 75, len) : null;
     const o2FaultTimeMin = len >= 79 ? _readU16LE(bytes, 77, len) : null;
     const milTimeMin = len >= 81 ? _readU16LE(bytes, 79, len) : null;
+    // OpenDiag CAN (`se`/`zl`/`jl`/`dn`/`un.java`, cases 21..22): байты 82..83 и 84..85 в Big-Endian (`J0`), сек
+    const starterDriveBefore5KmSec = len >= 84 ? _readU16BE(bytes, 82, len) : null;
+    const starterDriveAfter5KmSec = len >= 86 ? _readU16BE(bytes, 84, len) : null;
     return {
       schema: 'j72',
       vin: _decodeAsciiField(bytes, 2, 17),
@@ -128,6 +138,8 @@ export function parseRecorder2105Bytes(
       criticalOverheatMin: null,
       criticalMisfireMin: null,
       recorderActive: len >= 82 ? bytes[81] !== 0 : null,
+      starterDriveBefore5KmSec,
+      starterDriveAfter5KmSec,
       rawLength: len,
       timestamp: Date.now()
     };

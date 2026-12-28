@@ -240,11 +240,27 @@ export const EXTENDED_ADC_CHANNELS: readonly ExtendedAdcChannelMeta[] = Object.f
   },
   {
     key: 'adcKnockBg',
-    title: 'Фоновый шум детонации',
-    desc: 'Средний уровень сигнала датчика детонации',
+    title: 'Датчик детонации (АЦП)',
+    desc: 'Сигнал датчика детонации (0–5\u00A0В)',
     unit: 'В',
     decimals: 3,
     maxScale: 5
+  },
+  {
+    key: 'adcFanMidpointV',
+    title: 'Средняя точка вентиляторов',
+    desc: 'Напряжение средней точки вентиляторов охлаждения (0–15\u00A0В)',
+    unit: 'В',
+    decimals: 3,
+    maxScale: 15
+  },
+  {
+    key: 'adcAltSignal',
+    title: 'Сигнал с генератора',
+    desc: 'Контрольный сигнал состояния генератора',
+    unit: 'raw',
+    decimals: 0,
+    maxScale: 255
   },
   {
     key: 'adcAcPressureV',

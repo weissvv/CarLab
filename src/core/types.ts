@@ -448,6 +448,10 @@ export interface Recorder2105Data {
   criticalOverheatMin: number | null;
   criticalMisfireMin: number | null;
   recorderActive: boolean | null;
+  /** CAN `22 00 05` (`se/zl/jl/dn/un.java`, байты 82..83 BE): езда на стартере до 5 км, сек. */
+  starterDriveBefore5KmSec?: number | null;
+  /** CAN `22 00 05` (`se/zl/jl/dn/un.java`, байты 84..85 BE): езда на стартере после 5 км, сек. */
+  starterDriveAfter5KmSec?: number | null;
   rawLength: number;
   timestamp: number;
 }
@@ -476,6 +480,12 @@ export interface CatalystWearInfo {
   me17CatDelta?: number | null;
   me17Counter?: number | null;
   me17StatusFlags?: number | null;
+  /** УАЗ ME17.9.71 CAN `22 00 0B` (`wf.java` `p[3] & 0x03`): состояние активации КК/ОС. */
+  me17CruiseState?: number | null;
+  /** УАЗ ME17.9.71 CAN `22 00 0B` (`wf.java` `(p[3] >> 2) & 0x03`): режим КК/ОС. */
+  me17CruiseMode?: number | null;
+  /** УАЗ ME17.9.71 CAN `22 00 0B` (`wf.java` `(p[3] & 0x10) !== 0`). */
+  me17CruiseFlag?: boolean | null;
 }
 
 export interface Kwp1A80Passport {
@@ -501,6 +511,15 @@ export interface EcuInfo {
   programDate?: string;
   passport1A80?: Kwp1A80Passport;
   recorder?: Recorder2105Data;
+  /** Сервисные счётчики УАЗ Bosch ME17.9.7/17.9.71 (`21 04` K-Line / `22 00 04` CAN). */
+  me17Service04?: {
+    sourceCmd: '2104' | '220004';
+    total: number;
+    time: number;
+    flag: number;
+    counters: number[];
+    tail?: number;
+  };
   catalystWear?: CatalystWearInfo;
   m86ExtraDids?: Record<string, string | number | boolean>;
   emsConfigFlags?: Array<{ label: string; value: string }>;

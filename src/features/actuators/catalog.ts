@@ -10,6 +10,7 @@ import {
   type MikasCalibrationSpec,
   type MikasServiceProcedureDef
 } from '../../core/protocols/mikas-service';
+import { isUazMe17Family, isVazMe17Family } from '../../core/protocols/vaz-firmware-registry';
 
 export type RegulatorKey = 'idleRpm' | 'rxx' | 'purge' | 'throttleOpen' | 'gasReducerValve';
 
@@ -798,9 +799,10 @@ export function getActuatorCatalogForFamily(
     };
   }
 
-  if (fam === 'vaz_me1797') {
+  if (isVazMe17Family(fam)) {
     const isCanUds =
-      typeof options?.isCanUds === 'boolean' ? options.isCanUds : options?.bus === 'CAN';
+      fam === 'vaz_me1797_can' ||
+      (typeof options?.isCanUds === 'boolean' ? options.isCanUds : options?.bus === 'CAN');
     // ВАЗ Bosch ME17.9.7(1) (K-Line `kl.java` и CAN `se.java`): меню `m74_im_menu.xml` —
     // порядок цилиндров 1-2-3-4, все 6 реле (включая стартер `0E`), регуляторы ХХ (`42`) и КПА (`43`), без дросселя `55` и адаптации `50`.
     return {
@@ -817,16 +819,29 @@ export function getActuatorCatalogForFamily(
     };
   }
 
-  if (fam === 'uaz_me1797') {
+  if (isUazMe17Family(fam)) {
     const isCanUds =
-      typeof options?.isCanUds === 'boolean' ? options.isCanUds : options?.bus === 'CAN';
-    const baseLabel = 'Bosch ME17.9.7 / ME17.9.71 (УАЗ)';
+      fam === 'uaz_me17971_can_vs35' ||
+      fam === 'uaz_me17971_can_vs36' ||
+      (fam === 'uaz_me1797' &&
+        (typeof options?.isCanUds === 'boolean' ? options.isCanUds : options?.bus === 'CAN'));
+    const uazLabelMap: Record<string, string> = {
+      uaz_me1797_mt: 'Bosch ME17.9.7 MT (ГАЗ / УАЗ)',
+      uaz_me1797_et: 'Bosch ME17.9.7 ET (УАЗ)',
+      uaz_me1797_map: 'Bosch ME17.9.7 MAP (УАЗ)',
+      uaz_me17971_map: 'Bosch ME17.9.71 MAP (УАЗ, K-Line)',
+      uaz_me17971_can_vs35: 'Bosch ME17.9.71 CAN VS35 (УАЗ)',
+      uaz_me17971_can_vs36: 'Bosch ME17.9.71 CAN VS36 (УАЗ)',
+      uaz_me1797: isCanUds
+        ? 'Bosch ME17.9.7 / ME17.9.71 (УАЗ) CAN'
+        : 'Bosch ME17.9.7 / ME17.9.71 (УАЗ) (K-Line)'
+    };
     const baseRelays = RELAY_ACTUATOR_TESTS.filter((r) => r.id !== 'starter_on');
     // УАЗ CAN (`b18c_im_menu.xml`): порядок 1-3-4-2, без `0E`, с адаптацией `50`, дифференциалом `60` и дросселем `55`.
     // УАЗ K-Line (`b18_im_menu.xml`): порядок 1-2-3-4, без `0E`, без `50`/`55`/`60`.
     return {
       familyId: fam,
-      familyLabel: isCanUds ? `${baseLabel} CAN` : `${baseLabel} (K-Line)`,
+      familyLabel: uazLabelMap[fam] || 'Bosch ME17.9.7 / ME17.9.71 (УАЗ)',
       isCanUds,
       hasSeparateControllerReset: true,
       regulators: isCanUds

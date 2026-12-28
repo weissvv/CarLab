@@ -422,14 +422,16 @@ test('Stage 1 VAZ KWP2000 parsers: J7.2 signed spark, Bosch 7.9.7 Euro-2 short f
   m74[9] = 16;   // spark = 16*0.75 = 12.0 deg
   m74[10] = 0x02; m74[11] = 0x58; // injTime = 600*0.00634 = 3.80 ms
   m74[12] = 0x02; m74[13] = 0x00; // throttle = 512*100/4096 = 12.5%
-  m74[20] = 128; // lambdaCorr = 1.000
+  m74[18] = 0x00; m74[19] = 0x6E; // maf = 110/10 = 11.0 kg/h (OpenDiag param_129)
+  m74[20] = 128; // targetLambda = 1.000
   m74[21] = 140; // o2Volt = 0.700 V
+  m74[24] = 0x80; m74[25] = 0x00; // lambdaCorr = 1.000
   m74[33] = 0x01; m74[34] = 0x90; // fuelRate = 400*0.00215 = 0.86 l/h
   m74[35] = 96;  // intakeTemp = 24.0 C
   m74[41] = 85;  // idleTarget = 850
-  m74[44] = 0x00; m74[45] = 0x6E; // maf = 110/10 = 11.0 kg/h
-  m74[54] = 0x31; // idle (0x01) + fuelPump (0x10) + fan1 (0x20)
-  m74[55] = 0x28; // lambda (0x08) + o2Ready (0x20)
+  m74[44] = 0x00; m74[45] = 0x69; // throttleAirLeak = 10.5 kg/h (OpenDiag param_220)
+  m74[53] = 0x41; // fuelPump (0x01) + fan1 (0x40)
+  m74[54] = 0x19; // idle (0x01) + o2Ready (0x08) + lambda (0x10)
   const m74Hex = toHex(m74);
   const elmM74 = makeFakeElm((cmd) => {
     const up = cmd.replace(/\s+/g, '').toUpperCase();
@@ -488,7 +490,7 @@ test('Stage 1 VAZ KWP2000 parsers: J7.2 signed spark, Bosch 7.9.7 Euro-2 short f
   const vazMe17 = new VazExtendedProtocol(elmMe17, { id: 'vaz_auto', name: 'ВАЗ Авто', ecuFamily: 'auto' });
   vazMe17.delay = async () => {};
   await vazMe17.initEcu();
-  assert.strictEqual(vazMe17.detectedFamily.id, 'uaz_me1797');
+  assert.strictEqual(vazMe17.detectedFamily.id, 'uaz_me1797_et');
   const me17Data = await vazMe17.pollCycle();
   assert.strictEqual(me17Data.rpm, 900);
   assert.strictEqual(me17Data.idleTarget, 850);
@@ -713,8 +715,8 @@ test('Stage 2A firmware registry: identifies 30+ VAZ/GAZ/UAZ/ZAZ firmwares, cata
     { sw: 'I765BH03', busHint: 'CAN', familyId: 'vaz_m86', brand: 'vaz', bus: 'CAN', euroClass: 'E5', throttle: 'electronic' },
     { sw: 'I765GBA1', busHint: 'CAN', familyId: 'vaz_m86', brand: 'vaz', bus: 'CAN', euroClass: 'E5', throttle: 'electronic' },
     { sw: 'I785VAA1', busHint: 'CAN', familyId: 'vaz_m86', brand: 'vaz', bus: 'CAN', euroClass: 'E5', throttle: 'electronic' },
-    { sw: '2123B4744S', busHint: 'CAN', familyId: 'vaz_me1797', brand: 'vaz', bus: 'CAN', euroClass: 'E5', throttle: 'electronic' },
-    { sw: '10SW005072', busHint: 'CAN', familyId: 'vaz_me1797', brand: 'vaz', bus: 'CAN', euroClass: 'E5', throttle: 'electronic' },
+    { sw: '2123B4744S', busHint: 'CAN', familyId: 'vaz_me1797_can', brand: 'vaz', bus: 'CAN', euroClass: 'E5', throttle: 'electronic' },
+    { sw: '10SW005072', busHint: 'CAN', familyId: 'vaz_me1797_can', brand: 'vaz', bus: 'CAN', euroClass: 'E5', throttle: 'electronic' },
     { sw: 'EMS3120', busHint: 'CAN', familyId: 'vaz_ems31xx', brand: 'vaz', bus: 'CAN', euroClass: 'E4/E5', throttle: 'electronic' },
     { sw: 'S110140025A', busHint: 'CAN', familyId: 'vaz_ems31xx', brand: 'vaz', bus: 'CAN', euroClass: 'E3/E4', throttle: 'mechanical' },
     // ГАЗ / УАЗ / ЗАЗ
@@ -726,7 +728,7 @@ test('Stage 2A firmware registry: identifies 30+ VAZ/GAZ/UAZ/ZAZ firmwares, cata
     { sw: '0800_07', busHint: 'KLINE', familyId: 'mikas_11', brand: 'gaz', bus: 'KLINE', euroClass: 'E2/E3', throttle: 'mechanical' },
     { sw: '822.3763000-01', busHint: 'KLINE', familyId: 'mikas_11', brand: 'uaz', bus: 'KLINE', euroClass: 'E2/E3', throttle: 'mechanical' },
     { sw: 'M11MT_061', busHint: 'KLINE', familyId: 'mikas_11', brand: 'gaz', bus: 'KLINE', euroClass: 'E2', throttle: 'mechanical' },
-    { sw: 'VM35B292', busHint: 'KLINE', familyId: 'uaz_me1797', brand: 'uaz', bus: 'KLINE', euroClass: 'E4/E5', throttle: 'electronic' },
+    { sw: 'VM35B292', busHint: 'KLINE', familyId: 'uaz_me1797_et', brand: 'uaz', bus: 'KLINE', euroClass: 'E3/E4', throttle: 'electronic' },
     // Старые Микас 5.4 / 7.1 / 7.2 / СОАТЭ -> KLINE_9600_RAW
     { sw: 'E0000580', busHint: 'KLINE', familyId: 'mikas_7_raw', brand: 'gaz', bus: 'KLINE_9600_RAW', euroClass: 'R83/E2', throttle: 'mechanical' },
     { sw: 'E0000629', busHint: 'KLINE', familyId: 'mikas_7_raw', brand: 'uaz', bus: 'KLINE_9600_RAW', euroClass: 'R83/E2', throttle: 'mechanical' },
@@ -1141,20 +1143,24 @@ function buildSample620001Bytes({ rpm = 840, speed = 0, mapKpa = 99.5, baroKpa =
   const rawPedal = Math.round((12.5 * 65536) / 100);
   p[14] = (rawPedal >> 8) & 0xff;
   p[15] = rawPedal & 0xff;
-  p[20] = 128; // lambdaCorr = 1.000
+  p[18] = 0x00;
+  p[19] = 0x69; // maf = 105 / 10 = 10.5 kg/h (OpenDiag param_129)
+  p[20] = 128; // targetLambda = 1.000
   p[21] = 90; // o2Volt = 0.45 V
   p[23] = 130; // o2Volt2 = 0.65 V
   p[24] = 0x80;
-  p[25] = 0x00; // multAdapt = 1.000
+  p[25] = 0x00; // lambdaCorr = 1.000
+  p[29] = 0x80;
+  p[30] = 0x00; // multAdapt = 1.000
   p[33] = 0x01;
   p[34] = 0x90; // fuelRate = 400 * 0.00215 = 0.86 l/h
   p[35] = 96; // intakeTemp = 96 * 0.75 - 48 = 24.0 C
   p[40] = 4; // sparkRetard = 3.0 deg
   p[41] = 84; // idleTarget = 840 rpm
   p[44] = 0x00;
-  p[45] = 0x69; // maf = 105 / 10 = 10.5 kg/h
-  p[54] = 0x31; // idle (0x01) + fuelPump (0x10) + fan1 (0x20)
-  p[55] = 0x28; // lambda (0x08) + o2Ready (0x20)
+  p[45] = 0x69; // throttleAirLeak = 10.5 kg/h (OpenDiag param_220)
+  p[53] = 0x41; // fuelPump (0x01) + fan1 (0x40)
+  p[54] = 0x19; // idle (0x01) + o2Ready (0x08) + lambda (0x10)
   const rawMap = Math.round(mapKpa * 16);
   p[62] = (rawMap >> 8) & 0xff;
   p[63] = rawMap & 0xff;
@@ -1196,34 +1202,36 @@ test('Stage 4: VazCanUdsProtocol multi-frame ISO-TP 62 00 01/02/03/05/07, ADC ev
   const rawMapAdc = Math.round((4.0 * 1023) / 5); // ДАД в покое 4.00 В! (HFM5 М73 дал бы danger!)
   p03[5] = (rawMapAdc >> 8) & 0xff;
   p03[6] = rawMapAdc & 0xff;
-  const rawO2 = Math.round((0.45 * 1024) / 1.25);
-  p03[7] = (rawO2 >> 8) & 0xff;
-  p03[8] = rawO2 & 0xff;
-  const rawO2_2 = Math.round((0.45 * 1024) / 1.25);
-  p03[9] = (rawO2_2 >> 8) & 0xff;
-  p03[10] = rawO2_2 & 0xff;
-  const rawTps1 = Math.round(0.72 * 310.3); // E-Gas 0.72 В (тросовый М73 дал бы warn!)
-  p03[11] = (rawTps1 >> 8) & 0xff;
-  p03[12] = rawTps1 & 0xff;
-  const rawTps2 = Math.round(4.28 * 310.3);
-  p03[13] = (rawTps2 >> 8) & 0xff;
-  p03[14] = rawTps2 & 0xff;
+  const rawTps1 = Math.round((0.72 * 1024) / 1.25); // E-Gas 0.72 В (тросовый М73 дал бы warn!)
+  p03[7] = (rawTps1 >> 8) & 0xff;
+  p03[8] = rawTps1 & 0xff;
+  const rawTps2 = Math.round((4.28 * 1024) / 1.25);
+  p03[9] = (rawTps2 >> 8) & 0xff;
+  p03[10] = rawTps2 & 0xff;
+  const rawPedal1 = Math.round(0.75 * 310.3);
+  p03[11] = (rawPedal1 >> 8) & 0xff;
+  p03[12] = rawPedal1 & 0xff;
+  const rawPedal2 = Math.round(0.38 * 310.3);
+  p03[13] = (rawPedal2 >> 8) & 0xff;
+  p03[14] = rawPedal2 & 0xff;
+  p03[15] = Math.round(0.45 / 0.025); // ДК1 = 0.45 В
   p03[17] = 6; // o2Resist1 = 12 Ом
+  p03[18] = Math.round(0.45 / 0.025); // ДК2 = 0.45 В
   p03[20] = 7; // o2Resist2 = 14 Ом
-  const rawDnd = Math.round(2.5 * 13107);
-  p03[21] = (rawDnd >> 8) & 0xff;
-  p03[22] = rawDnd & 0xff;
-  p03[23] = Math.round(12.2 / 0.0942);
+  const rawKnock = Math.round(2.5 * 13107);
+  p03[21] = (rawKnock >> 8) & 0xff;
+  p03[22] = rawKnock & 0xff;
+  p03[23] = Math.round(12.2 / 0.0942); // adcFanMidpointV
   const frame03 = encodeCan11IsoTp(bytes03);
 
-  // Регистратор 62 00 05 (Little-Endian счётчики UDS)
+  // Регистратор 62 00 05 (OpenDiag j72 schema: 19..28 manufactureDate, 29..35 sparePartCode, 36..42 engineSerial)
   const bytes05 = new Uint8Array(83);
   bytes05[0] = 0x62; bytes05[1] = 0x00; bytes05[2] = 0x05;
   const p05 = bytes05.subarray(1);
   Buffer.from('XTA219010E0123456').copy(Buffer.from(p05.buffer, p05.byteOffset + 2, 17));
-  Buffer.from('11186     ').copy(Buffer.from(p05.buffer, p05.byteOffset + 19, 10));
+  Buffer.from('2015-04-10').copy(Buffer.from(p05.buffer, p05.byteOffset + 19, 10));
   Buffer.from('I445GBK').copy(Buffer.from(p05.buffer, p05.byteOffset + 29, 7));
-  Buffer.from('2015-04').copy(Buffer.from(p05.buffer, p05.byteOffset + 36, 7));
+  Buffer.from('11186  ').copy(Buffer.from(p05.buffer, p05.byteOffset + 36, 7));
   // totalMileage = 12345.6 km -> raw 123456 = 0x0001E240 (LE: 40 E2 01 00)
   p05[43] = 0x40; p05[44] = 0xe2; p05[45] = 0x01; p05[46] = 0x00;
   // totalFuel = 987.65 L -> raw 98765 = 0x000181CD (LE: CD 81 01 00)
@@ -1442,8 +1450,8 @@ test('Stage 4: VazCanUdsProtocol multi-frame ISO-TP 62 00 01/02/03/05/07, ADC ev
   mp[5] = 0x0d;
   mp[6] = 0x48; // 3400 * 0.25 = 850 rpm
   mp[7] = 48; // 60 km/h
-  mp[44] = 0x00;
-  mp[45] = 0x6e; // 11.0 kg/h
+  mp[17] = 0x00;
+  mp[18] = 0x6e; // 11.0 kg/h (OpenDiag wf.java param_129)
   const me17Parsed = VazCanFrameParsers.parseFrame220001(me17Bytes, null, {
     familyId: 'uaz_me1797'
   });
@@ -1711,6 +1719,13 @@ test('ADC and Actuator capabilities matrix across all BUILTIN_PROFILES + K-Line 
     'vaz_m75',
     'vaz_m86',
     'vaz_me1797',
+    'vaz_me1797_can',
+    'uaz_me1797_mt',
+    'uaz_me1797_et',
+    'uaz_me1797_map',
+    'uaz_me17971_map',
+    'uaz_me17971_can_vs35',
+    'uaz_me17971_can_vs36',
     'vaz_j5',
     'vaz_mp70',
     'mikas_auto',
@@ -1868,22 +1883,23 @@ test('ADC and Actuator capabilities matrix across all BUILTIN_PROFILES + K-Line 
   const rawMaf = Math.round((1.01 * 1023) / 5);
   m74AdcBytes[5] = (rawMaf >> 8) & 0xff;
   m74AdcBytes[6] = rawMaf & 0xff;
-  const rawO2 = Math.round((0.45 * 1024) / 1.25);
-  m74AdcBytes[7] = (rawO2 >> 8) & 0xff;
-  m74AdcBytes[8] = rawO2 & 0xff;
-  m74AdcBytes[9] = (rawO2 >> 8) & 0xff;
-  m74AdcBytes[10] = rawO2 & 0xff;
-  const rawTps1 = Math.round(0.74 * 310.3);
-  m74AdcBytes[11] = (rawTps1 >> 8) & 0xff;
-  m74AdcBytes[12] = rawTps1 & 0xff;
-  const rawTps2 = Math.round(4.26 * 310.3);
-  m74AdcBytes[13] = (rawTps2 >> 8) & 0xff;
-  m74AdcBytes[14] = rawTps2 & 0xff;
+  const rawTps1 = Math.round((0.74 * 1024) / 1.25);
+  m74AdcBytes[7] = (rawTps1 >> 8) & 0xff;
+  m74AdcBytes[8] = rawTps1 & 0xff;
+  const rawTps2 = Math.round((4.26 * 1024) / 1.25);
+  m74AdcBytes[9] = (rawTps2 >> 8) & 0xff;
+  m74AdcBytes[10] = rawTps2 & 0xff;
+  const rawPedal1 = Math.round(0.75 * 310.3);
+  m74AdcBytes[11] = (rawPedal1 >> 8) & 0xff;
+  m74AdcBytes[12] = rawPedal1 & 0xff;
+  const rawPedal2 = Math.round(0.38 * 310.3);
+  m74AdcBytes[13] = (rawPedal2 >> 8) & 0xff;
+  m74AdcBytes[14] = rawPedal2 & 0xff;
+  m74AdcBytes[15] = Math.round(0.45 / 0.025);
   m74AdcBytes[17] = 6; // o2Resist1 = 12 Ohm
+  m74AdcBytes[18] = Math.round(0.45 / 0.025);
   m74AdcBytes[20] = 7; // o2Resist2 = 14 Ohm
-  const rawDnd = Math.round(2.5 * 13107);
-  m74AdcBytes[21] = (rawDnd >> 8) & 0xff;
-  m74AdcBytes[22] = rawDnd & 0xff;
+  m74AdcBytes[21] = 128; // adcKnockBg = 2.5 V
   m74AdcBytes[23] = Math.round(12.0 / 0.0942);
   const m74AdcHex = Array.from(m74AdcBytes)
     .map((b) => b.toString(16).padStart(2, '0').toUpperCase())
@@ -1918,7 +1934,7 @@ test('ADC and Actuator capabilities matrix across all BUILTIN_PROFILES + K-Line 
   assert.strictEqual(m74Proto.capabilities.actuators, true);
   assert.strictEqual(m74Proto.capabilities.regulators, true);
   assert.strictEqual(m74Proto.capabilities.resetWithInit, true);
-  assert.strictEqual(m74Proto.getAdcProfile(), 'vaz_can_uds');
+  assert.strictEqual(m74Proto.getAdcProfile(), 'vaz_can_freq_maf');
 
   const adcData = await m74Proto.pollAdcCycle();
   assert.ok(adcData);
@@ -2036,7 +2052,7 @@ test('ADC and Actuator capabilities matrix across all BUILTIN_PROFILES + K-Line 
   });
   uazProto.delay = async () => {};
   await uazProto.initEcu();
-  assert.strictEqual(uazProto.detectedFamily.id, 'uaz_me1797');
+  assert.strictEqual(uazProto.detectedFamily.id, 'uaz_me1797_et');
   assert.strictEqual(uazProto.detectedBus, 'KLINE');
   assert.strictEqual(uazProto.getAdcProfile(), 'vaz_can_uds');
   const uazData = await uazProto.pollCycle();
@@ -2090,22 +2106,35 @@ test('K-Line VAZ M74/M75/ME17.9.7: recorder 21 05, 7F 21 xx fallback, and period
   writeU16BE(m74Frame02, 52, 0);  // trip cyl4
   const m74Frame02Hex = toHex(m74Frame02);
 
-  // 1) M74 K-Line с поддержкой 21 05 и 21 02 на базе MockElm327Adapter
-  const recHex = buildM73Frame2105({
-    vin: 'XTA211440B5001122',
-    engineCode: '11183',
-    firmwareId: 'I414DE0',
-    prodDate: '2011-08',
-    totalMileageKm: 84512.3,
-    totalFuelLiters: 6123.45,
-    totalEngineTimeMin: 3150,
-    overheatTimeSec: 5,
-    knockTimeMin: 18,
-    overRevCount: 2,
-    engineStartsCount: 2450,
-    milTimeMin: 14,
-    recorderActive: true
-  });
+  // 1) M74 K-Line с поддержкой 21 05 (OpenDiag j72 schema) и 21 02 на базе MockElm327Adapter
+  const recBytes = new Uint8Array(82);
+  recBytes[0] = 0x61;
+  recBytes[1] = 0x05;
+  Buffer.from('XTA211440B5001122').copy(Buffer.from(recBytes.buffer, 2, 17));
+  Buffer.from('2011-08-15').copy(Buffer.from(recBytes.buffer, 19, 10)); // manufactureDate
+  Buffer.from('I414DE0').copy(Buffer.from(recBytes.buffer, 29, 7)); // sparePartCode / firmwareId
+  Buffer.from('11183  ').copy(Buffer.from(recBytes.buffer, 36, 7)); // engineSerial / engineCode
+  const writeU32LE = (buf, off, val) => {
+    buf[off] = val & 0xff;
+    buf[off + 1] = (val >> 8) & 0xff;
+    buf[off + 2] = (val >> 16) & 0xff;
+    buf[off + 3] = (val >>> 24) & 0xff;
+  };
+  const writeU16LE = (buf, off, val) => {
+    buf[off] = val & 0xff;
+    buf[off + 1] = (val >> 8) & 0xff;
+  };
+  writeU32LE(recBytes, 43, 845123); // 84512.3 km
+  writeU32LE(recBytes, 47, 612345); // 6123.45 L
+  writeU32LE(recBytes, 51, 3150); // 3150 min
+  writeU16LE(recBytes, 55, 5); // overheatTimeSec
+  writeU16LE(recBytes, 57, 18); // knockTimeMin
+  writeU16LE(recBytes, 59, 2500); // startAttemptsCount
+  writeU16LE(recBytes, 61, 2450); // engineStartsCount
+  writeU16LE(recBytes, 63, 2); // overRevTimeMin
+  writeU16LE(recBytes, 79, 14); // milTimeMin (j72 offset 79..80!)
+  recBytes[81] = 1; // recorderActive
+  const recHex = toHex(recBytes);
 
   const m74Sent = [];
   const mockM74 = new MockElm327Adapter({
@@ -2129,17 +2158,19 @@ test('K-Line VAZ M74/M75/ME17.9.7: recorder 21 05, 7F 21 xx fallback, and period
 
   // Чтение регистратора 21 05 и паспорта ЭБУ
   const rec = await m74.readRecorder2105();
+  assert.strictEqual(rec.schema, 'j72');
   assert.strictEqual(rec.vin, 'XTA211440B5001122');
   assert.strictEqual(rec.engineCode, '11183');
   assert.strictEqual(rec.firmwareId, 'I414DE0');
-  assert.strictEqual(rec.programDate, '2011-08');
+  assert.strictEqual(rec.programDate, '2011-08-15');
   assert.strictEqual(rec.totalMileageKm, 84512.3);
   assert.strictEqual(rec.totalFuelLiters, 6123.45);
   assert.strictEqual(rec.totalEngineTimeMin, 3150);
   assert.strictEqual(rec.overheatTimeSec, 5);
   assert.strictEqual(rec.knockTimeMin, 18);
-  assert.strictEqual(rec.overRevCount, 2);
+  assert.strictEqual(rec.startAttemptsCount, 2500);
   assert.strictEqual(rec.engineStartsCount, 2450);
+  assert.strictEqual(rec.overRevTimeMin, 2);
   assert.strictEqual(rec.milTimeMin, 14);
   assert.strictEqual(rec.recorderActive, true);
 
@@ -2261,9 +2292,9 @@ test('Firmware registry sync: M74.8/M74.9/M74M/M86 CNG/ME17.9.7/SoftwareNum/Hard
     { sw: '23008_12', busHint: 'CAN', familyId: 'uaz_m86', brand: 'uaz' },
     // Bosch ME17.9.7 / 17.9.71 (ВАЗ vs УАЗ)
     { sw: 'B515HC02', busHint: 'KLINE', familyId: 'vaz_me1797', brand: 'vaz' },
-    { sw: 'B515HJ04', busHint: 'CAN', familyId: 'vaz_me1797', brand: 'vaz' },
+    { sw: 'B515HJ04', busHint: 'CAN', familyId: 'vaz_me1797_can', brand: 'vaz' },
     { sw: 'B563CA01', busHint: 'KLINE', familyId: 'vaz_me1797', brand: 'vaz' },
-    { sw: 'VS35В571', busHint: 'CAN', familyId: 'uaz_me1797', brand: 'uaz' },
+    { sw: 'VS35В571', busHint: 'CAN', familyId: 'uaz_me17971_can_vs35', brand: 'uaz' },
     // Bosch M7.9.7 и Январь 7.2
     { sw: '33XCO305', busHint: 'KLINE', familyId: 'vaz_b797', brand: 'vaz' },
     { sw: 'B11KSS01', busHint: 'KLINE', familyId: 'vaz_b797', brand: 'vaz' },
@@ -2287,7 +2318,7 @@ test('Firmware registry sync: M74.8/M74.9/M74M/M86 CNG/ME17.9.7/SoftwareNum/Hard
     busHint: 'KLINE'
   });
   assert.ok(uazByNum1);
-  assert.strictEqual(uazByNum1.familyId, 'uaz_me1797');
+  assert.strictEqual(uazByNum1.familyId, 'uaz_me1797_et');
   assert.strictEqual(uazByNum1.brand, 'uaz');
   assert.strictEqual(uazByNum1.confidence, 'high');
 
@@ -2297,7 +2328,7 @@ test('Firmware registry sync: M74.8/M74.9/M74M/M86 CNG/ME17.9.7/SoftwareNum/Hard
     busHint: 'CAN'
   });
   assert.ok(uazByNum2);
-  assert.strictEqual(uazByNum2.familyId, 'uaz_me1797');
+  assert.strictEqual(uazByNum2.familyId, 'uaz_me17971_can_vs35');
   assert.strictEqual(uazByNum2.brand, 'uaz');
 
   const vazByNum = identifyEcuFirmware({
@@ -2316,7 +2347,7 @@ test('Firmware registry sync: M74.8/M74.9/M74M/M86 CNG/ME17.9.7/SoftwareNum/Hard
     { hw: '8450086873', busHint: 'CAN', familyId: 'vaz_m74_9', brand: 'vaz' },
     { hw: '259.3765.004-11', busHint: 'CAN', familyId: 'vaz_m74_9', brand: 'gaz' },
     { hw: '236021-3763015-00', busHint: 'CAN', familyId: 'uaz_m86', brand: 'uaz' },
-    { hw: '3163-3763015-00', busHint: 'CAN', familyId: 'uaz_me1797', brand: 'uaz' },
+    { hw: '3163-3763015-00', busHint: 'CAN', familyId: 'uaz_me17971_can_vs35', brand: 'uaz' },
     { hw: '21126-1411020-70', busHint: 'KLINE', familyId: 'vaz_me1797', brand: 'vaz' },
     { hw: '21126-1411020-42', busHint: 'KLINE', familyId: 'vaz_m75', brand: 'vaz' },
     { hw: '21126-1411020-90', busHint: 'CAN', familyId: 'vaz_m74_can', brand: 'vaz' },
@@ -2435,7 +2466,7 @@ test('Modern VAZ CAN subfamilies: M86/CNG (22 00 0B, extra DIDs, 22 00 04/0C, 11
     if (up === '222093') return encodeCan11IsoTp(new Uint8Array([0x62, 0x20, 0x93, 0x02])); // OK
     if (up === '22222A') return encodeCan11IsoTp(new Uint8Array([0x62, 0x22, 0x2a, 0x01, 0x90])); // 40.0
     if (up === '222A01') return encodeCan11IsoTp(new Uint8Array([0x62, 0x2a, 0x01, 0x01])); // true
-    if (up === '11C1') return '7E8 02 51 C1';
+    if (up === '1191') return '7E8 02 51 91';
     return 'OK';
   });
 
@@ -2488,12 +2519,12 @@ test('Modern VAZ CAN subfamilies: M86/CNG (22 00 0B, extra DIDs, 22 00 04/0C, 11
   assert.ok(passportSections.some((s) => s.title.includes('Состояние катализатора')));
   assert.ok(passportSections.some((s) => s.title.includes('M86')));
 
-  // Сброс конфигурации ЭБУ M86 (11 C1): запрет при rpm > 0, успех при rpm === 0
+  // Сброс конфигурации ЭБУ M86 (11 91 по OpenDiag l1.java): запрет при rpm > 0, успех при rpm === 0
   m86Rpm = 850;
   await assert.rejects(() => m86Cng.resetConfiguration(), /0 об\/мин/);
   m86Rpm = 0;
   assert.strictEqual(await m86Cng.resetConfiguration(), 'ok');
-  assert.ok(sentM86.includes('11C1'));
+  assert.ok(sentM86.includes('1191'));
   assert.strictEqual(getActuatorCatalogForFamily('vaz_m86').hasConfigReset, true);
 
   // 2) M74.8 / M74.9 CAN: префикс 2F A8, доп. ИМ 0F (клапан впуска) и 10 (блокировка рычага), адсорбер 43 с subcmd=03

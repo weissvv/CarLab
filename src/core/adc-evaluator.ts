@@ -8,7 +8,7 @@ export type AdcBarFillClass = 'fill-ok' | 'fill-warn' | 'fill-danger' | 'fill-in
 
 export type AdcOrbStatus = 'ok' | 'warn' | 'danger' | 'neutral';
 
-export type AdcProfileKind = 'm73_hfm5' | 'vaz_can_uds' | 'vaz_can_map';
+export type AdcProfileKind = 'm73_hfm5' | 'vaz_can_uds' | 'vaz_can_map' | 'vaz_can_freq_maf';
 
 export interface AdcRawInput {
   maf?: number | string | null;
@@ -220,7 +220,10 @@ export function evaluateAdcHealth(input: AdcEvaluationInput): AdcEvaluationResul
       : Date.now();
   const isEuro2Mode = Boolean(input.isEuro2Mode);
   const adcProfile: AdcProfileKind = input.adcProfile || 'm73_hfm5';
-  const isCanUdsProfile = adcProfile === 'vaz_can_uds' || adcProfile === 'vaz_can_map';
+  const isCanUdsProfile =
+    adcProfile === 'vaz_can_uds' ||
+    adcProfile === 'vaz_can_map' ||
+    adcProfile === 'vaz_can_freq_maf';
 
   const prevWindow = Array.isArray(input.state?.o2AdcWindow) ? input.state.o2AdcWindow.slice() : [];
   let o2OutSince = Number(input.state?.o2OutSince) || 0;
@@ -296,6 +299,37 @@ export function evaluateAdcHealth(input: AdcEvaluationInput): AdcEvaluationResul
           ? 'Двигатель запущен: сигнал датчика давления во впуске в рабочем диапазоне'
           : 'Сигнал датчика давления во впуске в допустимом диапазоне (0.25–4.75\u00A0В)',
         mapRatio,
+        'var(--apple-green)'
+      );
+    }
+  } else if (adcProfile === 'vaz_can_freq_maf') {
+    // Частотный ДМРВ (`22 00 03` / `21 03`: период сигнала в мкс, OpenDiag `param_277`, типовой диапазон 50..2000 мкс)
+    const freqRatio = Math.min(1, Math.max(0, mafV / 1500));
+    if (mafV <= 0) {
+      maf = buildChannel(
+        mafV,
+        'danger',
+        'Нет сигнала',
+        'Период частотного ДМРВ = 0 мкс (обрыв цепи или неисправность датчика)',
+        0,
+        'var(--apple-rose)'
+      );
+    } else if (mafV > 2500) {
+      maf = buildChannel(
+        mafV,
+        'warn',
+        'Завышен период',
+        'Период сигнала частотного ДМРВ > 2500 мкс (проверьте питание и разъём ДМРВ)',
+        1,
+        'var(--apple-amber)'
+      );
+    } else {
+      maf = buildChannel(
+        mafV,
+        'ok',
+        isRunning ? 'Активен' : 'Цепь исправна',
+        'Период сигнала частотного ДМРВ в рабочем диапазоне (мкс)',
+        freqRatio,
         'var(--apple-green)'
       );
     }

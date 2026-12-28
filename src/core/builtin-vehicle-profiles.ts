@@ -124,15 +124,28 @@ export const BUILTIN_PROFILES: VehicleProfile[] = [
   },
   {
     id: 'vaz_me1797',
-    name: 'Bosch ME17.9.7 / ME17.9.71',
+    name: 'Bosch ME17.9.7 / ME17.9.71 (K-Line)',
     shortBadge: 'ME17',
     category: 'vaz',
     group: 'ВАЗ / LADA',
     description:
-      'Priora, Kalina, Niva 4×4, Chevrolet Niva, УАЗ: параметры двигателя, проверка датчиков, ошибки и тесты механизмов.',
+      'Priora, Kalina, Niva 4×4, Chevrolet Niva (K-Line): параметры двигателя, АЦП, регистратор, ошибки и тесты механизмов.',
     protocolType: 'vaz_ext',
     ecuFamily: 'vaz_me1797',
     protocolCode: '5',
+    builtin: true
+  },
+  {
+    id: 'vaz_me1797_can',
+    name: 'Bosch ME17.9.7 / ME17.9.71 CAN',
+    shortBadge: 'ME17C',
+    category: 'vaz',
+    group: 'ВАЗ / LADA',
+    description:
+      'Priora, Kalina, Niva 4×4, Chevrolet Niva (CAN): быстрые показания двигателя, АЦП, регистратор, ошибки и тесты механизмов.',
+    protocolType: 'vaz_ext',
+    ecuFamily: 'vaz_me1797_can',
+    protocolCode: '6',
     builtin: true
   },
   {
@@ -172,6 +185,84 @@ export const BUILTIN_PROFILES: VehicleProfile[] = [
     protocolType: 'vaz_ext',
     ecuFamily: 'vaz_mp70',
     protocolCode: '5',
+    builtin: true
+  },
+  {
+    id: 'uaz_me1797_mt',
+    name: 'Bosch ME17.9.7 MT (ГАЗ / УАЗ)',
+    shortBadge: 'ME17 MT',
+    category: 'gaz',
+    group: 'ГАЗ / УАЗ (Bosch ME17.9.7)',
+    description:
+      'УАЗ Буханка / ГАЗ (ЗМЗ-409, механический дроссель, ДМРВ, K-Line): параметры, АЦП, пропуски, детонация, ошибки и тесты механизмов.',
+    protocolType: 'vaz_ext',
+    ecuFamily: 'uaz_me1797_mt',
+    protocolCode: '5',
+    builtin: true
+  },
+  {
+    id: 'uaz_me1797_et',
+    name: 'Bosch ME17.9.7 ET (УАЗ)',
+    shortBadge: 'ME17 ET',
+    category: 'gaz',
+    group: 'ГАЗ / УАЗ (Bosch ME17.9.7)',
+    description:
+      'УАЗ Патриот / Пикап (ЗМЗ-409, электронный дроссель, ДМРВ, K-Line): параметры, педаль газа, АЦП, пропуски, ошибки и тесты.',
+    protocolType: 'vaz_ext',
+    ecuFamily: 'uaz_me1797_et',
+    protocolCode: '5',
+    builtin: true
+  },
+  {
+    id: 'uaz_me1797_map',
+    name: 'Bosch ME17.9.7 MAP (УАЗ)',
+    shortBadge: 'ME17 MAP',
+    category: 'gaz',
+    group: 'ГАЗ / УАЗ (Bosch ME17.9.7)',
+    description:
+      'УАЗ Патриот / Хантер / Буханка (ДАД, K-Line, прошивки VM36/VM37): параметры, давление ДАД, АЦП, пропуски, ошибки и тесты.',
+    protocolType: 'vaz_ext',
+    ecuFamily: 'uaz_me1797_map',
+    protocolCode: '5',
+    builtin: true
+  },
+  {
+    id: 'uaz_me17971_map',
+    name: 'Bosch ME17.9.71 MAP (УАЗ, K-Line)',
+    shortBadge: 'ME17.71M',
+    category: 'gaz',
+    group: 'ГАЗ / УАЗ (Bosch ME17.9.7)',
+    description:
+      'УАЗ Патриот / Хантер / Профи (ДАД, K-Line, прошивки VS35/VS36/VS37): параметры со сдвигом ME17.9.71, ДАД, АЦП, пропуски и тесты.',
+    protocolType: 'vaz_ext',
+    ecuFamily: 'uaz_me17971_map',
+    protocolCode: '5',
+    builtin: true
+  },
+  {
+    id: 'uaz_me17971_can_vs35',
+    name: 'Bosch ME17.9.71 CAN VS35 (УАЗ)',
+    shortBadge: 'ME17 VS35',
+    category: 'gaz',
+    group: 'ГАЗ / УАЗ (Bosch ME17.9.7)',
+    description:
+      'УАЗ Патриот / Пикап (CAN, прошивки VS35): параметры, ДАД, АЦП, раздатка, круиз-контроль, тесты 1-3-4-2, адаптация ДЗ и блокировка дифф.',
+    protocolType: 'vaz_ext',
+    ecuFamily: 'uaz_me17971_can_vs35',
+    protocolCode: '6',
+    builtin: true
+  },
+  {
+    id: 'uaz_me17971_can_vs36',
+    name: 'Bosch ME17.9.71 CAN VS36 (УАЗ)',
+    shortBadge: 'ME17 VS36',
+    category: 'gaz',
+    group: 'ГАЗ / УАЗ (Bosch ME17.9.7)',
+    description:
+      'УАЗ Хантер / Буханка / Профи (CAN, прошивки VS36/VS37): расширенный кадр 22 00 06 (АКБ/генератор), ДАД, АЦП, тесты 1-3-4-2 и адаптация ДЗ.',
+    protocolType: 'vaz_ext',
+    ecuFamily: 'uaz_me17971_can_vs36',
+    protocolCode: '6',
     builtin: true
   },
   {
