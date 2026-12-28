@@ -248,7 +248,7 @@ interface ExplicitRejectError extends Error {
  */
 export const EMS3132_ACTUATOR_MAP: Readonly<Record<string, ActuatorDef>> = Object.freeze({
   pump_on: { id: '80', duration: 3000, name: 'Реле бензонасоса' },
-  purge_valve_on: { id: '86', duration: 3000, name: 'Клапан продувки бака' },
+  purge_valve_on: { id: '86', duration: 3000, name: 'Клапан продувки адсорбера' },
   o2_heater1_on: { id: '88', duration: 3500, name: 'Подогрев датчика кислорода 1' },
   o2_heater2_on: { id: 'A7', duration: 3500, name: 'Подогрев датчика кислорода 2' },
   fan1_on: { id: '9F', duration: 4000, name: 'Вентилятор охлаждения (1 скорость)' },
@@ -272,7 +272,7 @@ export const EMS3120_ACTUATOR_MAP: Readonly<Record<string, ActuatorDef>> = Objec
   inj4_test: { id: '38', duration: 2500, name: 'Форсунка цилиндра 4' },
   fan2_on: { id: '04', duration: 4000, name: 'Вентилятор охлаждения (высокая скорость)' },
   fan1_on: { id: '03', duration: 4000, name: 'Вентилятор охлаждения (низкая скорость)' },
-  purge_valve_on: { id: '20', duration: 3000, name: 'Клапан продувки бака' },
+  purge_valve_on: { id: '20', duration: 3000, name: 'Клапан продувки адсорбера' },
   ac_on: { id: '27', duration: 3500, name: 'Реле компрессора кондиционера' },
   coil1_test: { id: '29', duration: 2500, name: 'Катушка зажигания 1' },
   coil2_test: { id: '30', duration: 2500, name: 'Катушка зажигания 2' },

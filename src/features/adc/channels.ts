@@ -26,7 +26,7 @@ export interface AdcChannelMeta {
 export const ADC_CHANNELS: readonly AdcChannelMeta[] = Object.freeze([
   {
     key: 'maf',
-    title: 'Датчик расхода воздуха',
+    title: 'ДМРВ',
     highlight: true,
     rowId: 'rowAdcMaf',
     valId: 'adcMaf',
@@ -41,7 +41,7 @@ export const ADC_CHANNELS: readonly AdcChannelMeta[] = Object.freeze([
   },
   {
     key: 'tps',
-    title: 'Положение дросселя',
+    title: 'ДПДЗ',
     rowId: 'rowAdcThrottle',
     valId: 'adcThrottle',
     healthId: 'healthAdcThrottle',
@@ -69,7 +69,7 @@ export const ADC_CHANNELS: readonly AdcChannelMeta[] = Object.freeze([
   },
   {
     key: 'temp',
-    title: 'Температура двигателя',
+    title: 'ДТОЖ',
     rowId: 'rowAdcTemp',
     valId: 'adcTemp',
     healthId: 'healthAdcTemp',
@@ -83,7 +83,7 @@ export const ADC_CHANNELS: readonly AdcChannelMeta[] = Object.freeze([
   },
   {
     key: 'airTemp',
-    title: 'Температура воздуха',
+    title: 'ДТВ',
     rowId: 'rowAdcAirTemp',
     valId: 'adcAirTemp',
     healthId: 'healthAdcAirTemp',
@@ -97,7 +97,7 @@ export const ADC_CHANNELS: readonly AdcChannelMeta[] = Object.freeze([
   },
   {
     key: 'o2',
-    title: 'Датчик кислорода 1',
+    title: 'Лямбда 1',
     rowId: 'rowAdcO2',
     valId: 'adcO2',
     healthId: 'healthAdcO2',
@@ -111,7 +111,7 @@ export const ADC_CHANNELS: readonly AdcChannelMeta[] = Object.freeze([
   },
   {
     key: 'o2_2',
-    title: 'Датчик кислорода 2',
+    title: 'Лямбда 2',
     euro2Muted: true,
     rowId: 'rowAdcO2_2',
     valId: 'adcO2_2',
@@ -140,7 +140,7 @@ export const ADC_CHANNELS: readonly AdcChannelMeta[] = Object.freeze([
   },
   {
     key: 'o2Resist1',
-    title: 'Подогрев датчика кислорода 1',
+    title: 'Нагреватель Лямбды 1',
     rowId: 'rowAdcO2Resist1',
     valId: 'adcO2Resist1',
     healthId: 'healthAdcO2Resist1',
@@ -154,7 +154,7 @@ export const ADC_CHANNELS: readonly AdcChannelMeta[] = Object.freeze([
   },
   {
     key: 'o2Resist2',
-    title: 'Подогрев датчика кислорода 2',
+    title: 'Нагреватель Лямбды 2',
     euro2Muted: true,
     rowId: 'rowAdcO2Resist2',
     valId: 'adcO2Resist2',
@@ -169,7 +169,7 @@ export const ADC_CHANNELS: readonly AdcChannelMeta[] = Object.freeze([
   },
   {
     key: 'valvePurge',
-    title: 'Клапан продувки бака',
+    title: 'Клапан продувки адсорбера',
     rowId: 'rowAdcValvePurge',
     valId: 'adcValvePurge',
     healthId: 'healthAdcValvePurge',

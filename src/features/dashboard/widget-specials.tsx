@@ -158,14 +158,14 @@ export function SparkWidget() {
       <span class="tile-label">Зажигание / Детонация</span>
       <div class="spark-split-grid">
         <div class="spark-split-col">
-          <span class="spark-sub-label">Угол</span>
+          <span class="spark-sub-label">УОЗ</span>
           <span class="tile-num-split" id="valSpark">
             {spk.toFixed(1)}°
           </span>
         </div>
         <div class="spark-split-divider" />
         <div class="spark-split-col">
-          <span class="spark-sub-label">Сдвиг</span>
+          <span class="spark-sub-label">Отскок</span>
           <span class={isKnock ? 'tile-num-split active-knock' : 'tile-num-split'} id="valRetard">
             {isKnock ? `-${Math.abs(ret).toFixed(1)}°` : '0.0°'}
           </span>
@@ -202,7 +202,7 @@ export function TempWidget() {
 
   return (
     <div class="glass-card metric-tile">
-      <span class="tile-label">Температура двигателя</span>
+      <span class="tile-label">Температура ОЖ</span>
       <div class="tile-val-wrap">
         <span class="tile-num" id="valTemp" style={{ color: tempCol }}>
           {Number.isFinite(dispVal) ? dispVal.toFixed(dispDec) : '0'}

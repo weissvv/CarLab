@@ -255,7 +255,7 @@ export function LiquidDock({ host }: LiquidDockProps) {
               <circle cx="13.6" cy="9.3" r="1.4" fill="currentColor" stroke="none" />
             </svg>
           </span>
-          <span class="dock-label">Датчики</span>
+          <span class="dock-label">АЦП</span>
         </button>
 
         <button

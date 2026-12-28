@@ -23,7 +23,7 @@ interface AdcRefSection {
 
 const ADC_REFERENCE_SECTIONS: readonly AdcRefSection[] = [
   {
-    title: 'Датчик расхода воздуха',
+    title: 'Датчик массового расхода воздуха',
     hintPrefix: 'Проверяется при включённом зажигании на ',
     hintBold: 'заглушенном двигателе',
     hintSuffix: ':',
@@ -108,7 +108,7 @@ const ADC_REFERENCE_SECTIONS: readonly AdcRefSection[] = [
     ]
   },
   {
-    title: 'Датчики температуры двигателя и воздуха',
+    title: 'Датчики температуры ОЖ и Воздуха',
     hintPrefix: 'Проверка целостности проводки и датчика:',
     rows: [
       {
@@ -132,18 +132,18 @@ const ADC_REFERENCE_SECTIONS: readonly AdcRefSection[] = [
     ]
   },
   {
-    title: 'Датчики кислорода и неровной дороги',
+    title: 'Лямбда 1/2 и датчик неровной дороги',
     rows: [
       {
         badgeClass: 'badge-health-ok',
         range: '0.10–0.90\u00A0В',
-        label: 'Датчик кислорода 1:',
+        label: 'Лямбда 1:',
         desc: ' Плавно меняется вокруг 0.45\u00A0В при работе двигателя'
       },
       {
         badgeClass: 'badge-health-ok',
         range: '0.55–0.78\u00A0В',
-        label: 'Датчик кислорода 2:',
+        label: 'Лямбда 2:',
         desc: ' Ровный сигнал при исправном катализаторе'
       },
       {
@@ -155,7 +155,7 @@ const ADC_REFERENCE_SECTIONS: readonly AdcRefSection[] = [
     ]
   },
   {
-    title: 'Подогрев датчиков кислорода и клапан продувки бака',
+    title: 'Нагреватели Лямбда 1/2 и Клапан продувки адсорбера',
     rows: [
       {
         badgeClass: 'badge-health-ok',
@@ -178,7 +178,7 @@ const ADC_REFERENCE_SECTIONS: readonly AdcRefSection[] = [
       {
         badgeClass: 'badge-health-ok',
         range: '0–14.8\u00A0В',
-        label: 'Клапан продувки бака:',
+        label: 'Клапан продувки адсорбера:',
         desc: ' Нормальное напряжение управления клапаном'
       }
     ]

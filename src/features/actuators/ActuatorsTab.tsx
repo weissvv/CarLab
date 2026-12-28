@@ -814,7 +814,7 @@ export function ActuatorsTab({ host }: ActuatorsTabProps) {
             </svg>
             <span>
               {catalog.hasSeparateControllerReset
-                ? 'Сервисные сбросы блока двигателя'
+                ? 'Сбросы ЭБУ'
                 : 'Сброс адаптаций блока двигателя'}
             </span>
           </div>
@@ -833,7 +833,7 @@ export function ActuatorsTab({ host }: ActuatorsTabProps) {
                   void resetControllerAction(host);
                 }}
               >
-                Перезапустить блок двигателя
+                Сброс ЭБУ
               </button>
               <button
                 class="glass-btn btn-danger-fluid"
@@ -843,7 +843,7 @@ export function ActuatorsTab({ host }: ActuatorsTabProps) {
                   void resetWithInitAction(host);
                 }}
               >
-                Сброс с обнулением обучения
+                Сброс ЭБУ с Инициализацией
               </button>
               {catalog.hasConfigReset ? (
                 <button

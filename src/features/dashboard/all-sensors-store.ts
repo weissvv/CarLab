@@ -406,7 +406,7 @@ const OBD_DERIVED_SPECS: readonly DerivedSensorSpec[] = [
   {
     id: 'cycleAir',
     targetField: 'cycleAir',
-    title: 'Воздух за такт',
+    title: 'Цикловой воздух',
     unit: 'мг/такт',
     decimals: 1,
     category: 'air',

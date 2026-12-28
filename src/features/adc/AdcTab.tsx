@@ -89,7 +89,7 @@ function getEffectiveChannelTitle(meta: AdcChannelMeta, adcProfile: AdcProfileKi
     if (meta.key === 'maf') return 'ДМРВ (период сигнала)';
     if (meta.key === 'tps') return 'Электронный дроссель';
   } else if (adcProfile === 'vaz_can_uds') {
-    if (meta.key === 'maf') return 'Датчик расхода воздуха';
+    if (meta.key === 'maf') return 'ДМРВ';
     if (meta.key === 'tps') return 'Электронный дроссель';
   }
   return meta.title;

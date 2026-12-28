@@ -187,10 +187,10 @@ export const REGULATOR_DEFS: readonly RegulatorDef[] = Object.freeze([
     cardId: 'regCardPurge',
     statusId: 'regStatusPurge',
     valId: 'regValPurge',
-    title: 'Клапан продувки бака',
+    title: 'Клапан продувки адсорбера',
     subtitle: 'Процент открытия клапана вентиляции бака',
     iconClass: 'act-icon-purge',
-    iconTitle: 'Клапан продувки бака',
+    iconTitle: 'Клапан продувки адсорбера',
     decLabel: '−10%',
     incLabel: '+10%'
   }
@@ -219,7 +219,7 @@ export const THROTTLE_REGULATOR_DEF: Readonly<RegulatorDef> = Object.freeze({
 export const PURGE_M7489_REGULATOR_DEF: Readonly<RegulatorDef> = Object.freeze({
   ...REGULATOR_DEFS[2],
   toRaw: (v: number) => Math.round((Math.max(0, Math.min(100, v)) * 255) / 100),
-  subtitle: 'Процент открытия клапана продувки бака'
+  subtitle: 'Процент открытия клапана продувки адсорбера'
 });
 
 export const GAS_REDUCER_REGULATOR_DEF: Readonly<RegulatorDef> = Object.freeze({
@@ -412,10 +412,10 @@ export const EMS3132_RELAY_ACTUATOR_TESTS: readonly RelayActuatorDef[] = Object.
   },
   {
     id: 'purge_valve_on',
-    title: 'Клапан продувки бака',
+    title: 'Клапан продувки адсорбера',
     subtitle: 'Проверка клапана вентиляции бака (3\u00A0сек)',
     iconClass: 'act-icon-purge',
-    iconTitle: 'Клапан продувки бака'
+    iconTitle: 'Клапан продувки адсорбера'
   },
   {
     id: 'o2_heater1_on',
@@ -500,10 +500,10 @@ export const EMS3120_RELAY_ACTUATOR_TESTS: readonly RelayActuatorDef[] = Object.
   },
   {
     id: 'purge_valve_on',
-    title: 'Клапан продувки бака',
+    title: 'Клапан продувки адсорбера',
     subtitle: 'Проверка клапана паров топлива (3\u00A0сек)',
     iconClass: 'act-icon-purge',
-    iconTitle: 'Клапан продувки бака'
+    iconTitle: 'Клапан продувки адсорбера'
   },
   {
     id: 'ac_on',

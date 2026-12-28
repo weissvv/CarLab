@@ -90,7 +90,7 @@ export const STANDARD_WIDGETS_CATALOG: readonly DashboardWidgetMeta[] = Object.f
   },
   {
     id: 'cycle-air',
-    title: 'Воздух за такт',
+    title: 'Цикловой воздух',
     category: 'air',
     desc: 'Наполнение цилиндра воздухом за один такт (мг/такт)',
     groups: ['m73', 'vaz_kline', 'obd2'],
@@ -142,7 +142,7 @@ export const STANDARD_WIDGETS_CATALOG: readonly DashboardWidgetMeta[] = Object.f
   },
   {
     id: 'temp',
-    title: 'Температура двигателя',
+    title: 'Температура ОЖ',
     category: 'ignition',
     desc: 'Температура охлаждающей жидкости со шкалой',
     groups: ['m73', 'vaz_kline', 'vag', 'obd2'],
@@ -233,7 +233,7 @@ export const STANDARD_WIDGETS_CATALOG: readonly DashboardWidgetMeta[] = Object.f
   },
   {
     id: 'purge-rate',
-    title: 'Продувка бака',
+    title: 'Продувка адсорбера',
     category: 'fuel',
     desc: 'Степень открытия клапана вентиляции бака (%)',
     groups: ['m73', 'obd2'],

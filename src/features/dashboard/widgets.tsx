@@ -194,7 +194,7 @@ export function DashboardWidgetContent({ widgetId, loggerHost }: DashboardWidget
     case 'cycle-air':
       return (
         <SimpleTile
-          label="Воздух за такт"
+          label="Цикловой воздух"
           id="valCycleAir"
           value={cycleAir.value.toFixed(1)}
           unit="мг/такт"
@@ -246,7 +246,7 @@ export function DashboardWidgetContent({ widgetId, loggerHost }: DashboardWidget
       );
     case 'iac':
       return (
-        <SimpleTile label="Холостой ход" id="valIac" value={String(iacSteps.value)} unit="шагов" />
+        <SimpleTile label="Регулятор ХХ" id="valIac" value={String(iacSteps.value)} unit="шагов" />
       );
     case 'frl-load':
       return (
@@ -291,7 +291,7 @@ export function DashboardWidgetContent({ widgetId, loggerHost }: DashboardWidget
     case 'purge-rate':
       return (
         <SimpleTile
-          label="Продувка бака"
+          label="Продувка адсорбера"
           id="valPurgeRate"
           value={purgeRate.value.toFixed(1)}
           unit="%"

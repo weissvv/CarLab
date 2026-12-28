@@ -132,7 +132,7 @@ export const FLAGS_CATALOG: readonly EcuFlagMeta[] = Object.freeze([
     alert: true,
     groups: ['m73', 'vaz_kline']
   },
-  { id: 'flagO2Ready', flagKey: 'o2Ready', label: 'Датчик кислорода 1 готов', groups: ['m73'] },
+  { id: 'flagO2Ready', flagKey: 'o2Ready', label: 'Лямбда 1 готова', groups: ['m73'] },
   { id: 'flagAc', flagKey: 'ac', label: 'Кондиционер', groups: ['m73'] },
   {
     id: 'flagFullLoad',
@@ -140,13 +140,13 @@ export const FLAGS_CATALOG: readonly EcuFlagMeta[] = Object.freeze([
     label: 'Полная нагрузка',
     groups: ['m73', 'vaz_kline']
   },
-  { id: 'flagPurgeActive', flagKey: 'purgeActive', label: 'Продувка бака', groups: ['m73'] },
+  { id: 'flagPurgeActive', flagKey: 'purgeActive', label: 'Продувка адсорбера', groups: ['m73'] },
   { id: 'flagRoughRoad', flagKey: 'roughRoadFlag', label: 'Неровная дорога', groups: ['m73'] },
   { id: 'flagO2Loop2', flagKey: 'o2_2_loop', label: 'Контроль катализатора', groups: ['m73'] },
   {
     id: 'flagO2Ready2',
     flagKey: 'o2_2_ready',
-    label: 'Датчик кислорода 2 готов',
+    label: 'Лямбда 2 готова',
     groups: ['m73'],
     defaultHidden: true
   },
