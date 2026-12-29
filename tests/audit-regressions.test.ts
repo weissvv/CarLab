@@ -1240,7 +1240,7 @@ describe('Audit regressions: Critical & High fixes', () => {
       }
     };
     mem.set('carlab_bcm_config_backups_v1', JSON.stringify({ bcm_41: { savedAt: 1 } }));
-    const exported = exportSettingsBackup(storage, 'v70.3');
+    const exported = exportSettingsBackup(storage, 'v70.4');
     expect(exported.entries.carlab_bcm_config_backups_v1).toBeDefined();
 
     // Восстанавливаем старый бэкап без ключа ЦБКЭ — локальный снимок ЦБКЭ должен сохраниться

@@ -20,7 +20,7 @@ export const SHARD_PROFILES: readonly CatalogProfileDefinition[] = [
   {
     id: 'mitsubishi_can',
     name: 'Mitsubishi CAN (Outlander / Lancer / ASX — CVT + 4WD)',
-    shortBadge: 'Mitsub.',
+    shortBadge: 'Mitsu',
     brand: 'Mitsubishi',
     models: ['Outlander XL', 'Outlander III', 'Lancer X', 'ASX', 'Eclipse Cross', 'Pajero Sport'],
     years: '2007–2024',

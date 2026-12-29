@@ -13,8 +13,8 @@ import vm from 'node:vm';
 import { test } from 'vitest';
 import { ROOT, readStylesCss, loadAppContext, makeTestApp, buildSample6101Hex, makeMockCapacitor } from './helpers/test-env.js';
 
-// 16. Синхронность версии v70.3 и бренда CarLab во всех файлах + 45k RawLogger, src/, без XLSX и UI без msValue
-test('Version 70.3, CarLab branding, src/ layout, CSV-only logger, and UI fixes are consistent across files', () => {
+// 16. Синхронность версии v70.4 и бренда CarLab во всех файлах + 45k RawLogger, src/, без XLSX и UI без msValue
+test('Version 70.4, CarLab branding, src/ layout, CSV-only logger, and UI fixes are consistent across files', () => {
   const htmlSrc = fs.readFileSync(path.join(ROOT, 'index.html'), 'utf8');
   const cssSrc = readStylesCss();
   const sessionTypesSrc = fs.readFileSync(path.join(ROOT, 'src', 'core', 'session-types.ts'), 'utf8');
@@ -36,7 +36,7 @@ test('Version 70.3, CarLab branding, src/ layout, CSV-only logger, and UI fixes 
   assert.ok(
     htmlSrc.includes('<div id="app"></div>') &&
     htmlSrc.includes('<script type="module" src="/src/main.tsx"></script>') &&
-    !htmlSrc.includes('?v=70.3') &&
+    !htmlSrc.includes('?v=70.4') &&
     navbarSrc.includes('CarLab') &&
     navbarSrc.includes('APP_VERSION'),
     'index.html must mount Preact root #app via /src/main.tsx and NavbarHeader must render CarLab + APP_VERSION'
@@ -79,11 +79,11 @@ test('Version 70.3, CarLab branding, src/ layout, CSV-only logger, and UI fixes 
   );
   assert.ok(!htmlSrc.includes('58.0') && !htmlSrc.includes('58.1') && !htmlSrc.includes('59.0') && !htmlSrc.includes('60.0') && !htmlSrc.includes('60.1') && !htmlSrc.includes('btnExportXlsx') && !/приор/i.test(htmlSrc), 'index.html must not contain stale versions, Priora, or XLSX references');
   assert.ok(!htmlSrc.includes('msValue') && !navbarSrc.includes('msValue'), 'Navbar must omit msValue from cadence pill');
-  assert.ok(sessionTypesSrc.includes("APP_VERSION = 'v70.3'"), 'session-types.ts APP_VERSION must be v70.3');
-  assert.ok(rawLogSrc.includes("'v70.3'") && !rawLogSrc.includes("'v61.7'") && !rawLogSrc.includes("'v61.6'") && !rawLogSrc.includes("'v61.5'") && !rawLogSrc.includes("'v61.4'") && !rawLogSrc.includes("'v61.2'") && !rawLogSrc.includes("'v61.1'") && !rawLogSrc.includes("'v61.0'") && !rawLogSrc.includes("'v60.2'") && !rawLogSrc.includes("'v60.1'") && !rawLogSrc.includes("'v60.0'"), 'raw-logger.ts fallback version must be v70.3');
+  assert.ok(sessionTypesSrc.includes("APP_VERSION = 'v70.4'"), 'session-types.ts APP_VERSION must be v70.4');
+  assert.ok(rawLogSrc.includes("'v70.4'") && !rawLogSrc.includes("'v61.7'") && !rawLogSrc.includes("'v61.6'") && !rawLogSrc.includes("'v61.5'") && !rawLogSrc.includes("'v61.4'") && !rawLogSrc.includes("'v61.2'") && !rawLogSrc.includes("'v61.1'") && !rawLogSrc.includes("'v61.0'") && !rawLogSrc.includes("'v60.2'") && !rawLogSrc.includes("'v60.1'") && !rawLogSrc.includes("'v60.0'"), 'raw-logger.ts fallback version must be v70.4');
   assert.ok(logSrc.includes('CarLab_Trip_') && rawLogSrc.includes('CarLab_RawLog_'), 'loggers must export CarLab_*.csv and CarLab_*.txt');
   assert.strictEqual(pkgJson.name, 'carlab', 'package.json name must be carlab');
-  assert.strictEqual(pkgJson.version, '70.3.0', 'package.json version must be 70.3.0');
+  assert.strictEqual(pkgJson.version, '70.4.0', 'package.json version must be 70.4.0');
   assert.strictEqual(manifestJson.name, 'CarLab', 'manifest.json name must be CarLab');
   assert.strictEqual(manifestJson.short_name, 'CarLab', 'manifest.json short_name must be CarLab');
   assert.strictEqual(

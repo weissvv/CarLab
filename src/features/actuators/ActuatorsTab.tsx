@@ -158,7 +158,7 @@ export function ActuatorsTab({ host }: ActuatorsTabProps) {
             type="button"
             onClick={() => host.openEcuPassportModal()}
           >
-            Паспорт авто / Блоки
+            Паспорт авто / VIN
           </button>
           <button
             class="glass-btn btn-glass-secondary btn-compact"
@@ -308,8 +308,9 @@ export function ActuatorsTab({ host }: ActuatorsTabProps) {
                         class="glass-btn btn-glass-secondary reg-action-btn"
                         type="button"
                         data-reg-release={reg.key}
+                        title="Вернуть штатное управление ЭБУ"
                       >
-                        Вернуть штатно
+                        Штатно
                       </button>
                     </div>
                   </div>
@@ -331,7 +332,7 @@ export function ActuatorsTab({ host }: ActuatorsTabProps) {
                             class="act-icon-box act-icon-purge"
                             title="Коррекция топливной смеси (CO)"
                           >
-                            <RegulatorIcon regKey="purge" />
+                            <RegulatorIcon regKey="rco" />
                           </div>
                           <div>
                             <div class="regulator-title">{rco.title}</div>
@@ -455,12 +456,13 @@ export function ActuatorsTab({ host }: ActuatorsTabProps) {
                             class="glass-btn btn-glass-secondary reg-action-btn"
                             type="button"
                             data-rco-release="true"
+                            title="Вернуть штатное управление ЭБУ"
                             disabled={isRcoSaving}
                             onClick={() => {
                               void releaseRcoAction(host);
                             }}
                           >
-                            Вернуть штатно
+                            Штатно
                           </button>
                         </div>
                         <div class="regulator-actions-row" style={{ marginTop: '6px' }}>
@@ -615,8 +617,13 @@ export function ActuatorsTab({ host }: ActuatorsTabProps) {
                   strokeLinejoin="round"
                   aria-hidden="true"
                 >
-                  <path d="M9 3h6v4l-1.5 2v5h-3V9L9 7V3z" />
-                  <path d="M12 14v3M9 18l-2 3M12 18v3M15 18l2 3" />
+                  <path
+                    d="M8.5 2.5h7v4.3l-1.7 2.2v4.5h-3.6V9L8.5 6.8V2.5Z"
+                    fill="currentColor"
+                    fillOpacity="0.24"
+                  />
+                  <path d="M6 5.5h2.5" />
+                  <path d="M12 16v5M8.6 16.4 6 20.6M15.4 16.4 18 20.6" />
                 </svg>
               </span>
               <span>Топливные форсунки</span>
@@ -693,7 +700,13 @@ export function ActuatorsTab({ host }: ActuatorsTabProps) {
                   strokeLinejoin="round"
                   aria-hidden="true"
                 >
-                  <path d="M13 2L4 14h7l-1 8 9-12h-7l1-8z" />
+                  <path d="M12 2.5v3.5" />
+                  <path d="M8 6h8l-1.3 5.2H9.3L8 6Z" fill="currentColor" fillOpacity="0.26" />
+                  <path
+                    d="M12.4 11.2 9.2 16h3.2l-1.2 5.2 4.2-6h-3.2l.2-4Z"
+                    fill="currentColor"
+                    stroke="none"
+                  />
                 </svg>
               </span>
               <span>Катушки зажигания</span>
@@ -746,14 +759,24 @@ export function ActuatorsTab({ host }: ActuatorsTabProps) {
               viewBox="0 0 24 24"
               fill="none"
               stroke="currentColor"
-              strokeWidth="2"
+              strokeWidth="1.8"
               strokeLinecap="round"
               strokeLinejoin="round"
               style={{ marginRight: '6px', verticalAlign: '-3px', color: 'var(--apple-rose)' }}
               aria-hidden="true"
             >
-              <path d="M3 12a9 9 0 1 0 9-9 9.75 9.75 0 0 0-6.74 2.74L3 8" />
-              <path d="M3 3v5h5" />
+              <rect
+                x="6"
+                y="6"
+                width="12"
+                height="12"
+                rx="2.4"
+                fill="currentColor"
+                fillOpacity="0.16"
+              />
+              <path d="M9.5 3v3M14.5 3v3M9.5 18v3M14.5 18v3M3 9.5h3M3 14.5h3M18 9.5h3M18 14.5h3" />
+              <path d="M14.7 10.7a3 3 0 1 0 .2 3.1" strokeWidth="1.75" />
+              <path d="M15 8.7v2.3h-2.3" strokeWidth="1.75" />
             </svg>
             <span>
               {catalog.hasSeparateControllerReset

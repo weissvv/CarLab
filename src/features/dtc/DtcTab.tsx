@@ -102,13 +102,17 @@ export function DtcTab({ host }: DtcTabProps) {
                   viewBox="0 0 24 24"
                   fill="none"
                   stroke="currentColor"
-                  strokeWidth="2"
+                  strokeWidth="1.9"
                   strokeLinecap="round"
                   strokeLinejoin="round"
                   aria-hidden="true"
                 >
-                  <path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z" />
-                  <path d="m9 12 2 2 4-4" />
+                  <path
+                    d="M12 2.8 4.8 5.6v5.8c0 5.1 3.2 8.7 7.2 10.1 4-1.4 7.2-5 7.2-10.1V5.6L12 2.8Z"
+                    fill="currentColor"
+                    fillOpacity="0.18"
+                  />
+                  <path d="M8.7 12.2l2.3 2.3 4.6-4.8" strokeWidth="2.2" />
                 </svg>
               </div>
               <div class="dtc-clean-body">
@@ -203,13 +207,14 @@ export function DtcTab({ host }: DtcTabProps) {
                   viewBox="0 0 24 24"
                   fill="none"
                   stroke="currentColor"
-                  strokeWidth="1.65"
+                  strokeWidth="1.7"
                   strokeLinecap="round"
                   strokeLinejoin="round"
                   aria-hidden="true"
                 >
-                  <path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z" />
-                  <path d="M9.5 12.2 11.3 14l3.5-4" />
+                  <circle cx="10.8" cy="10.8" r="6.8" fill="currentColor" fillOpacity="0.14" />
+                  <path d="M15.8 15.8l4.4 4.4" strokeWidth="2.1" />
+                  <path d="M7.2 11h1.5l1.1-2.5 1.7 4.8 1.3-2.3h1.5" strokeWidth="1.65" />
                 </svg>
               ) : (
                 <svg
@@ -224,9 +229,15 @@ export function DtcTab({ host }: DtcTabProps) {
                   strokeLinejoin="round"
                   aria-hidden="true"
                 >
-                  <path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z" />
-                  <path d="M12 8v4" />
-                  <path d="M12 16h.01" />
+                  <path
+                    d="M9 7.5h6l1.8 4.2a2.5 2.5 0 0 1-2.3 3.5h-5a2.5 2.5 0 0 1-2.3-3.5L9 7.5Z"
+                    fill="currentColor"
+                    fillOpacity="0.14"
+                  />
+                  <path d="M10.2 10.6h3.6M10.8 12.8h2.4" strokeOpacity="0.7" />
+                  <path d="M12 15.2v5.3" />
+                  <path d="M7.8 4.8a6.2 6.2 0 0 1 8.4 0" strokeOpacity="0.65" />
+                  <path d="M10.2 6.5a2.8 2.8 0 0 1 3.6 0" strokeOpacity="0.85" />
                 </svg>
               )}
               <span class="empty-state-text">{dtcIdleMessage.value}</span>

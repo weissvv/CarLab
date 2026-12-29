@@ -306,10 +306,10 @@ export function showCadenceInfo(host: ConnectionHost): void {
   const suffix = host.getM73SuffixSupported();
   const suffixInfo =
     suffix === true
-      ? 'Включено (максимальная скорость)'
+      ? 'включено (максимальная скорость)'
       : suffix === false
-        ? 'Отключено адаптером'
-        : 'Определяется...';
+        ? 'отключено адаптером'
+        : 'определяется…';
   void openAlert(
     `Режим обновления данных: Быстрый (${APP_VERSION})\n\n` +
       `• Подключение: ${host.getTransportLabel()}\n` +

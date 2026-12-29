@@ -210,7 +210,7 @@ export const PROFILE_CATALOG_INDEX: readonly ProfileCatalogIndexEntry[] = [
     id: 'mitsubishi_can',
     shardId: 'mitsubishi',
     name: 'Mitsubishi CAN (Outlander / Lancer / ASX — CVT + 4WD)',
-    shortBadge: 'Mitsub.',
+    shortBadge: 'Mitsu',
     brand: 'Mitsubishi',
     models: ['Outlander XL/III', 'Lancer X', 'ASX', 'Eclipse Cross', 'Pajero Sport'],
     years: '2007–2024',

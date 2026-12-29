@@ -54,9 +54,10 @@ function SpeedTestModalContent() {
                 : 'glass-btn btn-glass-secondary btn-compact speedtest-mode-btn'
             }
             type="button"
+            title="Разгон 0–100 км/ч и 402 м"
             onClick={() => setSpeedTestMode('accel')}
           >
-            Разгон (0–100 / 402 м)
+            {'Разгон (0\u2011100)'}
           </button>
           <button
             id="speedTestModeBrake"
@@ -66,9 +67,10 @@ function SpeedTestModalContent() {
                 : 'glass-btn btn-glass-secondary btn-compact speedtest-mode-btn'
             }
             type="button"
+            title="Торможение 100–0 км/ч"
             onClick={() => setSpeedTestMode('brake')}
           >
-            Торможение (100–0)
+            {'Торможение (100\u20110)'}
           </button>
         </div>
 
@@ -114,7 +116,7 @@ function SpeedTestModalContent() {
             </span>
           </div>
           <div class="speedtest-tile">
-            <span class="speedtest-lbl">Торможение 100–0</span>
+            <span class="speedtest-lbl">{'Торможение 100\u20110'}</span>
             <span class="speedtest-num" id="stBrake100_0">
               {r.brake100_0Time !== null
                 ? `${r.brake100_0Time.toFixed(2)} с (${r.brake100_0DistM} м)`

@@ -180,15 +180,19 @@ export function LiquidDock({ host }: LiquidDockProps) {
             >
               <path
                 class="svg-duotone"
-                d="M5.2 18.2a9.5 9.5 0 1 1 13.6 0Z"
+                d="M5.2 18.4a9.2 9.2 0 1 1 13.6 0H5.2Z"
                 fill="currentColor"
                 stroke="none"
               />
-              <path d="M4.93 18.5A9.8 9.8 0 1 1 19.07 18.5" />
-              <path d="M16.8 6.8A7.2 7.2 0 0 1 19.2 12" strokeOpacity="0.55" strokeWidth="2.2" />
-              <path class="dock-needle" d="M12 13l4.6-4.2" strokeWidth="2.1" />
+              <path d="M4.9 18.4A9.6 9.6 0 1 1 19.1 18.4" />
+              <path d="M17.2 7.6A6.8 6.8 0 0 1 18.8 13" strokeOpacity="0.5" strokeWidth="2.1" />
+              <path
+                d="M12 5.4v1.4M6.7 7.7l1 1M5.4 13h1.4"
+                strokeWidth="1.55"
+                strokeOpacity="0.65"
+              />
+              <path class="dock-needle" d="M12 13l4.4-4.4" strokeWidth="2.15" />
               <circle cx="12" cy="13" r="2.1" fill="currentColor" stroke="none" />
-              <path d="M12 4.4v1.4M6.8 6.8l1 1" strokeWidth="1.6" strokeOpacity="0.7" />
             </svg>
           </span>
           <span class="dock-label">Панель</span>
@@ -249,10 +253,20 @@ export function LiquidDock({ host }: LiquidDockProps) {
               strokeLinejoin="round"
               aria-hidden="true"
             >
-              <path d="M3 12h2.5l2.2-5.5 3.1 11 2.8-8.2 2.1 2.7H21" strokeWidth="2" />
-              <circle cx="7.7" cy="6.5" r="1.4" fill="currentColor" stroke="none" />
-              <circle cx="10.8" cy="17.5" r="1.4" fill="currentColor" stroke="none" />
-              <circle cx="13.6" cy="9.3" r="1.4" fill="currentColor" stroke="none" />
+              <rect
+                class="svg-duotone"
+                x="3"
+                y="4.5"
+                width="18"
+                height="15"
+                rx="3.5"
+                fill="currentColor"
+                stroke="none"
+              />
+              <rect x="3" y="4.5" width="18" height="15" rx="3.5" />
+              <path d="M5.5 12h2.3l1.9-4.2 2.8 8.4 2.3-5.6 1.6 1.4h2.1" strokeWidth="1.9" />
+              <circle cx="9.7" cy="7.8" r="1.15" fill="currentColor" stroke="none" />
+              <circle cx="14.8" cy="10.6" r="1.15" fill="currentColor" stroke="none" />
             </svg>
           </span>
           <span class="dock-label">АЦП</span>
@@ -270,26 +284,29 @@ export function LiquidDock({ host }: LiquidDockProps) {
               viewBox="0 0 24 24"
               fill="none"
               stroke="currentColor"
-              strokeWidth="1.85"
+              strokeWidth="1.8"
               strokeLinecap="round"
               strokeLinejoin="round"
               aria-hidden="true"
             >
-              <rect
+              <circle
                 class="svg-duotone"
-                x="5"
-                y="3.5"
-                width="14"
-                height="8.5"
-                rx="2.2"
+                cx="12"
+                cy="12"
+                r="7.4"
                 fill="currentColor"
                 stroke="none"
               />
-              <rect x="5" y="3.5" width="14" height="8.5" rx="2.2" />
-              <line x1="8" y1="7" x2="16" y2="7" strokeOpacity="0.65" />
-              <path d="M10.2 12l-1.4 5.2M13.8 12l1.4 5.2" />
-              <circle cx="12" cy="18.5" r="2.5" />
-              <circle cx="12" cy="18.5" r="0.9" fill="currentColor" stroke="none" />
+              <path
+                d="M12 3.2v1.9M12 18.9v1.9M3.2 12h1.9M18.9 12h1.9M5.8 5.8l1.35 1.35M16.85 16.85l1.35 1.35M18.2 5.8l-1.35 1.35M7.15 16.85L5.8 18.2"
+                strokeWidth="2"
+              />
+              <circle cx="12" cy="12" r="6.8" />
+              <path
+                d="M12.7 8.4L9.8 12.4h2.5l-.9 3.2 3-4h-2.5l.8-3.2Z"
+                fill="currentColor"
+                stroke="none"
+              />
             </svg>
           </span>
           <span class="dock-label">Тесты</span>

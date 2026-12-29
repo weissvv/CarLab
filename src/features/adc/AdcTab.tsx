@@ -302,15 +302,23 @@ function AdcTabContent({ host }: AdcTabProps) {
                 viewBox="0 0 24 24"
                 fill="none"
                 stroke="currentColor"
-                strokeWidth="2.2"
+                strokeWidth="2"
                 strokeLinecap="round"
                 strokeLinejoin="round"
                 style={{ marginRight: '4px' }}
                 aria-hidden="true"
               >
-                <circle cx="12" cy="12" r="10" />
-                <line x1="12" y1="16" x2="12" y2="12" />
-                <line x1="12" y1="8" x2="12.01" y2="8" />
+                <path
+                  d="M12 6.5c-2-1.7-5-2.2-8-1.5v13c3-.7 6-.2 8 1.5 2-1.7 5-2.2 8-1.5V5c-3-.7-6-.2-8 1.5Z"
+                  fill="currentColor"
+                  fillOpacity="0.16"
+                />
+                <path d="M12 6.5v13" />
+                <path
+                  d="M6.8 10h2.4M6.8 13.5h2.4M14.8 10h2.4"
+                  strokeOpacity="0.7"
+                  strokeWidth="1.7"
+                />
               </svg>
               <span>Справка</span>
             </button>

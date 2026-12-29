@@ -205,6 +205,7 @@ export function BodyModulesPanel({ host }: BodyModulesPanelProps) {
             id="btnConnectSingleBody"
             class="glass-btn btn-glass-secondary"
             type="button"
+            title="Подключить выбранный блок"
             disabled={!connected || scanBusy || !selectedModule}
             onClick={() => {
               if (selectedModule) {
@@ -212,7 +213,7 @@ export function BodyModulesPanel({ host }: BodyModulesPanelProps) {
               }
             }}
           >
-            Подключить выбранный
+            Подключить
           </button>
         </div>
       </div>
@@ -271,11 +272,16 @@ export function BodyModulesPanel({ host }: BodyModulesPanelProps) {
             value={selectedModule?.id || ''}
             onChange={(e) => selectBodyModuleAction((e.currentTarget as HTMLSelectElement).value)}
           >
-            {visibleModules.map((m) => (
-              <option key={m.id} value={m.id}>
-                {`${m.group} • ${m.name} (${m.bus === 'CAN' ? 'CAN' : 'K-Line'})`}
-              </option>
-            ))}
+            {visibleModules.map((m) => {
+              const showGroup =
+                group === 'ALL' && !m.name.toLowerCase().startsWith(m.group.toLowerCase());
+              const label = showGroup ? `${m.group} · ${m.name}` : m.name;
+              return (
+                <option key={m.id} value={m.id}>
+                  {`${label} (${m.bus === 'CAN' ? 'CAN' : 'K-Line'})`}
+                </option>
+              );
+            })}
           </select>
           {selectedModule ? (
             <button

@@ -434,11 +434,11 @@ html.native-android-app body {
 
 .btn-primary-glass:disabled {
   background: rgba(255, 255, 255, 0.06);
-  color: var(--text-tertiary);
-  border-color: rgba(255, 255, 255, 0.1);
-  border-top-color: rgba(255, 255, 255, 0.14);
+  color: var(--text-primary);
+  border-color: rgba(255, 255, 255, 0.12);
+  border-top-color: rgba(255, 255, 255, 0.16);
   box-shadow: none;
-  opacity: 0.6;
+  opacity: 0.5;
 }
 
 .btn-glass-secondary {
@@ -494,7 +494,7 @@ html.native-android-app body {
   min-height: 0;
   overflow-y: auto;
   overflow-x: hidden;
-  padding: 8px max(12px, env(safe-area-inset-right, 0px)) calc(env(safe-area-inset-bottom, 0px) + 84px) max(12px, env(safe-area-inset-left, 0px));
+  padding: 8px max(12px, env(safe-area-inset-right, 0px)) calc(env(safe-area-inset-bottom, 0px) + 104px) max(12px, env(safe-area-inset-left, 0px));
   -webkit-overflow-scrolling: touch;
 }
 

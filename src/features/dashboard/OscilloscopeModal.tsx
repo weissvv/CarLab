@@ -105,10 +105,11 @@ function OscilloscopeModalContent({ engine }: { engine: OscilloscopeEngine }) {
         >
           {channelEntries.map(([id, item]) => {
             const u = engine.getDisplayUnit(item);
+            const label = item.shortTitle || item.title;
             return (
               <option key={id} value={id}>
-                {item.title}
-                {u ? ` — (${u})` : ''}
+                {label}
+                {u ? ` (${u})` : ''}
               </option>
             );
           })}
@@ -147,7 +148,7 @@ function OscilloscopeModalContent({ engine }: { engine: OscilloscopeEngine }) {
                   fill="currentColor"
                   aria-hidden="true"
                 >
-                  <polygon points="6,4 20,12 6,20" />
+                  <path d="M7.8 4.9c-1.1-.65-2.5.14-2.5 1.42v11.36c0 1.28 1.4 2.07 2.5 1.42l9.9-5.68c1.1-.63 1.1-2.21 0-2.84L7.8 4.9Z" />
                 </svg>
               ) : (
                 <svg
@@ -157,8 +158,8 @@ function OscilloscopeModalContent({ engine }: { engine: OscilloscopeEngine }) {
                   fill="currentColor"
                   aria-hidden="true"
                 >
-                  <rect x="6" y="4" width="4" height="16" rx="1" />
-                  <rect x="14" y="4" width="4" height="16" rx="1" />
+                  <rect x="5.5" y="4.5" width="4.5" height="15" rx="2" />
+                  <rect x="14" y="4.5" width="4.5" height="15" rx="2" />
                 </svg>
               )}
             </span>
@@ -177,13 +178,13 @@ function OscilloscopeModalContent({ engine }: { engine: OscilloscopeEngine }) {
               viewBox="0 0 24 24"
               fill="none"
               stroke="currentColor"
-              strokeWidth="2.2"
+              strokeWidth="2.15"
               strokeLinecap="round"
               strokeLinejoin="round"
               aria-hidden="true"
             >
-              <path d="M3 12a9 9 0 1 0 3-6.7L3 8" />
-              <path d="M3 3v5h5" />
+              <path d="M4.5 12a7.5 7.5 0 1 0 2.1-5.2L4.2 9" />
+              <path d="M4 4.5V9h4.5" />
             </svg>
             <span>Сброс</span>
           </button>
@@ -221,13 +222,15 @@ function OscilloscopeModalContent({ engine }: { engine: OscilloscopeEngine }) {
               viewBox="0 0 24 24"
               fill="none"
               stroke="currentColor"
-              strokeWidth="2.2"
+              strokeWidth="2.15"
               strokeLinecap="round"
               strokeLinejoin="round"
               aria-hidden="true"
             >
-              <path d="m7 15 5 5 5-5" />
-              <path d="m7 9 5-5 5 5" />
+              <path d="M5 3.5h14M5 20.5h14" strokeOpacity="0.6" />
+              <path d="M12 6.8v10.4" />
+              <path d="M8.8 10L12 6.8 15.2 10" />
+              <path d="M8.8 14L12 17.2 15.2 14" />
             </svg>
             <span>{isAutoScale ? 'Авто' : 'Фикс. шкала'}</span>
           </button>

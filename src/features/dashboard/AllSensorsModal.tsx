@@ -228,7 +228,7 @@ export function AllSensorsPanel() {
           type="text"
           id="allSensorsSearchInput"
           class="gallery-search-input"
-          placeholder="Поиск по названию датчика (например: масло, нагрузка, давление)..."
+          placeholder="Поиск датчика (масло, давление…)"
           autoComplete="off"
           aria-label="Поиск датчиков"
           value={query}

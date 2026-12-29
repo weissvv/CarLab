@@ -47,8 +47,9 @@
 .dtc-panel-header .panel-btns .glass-btn {
   width: 100%;
   justify-content: center;
-  padding: 10px 12px;
-  font-size: 0.85rem;
+  padding: 9px 10px;
+  font-size: 0.81rem;
+  line-height: 1.2;
 }
 
 .dtc-scroll-list {
@@ -110,9 +111,16 @@
 /* Матрица пропусков зажигания */
 .cyl-matrix {
   display: grid;
-  grid-template-columns: repeat(4, 1fr);
+  grid-template-columns: repeat(4, minmax(0, 1fr));
   gap: 8px;
   margin-top: 8px;
+}
+
+@media (max-width: 359px) {
+  .cyl-matrix {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 6px;
+  }
 }
 
 .cyl-tile {
@@ -235,13 +243,24 @@
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 12px;
+  gap: 10px;
 }
 
 .adc-summary-lead {
   display: flex;
   align-items: center;
-  gap: 12px;
+  gap: 10px;
+  min-width: 0;
+  flex: 1 1 auto;
+}
+
+.adc-summary-lead > div {
+  min-width: 0;
+}
+
+.adc-summary-header .glass-btn {
+  flex-shrink: 0;
+  white-space: nowrap;
 }
 
 .adc-status-orb {
@@ -336,18 +355,17 @@
 .adc-title-line {
   display: flex;
   align-items: center;
-  gap: 8px;
-  flex-wrap: nowrap;
+  gap: 4px 8px;
+  flex-wrap: wrap;
   min-width: 0;
-  overflow: hidden;
 }
 
 .adc-title-line strong {
   margin: 0;
   display: block;
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
+  white-space: normal;
+  line-height: 1.25;
+  overflow-wrap: break-word;
   min-width: 0;
 }
 
@@ -570,7 +588,8 @@
 
 .reg-value-input {
   width: 72px;
-  min-width: 0;
+  min-width: 58px;
+  flex-shrink: 0;
   max-width: 100%;
   padding: 4px 6px;
   background: rgba(255, 255, 255, 0.06);
@@ -590,6 +609,7 @@
 
 .reg-value-input.reg-value-input-rco {
   width: 82px;
+  min-width: 72px;
 }
 
 .reg-value-input::-webkit-outer-spin-button,
@@ -618,10 +638,47 @@
 
 .reg-action-btn {
   flex: 1;
-  padding: 10px 8px;
-  font-size: 0.82rem;
+  min-width: 0;
+  padding: 9px 6px;
+  font-size: 0.8rem;
   font-weight: 600;
   border-radius: 12px;
+  white-space: nowrap;
+}
+
+@media (max-width: 359px) {
+  .regulator-controls-row {
+    gap: 6px;
+    padding: 5px 6px;
+  }
+  .reg-step-btn {
+    min-width: 44px;
+    height: 38px;
+    min-height: 38px;
+    padding: 0 8px;
+    font-size: 0.82rem;
+  }
+  .reg-value-display {
+    flex-direction: column;
+    align-items: center;
+    gap: 1px;
+  }
+  .reg-value-input {
+    width: 66px;
+    min-width: 60px;
+    font-size: 0.98rem;
+    padding: 3px 4px;
+  }
+  .reg-value-unit {
+    font-size: 0.68rem;
+  }
+  .regulator-actions-row {
+    gap: 5px;
+  }
+  .reg-action-btn {
+    padding: 8px 4px;
+    font-size: 0.74rem;
+  }
 }
 
 .regulator-card.regulator-active button[data-reg-release] {
@@ -730,6 +787,16 @@
   justify-content: center;
   white-space: nowrap;
   padding: 6px 10px;
+}
+
+@media (max-width: 359px) {
+  .terminal-actions {
+    gap: 5px;
+  }
+  .terminal-actions .glass-btn {
+    padding: 6px 6px;
+    font-size: 0.72rem;
+  }
 }
 
 .terminal-display-glass {

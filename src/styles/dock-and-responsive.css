@@ -306,6 +306,12 @@ body.keyboard-open .dock-peek-handle {
     padding: 0 7px !important;
     font-size: 0.71rem !important;
   }
+  .hero-card {
+    padding: 12px 11px;
+  }
+  .micro-header {
+    font-size: 0.72rem;
+  }
   .hero-value {
     font-size: 2.15rem;
   }
@@ -318,6 +324,7 @@ body.keyboard-open .dock-peek-handle {
   .peak-badge, .gear-badge {
     font-size: 0.62rem;
     padding: 2px 5px;
+    flex-shrink: 0;
   }
   .osc-hud-tile .hud-value {
     font-size: 0.9rem;
@@ -326,13 +333,57 @@ body.keyboard-open .dock-peek-handle {
 
 @media (max-width: 360px) {
   .glass-navbar {
-    padding: calc(env(safe-area-inset-top, 0px) + 5px) max(8px, env(safe-area-inset-right, 0px)) 5px max(8px, env(safe-area-inset-left, 0px));
+    padding: calc(env(safe-area-inset-top, 0px) + 5px) max(6px, env(safe-area-inset-right, 0px)) 5px max(6px, env(safe-area-inset-left, 0px));
+    gap: 3px;
+  }
+  .navbar-brand {
+    gap: 4px;
+  }
+  .brand-title-row {
+    gap: 3px;
+  }
+  .brand-name {
+    font-size: 0.78rem;
+  }
+  .app-version-badge {
+    font-size: 0.5rem;
+  }
+  .profile-pill-btn {
+    padding: 2px 5px;
+    font-size: 0.6rem;
+    flex-shrink: 0;
   }
   .navbar-right {
-    gap: 3px;
+    gap: 2px;
+  }
+  .cadence-pill {
+    padding: 0 4px;
+    height: 25px;
+    gap: 2px;
+  }
+  .cadence-num {
+    font-size: 0.72rem;
+  }
+  .cadence-lbl {
+    font-size: 0.56rem;
+  }
+  .glass-nav-icon-btn {
+    width: 24px;
+    height: 24px;
+    min-width: 24px;
+  }
+  .btn-connect-compact {
+    height: 25px;
+    min-height: 25px !important;
+    padding: 0 5px !important;
+    font-size: 0.65rem !important;
   }
   .hero-grid {
     grid-template-columns: 1fr;
+  }
+  .dock-item {
+    min-height: 46px;
+    padding: 5px 0;
   }
 }
 

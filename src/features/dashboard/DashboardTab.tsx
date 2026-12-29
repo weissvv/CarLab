@@ -167,12 +167,13 @@ function DashboardTabContent({ loggerHost }: DashboardTabProps) {
                   viewBox="0 0 24 24"
                   fill="none"
                   stroke="currentColor"
-                  strokeWidth="2.6"
+                  strokeWidth="2.4"
                   strokeLinecap="round"
                   strokeLinejoin="round"
                   aria-hidden="true"
                 >
-                  <path d="M15 3h6v6M9 21H3v-6M21 3l-7 7M3 21l7-7" />
+                  <path d="M14.5 3.5h6v6M20.5 3.5l-6 6" />
+                  <path d="M9.5 20.5h-6v-6M3.5 20.5l6-6" />
                 </svg>
               </button>
             </div>

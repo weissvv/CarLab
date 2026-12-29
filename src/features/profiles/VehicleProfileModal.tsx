@@ -323,7 +323,7 @@ function VehicleProfileModalContent({ host }: VehicleProfileModalProps) {
             type="search"
             id="profileSearchInput"
             class="glass-input profile-search-input"
-            placeholder="Поиск по марке, модели или коробке (Solaris, вариатор, DSG, Приора…)"
+            placeholder="Марка, модель или ЭБУ…"
             autoComplete="off"
             value={searchRaw}
             onInput={(e) => setProfileSearchQuery(e.currentTarget.value)}
@@ -612,7 +612,7 @@ function VehicleProfileModalContent({ host }: VehicleProfileModalProps) {
                   })
                 }
               >
-                <option value="auto">Авто (лучший доступный способ)</option>
+                <option value="auto">Авто (оптимальный)</option>
                 <option value="fuel_rate_5e">{FUEL_METHOD_LABELS.fuel_rate_5e}</option>
                 <option value="cycle_fuel">{FUEL_METHOD_LABELS.cycle_fuel}</option>
                 <option value="maf_lambda">{FUEL_METHOD_LABELS.maf_lambda}</option>

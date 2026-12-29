@@ -235,10 +235,20 @@ export class OscCanvasRenderer {
 
     if (histLen < 2) {
       if (isModal) {
-        ctx.fillStyle = 'rgba(255, 255, 255, 0.3)';
+        const msg = 'Ожидание потока данных датчика…';
+        const cx = padLeft + drawW / 2;
+        const cy = padTop + drawH / 2;
+        ctx.font = '11px -apple-system, sans-serif';
+        const textW = ctx.measureText(msg).width;
+        const pillW = Math.min(drawW - 8, textW + 18);
+        const pillH = 24;
+        ctx.fillStyle = 'rgba(8, 10, 16, 0.88)';
+        ctx.fillRect(cx - pillW / 2, cy - pillH / 2, pillW, pillH);
+        ctx.fillStyle = 'rgba(255, 255, 255, 0.48)';
         ctx.textAlign = 'center';
-        ctx.font = '12px -apple-system, sans-serif';
-        ctx.fillText('Ожидание потока данных датчика...', w / 2, h / 2);
+        ctx.textBaseline = 'middle';
+        ctx.fillText(msg, cx, cy, drawW - 16);
+        ctx.textBaseline = 'alphabetic';
       }
       ctx.restore();
       return;

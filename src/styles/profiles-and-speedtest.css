@@ -88,8 +88,10 @@
   flex-wrap: nowrap;
   overflow-x: auto;
   gap: 6px;
-  padding: 2px 0 6px;
+  padding: 2px 22px 6px 0;
   scrollbar-width: none;
+  -webkit-mask-image: linear-gradient(to right, #000 0, #000 calc(100% - 22px), transparent 100%);
+  mask-image: linear-gradient(to right, #000 0, #000 calc(100% - 22px), transparent 100%);
 }
 
 .profile-brand-chips::-webkit-scrollbar {
@@ -367,6 +369,11 @@
   margin-top: 10px;
 }
 
+.obd-notice-actions .glass-btn {
+  white-space: nowrap;
+  flex: 1 1 auto;
+}
+
 .passport-grid {
   display: flex;
   flex-direction: column;
@@ -441,6 +448,7 @@
 .units-grid {
   display: grid;
   grid-template-columns: repeat(3, minmax(0, 1fr));
+  align-items: end;
   gap: 8px;
 }
 
@@ -451,16 +459,37 @@
 .unit-field {
   display: flex;
   flex-direction: column;
+  justify-content: flex-end;
   gap: 4px;
+  min-width: 0;
   font-size: 0.72rem;
   color: var(--text-secondary);
 }
 
 .unit-select {
   width: 100%;
+  min-width: 0;
   box-sizing: border-box;
   padding: 6px 8px;
   font-size: 16px;
+}
+
+select.unit-select {
+  flex: 0 0 auto;
+  height: 38px;
+  min-height: 38px;
+  padding: 0 10px;
+  line-height: normal;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  font-family: inherit;
+}
+
+@media (max-width: 479px) {
+  .units-grid-2 {
+    grid-template-columns: 1fr;
+  }
 }
 
 .passport-footer-wrap {
@@ -476,6 +505,47 @@
 
 .speedtest-mode-btn {
   flex: 1;
+  min-width: 0;
+  white-space: nowrap;
+  padding: 8px 8px;
+  font-size: 0.78rem;
+}
+
+@media (max-width: 359px) {
+  .speedtest-mode-row {
+    gap: 5px;
+  }
+  .speedtest-mode-btn {
+    font-size: 0.71rem;
+    padding: 7px 6px;
+  }
+  .speedtest-actions {
+    gap: 5px;
+  }
+  .speedtest-actions .glass-btn {
+    padding: 7px 8px;
+    font-size: 0.74rem;
+  }
+}
+
+@media (max-height: 440px) {
+  .speedtest-hero {
+    padding: 8px 10px;
+    margin-bottom: 8px;
+  }
+  .speedtest-speed-val {
+    font-size: 1.65rem;
+  }
+  .speedtest-grid {
+    gap: 6px;
+    margin-bottom: 8px;
+  }
+  .speedtest-tile {
+    padding: 6px 8px;
+  }
+  .speedtest-num {
+    font-size: 0.96rem;
+  }
 }
 
 .speedtest-hero {
