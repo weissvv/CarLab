@@ -7,6 +7,7 @@ export {
   addedMode06SensorIds,
   addMode06TestAsSensorAction,
   openEcuPassportModalAction,
+  openFreezeFrameModalAction,
   type PassportHost,
   type PassportProtocolLike,
   passportSections,

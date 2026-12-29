@@ -88,87 +88,61 @@ export function parseRecorder2105Bytes(
   const rawFuel = _readU32LE(bytes, 47, len);
   const rawEngineTime = _readU32LE(bytes, 51, len);
 
-  if (schema === 'j72') {
-    const manufactureDate = _decodeAsciiField(bytes, 19, 10);
-    const sparePartCode = _decodeAsciiField(bytes, 29, 7);
-    const engineSerial = _decodeAsciiField(bytes, 36, 7);
-    const startAttemptsCount = len >= 61 ? _readU16LE(bytes, 59, len) : null;
-    const engineStartsCount = len >= 63 ? _readU16LE(bytes, 61, len) : null;
-    const overRevTimeMin = len >= 65 ? _readU16LE(bytes, 63, len) : null;
-    const breakInOverspeed1Min = len >= 67 ? _readU16LE(bytes, 65, len) : null;
-    const breakInOverspeed2Min = len >= 69 ? _readU16LE(bytes, 67, len) : null;
-    const noSpeedSensorMin = len >= 71 ? _readU16LE(bytes, 69, len) : null;
-    const batteryDisconnects = len >= 73 ? _readU16LE(bytes, 71, len) : null;
-    const misfireTimeMin = len >= 75 ? _readU16LE(bytes, 73, len) : null;
-    const noKnockSensorMin = len >= 77 ? _readU16LE(bytes, 75, len) : null;
-    const o2FaultTimeMin = len >= 79 ? _readU16LE(bytes, 77, len) : null;
-    const milTimeMin = len >= 81 ? _readU16LE(bytes, 79, len) : null;
-    // OpenDiag CAN (`se`/`zl`/`jl`/`dn`/`un.java`, cases 21..22): байты 82..83 и 84..85 в Big-Endian (`J0`), сек
-    const starterDriveBefore5KmSec = len >= 84 ? _readU16BE(bytes, 82, len) : null;
-    const starterDriveAfter5KmSec = len >= 86 ? _readU16BE(bytes, 84, len) : null;
-    return {
-      schema: 'j72',
-      vin: _decodeAsciiField(bytes, 2, 17),
-      engineCode: engineSerial,
-      firmwareId: sparePartCode,
-      programDate: manufactureDate,
-      manufactureDate,
-      sparePartCode,
-      engineSerial,
-      totalMileageKm: rawMileage !== null ? _round1(rawMileage / 10.0) : null,
-      totalFuelLiters: rawFuel !== null ? _round2(rawFuel / 100.0) : null,
-      totalEngineTimeMin: rawEngineTime !== null ? rawEngineTime : null,
-      overheatTimeSec: len >= 57 ? _readU16LE(bytes, 55, len) : null,
-      knockTimeMin: len >= 59 ? _readU16LE(bytes, 57, len) : null,
-      overRevCount: startAttemptsCount,
-      startAttemptsCount,
-      engineStartsCount,
-      overRevTimeMin,
-      breakInOverspeed1Min,
-      breakInOverspeed2Min,
-      noSpeedSensorMin,
-      noKnockSensorMin,
-      milTimeMin,
-      misfireTimeMin,
-      o2FaultTimeMin,
-      auxFaultTimeMin: noSpeedSensorMin,
-      batteryDisconnects,
-      highRpmTimeMin: overRevTimeMin,
-      fullLoadTimeMin: null,
-      criticalOverheatMin: null,
-      criticalMisfireMin: null,
-      recorderActive: len >= 82 ? bytes[81] !== 0 : null,
-      starterDriveBefore5KmSec,
-      starterDriveAfter5KmSec,
-      rawLength: len,
-      timestamp: Date.now()
-    };
-  }
+  // Во всех 4 K-Line классах OpenDiag (hk.java, yj.java, kl.java, nm.java) и CAN-классах
+  // используется единая раскладка сервисных записей `param_875..895` (`b[19..42]` и `b[55..85]`).
+  const manufactureDate = _decodeAsciiField(bytes, 19, 10);
+  const sparePartCode = _decodeAsciiField(bytes, 29, 7);
+  const engineSerial = _decodeAsciiField(bytes, 36, 7);
+  const startAttemptsCount = len >= 61 ? _readU16LE(bytes, 59, len) : null;
+  const engineStartsCount = len >= 63 ? _readU16LE(bytes, 61, len) : null;
+  const overRevTimeMin = len >= 65 ? _readU16LE(bytes, 63, len) : null;
+  const breakInOverspeed1Min = len >= 67 ? _readU16LE(bytes, 65, len) : null;
+  const breakInOverspeed2Min = len >= 69 ? _readU16LE(bytes, 67, len) : null;
+  const noSpeedSensorMin = len >= 71 ? _readU16LE(bytes, 69, len) : null;
+  const batteryDisconnects = len >= 73 ? _readU16LE(bytes, 71, len) : null;
+  const misfireTimeMin = len >= 75 ? _readU16LE(bytes, 73, len) : null;
+  const noKnockSensorMin = len >= 77 ? _readU16LE(bytes, 75, len) : null;
+  const o2FaultTimeMin = len >= 79 ? _readU16LE(bytes, 77, len) : null;
+  const milTimeMin = len >= 81 ? _readU16LE(bytes, 79, len) : null;
+  // OpenDiag CAN (`se`/`zl`/`jl`/`dn`/`un.java`, cases 21..22): байты 82..83 и 84..85 в Big-Endian (`J0`), сек
+  const starterDriveBefore5KmSec = len >= 84 ? _readU16BE(bytes, 82, len) : null;
+  const starterDriveAfter5KmSec = len >= 86 ? _readU16BE(bytes, 84, len) : null;
 
   return {
-    schema: 'm73',
+    schema,
     vin: _decodeAsciiField(bytes, 2, 17),
-    engineCode: _decodeAsciiField(bytes, 19, 10),
-    firmwareId: _decodeAsciiField(bytes, 29, 7),
-    programDate: _decodeAsciiField(bytes, 36, 7),
+    engineCode: engineSerial,
+    firmwareId: sparePartCode,
+    programDate: manufactureDate,
+    manufactureDate,
+    sparePartCode,
+    engineSerial,
     totalMileageKm: rawMileage !== null ? _round1(rawMileage / 10.0) : null,
     totalFuelLiters: rawFuel !== null ? _round2(rawFuel / 100.0) : null,
     totalEngineTimeMin: rawEngineTime !== null ? rawEngineTime : null,
-    // Байты 55-56 (u16 LE): время работы двигателя с перегревом хранится в СЕКУНДАХ (в отличие от остальных счётчиков в минутах)
+    // Байты 55-56 (u16 LE): время работы двигателя с перегревом хранится в СЕКУНДАХ
     overheatTimeSec: len >= 57 ? _readU16LE(bytes, 55, len) : null,
     knockTimeMin: len >= 59 ? _readU16LE(bytes, 57, len) : null,
-    overRevCount: len >= 61 ? _readU16LE(bytes, 59, len) : null,
-    engineStartsCount: len >= 63 ? _readU16LE(bytes, 61, len) : null,
-    milTimeMin: len >= 65 ? _readU16LE(bytes, 63, len) : null,
-    misfireTimeMin: len >= 67 ? _readU16LE(bytes, 65, len) : null,
-    o2FaultTimeMin: len >= 69 ? _readU16LE(bytes, 67, len) : null,
-    auxFaultTimeMin: len >= 71 ? _readU16LE(bytes, 69, len) : null,
-    batteryDisconnects: len >= 73 ? _readU16LE(bytes, 71, len) : null,
-    highRpmTimeMin: len >= 75 ? _readU16LE(bytes, 73, len) : null,
-    fullLoadTimeMin: len >= 77 ? _readU16LE(bytes, 75, len) : null,
-    criticalOverheatMin: len >= 79 ? _readU16LE(bytes, 77, len) : null,
-    criticalMisfireMin: len >= 81 ? _readU16LE(bytes, 79, len) : null,
+    overRevCount: startAttemptsCount,
+    startAttemptsCount,
+    engineStartsCount,
+    overRevTimeMin,
+    breakInOverspeed1Min,
+    breakInOverspeed2Min,
+    noSpeedSensorMin,
+    noKnockSensorMin,
+    milTimeMin,
+    misfireTimeMin,
+    o2FaultTimeMin,
+    auxFaultTimeMin: noSpeedSensorMin,
+    batteryDisconnects,
+    highRpmTimeMin: overRevTimeMin,
+    fullLoadTimeMin: null,
+    criticalOverheatMin: null,
+    criticalMisfireMin: null,
     recorderActive: len >= 82 ? bytes[81] !== 0 : null,
+    starterDriveBefore5KmSec,
+    starterDriveAfter5KmSec,
     rawLength: len,
     timestamp: Date.now()
   };

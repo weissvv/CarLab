@@ -77,5 +77,6 @@ registerLazyFeatureHooks({
   reloadSpeedTestFromStorage: () => {
     speedTestEngine.reloadFromStorage();
     syncSnapshot();
-  }
+  },
+  resetSpeedTestSession: resetSpeedTestFeatureState
 });

@@ -8,7 +8,8 @@ export type AdcBarFillClass = 'fill-ok' | 'fill-warn' | 'fill-danger' | 'fill-in
 
 export type AdcOrbStatus = 'ok' | 'warn' | 'danger' | 'neutral';
 
-export type AdcProfileKind = 'm73_hfm5' | 'vaz_can_uds' | 'vaz_can_map' | 'vaz_can_freq_maf';
+export type AdcProfileKind =
+  'm73_hfm5' | 'vaz_r83' | 'vaz_can_uds' | 'vaz_can_map' | 'vaz_can_freq_maf';
 
 export interface AdcRawInput {
   maf?: number | string | null;
@@ -684,9 +685,39 @@ export function evaluateAdcHealth(input: AdcEvaluationInput): AdcEvaluationResul
       null,
       'neutral',
       'Нет данных',
-      'Канал датчика кислорода 1 не передан блоком управления',
+      adcProfile === 'vaz_r83'
+        ? 'Канал потенциометра СО (R83) не передан блоком управления'
+        : 'Канал датчика кислорода 1 не передан блоком управления',
       0
     );
+  } else if (adcProfile === 'vaz_r83') {
+    o2OutSince = 0;
+    const coRatio = Math.min(1, Math.max(0, o2V / 5.0));
+    if (o2V < 0.1) {
+      o2 = buildChannel(
+        o2V,
+        'danger',
+        'Замыкание на массу',
+        'Сигнал потенциометра СО (R83) < 0.1 В. Замыкание цепи на массу',
+        coRatio
+      );
+    } else if (o2V > 4.9) {
+      o2 = buildChannel(
+        o2V,
+        'danger',
+        'Обрыв цепи',
+        'Сигнал потенциометра СО (R83) > 4.9 В. Обрыв цепи потенциометра СО',
+        coRatio
+      );
+    } else {
+      o2 = buildChannel(
+        o2V,
+        'ok',
+        'Норма (СО R83)',
+        'Напряжение потенциометра СО (Россия-83) в рабочем диапазоне (0.1–4.9\u00A0В)',
+        coRatio
+      );
+    }
   } else {
     const o2Ratio = o2V / 1.0;
     if (!skipWindowPush || o2AdcWindow.length === 0) {

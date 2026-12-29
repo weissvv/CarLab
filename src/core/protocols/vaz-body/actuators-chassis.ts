@@ -55,11 +55,13 @@ export const ABS_B80_ACTUATORS: readonly VazBodyActuatorAction[] = Object.freeze
   {
     id: 'abs80_pump',
     label: 'Электродвигатель насоса АБС',
-    description: 'Кратковременный запуск насоса гидроблока АБС',
+    description:
+      'Кратковременный запуск насоса гидроблока АБС (длинный KWP-кадр 13 байт — требуется адаптер STN/vLinker)',
     onCmd: '308000FFFFFA01F41601F401F4',
     offCmd: '308001FFFF0501F41601F401F4',
     durationMs: 1200,
-    requiresDoubleParkingWarning: true
+    requiresDoubleParkingWarning: true,
+    requiresLongKwpTx: true
   }
 ]);
 
@@ -67,13 +69,15 @@ function _makeAbs81Actuator(idHex: string, id: string, label: string): VazBodyAc
   return {
     id,
     label,
-    description: 'Кратковременная проверка элемента системы АБС',
+    description:
+      'Кратковременная проверка элемента системы АБС (длинный KWP-кадр 22 байта — требуется адаптер STN/vLinker)',
     preCmd: '31FBFF',
     onCmd: `31FB0600FFFF00${idHex}000000000064000000${idHex}00000000`,
     offCmd: `31FB0600000000${idHex}000000000064000000${idHex}00000000`,
     releaseCmd: '31FBFF',
     durationMs: 1200,
-    requiresDoubleParkingWarning: true
+    requiresDoubleParkingWarning: true,
+    requiresLongKwpTx: true
   };
 }
 
@@ -100,11 +104,13 @@ function _makeAbs90Actuator(
   return {
     id,
     label,
-    description: 'Кратковременная проверка элемента системы АБС',
+    description:
+      'Кратковременная проверка элемента системы АБС (длинный KWP-кадр 22 байта — требуется адаптер STN/vLinker)',
     onCmd: `31FB0600FFFF00${idHex}00000000${durHex}0000000000000000`,
     offCmd: `31FB0600000000${idHex}00000000${durHex}0000000000000000`,
     durationMs: 1200,
-    requiresDoubleParkingWarning: true
+    requiresDoubleParkingWarning: true,
+    requiresLongKwpTx: true
   };
 }
 
@@ -162,127 +168,8 @@ export const ABS_B90_CAN_ACTUATORS: readonly VazBodyActuatorAction[] = Object.fr
 ]);
 
 /**
- * ИМ АБС/ESP Vesta / XRay / Largus 2 (`740`/`760`) по UDS/KWP IOControl
- * (шаблон `30 <on/off> 00 <ID> 00000000 <dur> 0000000000000000`).
- * Примечание: поддержка конкретных команд ИМ зависит от ревизии прошивки блока Bosch 9.0V.
+ * ИМ АБС/ESP Vesta / XRay / Largus 2 (`740`/`760`):
+ * отключены из соображений безопасности — в эталоне OpenDiag (`rh.java:752`) меню ИМ не подключено,
+ * а черновик `b90vabs_im_menu.xml` содержит неподтверждённые 17–19-байтные шаблоны.
  */
-function _makeAbsEspVestaActuator(
-  idHex: string,
-  durHex: string,
-  onVal: string,
-  offVal: string,
-  id: string,
-  label: string
-): VazBodyActuatorAction {
-  return {
-    id,
-    label,
-    description: 'Кратковременная проверка элемента системы АБС/ESP',
-    onCmd: `30${onVal}00${idHex}00000000${durHex}0000000000000000`,
-    offCmd: `30${offVal}00${idHex}00000000${durHex}0000000000000000`,
-    durationMs: 1200,
-    requiresDoubleParkingWarning: true
-  };
-}
-
-export const ABS_ESP_VESTA_ACTUATORS: readonly VazBodyActuatorAction[] = Object.freeze([
-  _makeAbsEspVestaActuator('03', '01', '00', '11', 'abs90v_lamp_abs', 'Лампа неисправности АБС'),
-  _makeAbsEspVestaActuator('05', '01', '00', '11', 'abs90v_lamp_ebd', 'Лампа тормозной системы'),
-  _makeAbsEspVestaActuator('01', '01', 'FFFF', '0000', 'abs90v_pump_relay', 'Реле гидронасоса АБС'),
-  _makeAbsEspVestaActuator(
-    '30',
-    '0064',
-    'FFFF',
-    '0000',
-    'abs90v_fl_in',
-    'Впускной клапан (переднее левое колесо)'
-  ),
-  _makeAbsEspVestaActuator(
-    '32',
-    '0064',
-    'FFFF',
-    '0000',
-    'abs90v_fl_out',
-    'Выпускной клапан (переднее левое колесо)'
-  ),
-  _makeAbsEspVestaActuator(
-    '34',
-    '0064',
-    'FFFF',
-    '0000',
-    'abs90v_fr_in',
-    'Впускной клапан (переднее правое колесо)'
-  ),
-  _makeAbsEspVestaActuator(
-    '36',
-    '0064',
-    'FFFF',
-    '0000',
-    'abs90v_fr_out',
-    'Выпускной клапан (переднее правое колесо)'
-  ),
-  _makeAbsEspVestaActuator(
-    '38',
-    '0064',
-    'FFFF',
-    '0000',
-    'abs90v_rr_in',
-    'Впускной клапан (заднее правое колесо)'
-  ),
-  _makeAbsEspVestaActuator(
-    '3A',
-    '0064',
-    'FFFF',
-    '0000',
-    'abs90v_rr_out',
-    'Выпускной клапан (заднее правое колесо)'
-  ),
-  _makeAbsEspVestaActuator(
-    '3C',
-    '0064',
-    'FFFF',
-    '0000',
-    'abs90v_rl_in',
-    'Впускной клапан (заднее левое колесо)'
-  ),
-  _makeAbsEspVestaActuator(
-    '3E',
-    '0064',
-    'FFFF',
-    '0000',
-    'abs90v_rl_out',
-    'Выпускной клапан (заднее левое колесо)'
-  ),
-  _makeAbsEspVestaActuator(
-    '4E',
-    '0064',
-    'FFFF',
-    '0000',
-    'abs90v_usv1',
-    'Переключающий клапан тормозного контура 1'
-  ),
-  _makeAbsEspVestaActuator(
-    '50',
-    '0064',
-    'FFFF',
-    '0000',
-    'abs90v_usv2',
-    'Переключающий клапан тормозного контура 2'
-  ),
-  _makeAbsEspVestaActuator(
-    '52',
-    '0064',
-    'FFFF',
-    '0000',
-    'abs90v_hsv1',
-    'Клапан подкачки тормозного контура 1'
-  ),
-  _makeAbsEspVestaActuator(
-    '54',
-    '0064',
-    'FFFF',
-    '0000',
-    'abs90v_hsv2',
-    'Клапан подкачки тормозного контура 2'
-  )
-]);
+export const ABS_ESP_VESTA_ACTUATORS: readonly VazBodyActuatorAction[] = Object.freeze([]);

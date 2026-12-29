@@ -62,7 +62,6 @@ interface ProfilePreviewMeta {
   highlights: readonly string[];
 }
 
-const LEGACY_VAZ_PROFILE_IDS = new Set(['vaz_j5', 'vaz_mp70']);
 const UNIVERSAL_BRAND_KEY = '__universal__';
 
 function matchesQuery(
@@ -133,18 +132,13 @@ function VehicleProfileModalContent({ host }: VehicleProfileModalProps) {
 
   const builtinProfiles = allProfiles.filter((p) => p.builtin);
 
-  const vazProfiles = builtinProfiles.filter(
-    (p) => getProfileCategory(p) === 'vaz' && !LEGACY_VAZ_PROFILE_IDS.has(p.id)
-  );
-  const legacyVazProfiles = builtinProfiles.filter(
-    (p) => getProfileCategory(p) === 'vaz' && LEGACY_VAZ_PROFILE_IDS.has(p.id)
-  );
+  const vazProfiles = builtinProfiles.filter((p) => getProfileCategory(p) === 'vaz');
   const universalForeignProfiles = builtinProfiles.filter(
     (p) => getProfileCategory(p) === 'foreign'
   );
   const baseVagTp20Profile = builtinProfiles.find((p) => p.id === 'vag_tp20') ?? null;
 
-  const domesticTotal = vazProfiles.length + legacyVazProfiles.length;
+  const domesticTotal = vazProfiles.length;
   const foreignTotal =
     universalForeignProfiles.length + catalogIndex.length + (baseVagTp20Profile ? 1 : 0);
 
@@ -268,7 +262,7 @@ function VehicleProfileModalContent({ host }: VehicleProfileModalProps) {
   // Глобальный поиск по всем разделам, если пользователь ввёл запрос
   const searchResults = (() => {
     if (!searchTrimmed) return null;
-    const matchedDomestic = [...vazProfiles, ...legacyVazProfiles].filter((p) =>
+    const matchedDomestic = vazProfiles.filter((p) =>
       matchesQuery(searchTrimmed, [p.name, p.shortBadge, p.group, p.description])
     );
     const matchedUniversal = [
@@ -396,19 +390,10 @@ function VehicleProfileModalContent({ host }: VehicleProfileModalProps) {
 
               {activeTab === 'domestic' && (
                 <>
-                  <div class="profile-section-label">ВАЗ / LADA</div>
+                  <div class="profile-section-label">ВАЗ / LADA (ЭБУ двигателя)</div>
                   <div class="profile-cat-list">
                     {vazProfiles.map((prof) => renderVehicleCard(prof))}
                   </div>
-
-                  {legacyVazProfiles.length > 0 && (
-                    <>
-                      <div class="profile-section-label">Классические ВАЗ (1997–2005)</div>
-                      <div class="profile-cat-list">
-                        {legacyVazProfiles.map((prof) => renderVehicleCard(prof))}
-                      </div>
-                    </>
-                  )}
                 </>
               )}
 

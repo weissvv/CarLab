@@ -73,16 +73,9 @@ export interface Mp70RamChannelDef {
   customSensorKey?: string;
 }
 
-/** Каналы ReadMemoryByAddress Bosch MP7.0 (сервис `23`, адреса `40000001..40000D01`). */
+/** Каналы ReadMemoryByAddress Bosch MP7.0 (сервис `23`, OpenDiag yn.java:53 — 00, 02..07, 0D). */
 export const MP70_RAM_CHANNELS: readonly Mp70RamChannelDef[] = Object.freeze([
   { key: 'maf', cmd: '2340000001', label: 'Сигнал расхода воздуха', scale: 'adc5v' },
-  {
-    key: 'airTemp',
-    cmd: '2340000101',
-    label: 'Сигнал доп. канала 1',
-    scale: 'adc5v',
-    customSensorKey: 'mp70Ram01'
-  },
   { key: 'temp', cmd: '2340000201', label: 'Сигнал температуры двигателя', scale: 'adc5v' },
   { key: 'tps', cmd: '2340000301', label: 'Сигнал положения дросселя', scale: 'adc5v' },
   { key: 'volt', cmd: '2340000401', label: 'Напряжение сети', scale: 'volt' },
@@ -340,16 +333,8 @@ export const VAZ_LEGACY_R83_CUSTOM_PIDS: readonly CustomPidDef[] = Object.freeze
   }
 ]);
 
-/** Дополнительные каналы АЦП RAM (сервис `23`) для Bosch MP7.0. */
+/** Дополнительные каналы АЦП RAM (сервис `23`) для Bosch MP7.0 (OpenDiag yn.java:53). */
 export const VAZ_LEGACY_MP70_RAM_CUSTOM_PIDS: readonly CustomPidDef[] = Object.freeze([
-  {
-    id: 'mp70Ram01',
-    title: 'Дополнительный датчик 1',
-    shortTitle: 'Датчик 1',
-    cmd: '2340000101',
-    unit: 'В',
-    decimals: 3
-  },
   {
     id: 'mp70Ram0D',
     title: 'Сигнал датчика детонации',

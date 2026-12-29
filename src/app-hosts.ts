@@ -72,6 +72,12 @@ export function createCarLabHosts(session: SessionController): CarLabHosts {
     });
   };
 
+  const openFreezeFrame = (): void => {
+    void import('./features/passport/store').then((m) => {
+      m.openFreezeFrameModalAction(passport);
+    });
+  };
+
   const openProfileModal = (): void => {
     const hook = getLazyFeatureHooks().openVehicleProfileModal;
     if (hook) hook();
@@ -166,6 +172,7 @@ export function createCarLabHosts(session: SessionController): CarLabHosts {
       dtcCount.value = Math.max(0, Number(count) || 0);
     },
     openEcuPassportModal: openPassport,
+    openFreezeFrameModal: openFreezeFrame,
     switchTab: (tabId) => session.switchTab(tabId),
     logSys: (type, msg) => session.logSys(type, msg),
     showToast: (msg, durationMs) => showToast(msg, durationMs),

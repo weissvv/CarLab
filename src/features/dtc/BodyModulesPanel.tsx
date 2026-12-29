@@ -315,11 +315,21 @@ export function BodyModulesPanel({ host }: BodyModulesPanelProps) {
                   </div>
                 </div>
                 <span
-                  class={`badge-health ${item.dtcs.length > 0 ? 'badge-health-warn' : 'badge-health-ok'}`}
+                  class={`badge-health ${item.dtcs.length > 0 || item.dtcError ? 'badge-health-warn' : 'badge-health-ok'}`}
                 >
-                  {item.dtcs.length > 0 ? `Ошибок: ${item.dtcs.length}` : 'Ошибок нет'}
+                  {item.dtcError
+                    ? 'DTC недоступны'
+                    : item.dtcs.length > 0
+                      ? `Ошибок: ${item.dtcs.length}`
+                      : 'Ошибок нет'}
                 </span>
               </div>
+
+              {item.dtcError ? (
+                <div class="body-scan-status" style={{ color: 'var(--apple-amber, #f59e0b)' }}>
+                  {item.dtcError}
+                </div>
+              ) : null}
 
               {item.dtcs.length > 0 ? (
                 <div class="body-module-dtcs">
@@ -599,7 +609,10 @@ export function BodyModulesPanel({ host }: BodyModulesPanelProps) {
                       return (
                         <div key={act.id} class="body-actuator-row">
                           <div class="body-actuator-info">
-                            <strong>{act.label}</strong>
+                            <strong>
+                              {act.label}
+                              {act.requiresLongKwpTx ? ' (STN/vLinker)' : ''}
+                            </strong>
                             <span>{act.description}</span>
                           </div>
                           <button

@@ -85,26 +85,39 @@ export function _parseKwpDtcs(
   ecuName: string,
   lookupFn: (code: string) => string
 ): DtcCode[] | null {
-  const bytes = _extractKwpPayload(rawResp, 0x58) || _extractKwpPayload(rawResp, 0x57);
+  const bytes58 = _extractKwpPayload(rawResp, 0x58);
+  const bytes57 = bytes58 ? null : _extractKwpPayload(rawResp, 0x57);
+  const bytes53 = bytes58 || bytes57 ? null : _extractKwpPayload(rawResp, 0x53);
+  const bytes = bytes58 || bytes57 || bytes53;
   if (!bytes || bytes.length < 2) return null;
   const count = bytes[1];
   if (count === 0) return [];
+
+  const payloadLen = bytes.length - 2;
+  const is53 = Boolean(bytes53);
+  // Ответ 0x53 (OpenDiag r6/j3) и 0x58 Калина НОРМА (o6) часто передают коды по 2 байта без байта статуса.
+  const preferTwoByte =
+    (is53 && (payloadLen === count * 2 || payloadLen < count * 3)) ||
+    (!is53 && payloadLen === count * 2);
+
   const dtcs: DtcCode[] = [];
-  for (let i = 2; i + 2 < bytes.length && dtcs.length < count; i += 3) {
-    const b1 = bytes[i];
-    const b2 = bytes[i + 1];
-    const st = bytes[i + 2];
-    if (b1 === 0 && b2 === 0) continue;
-    const code = _formatDtc2Bytes(b1, b2);
-    const isActive = (st & 0x60) !== 0 || (st & 0x01) !== 0;
-    dtcs.push({
-      code,
-      desc: lookupFn(code),
-      ecu: ecuName,
-      statusByte: st,
-      isActive,
-      statusText: isActive ? 'Текущая (KWP)' : 'Сохранённая (KWP)'
-    });
+  if (!preferTwoByte) {
+    for (let i = 2; i + 2 < bytes.length && dtcs.length < count; i += 3) {
+      const b1 = bytes[i];
+      const b2 = bytes[i + 1];
+      const st = bytes[i + 2];
+      if (b1 === 0 && b2 === 0) continue;
+      const code = _formatDtc2Bytes(b1, b2);
+      const isActive = (st & 0x60) !== 0 || (st & 0x01) !== 0;
+      dtcs.push({
+        code,
+        desc: lookupFn(code),
+        ecu: ecuName,
+        statusByte: st,
+        isActive,
+        statusText: isActive ? 'Текущая (KWP)' : 'Сохранённая (KWP)'
+      });
+    }
   }
   if (dtcs.length === 0 && count > 0 && bytes.length >= 2 + count * 2) {
     for (let i = 2; i + 1 < bytes.length && dtcs.length < count; i += 2) {
@@ -116,13 +129,135 @@ export function _parseKwpDtcs(
         code,
         desc: lookupFn(code),
         ecu: ecuName,
-        statusByte: 0x40,
-        isActive: true,
+        statusByte: 0x00,
+        isActive: false,
         statusText: 'Сохранённая (KWP)'
       });
     }
   }
   return dtcs;
+}
+
+function _sliceAscii(bytes: Uint8Array, start: number, end: number): string {
+  const safeEnd = Math.min(bytes.length, end);
+  if (start < 0 || start >= safeEnd) return '';
+  let out = '';
+  for (let i = start; i < safeEnd; i++) {
+    const b = bytes[i];
+    if (b === 0x00 || b === 0xff) continue;
+    if (b >= 0x20 && b <= 0x7e) out += String.fromCharCode(b);
+  }
+  return out.replace(/\s+/g, ' ').trim();
+}
+
+function _sliceHex(hex: string, startHex: number, endHex: number): string {
+  const safeEnd = Math.min(hex.length, endHex);
+  if (startHex < 0 || startHex >= safeEnd) return '';
+  const s = hex.slice(startHex, safeEnd).toUpperCase();
+  if (!/^[0-9A-F]+$/.test(s) || /^(?:00|FF)+$/.test(s)) return '';
+  return s;
+}
+
+function _isMostlyPrintableAscii(bytes: Uint8Array, start = 0): boolean {
+  let meaningful = 0;
+  let printable = 0;
+  for (let i = start; i < bytes.length; i++) {
+    const b = bytes[i];
+    if (b === 0x00 || b === 0xff) continue;
+    meaningful += 1;
+    if (b >= 0x20 && b <= 0x7e) printable += 1;
+  }
+  return meaningful > 0 && printable === meaningful;
+}
+
+/**
+ * Декодирование K-Line паспортов кузовных блоков ВАЗ по эталону OpenDiag:
+ *  - АБС 0x22 (`1A80` -> `5A80`): `t8.java` (короткий 38 Б / длинный 43 Б кадр)
+ *  - SRS 0x2C (`2180` -> `6180`): `n8.java` (BCD/hex обозначение БУ, HW, SW)
+ *  - Климат 0xB1 (`1A80` -> `5A80`): `x8.java` (версия ПО, КС ПО, заводской №)
+ *  - ЦБКЭ 0x41 (`1A80` -> `5A80`, `1AE0` -> `5AE0`): `q9.java` (каталожный №, код ПО, дата, МДВ)
+ */
+export function _decodeKlineBodyIdent(
+  radr: string,
+  cmdHex: string,
+  payloadWithHeader: Uint8Array
+): string {
+  if (payloadWithHeader.length <= 2) return '';
+  const addr = radr.toUpperCase();
+  const cmd = cmdHex.toUpperCase();
+  const data = payloadWithHeader.subarray(2);
+  const dataHex = _bytesToHex(data);
+
+  // АБС Bosch (0x22, 1A80): OpenDiag t8.java (76..120 hex-символов)
+  if (addr === '22' && cmd === '1A80' && dataHex.length >= 76 && dataHex.length <= 120) {
+    const isLong = dataHex.length >= 86;
+    const hwEnd = isLong ? 16 : 11;
+    const hw = _sliceAscii(data, 0, hwEnd);
+    const sysType = _sliceAscii(data, hwEnd + 2, hwEnd + 8);
+    const swCode = _sliceAscii(data, hwEnd + 13, hwEnd + 18);
+    const swVer = _sliceAscii(data, hwEnd + 18, hwEnd + 26);
+    const parts = [hw, sysType, swCode ? `ПО ${swCode}` : '', swVer ? `v${swVer}` : ''].filter(
+      Boolean
+    );
+    if (parts.length > 0) return parts.join(' • ');
+  }
+
+  // SRS Autoliv ACU3 (0x2C, 2180): OpenDiag n8.java (BCD/hex поля)
+  if (addr === '2C' && cmd === '2180' && dataHex.length >= 32 && !_isMostlyPrintableAscii(data)) {
+    const ecuCode = _sliceHex(dataHex, 0, 10);
+    const hwVer = _sliceHex(dataHex, 18, 24);
+    const swVer = _sliceHex(dataHex, 28, 32);
+    const parts = [ecuCode, hwVer ? `HW ${hwVer}` : '', swVer ? `SW ${swVer}` : ''].filter(Boolean);
+    if (parts.length > 0) return parts.join(' • ');
+  }
+
+  // Климат / САУО (0xB1, 1A80): OpenDiag x8.java (0..2 разраб, 2..4 изгот, 4..6 тип, 6..10 дата, 10..12 ПО, 12..16 КС, 16.. заводской №)
+  if (addr === 'B1' && cmd === '1A80' && data.length >= 10) {
+    const swVer = _sliceHex(dataHex, 10, 12);
+    const swCrc = _sliceHex(dataHex, 12, 16);
+    const partNo = _sliceAscii(data, 8, data.length);
+    if (partNo || swVer || swCrc) {
+      const parts = [partNo, swVer ? `ПО ${swVer}` : '', swCrc ? `КС ${swCrc}` : ''].filter(
+        Boolean
+      );
+      if (parts.length > 0) return parts.join(' • ');
+    }
+  }
+
+  // ЦБКЭ Приора / Калина (0x41, 1A80): OpenDiag q9.java (0..19 VIN, 19..35 каталожный №, 35..43 ПО, 43..50 запчасти, 50..60 дата)
+  if (addr === '41' && cmd === '1A80' && data.length >= 43) {
+    const vin = _sliceAscii(data, 0, 19);
+    const partNo = _sliceAscii(data, 19, 35);
+    const swCode = _sliceAscii(data, 35, 43);
+    const dateStr = data.length >= 50 ? _sliceAscii(data, 50, Math.min(data.length, 60)) : '';
+    const parts = [partNo, swCode, dateStr, vin].filter(Boolean);
+    if (parts.length > 0) return parts.join(' • ');
+  }
+
+  // ЦБКЭ МДВ (0x41, 1AE0): OpenDiag q9.java (первые 4 байта ASCII)
+  if (addr === '41' && cmd === '1AE0') {
+    const mdv = _sliceAscii(data, 0, Math.min(data.length, 4));
+    if (mdv) return mdv;
+  }
+
+  return _bytesToAscii(payloadWithHeader, 2);
+}
+
+/** Форматирует причину отказа чтения DTC у вышедшего на связь кузовного блока. */
+export function _formatBodyDtcError(negHex?: string): string {
+  const clean = String(negHex || '')
+    .replace(/\s+/g, '')
+    .toUpperCase();
+  if (/^7F[0-9A-F]{2}22$/.test(clean)) {
+    return `Ошибки не прочитаны (${clean} — заглушите ДВС / проверьте зажигание)`;
+  }
+  if (/^7F[0-9A-F]{2}(?:11|12)$/.test(clean)) {
+    return `Ошибки не прочитаны (${clean} — команда не поддерживается блоком)`;
+  }
+  if (/^7F[0-9A-F]{4}$/.test(clean)) {
+    return `Ошибки не прочитаны (${clean})`;
+  }
+  return 'Блок вышел на связь, но не ответил на чтение ошибок';
 }
 
 export function _bodyGroupToDtcSystem(group?: string, moduleId?: string): DtcSystem | undefined {
@@ -271,6 +406,7 @@ export function _parseUdsDtcs(
       desc: formatDtcWithSymptom(baseCode, ftbHex, { system, brand: 'vaz' }),
       ecu: ecuName,
       statusByte: status,
+      statusFormat: 'uds',
       isActive,
       statusText,
       ftbHex,

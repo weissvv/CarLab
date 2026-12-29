@@ -49,7 +49,7 @@ test('Block B: VAZ ECU autodetection, J7.2/B797/M86 protocols, and K-Line body m
   assert.strictEqual(det('B174DR03', 'KLINE').id, 'vaz_b797');
   assert.strictEqual(det('I444CE06', 'KLINE').id, 'vaz_m74');
   assert.strictEqual(det('I444GG02', 'CAN').id, 'vaz_m74_can');
-  assert.strictEqual(det('I674DC02', 'CAN').id, 'vaz_m75');
+  assert.strictEqual(det('I674DC02', 'CAN').id, 'vaz_m75_can');
   assert.strictEqual(det('I765BH03', 'CAN').id, 'vaz_m86');
   assert.strictEqual(det('B574DB03', 'KLINE').id, 'vaz_me1797');
 
@@ -339,8 +339,8 @@ test('Stage 1 VAZ KWP2000 parsers: J7.2 signed spark, Bosch 7.9.7 Euro-2 short f
   j72[4] = 0x26; // idle (0x02) + fullLoad (0x04) + knock (0x20)
   j72[10] = 125; // 85 C
   j72[13] = 25;  // 1000 rpm
-  j72[15] = 42;  // iacSteps = 42
-  j72[16] = 99;  // желаемый РХХ (пропускается без сдвига)
+  j72[15] = 99;  // желаемый РХХ (OpenDiag yj.java / z/g.java)
+  j72[16] = 42;  // текущее положение РХХ (iacSteps = 42)
   j72[17] = 154; // lambdaCorr = 154/256 + 0.5 = 1.102
   j72[18] = 0xF6; // -10 / 2 = -5.0 deg
   j72[19] = 75;  // 75 km/h
@@ -630,15 +630,23 @@ test('Stage 2A firmware registry: identifies VAZ firmwares, catalog hardware IDs
     // ВАЗ K-Line
     { sw: 'M1V13O54', busHint: 'KLINE', familyId: 'vaz_m154', brand: 'vaz', bus: 'KLINE', euroClass: 'R83', throttle: 'mechanical' },
     { sw: 'M1V05F05', busHint: 'KLINE', familyId: 'vaz_m154', brand: 'vaz', bus: 'KLINE', euroClass: 'E2', throttle: 'mechanical' },
+    { sw: 'M1V26H32', busHint: 'KLINE', familyId: 'vaz_m154', brand: 'vaz', bus: 'KLINE', euroClass: 'E2', throttle: 'mechanical' },
     { sw: 'M7V03E65', busHint: 'KLINE', familyId: 'vaz_mp70', brand: 'vaz', bus: 'KLINE', euroClass: 'E2', throttle: 'mechanical' },
-    { sw: 'M7N20V33', busHint: 'KLINE', familyId: 'vaz_mp70', brand: 'vaz', bus: 'KLINE', euroClass: 'E3', throttle: 'mechanical' },
+    { sw: 'M7N20V33', busHint: 'KLINE', familyId: 'vaz_mp70', brand: 'vaz', bus: 'KLINE', euroClass: 'E2', throttle: 'mechanical' },
+    { sw: 'M7V08X04', busHint: 'KLINE', familyId: 'vaz_mp70', brand: 'vaz', bus: 'KLINE', euroClass: 'E3', throttle: 'mechanical' },
+    { sw: 'M7N21V14', busHint: 'KLINE', familyId: 'vaz_mp70', brand: 'vaz', bus: 'KLINE', euroClass: 'E3', throttle: 'mechanical' },
     { sw: 'J5V13I02', busHint: 'KLINE', familyId: 'vaz_j5', brand: 'vaz', bus: 'KLINE', euroClass: 'R83', throttle: 'mechanical' },
+    { sw: 'J5V07I27', busHint: 'KLINE', familyId: 'vaz_j5', brand: 'vaz', bus: 'KLINE', euroClass: 'R83', throttle: 'mechanical' },
     { sw: 'A5V03L25', busHint: 'KLINE', familyId: 'vaz_j5', brand: 'vaz', bus: 'KLINE', euroClass: 'E2', throttle: 'mechanical' },
+    { sw: 'J5V26L52', busHint: 'KLINE', familyId: 'vaz_j5', brand: 'vaz', bus: 'KLINE', euroClass: 'E2', throttle: 'mechanical' },
     { sw: 'V5V13K03', busHint: 'KLINE', familyId: 'vaz_vs51', brand: 'vaz', bus: 'KLINE', euroClass: 'R83', throttle: 'mechanical' },
+    { sw: 'V5V26L52', busHint: 'KLINE', familyId: 'vaz_vs51', brand: 'vaz', bus: 'KLINE', euroClass: 'E2', throttle: 'mechanical' },
     { sw: 'I204DO57', busHint: 'KLINE', familyId: 'vaz_j72', brand: 'vaz', bus: 'KLINE', euroClass: 'E2', throttle: 'mechanical' },
     { sw: 'A205DM53', busHint: 'KLINE', familyId: 'vaz_j72', brand: 'vaz', bus: 'KLINE', euroClass: 'E2', throttle: 'mechanical' },
     { sw: 'I206DA02', busHint: 'KLINE', familyId: 'vaz_j72', brand: 'vaz', bus: 'KLINE', euroClass: 'E2', throttle: 'mechanical' },
     { sw: 'B103EQ09', busHint: 'KLINE', familyId: 'vaz_b797', brand: 'vaz', bus: 'KLINE', euroClass: 'E2', throttle: 'mechanical' },
+    { sw: 'B126ES01', busHint: 'KLINE', familyId: 'vaz_b797', brand: 'vaz', bus: 'KLINE', euroClass: 'E2', throttle: 'mechanical' },
+    { sw: 'B118EN08', busHint: 'KLINE', familyId: 'vaz_b797', brand: 'vaz', bus: 'KLINE', euroClass: 'E3/E4', throttle: 'mechanical' },
     { sw: 'B174DR03', busHint: 'KLINE', familyId: 'vaz_b797', brand: 'vaz', bus: 'KLINE', euroClass: 'E3/E4', throttle: 'mechanical' },
     { sw: '22XC052S', busHint: 'KLINE', familyId: 'vaz_b797', brand: 'vaz', bus: 'KLINE', euroClass: 'E2', throttle: 'mechanical' },
     { sw: '22YB072S', busHint: 'KLINE', familyId: 'vaz_b797', brand: 'vaz', bus: 'KLINE', euroClass: 'E3/E4', throttle: 'mechanical' },
@@ -653,16 +661,17 @@ test('Stage 2A firmware registry: identifies VAZ firmwares, catalog hardware IDs
     { sw: 'B574DB03', busHint: 'KLINE', familyId: 'vaz_me1797', brand: 'vaz', bus: 'KLINE', euroClass: 'E4', throttle: 'electronic' },
     // ВАЗ CAN
     { sw: 'I444GG02', busHint: 'CAN', familyId: 'vaz_m74_can', brand: 'vaz', bus: 'CAN', euroClass: 'E4', throttle: 'electronic' },
-    { sw: 'I484GR15', busHint: 'CAN', familyId: 'vaz_m74_can', brand: 'vaz', bus: 'CAN', euroClass: 'E4/E5', throttle: 'electronic' },
-    { sw: 'I427DC03', busHint: 'CAN', familyId: 'vaz_m74_can', brand: 'vaz', bus: 'CAN', euroClass: 'E4', throttle: 'electronic' },
-    { sw: 'I475GBK4', busHint: 'CAN', familyId: 'vaz_m74_can', brand: 'vaz', bus: 'CAN', euroClass: 'E4/E5', throttle: 'electronic' },
-    { sw: 'I532GU03', busHint: 'CAN', familyId: 'vaz_m74m', brand: 'vaz', bus: 'CAN', euroClass: 'E5', throttle: 'electronic' },
+    { sw: 'I484GR15', busHint: 'CAN', familyId: 'vaz_m74_can', brand: 'vaz', bus: 'CAN', euroClass: 'E4', throttle: 'electronic' },
+    { sw: 'I427DC03', busHint: 'CAN', familyId: 'vaz_m74_can_map', brand: 'vaz', bus: 'CAN', euroClass: 'E4', throttle: 'electronic' },
+    { sw: 'I475GBK4', busHint: 'CAN', familyId: 'vaz_m74_can', brand: 'vaz', bus: 'CAN', euroClass: 'E4', throttle: 'electronic' },
+    { sw: 'I532GU03', busHint: 'CAN', familyId: 'vaz_m74m_map', brand: 'vaz', bus: 'CAN', euroClass: 'E5', throttle: 'electronic' },
+    { sw: 'I545GDC1', busHint: 'CAN', familyId: 'vaz_m74m', brand: 'vaz', bus: 'CAN', euroClass: 'E5', throttle: 'electronic' },
     { sw: 'I612GB02', busHint: 'CAN', familyId: 'vaz_m74_8', brand: 'vaz', bus: 'CAN', euroClass: 'E5', throttle: 'electronic' },
     { sw: 'I812GA01', busHint: 'CAN', familyId: 'vaz_m74_9', brand: 'vaz', bus: 'CAN', euroClass: 'E5', throttle: 'electronic' },
     { sw: 'I975GA02', busHint: 'CAN', familyId: 'vaz_m74_9', brand: 'vaz', bus: 'CAN', euroClass: 'E5', throttle: 'electronic' },
-    { sw: 'I674DC02', busHint: 'CAN', familyId: 'vaz_m75', brand: 'vaz', bus: 'CAN', euroClass: 'E4', throttle: 'electronic' },
+    { sw: 'I674DC02', busHint: 'CAN', familyId: 'vaz_m75_can', brand: 'vaz', bus: 'CAN', euroClass: 'E4', throttle: 'electronic' },
     { sw: 'I765BH03', busHint: 'CAN', familyId: 'vaz_m86', brand: 'vaz', bus: 'CAN', euroClass: 'E5', throttle: 'electronic' },
-    { sw: 'I765GBA1', busHint: 'CAN', familyId: 'vaz_m86', brand: 'vaz', bus: 'CAN', euroClass: 'E5', throttle: 'electronic' },
+    { sw: 'I765GBA1', busHint: 'CAN', familyId: 'vaz_m86_cng', brand: 'vaz', bus: 'CAN', euroClass: 'E5', throttle: 'electronic' },
     { sw: 'I785VAA1', busHint: 'CAN', familyId: 'vaz_m86', brand: 'vaz', bus: 'CAN', euroClass: 'E5', throttle: 'electronic' },
     { sw: '2123B4744S', busHint: 'CAN', familyId: 'vaz_me1797_can', brand: 'vaz', bus: 'CAN', euroClass: 'E5', throttle: 'electronic' },
     { sw: '10SW005072', busHint: 'CAN', familyId: 'vaz_me1797_can', brand: 'vaz', bus: 'CAN', euroClass: 'E5', throttle: 'electronic' },
@@ -690,7 +699,8 @@ test('Stage 2A firmware registry: identifies VAZ firmwares, catalog hardware IDs
     { hw: '21126-1411020-31', familyId: 'vaz_m73', brand: 'vaz' },
     { hw: '11183-1411020-52', familyId: 'vaz_m74', brand: 'vaz' },
     { hw: '11186-1411020-22', familyId: 'vaz_m74_can', brand: 'vaz' },
-    { hw: '21127-1411020-12', familyId: 'vaz_m74_can', brand: 'vaz' },
+    { hw: '21127-1411020-12', familyId: 'vaz_m74_can_map', brand: 'vaz' },
+    { hw: '21127-1411020-62', familyId: 'vaz_m74_can', brand: 'vaz' },
     { hw: '8450032583', familyId: 'vaz_m86', brand: 'vaz' }
   ];
 
@@ -1544,13 +1554,16 @@ test('Stage 6: K-Line body modules registry, ABS/EPS/Climate/BCM live param pars
   assert.strictEqual(prRes.ok, true);
   assert.deepStrictEqual(prRes.sentCommands, ['31020201', '3202']);
 
-  const knRes = await VazBodyScanner.runBodyModuleActuator(elmAct, 'bcm_kalina_norma', 'bcm_kalina_siren', {
-    speed: 0,
-    holdMs: 0,
-    delayFn: async () => {}
-  });
-  assert.strictEqual(knRes.ok, true);
-  assert.deepStrictEqual(knRes.sentCommands, ['3E', '3B310F', '3E', '3B31F0']);
+  // Для Калины НОРМА команды 3B 31/36/37 являются постоянной записью EEPROM и исключены из ИМ
+  await assert.rejects(
+    () =>
+      VazBodyScanner.runBodyModuleActuator(elmAct, 'bcm_kalina_norma', 'bcm_kalina_siren', {
+        speed: 0,
+        holdMs: 0,
+        delayFn: async () => {}
+      }),
+    /не поддерживается/i
+  );
 
   const ccsRes = await VazBodyScanner.runBodyModuleActuator(elmAct, 'ccs_kalina', 'climate_kalina_mmp_plus', {
     speed: 0,
@@ -1588,19 +1601,34 @@ test('ADC and Actuator capabilities matrix across all BUILTIN_PROFILES + K-Line 
   const { ctx, app } = makeTestApp();
   const expectedEnabledIds = new Set([
     'vaz_auto',
-    'vaz_m73',
-    'vaz_j72',
-    'vaz_b797',
-    'vaz_m74',
-    'vaz_m74_can',
-    'vaz_m74_can_map',
-    'vaz_m75',
-    'vaz_m86',
+    'vaz_m154_r83',
+    'vaz_m154_e2',
+    'vaz_mp70_e3',
+    'vaz_mp70_e2',
+    'vaz_b797_e3',
+    'vaz_b797_e2',
     'vaz_me1797',
     'vaz_me1797_can',
-    'vaz_j5',
-    'vaz_mp70'
+    'vaz_j5_r83',
+    'vaz_j5_e2',
+    'vaz_j72',
+    'vaz_vs51_r83',
+    'vaz_vs51_e2',
+    'vaz_m73',
+    'vaz_m74',
+    'vaz_m74k',
+    'vaz_m74_can',
+    'vaz_m74_can_map',
+    'vaz_m74_8',
+    'vaz_m74_9',
+    'vaz_m74m',
+    'vaz_m74m_map',
+    'vaz_m75',
+    'vaz_m75_can',
+    'vaz_m86',
+    'vaz_m86_cng'
   ]);
+  const expectedEmsIds = new Set(['vaz_ems3132', 'vaz_ems3120', 'vaz_ems3125']);
   const expectedDisabledIds = new Set([
     'obd2_auto',
     'obd2_uds_can11',
@@ -1632,7 +1660,7 @@ test('ADC and Actuator capabilities matrix across all BUILTIN_PROFILES + K-Line 
         true,
         `${prof.id} must enable ResetWithInit immediately upon selection`
       );
-    } else if (prof.id === 'vaz_ems31xx') {
+    } else if (expectedEmsIds.has(prof.id)) {
       assert.strictEqual(
         ctx.CarLabFeatures.adc.supportsAdc.value,
         false,
@@ -1869,7 +1897,8 @@ test('ADC and Actuator capabilities matrix across all BUILTIN_PROFILES + K-Line 
   m74kProto.delay = async () => {};
   await m74kProto.initEcu();
   assert.strictEqual(m74kProto.detectedFamily.id, 'vaz_m74k');
-  assert.strictEqual(m74kProto.getAdcProfile(), 'vaz_can_uds');
+  assert.strictEqual(m74kProto.getAdcProfile(), 'm73_hfm5');
+  assert.ok(m74kProto._m73Delegate, 'M74K (Классика) must delegate to ItelmaM73Protocol');
 });
 
 // K-Line регистратор 21 05 (M74/M74K/M75/ME17.9.7), 7F 21 xx fallback, и периодические пропуски 21 02 / 61 01
@@ -2053,12 +2082,12 @@ test('Firmware registry sync: M74.8/M74.9/M74M/M86 CNG/ME17.9.7/SoftwareNum/Hard
     { sw: 'I925TA01', busHint: 'CAN', familyId: 'vaz_m74_9', brand: 'vaz' },
     { sw: 'I935GN02', busHint: 'CAN', familyId: 'vaz_m74_9', brand: 'vaz' },
     { sw: 'I965LGB2', busHint: 'CAN', familyId: 'vaz_m74_9', brand: 'vaz' },
-    // M74M
-    { sw: 'I532GU03', busHint: 'CAN', familyId: 'vaz_m74m', brand: 'vaz' },
-    { sw: 'I535GL01', busHint: 'CAN', familyId: 'vaz_m74m', brand: 'vaz' },
+    // M74M (OpenDiag ECU=86 MAP = I532/I535/I575, ECU=89 MAF = I545/I565)
+    { sw: 'I532GU03', busHint: 'CAN', familyId: 'vaz_m74m_map', brand: 'vaz', nameIncludes: 'MAP' },
+    { sw: 'I535GL01', busHint: 'CAN', familyId: 'vaz_m74m_map', brand: 'vaz', nameIncludes: 'MAP' },
+    { sw: 'I575GL00', busHint: 'CAN', familyId: 'vaz_m74m_map', brand: 'vaz', nameIncludes: 'MAP' },
     { sw: 'I545GDC1', busHint: 'CAN', familyId: 'vaz_m74m', brand: 'vaz' },
     { sw: 'I565AH06', busHint: 'CAN', familyId: 'vaz_m74m', brand: 'vaz' },
-    { sw: 'I575GL00', busHint: 'CAN', familyId: 'vaz_m74m', brand: 'vaz' },
     // M74 CAN и K-Line перекрытия
     { sw: 'I465AGK4', busHint: 'CAN', familyId: 'vaz_m74_can', brand: 'vaz' },
     { sw: 'I466AIK2', busHint: 'CAN', familyId: 'vaz_m74_can', brand: 'vaz' },
@@ -2068,8 +2097,8 @@ test('Firmware registry sync: M74.8/M74.9/M74M/M86 CNG/ME17.9.7/SoftwareNum/Hard
     { sw: 'I474DD05', busHint: 'KLINE', familyId: 'vaz_m74', brand: 'vaz' },
     { sw: 'I484GS16', busHint: 'KLINE', familyId: 'vaz_m74', brand: 'vaz' },
     // M86 CNG (ВАЗ)
-    { sw: 'I765LGC3', busHint: 'CAN', familyId: 'vaz_m86', brand: 'vaz', nameIncludes: 'CNG' },
-    { sw: 'I765LGD4', busHint: 'CAN', familyId: 'vaz_m86', brand: 'vaz', nameIncludes: 'CNG' },
+    { sw: 'I765LGC3', busHint: 'CAN', familyId: 'vaz_m86_cng', brand: 'vaz', nameIncludes: 'CNG' },
+    { sw: 'I765LGD4', busHint: 'CAN', familyId: 'vaz_m86_cng', brand: 'vaz', nameIncludes: 'CNG' },
     // Bosch ME17.9.7 / 17.9.71 (ВАЗ)
     { sw: 'B515HC02', busHint: 'KLINE', familyId: 'vaz_me1797', brand: 'vaz' },
     { sw: 'B515HJ04', busHint: 'CAN', familyId: 'vaz_me1797_can', brand: 'vaz' },
@@ -2103,7 +2132,8 @@ test('Firmware registry sync: M74.8/M74.9/M74M/M86 CNG/ME17.9.7/SoftwareNum/Hard
   // 3) Новые каталожные номера Hardware
   const hwCases = [
     { hw: '8450086619', busHint: 'CAN', familyId: 'vaz_m74_8', brand: 'vaz' },
-    { hw: '8450106847', busHint: 'CAN', familyId: 'vaz_m74m', brand: 'vaz' },
+    { hw: '8450106847', busHint: 'CAN', familyId: 'vaz_m74m_map', brand: 'vaz' },
+    { hw: '8450106850', busHint: 'CAN', familyId: 'vaz_m74m', brand: 'vaz' },
     { hw: '8450086873', busHint: 'CAN', familyId: 'vaz_m74_9', brand: 'vaz' },
     { hw: '21126-1411020-70', busHint: 'KLINE', familyId: 'vaz_me1797', brand: 'vaz' },
     { hw: '21126-1411020-42', busHint: 'KLINE', familyId: 'vaz_m75', brand: 'vaz' },
@@ -2118,52 +2148,89 @@ test('Firmware registry sync: M74.8/M74.9/M74M/M86 CNG/ME17.9.7/SoftwareNum/Hard
     assert.strictEqual(res.confidence, 'medium');
   }
 
-  // 4) Умный пропуск в VazExtendedProtocol._tryCanIdent(): CAN ERROR мгновенно прерывает оставшиеся CAN-запросы
+  // 4) Умный пропуск в VazExtendedProtocol._tryCanIdent(): CAN ERROR на первом 22009A мгновенно прерывает оставшиеся CAN-запросы и сбрасывает CAN-фильтры
   const canErrSent = [];
   const elmCanErr = makeFakeElm((cmd) => {
     const up = cmd.replace(/\s+/g, '').toUpperCase();
     canErrSent.push(up);
-    if (up === '220091') return 'CAN ERROR';
+    if (up === '22009A') return 'CAN ERROR';
     return 'OK';
   });
   const protoCanErr = new VazExtendedProtocol(elmCanErr, { id: 'vaz_auto', ecuFamily: 'auto' });
   protoCanErr.delay = async () => {};
   const canRes = await protoCanErr._tryCanIdent();
   assert.strictEqual(canRes, null, '_tryCanIdent must return null immediately on CAN ERROR');
-  assert.ok(canErrSent.includes('220091'), 'Must send initial 220091 probe');
-  assert.ok(!canErrSent.includes('22009A'), 'Must skip 22009A after CAN ERROR');
+  assert.ok(canErrSent.includes('22009A'), 'Must send initial 22009A probe first (OpenDiag Sorting=0)');
+  assert.ok(!canErrSent.includes('220091'), 'Must skip 220091 after CAN ERROR');
   assert.ok(!canErrSent.includes('0904'), 'Must skip 0904 after CAN ERROR');
+  assert.ok(canErrSent.includes('ATCRA'), 'Must clear AT CRA filter on CAN probe failure');
+  assert.ok(canErrSent.includes('ATFCSM0'), 'Must disable AT FCSM on CAN probe failure');
 
-  // 5) Умный пропуск в VazExtendedProtocol._tryKlineIdent() + initEcu():
-  // при BUS INIT: ERROR на 1A91 (ленивый клон, вернувший OK на AT FI) не шлёт 1A9A/1A80/2180 и сразу переходит к CAN
-  const klErrSent = [];
+  // 5) CAN-first в vaz_auto (как OpenDiag forELM): на CAN-авто определяется с первой попытки без AT FI и лишних резервных DIDs
+  const canFirstSent = [];
   let curProto = '';
-  const elmKlErrToCan = makeFakeElm((cmd) => {
+  const elmCanFirst = makeFakeElm((cmd) => {
     const up = cmd.replace(/\s+/g, '').toUpperCase();
-    klErrSent.push(up);
+    canFirstSent.push(up);
     if (up.startsWith('ATSP')) {
       curProto = up.slice(4);
       return 'OK';
     }
-    if (up === 'ATFI') return 'OK';
-    if (up === '1A91') return 'BUS INIT: ERROR';
-    if (up === '220091' && curProto === '6') {
-      const payload = [0x62, 0x00, 0x91, ...Buffer.from('I812NA01')];
+    if (up === '22009A' && curProto === '6') {
+      const payload = [0x62, 0x00, 0x9a, ...Buffer.from('I812NA01')];
       return encodeCan11IsoTp(payload, '7E8');
     }
+    if (up === '220091' && curProto === '6') return 'NO DATA';
     if (up === '220001' && curProto === '6') {
       return encodeCan11IsoTp(buildSample620001Bytes(), '7E8');
     }
     return 'OK';
   });
-  const protoAutoSkip = new VazExtendedProtocol(elmKlErrToCan, { id: 'vaz_auto', ecuFamily: 'auto' });
-  protoAutoSkip.delay = async () => {};
-  await protoAutoSkip.initEcu();
-  assert.strictEqual(protoAutoSkip.detectedBus, 'CAN', 'Must fall through from dead K-Line to CAN');
-  assert.strictEqual(protoAutoSkip.detectedFamily.id, 'vaz_m74_9', 'Must identify I812NA01 as vaz_m74_9');
+  const protoCanFirst = new VazExtendedProtocol(elmCanFirst, { id: 'vaz_auto', ecuFamily: 'auto' });
+  protoCanFirst.delay = async () => {};
+  await protoCanFirst.initEcu();
+  assert.strictEqual(protoCanFirst.detectedBus, 'CAN', 'vaz_auto must detect CAN first');
+  assert.strictEqual(protoCanFirst.detectedFamily.id, 'vaz_m74_9', 'Must identify I812NA01 as vaz_m74_9');
+  assert.ok(!canFirstSent.includes('ATFI'), 'CAN-first vaz_auto must NOT waste time on K-Line AT FI when CAN responds');
+  assert.ok(!canFirstSent.includes('220094'), 'Must stop CAN ident after recognized 22009A+220091 without probing 220094');
+  assert.ok(!canFirstSent.includes('22F187'), 'Must stop CAN ident after recognized 22009A+220091 without probing 22F187');
+  assert.ok(canFirstSent.includes('ATAT1') && canFirstSent.includes('ATST32'), '_tryCanIdent must explicitly set AT AT 1 / AT ST 32');
+
+  // 6) Умный пропуск в VazExtendedProtocol._tryKlineIdent():
+  // при BUS INIT: ERROR на 1A91 (ленивый клон, вернувший OK на AT FI) не шлёт 1A9A/1A80/2180
+  const klErrSent = [];
+  const elmKlErr = makeFakeElm((cmd) => {
+    const up = cmd.replace(/\s+/g, '').toUpperCase();
+    klErrSent.push(up);
+    if (up === 'ATFI') return 'OK';
+    if (up === '1A91') return 'BUS INIT: ERROR';
+    return 'OK';
+  });
+  const protoKlSkip = new VazExtendedProtocol(elmKlErr, { id: 'vaz_auto', ecuFamily: 'auto' });
+  protoKlSkip.delay = async () => {};
+  assert.strictEqual(await protoKlSkip._tryKlineIdent('10'), null, '_tryKlineIdent must return null on BUS INIT: ERROR');
   assert.ok(!klErrSent.includes('1A9A'), 'Must NOT send 1A9A after BUS INIT: ERROR on 1A91');
   assert.ok(!klErrSent.includes('1A80'), 'Must NOT send 1A80 after BUS INIT: ERROR on 1A91');
   assert.ok(!klErrSent.includes('2180'), 'Must NOT send 2180 after BUS INIT: ERROR on 1A91');
+
+  // 7) EMS3120/3125: если 22F187 вернул нераспознанную строку, _tryCanIdent НЕ должен пропускать 2180
+  const emsFallbackSent = [];
+  const elmEms2180 = makeFakeElm((cmd) => {
+    const up = cmd.replace(/\s+/g, '').toUpperCase();
+    emsFallbackSent.push(up);
+    if (up === '22F187') {
+      return encodeCan11IsoTp([0x62, 0xf1, 0x87, ...Buffer.from('UNKNOWN99')], '7E8');
+    }
+    if (up === '2180') {
+      return encodeCan11IsoTp([0x61, 0x80, ...Buffer.from('EMS3125')], '7E8');
+    }
+    return 'NO DATA';
+  });
+  const protoEms2180 = new VazExtendedProtocol(elmEms2180, { id: 'vaz_auto', ecuFamily: 'auto' });
+  protoEms2180.delay = async () => {};
+  const ems2180Res = await protoEms2180._tryCanIdent();
+  assert.ok(emsFallbackSent.includes('2180'), 'Must still probe 2180 if 22F187 did not match firmware registry');
+  assert.strictEqual(ems2180Res?.firmware, 'EMS3125');
 });
 
 test('Modern VAZ CAN subfamilies: M86/CNG (22 00 0B, extra DIDs, 22 00 04/0C, 11 91), M74.8/M74.9 (2F A8, 0F/10, purge subcmd 03)', async () => {
@@ -2410,12 +2477,13 @@ test('Expanded DTC catalog & firmware registry: extended VAZ body/chassis/powert
     }
   }
 
-  // 4) Новые правила реестра прошивок: М74М (CAN, MAP)
-  const m74mCases = [
-    { sw: 'I545GDC1', busHint: 'CAN', familyId: 'vaz_m74m', brand: 'vaz', nameIncludes: 'MAP' },
-    { sw: 'I565AH06', busHint: 'CAN', familyId: 'vaz_m74m', brand: 'vaz', nameIncludes: 'MAP' }
+  // 4) Правила реестра прошивок: М74М (CAN, MAP — OpenDiag ECU=86) vs М74М (CAN — ECU=89)
+  const m74mMapCases = [
+    { sw: 'I532GU03', busHint: 'CAN', familyId: 'vaz_m74m_map', brand: 'vaz', nameIncludes: 'MAP' },
+    { sw: 'I535GL01', busHint: 'CAN', familyId: 'vaz_m74m_map', brand: 'vaz', nameIncludes: 'MAP' },
+    { sw: 'I575GL00', busHint: 'CAN', familyId: 'vaz_m74m_map', brand: 'vaz', nameIncludes: 'MAP' }
   ];
-  for (const c of m74mCases) {
+  for (const c of m74mMapCases) {
     const res = identifyEcuFirmware({ softwareId: c.sw, busHint: c.busHint });
     assert.ok(res, `Must identify ${c.sw}`);
     assert.strictEqual(res.familyId, c.familyId);
@@ -2423,11 +2491,20 @@ test('Expanded DTC catalog & firmware registry: extended VAZ body/chassis/powert
     assert.ok(res.name.includes(c.nameIncludes), `Expected "${c.nameIncludes}" in "${res.name}"`);
     assert.strictEqual(res.confidence, 'high');
   }
+  const m74mMaf = identifyEcuFirmware({ softwareId: 'I545GDC1', busHint: 'CAN' });
+  assert.ok(m74mMaf);
+  assert.strictEqual(m74mMaf.familyId, 'vaz_m74m');
+  assert.ok(!m74mMaf.name.includes('MAP'));
 
-  const m74mMapHw = identifyEcuFirmware({ hardwareId: '8450106850', busHint: 'CAN' });
+  const m74mMapHw = identifyEcuFirmware({ hardwareId: '8450106847', busHint: 'CAN' });
   assert.ok(m74mMapHw);
-  assert.strictEqual(m74mMapHw.familyId, 'vaz_m74m');
+  assert.strictEqual(m74mMapHw.familyId, 'vaz_m74m_map');
   assert.ok(m74mMapHw.name.includes('MAP'));
+
+  const m74mMafHw = identifyEcuFirmware({ hardwareId: '8450106850', busHint: 'CAN' });
+  assert.ok(m74mMafHw);
+  assert.strictEqual(m74mMafHw.familyId, 'vaz_m74m');
+  assert.ok(!m74mMafHw.name.includes('MAP'));
 });
 
 test('VAG TP 2.0: getExtraSupportedSensorIds() and pollCycle(activeSensorIds) filtering for vag_tp20_ext, vag_tp20_dsg, and targetField', async () => {

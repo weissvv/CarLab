@@ -251,10 +251,13 @@ export interface TelemetryData {
   flags: EcuFlags;
 }
 
+export type DtcStatusFormat = 'kwp' | 'uds' | 'obd';
+
 export interface DtcCode {
   code: string;
   desc: string;
   statusByte: number;
+  statusFormat?: DtcStatusFormat;
   isActive: boolean;
   statusText: string;
   ecu?: string;
@@ -387,6 +390,7 @@ export interface VehicleProfile {
   description?: string;
   protocolType: ProtocolType;
   ecuFamily?: string;
+  ecuVariant?: string;
   protocolCode?: string;
   defaultHeader?: string;
   moduleAddr?: number;
@@ -482,13 +486,20 @@ export interface CatalystWearInfo {
 }
 
 export interface Kwp1A80Passport {
+  vehicleModel?: string;
   hardwareId?: string;
   supplierCode?: string;
   softwareCode?: string;
   softwareVersion?: string;
   engineType?: string;
+  sparePartCode?: string;
+  programDate?: string;
   diagDataId?: string;
   approvalNumber?: string;
+  immoRecord?: string;
+  bodySerial?: string;
+  engineSerial?: string;
+  manufactureDate?: string;
 }
 
 export interface EcuInfo {

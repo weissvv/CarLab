@@ -242,12 +242,23 @@ export function resolveProfileGroup(
     }
     const fam = profile?.ecuFamily || 'auto';
     if (fam === 'vaz_b797') return 'm73';
+    if (fam === 'vaz_ems31xx') {
+      return profile?.ecuVariant === 'ems3132' ? 'vaz_kline' : 'obd2';
+    }
+    if (fam === 'vaz_m75') {
+      return profile?.ecuVariant === 'kline' ? 'vaz_kline' : 'obd2';
+    }
     if (
       fam === 'vaz_m74_can' ||
       fam === 'vaz_m74_can_map' ||
-      fam === 'vaz_m75' ||
+      fam === 'vaz_m74m' ||
+      fam === 'vaz_m74m_map' ||
+      fam === 'vaz_m74_8' ||
+      fam === 'vaz_m74_9' ||
+      fam === 'vaz_m75_can' ||
       fam === 'vaz_m86' ||
-      fam === 'vaz_ems31xx'
+      fam === 'vaz_m86_cng' ||
+      fam === 'vaz_me1797_can'
     ) {
       return 'obd2';
     }

@@ -536,12 +536,16 @@ export async function checkAmtKissPointPreconditions(
       });
     }
 
-    // 4. Стояночный тормоз и педаль тормоза (22 2C8A)
+    // 4. Стояночный тормоз и педаль тормоза (22 2C8A + резервный концевик стоп-сигнала 22 2026)
     const dBrakes = await readDid('2C8A');
+    const dStopLamp = await readDid('2026');
+    const stopLampActive = dStopLamp ? (dStopLamp[0] & 0x03) === 2 : false;
     if (dBrakes) {
       const handbrake = (dBrakes[0] & 0x02) !== 0;
-      const brakePedalCode = (dBrakes[0] & 0x30) >> 4;
-      const brakePressed = brakePedalCode === 1;
+      const brakePedalCodeLo = (dBrakes[0] & 0x30) >> 4;
+      const brakePedalCodeHi = (dBrakes[0] & 0xc0) >> 6;
+      // В OpenDiag be.java:617 стоит опечатка `(b & 0xC0) >> 4`; проверяем оба поля и резервный `22 2026`
+      const brakePressed = brakePedalCodeLo === 1 || brakePedalCodeHi === 1 || stopLampActive;
       checks.push({
         id: 'parking_brake',
         label: 'Стояночный тормоз (ручник)',
@@ -555,6 +559,23 @@ export async function checkAmtKissPointPreconditions(
         status: brakePressed ? 'pass' : 'fail',
         value: brakePressed ? 'Нажата' : 'Не нажата',
         detail: brakePressed
+          ? 'Не отпускайте педаль тормоза до завершения процедуры.'
+          : 'Нажмите и удерживайте педаль тормоза на всё время обучения.'
+      });
+    } else if (dStopLamp) {
+      checks.push({
+        id: 'parking_brake',
+        label: 'Стояночный тормоз (ручник)',
+        status: 'warn',
+        value: 'Нет данных',
+        detail: 'Убедитесь, что стояночный тормоз полностью затянут.'
+      });
+      checks.push({
+        id: 'brake_pedal',
+        label: 'Педаль тормоза нажата',
+        status: stopLampActive ? 'pass' : 'fail',
+        value: stopLampActive ? 'Нажата (2026)' : 'Не нажата (2026)',
+        detail: stopLampActive
           ? 'Не отпускайте педаль тормоза до завершения процедуры.'
           : 'Нажмите и удерживайте педаль тормоза на всё время обучения.'
       });

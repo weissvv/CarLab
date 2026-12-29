@@ -15,6 +15,106 @@ import {
 } from './codec';
 import type { VazBodyParamItem } from './types';
 
+/** АБС Bosch 5.3 (Niva / Viva, OpenDiag bh.java): кадр 2101 -> 6101 */
+export function parseAbsB53(frames: Record<string, string>): VazBodyParamItem[] {
+  const out: VazBodyParamItem[] = [];
+  const p = _extractKwpPayload(frames['2101'], 0x61, 0x01);
+  if (!p) return out;
+  if (p.length >= 17) {
+    const fl = _round1(_u16be(p, 9) / 16.0);
+    const fr = _round1(_u16be(p, 11) / 16.0);
+    const rl = _round1(_u16be(p, 13) / 16.0);
+    const rr = _round1(_u16be(p, 15) / 16.0);
+    out.push(
+      {
+        id: 'wheel_fl',
+        label: 'Скорость переднего левого колеса',
+        value: `${fl.toFixed(1)} км/ч`,
+        numericValue: fl,
+        unit: 'км/ч'
+      },
+      {
+        id: 'wheel_fr',
+        label: 'Скорость переднего правого колеса',
+        value: `${fr.toFixed(1)} км/ч`,
+        numericValue: fr,
+        unit: 'км/ч'
+      },
+      {
+        id: 'wheel_rl',
+        label: 'Скорость заднего левого колеса',
+        value: `${rl.toFixed(1)} км/ч`,
+        numericValue: rl,
+        unit: 'км/ч'
+      },
+      {
+        id: 'wheel_rr',
+        label: 'Скорость заднего правого колеса',
+        value: `${rr.toFixed(1)} км/ч`,
+        numericValue: rr,
+        unit: 'км/ч'
+      }
+    );
+  }
+  if (p.length >= 23) {
+    const volt = _round2(p[22] * 0.071);
+    const sensorVolt = _round2(p[21] * 0.02);
+    out.push(
+      {
+        id: 'voltage',
+        label: 'Напряжение питания',
+        value: `${volt.toFixed(2)} В`,
+        numericValue: volt,
+        unit: 'В',
+        status: volt >= 11.5 && volt <= 15.2 ? 'ok' : 'warn'
+      },
+      {
+        id: 'sensor_voltage',
+        label: 'Напряжение питания датчиков',
+        value: `${sensorVolt.toFixed(2)} В`,
+        numericValue: sensorVolt,
+        unit: 'В'
+      }
+    );
+  }
+  if (p.length >= 20) {
+    const brake = (p[17] & 0x01) !== 0;
+    const pump = (p[18] & 0x01) !== 0;
+    const valveRelay = (p[18] & 0x02) !== 0;
+    const valvesActiveCount = p[19].toString(2).replace(/0/g, '').length;
+    out.push(
+      {
+        id: 'brake_pedal',
+        label: 'Датчик педали тормоза',
+        value: _yesNo(brake),
+        numericValue: brake ? 1 : 0,
+        status: brake ? 'info' : 'neutral'
+      },
+      {
+        id: 'pump_motor',
+        label: 'Мотор насоса АБС',
+        value: _yesNo(pump),
+        numericValue: pump ? 1 : 0,
+        status: pump ? 'warn' : 'ok'
+      },
+      {
+        id: 'valve_relay',
+        label: 'Реле клапанов',
+        value: _yesNo(valveRelay),
+        numericValue: valveRelay ? 1 : 0,
+        status: valveRelay ? 'ok' : 'warn'
+      },
+      {
+        id: 'valves_mask',
+        label: 'Активные клапаны (из 8)',
+        value: `${valvesActiveCount} / 8`,
+        numericValue: valvesActiveCount
+      }
+    );
+  }
+  return out;
+}
+
 /** АБС Bosch 8.0 / Largus: кадры 21C0 + 21C2 */
 export function parseAbsB80(frames: Record<string, string>): VazBodyParamItem[] {
   const out: VazBodyParamItem[] = [];
@@ -302,6 +402,15 @@ export function parseAbsB90(frames: Record<string, string>): VazBodyParamItem[] 
         numericValue: ebd ? 1 : 0
       }
     );
+  }
+  const pbf = _extractKwpPayload(frames['21BF'], 0x61, 0xbf);
+  if (pbf && pbf.length >= 3) {
+    out.push({
+      id: 'hydro_fill',
+      label: 'Заполнение гидросистемы',
+      value: _decodeFillStatus(pbf[2]),
+      numericValue: pbf[2]
+    });
   }
   return out;
 }

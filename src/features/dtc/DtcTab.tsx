@@ -32,6 +32,7 @@ export function DtcTab({ host }: DtcTabProps) {
   const connected = isConnected.value;
   const isTabOpen = activeTab.value === 'tab-dtc';
   const canScanBody = Boolean(capabilities.value.vazBodyScan);
+  const canFreezeFrame = Boolean(capabilities.value.freezeFrame);
 
   useEffect(() => {
     if (isTabOpen) {
@@ -50,6 +51,24 @@ export function DtcTab({ host }: DtcTabProps) {
             </p>
           </div>
           <div class="panel-btns">
+            {canFreezeFrame ? (
+              <button
+                id="btnDtcFreezeFrame"
+                class="glass-btn btn-glass-secondary"
+                type="button"
+                disabled={!connected}
+                title="Параметры двигателя в момент фиксации ошибки (стоп-кадр)"
+                onClick={() => {
+                  if (host.openFreezeFrameModal) {
+                    host.openFreezeFrameModal();
+                  } else {
+                    host.openEcuPassportModal();
+                  }
+                }}
+              >
+                Стоп-кадр
+              </button>
+            ) : null}
             <button
               id="btnEcuPassport"
               class="glass-btn btn-glass-secondary"
@@ -127,13 +146,23 @@ export function DtcTab({ host }: DtcTabProps) {
                 ? 'dtc-item dtc-item-active'
                 : 'dtc-item dtc-item-stored';
               const statusLabel = item.statusText || 'Сохранённая';
-              const hasMil = typeof item.statusByte === 'number' && (item.statusByte & 0x80) !== 0;
-              // KWP2000 ISO 14230-3 statusOfDTC: бит 6 (0x40) = текущая, бит 5 (0x20) = сохранённая (как Т + С в OpenDiag)
+              const statusFormat =
+                item.statusFormat ||
+                (/\(UDS\)/i.test(statusLabel) ? 'uds' : /\(OBD/i.test(statusLabel) ? 'obd' : 'kwp');
+              const hasMil =
+                statusFormat !== 'obd' &&
+                typeof item.statusByte === 'number' &&
+                (item.statusByte & 0x80) !== 0;
+              // KWP2000 ISO 14230-3: бит 6 (0x40) = текущая, бит 5 (0x20) = сохранённая;
+              // UDS ISO 14229-1 (19 02): бит 0 (0x01) = testFailed (текущая), бит 3 (0x08) = confirmedDTC (сохранённая)
               const hasStoredAlongActive = Boolean(
                 item.isActive &&
                   typeof item.statusByte === 'number' &&
-                  (item.statusByte & 0x40) !== 0 &&
-                  (item.statusByte & 0x20) !== 0
+                  (statusFormat === 'uds'
+                    ? (item.statusByte & 0x01) !== 0 && (item.statusByte & 0x08) !== 0
+                    : statusFormat === 'kwp'
+                      ? (item.statusByte & 0x40) !== 0 && (item.statusByte & 0x20) !== 0
+                      : false)
               );
               const parsedCode = splitDtcCode(item.code);
               const ftbHex = item.ftbHex || parsedCode.ftbHex;

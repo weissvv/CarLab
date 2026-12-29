@@ -570,6 +570,7 @@ export type ActuatorBusKind = 'CAN' | 'KLINE';
 export interface ActuatorCatalogOptions {
   bus?: ActuatorBusKind | null;
   isCanUds?: boolean;
+  ecuVariant?: string | null;
 }
 
 export function getActuatorCatalogForFamily(
@@ -640,9 +641,11 @@ export function getActuatorCatalogForFamily(
     fam === 'vaz_m74_can' ||
     fam === 'vaz_m74_can_map' ||
     fam === 'vaz_m74m' ||
+    fam === 'vaz_m74m_map' ||
     fam === 'vaz_m74_8' ||
     fam === 'vaz_m74_9' ||
     fam === 'vaz_m75' ||
+    fam === 'vaz_m75_can' ||
     fam === 'vaz_m86' ||
     fam === 'vaz_m86_cng'
   ) {
@@ -658,9 +661,11 @@ export function getActuatorCatalogForFamily(
       vaz_m74_can: 'Итэлма М74 CAN / М74.5',
       vaz_m74_can_map: 'Итэлма М74 CAN (MAP)',
       vaz_m74m: 'Итэлма М74М (CAN)',
+      vaz_m74m_map: 'Итэлма М74М (CAN, MAP)',
       vaz_m74_8: 'Итэлма М74.8 (CAN)',
       vaz_m74_9: 'Итэлма М74.9 (CAN)',
       vaz_m75: isCanUds ? 'Итэлма М75 CAN' : 'Итэлма М75 (K-Line)',
+      vaz_m75_can: 'Итэлма М75 CAN',
       vaz_m86: 'Итэлма М86 CAN',
       vaz_m86_cng: 'Итэлма М86 CNG (CAN)'
     };
@@ -723,18 +728,34 @@ export function getActuatorCatalogForFamily(
       vaz_vs51: 'Итэлма VS5.1',
       vaz_m154: 'Bosch M1.5.4'
     };
+    const isR83 = options?.ecuVariant === 'r83';
+    // OpenDiag j51e3_im_menu.xml (R83): одновременный впрыск (1 общая команда форсунок `01`) и нет КПА `0D`
+    const j5Relays = isR83
+      ? RELAY_ACTUATOR_TESTS.filter((r) => r.id !== 'fan2_on' && r.id !== 'starter_on')
+      : [
+          ...RELAY_ACTUATOR_TESTS.filter((r) => r.id !== 'fan2_on' && r.id !== 'starter_on'),
+          LEGACY_PURGE_VALVE_TEST
+        ];
+    const j5Injectors = isR83
+      ? [
+          {
+            ...INJECTOR_ACTUATOR_TESTS[0],
+            title: 'Форсунки (одновременный впрыск)',
+            shortLabel: 'Форс. 1–4'
+          }
+        ]
+      : INJECTOR_ACTUATOR_TESTS;
     return {
       familyId: fam,
-      familyLabel: labelMap[fam] || 'Ранний ВАЗ K-Line',
+      familyLabel: isR83
+        ? `${labelMap[fam] || 'Ранний ВАЗ K-Line'} (R83)`
+        : labelMap[fam] || 'Ранний ВАЗ K-Line',
       isCanUds: false,
       hasSeparateControllerReset: false,
       rco: createRcoControlDef(fam),
       regulators: [REGULATOR_DEF_MAP.idleRpm, REGULATOR_DEF_MAP.rxx],
-      relays: [
-        ...RELAY_ACTUATOR_TESTS.filter((r) => r.id !== 'fan2_on' && r.id !== 'starter_on'),
-        LEGACY_PURGE_VALVE_TEST
-      ],
-      injectors: INJECTOR_ACTUATOR_TESTS,
+      relays: j5Relays,
+      injectors: j5Injectors,
       coils: COIL_ACTUATOR_TESTS.slice(0, 2).map((c, idx) => ({
         ...c,
         title: idx === 0 ? 'Катушка 1–4' : 'Катушка 2–3'
@@ -760,7 +781,7 @@ export function getActuatorCatalogForFamily(
       familyId: 'vaz_m74k',
       familyLabel: 'Итэлма М74K (Классика, K-Line)',
       isCanUds: false,
-      hasSeparateControllerReset: false,
+      hasSeparateControllerReset: true,
       regulators: REGULATOR_DEFS,
       relays: RELAY_ACTUATOR_TESTS,
       injectors: INJECTOR_ACTUATOR_TESTS,

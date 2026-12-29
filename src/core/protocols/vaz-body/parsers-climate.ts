@@ -67,12 +67,11 @@ export function parseCcsKalina(raw2101: string): VazBodyParamItem[] {
   ];
 }
 
-/** Отопитель Приора: кадр 2101 */
+/** Отопитель Приора: кадр 2101 (температура салона по OpenDiag gi.java:127) */
 export function parseCcsPriora(raw2101: string): VazBodyParamItem[] {
   const b = _extractKwpPayload(raw2101, 0x61, 0x01);
   if (!b || b.length < 12) return [];
-  const dtvsRaw = ((b[5] & 0x7f) << 7) | (b[4] & 0x7f);
-  const cabinTemp = _round1(dtvsRaw * -0.04073126 + 138.0);
+  const cabinTemp = (((b[5] & 0x7f) << 7) | (b[4] & 0x7f)) - 50;
   const evapTemp = _round1(_s16le(b, 8) / 10.0);
   const flapPos = ((b[7] & 0x7f) << 7) | (b[6] & 0x7f);
   const fanSpeed = b[10] >>> 5;
@@ -90,7 +89,7 @@ export function parseCcsPriora(raw2101: string): VazBodyParamItem[] {
     {
       id: 'cabin_temp',
       label: 'Температура в салоне',
-      value: `${cabinTemp.toFixed(1)} °C`,
+      value: `${cabinTemp} °C`,
       numericValue: cabinTemp,
       unit: '°C'
     },

@@ -132,6 +132,9 @@ export class VazCanUdsProtocol extends BaseProtocol {
     this.ecuFamily = options?.ecuFamily || 'vaz_m74_can';
     this.isMapVariant =
       this.ecuFamily === 'vaz_m74_can_map' ||
+      this.ecuFamily === 'vaz_m74m_map' ||
+      this.ecuFamily === 'vaz_m74_8' ||
+      this.ecuFamily === 'vaz_m74_9' ||
       this.ecuFamily === 'vaz_m86' ||
       this.ecuFamily === 'vaz_m86_cng';
     const isM7489Init = this.ecuFamily === 'vaz_m74_8' || this.ecuFamily === 'vaz_m74_9';
@@ -225,6 +228,11 @@ export class VazCanUdsProtocol extends BaseProtocol {
     return this.ecuFamily === 'vaz_m86' || this.ecuFamily === 'vaz_m86_cng';
   }
 
+  /** OpenDiag dn.java:122 — расширенные DID (`22 00 0B`, `22 20 0D`, `2035..2A01`) общие для M86 и M74M */
+  get supportsM86ExtendedDids(): boolean {
+    return this.isM86 || this.ecuFamily === 'vaz_m74m' || this.ecuFamily === 'vaz_m74m_map';
+  }
+
   get isM86Cng(): boolean {
     return (
       this.ecuFamily === 'vaz_m86_cng' ||
@@ -246,14 +254,21 @@ export class VazCanUdsProtocol extends BaseProtocol {
   }
 
   getAdcProfile(): AdcProfileKind {
-    if (this.isMapVariant || this.ecuFamily === 'vaz_m74_can_map' || this.isM86) {
+    if (
+      this.isMapVariant ||
+      this.ecuFamily === 'vaz_m74_can_map' ||
+      this.ecuFamily === 'vaz_m74m_map' ||
+      this.isM7489 ||
+      this.isM86
+    ) {
       return 'vaz_can_map';
     }
     if (
       this.isVazMe1797 ||
       this.ecuFamily === 'vaz_m74_can' ||
       this.ecuFamily === 'vaz_m74m' ||
-      this.ecuFamily === 'vaz_m75'
+      this.ecuFamily === 'vaz_m75' ||
+      this.ecuFamily === 'vaz_m75_can'
     ) {
       return 'vaz_can_freq_maf';
     }
@@ -315,6 +330,7 @@ export class VazCanUdsProtocol extends BaseProtocol {
       spacesCmd,
       'AT H1',
       'AT AL',
+      'AT SW 00',
       'AT D0',
       'AT SP 6',
       'AT SH 7E0',
@@ -430,6 +446,8 @@ export class VazCanUdsProtocol extends BaseProtocol {
         this.isMapVariant = true;
         if (this.ecuFamily === 'vaz_m74_can') {
           this.ecuFamily = 'vaz_m74_can_map';
+        } else if (this.ecuFamily === 'vaz_m74m') {
+          this.ecuFamily = 'vaz_m74m_map';
         }
       }
       this.detectedProtocolName = this.isMapVariant
@@ -627,7 +645,7 @@ export class VazCanUdsProtocol extends BaseProtocol {
 
     // Редкий цикл опроса доп. DID ЭБУ M86 (`22 2035..2A01`): по 2 DID раз в 12 циклов с автоотключением при NRC
     if (
-      this.isM86 &&
+      this.supportsM86ExtendedDids &&
       this._pollTick % 12 === 0 &&
       this._unsupportedExtraDids.size < M86_EXTRA_DIDS.length
     ) {
@@ -710,7 +728,11 @@ export class VazCanUdsProtocol extends BaseProtocol {
         }
       }
       // Для M86 дополнительно читаем вспомогательный кадр `22 20 0D`
-      if (this.isM86 && this._supports22200D !== false && this._adcTick % 2 === 1) {
+      if (
+        this.supportsM86ExtendedDids &&
+        this._supports22200D !== false &&
+        this._adcTick % 2 === 1
+      ) {
         const raw200d = await this.elm.send('22200D', 1000).catch(() => '');
         if (VazCanFrameParsers.parseFrame22200D(raw200d, this.latestData)) {
           this._supports22200D = true;
@@ -885,7 +907,7 @@ export class VazCanUdsProtocol extends BaseProtocol {
         }
       }
     }
-    // OpenDiag `s8.java`/`u8.java`: `22 00 91` — каталожный номер (Hardware), `22 00 9A`/`94`/`9C`/`9D` — код ПО
+    // OpenDiag `s8.java`/`u8.java`: `22 00 91` — каталожный номер (Hardware), `22 00 9A`/`94`/`9D`/`9C` — код ПО
     if (!hardwareId) {
       for (const did of ['0091', '0092', 'F187']) {
         const hw = await readAsciiDid(did);
@@ -896,7 +918,7 @@ export class VazCanUdsProtocol extends BaseProtocol {
       }
     }
     if (!calibrationId) {
-      const swDids = ['009A', '0094', 'F195', '0091'];
+      const swDids = ['009A', '0094', '009D', '009C', 'F195'];
       for (const did of swDids) {
         const fw = await readAsciiDid(did);
         if (fw.length >= 3) {
@@ -904,6 +926,33 @@ export class VazCanUdsProtocol extends BaseProtocol {
           break;
         }
       }
+    }
+
+    // Доп. паспортные поля OpenDiag s8.java / u8.java (версии данных/ПО, двигатель, дата, запчасть)
+    const canPassport: Record<string, string | undefined> = {};
+    let hasCanPassport = false;
+    const extraPassportSpecs: ReadonlyArray<{ did: string; key: string }> = [
+      { did: '0092', key: 'supplierCode' },
+      { did: '0094', key: 'softwareCode' },
+      { did: '0097', key: 'engineType' },
+      { did: '0098', key: 'sparePartCode' },
+      { did: '0099', key: 'programDate' },
+      { did: '009A', key: 'diagDataId' },
+      { did: '009C', key: 'softwareVersion' },
+      { did: '009D', key: 'approvalNumber' },
+      { did: '00A1', key: 'bodySerial' },
+      { did: '00A2', key: 'engineSerial' },
+      { did: '00A3', key: 'manufactureDate' }
+    ];
+    for (const spec of extraPassportSpecs) {
+      const val = await readAsciiDid(spec.did);
+      if (val) {
+        canPassport[spec.key] = val;
+        hasCanPassport = true;
+      }
+    }
+    if (hardwareId) {
+      canPassport.hardwareId = hardwareId;
     }
 
     const fam = VAZ_ECU_FAMILIES[this.ecuFamily];
@@ -928,7 +977,7 @@ export class VazCanUdsProtocol extends BaseProtocol {
         : undefined);
 
     let catalystWear: CatalystWearInfo | undefined;
-    if (this.isM86) {
+    if (this.supportsM86ExtendedDids) {
       try {
         const cw = await this.readCatalyst22000B();
         if (cw) catalystWear = cw;
@@ -945,8 +994,9 @@ export class VazCanUdsProtocol extends BaseProtocol {
       hardwareId: hardwareId || undefined,
       ecuName: ecuMeta?.name || fam?.name || this.protocolName,
       ecuMeta,
-      engineCode: recorder?.engineCode || undefined,
-      programDate: recorder?.programDate || undefined,
+      engineCode: canPassport.engineType || recorder?.engineCode || undefined,
+      programDate: canPassport.programDate || recorder?.programDate || undefined,
+      passport1A80: hasCanPassport ? canPassport : undefined,
       recorder,
       catalystWear,
       adapter: st
@@ -978,8 +1028,26 @@ export class VazCanUdsProtocol extends BaseProtocol {
   }
 
   /**
+   * Адаптирует хвост команды IOControl под конкретный префикс (`2FA8` использует subfunction `03`,
+   * а `2F00` и `30` — `06`/`07`), чтобы при fallback никогда не отправлялся невалидный `30 <ID> 03FF`.
+   */
+  private _adaptIoTailForPrefix(tailHex: string, prefix: VazCanIoControlPrefix): string {
+    const t = tailHex.toUpperCase();
+    if (prefix === '2FA8') {
+      if (t === '06FF') return '03FF';
+      if (t === '0600') return '0300';
+      if (t.length === 4 && t.startsWith('07')) return `03${t.slice(2)}`;
+      return t;
+    }
+    if (t === '03FF') return '06FF';
+    if (t === '0300') return '0600';
+    if (t.length === 4 && t.startsWith('03')) return `07${t.slice(2)}`;
+    return t;
+  }
+
+  /**
    * Отправка команды IOControl (`2F 00 <ID> <tail>`, `2F A8 <ID> <tail>` для M74.8/M74.9,
-   * с авто-fallback на `30 <ID> <tail>` при `7F 2F 11`).
+   * с корректным перебором альтернатив `2F00` ↔ `2FA8` ↔ `30` при `7F xx 11/12/31`).
    */
   private async _sendIoControl(
     idHex: string,
@@ -992,7 +1060,8 @@ export class VazCanUdsProtocol extends BaseProtocol {
       const reqSid = is2f ? '2F' : '30';
       const respSid = is2f ? 0x6f : 0x70;
       const expectedDidHi = prefix === '2FA8' ? 0xa8 : 0x00;
-      const cmd = `${prefix}${idUp}${tailHex}`;
+      const effectiveTail = this._adaptIoTailForPrefix(tailHex, prefix);
+      const cmd = `${prefix}${idUp}${effectiveTail}`;
       const raw = await this.elm.send(cmd, timeoutMs);
       const okBytes = is2f
         ? _extractUdsPayload(raw, reqSid, respSid, expectedDidHi)
@@ -1001,7 +1070,9 @@ export class VazCanUdsProtocol extends BaseProtocol {
         return { ok: true, raw, negHex: '', usedPrefix: prefix, serviceUnsupported: false };
       }
       const neg = _extractNegativeResponse(raw, reqSid);
-      const serviceUnsupported = Boolean(neg && (neg.nrc === 0x11 || neg.nrc === 0x12));
+      const serviceUnsupported = Boolean(
+        neg && (neg.nrc === 0x11 || neg.nrc === 0x12 || neg.nrc === 0x31)
+      );
       return {
         ok: false,
         raw,
@@ -1018,14 +1089,32 @@ export class VazCanUdsProtocol extends BaseProtocol {
     }
 
     if (!this._ioControlResolved && first.serviceUnsupported) {
-      const altPrefix: VazCanIoControlPrefix = this.ioControlPrefix === '30' ? '2F00' : '30';
-      const second = await tryPrefix(altPrefix);
-      if (second.ok) {
-        this.ioControlPrefix = altPrefix;
-        this._ioControlResolved = true;
-        return second;
+      const altList: VazCanIoControlPrefix[] =
+        this.ioControlPrefix === '2F00'
+          ? ['2FA8', '30']
+          : this.ioControlPrefix === '2FA8'
+            ? ['2F00', '30']
+            : ['2F00', '2FA8'];
+      let lastRes = first;
+      for (const altPrefix of altList) {
+        if (altPrefix === '2FA8' && tailHex === '01') {
+          const probeRaw = await this.elm.send(`22A8${idUp}`, 900).catch(() => '');
+          if (_extractUdsPayload(probeRaw, '22', 0x62, 0xa8) !== null) {
+            this.ioControlPrefix = '2FA8';
+            this._ioControlResolved = true;
+            return { ok: true, raw: probeRaw, negHex: '', usedPrefix: '2FA8' };
+          }
+          continue;
+        }
+        const alt = await tryPrefix(altPrefix);
+        if (alt.ok) {
+          this.ioControlPrefix = altPrefix;
+          this._ioControlResolved = true;
+          return alt;
+        }
+        if (alt.negHex) lastRes = alt;
       }
-      if (second.negHex) return second;
+      return lastRes;
     }
     return first;
   }
@@ -1288,8 +1377,11 @@ export class VazCanUdsProtocol extends BaseProtocol {
         this._busConfigDirty = true;
         await this.elm.send('AT AT 0', 500).catch(() => '');
         await this.elm.send('AT ST 40', 500).catch(() => '');
-        // OpenDiag `FragmentParams.java:533-584`: предварительный захват `01` перед уставкой `07` (для 2F00/30)
-        if (this.ioControlPrefix !== '2FA8') {
+        // OpenDiag `jl.java:2816` (2FA8): предварительное чтение состояния `22 A8 <ID>` перед уставкой `03`;
+        // OpenDiag `FragmentParams.java:533-584` (2F00/30): предварительный захват `01` перед уставкой `07`
+        if (this.ioControlPrefix === '2FA8') {
+          await this.elm.send(`22A8${idHex.toUpperCase().padStart(2, '0')}`, 900).catch(() => '');
+        } else {
           await this._sendIoControl(idHex, '01', 900).catch(() => {});
         }
         this._regulatorBusActive = true;

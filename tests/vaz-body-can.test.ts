@@ -54,8 +54,8 @@ describe('VAZ CAN 11-bit body / chassis / transmission modules', () => {
     expect(absVesta?.rxId).toBe('760');
     expect(absVesta?.sds).toBe('10C0');
     expect(absVesta?.identCmd).toBe('2184');
-    expect(absVesta?.actuators.length).toBe(15);
-    expect(absVesta?.actuators.every((a) => a.requiresDoubleParkingWarning)).toBe(true);
+    // В OpenDiag rh.java:752 меню ИМ не подключено — неподтверждённые черновиковые ИМ отключены
+    expect(absVesta?.actuators.length).toBe(0);
 
     const srsModules = VAZ_BODY_MODULES.filter((m) => m.group === 'SRS');
     expect(srsModules.length).toBe(4);
@@ -1129,5 +1129,59 @@ describe('VAZ CAN 11-bit body / chassis / transmission modules', () => {
       group: 'Шлюз / Питание'
     });
     expect(gwOnly.map((r) => r.module.id)).toEqual(['gateway_vesta_can']);
+  });
+
+  test('Auto-resolves shared CAN body subtypes by OpenDiag Main.a2(): Jatco vs AMT on 7E1, EPS XRay vs Vesta on 742, Visteon SuperLux on 7E4', async () => {
+    let curHeader = '';
+    const dtcCmdsByHeader: Record<string, string[]> = {};
+    const elm = createMockElm({
+      profile: 'obd2',
+      state: new ElmBusTracker(),
+      handler: (_cmd, norm) => {
+        if (norm.startsWith('ATSH')) {
+          curHeader = norm.slice(4);
+          return 'OK';
+        }
+        if (norm === '17FF00' || norm === '1902FF' || norm === '1902AF') {
+          dtcCmdsByHeader[curHeader] = dtcCmdsByHeader[curHeader] || [];
+          dtcCmdsByHeader[curHeader].push(norm);
+        }
+        // 7E1: АКПП Jatco AY-K3 — не отвечает на 2180/2181/2184, отвечает на 2183 строкой 3NX1A
+        if (curHeader === '7E1') {
+          if (norm === '10C0') return '7E9 02 50 C0';
+          if (norm === '2180' || norm === '2181' || norm === '2184') return '7E9 03 7F 21 11';
+          if (norm === '2183') return `7E9 07 61 83 ${asciiToHex('3NX1A')}`;
+          if (norm === '1902FF') return '7E9 03 59 02 FF';
+        }
+        // 742: ЭУР XRay — отвечает на 2180 строкой 7881R, DTC через 17FF00 (Renault)
+        if (curHeader === '742') {
+          if (norm === '10C0') return '762 02 50 C0';
+          if (norm === '2180') return `762 07 61 80 ${asciiToHex('7881R')}`;
+          if (norm === '17FF00') return '762 02 57 00';
+        }
+        // 7E4: Климат Visteon SuperLux
+        if (curHeader === '7E4') {
+          if (norm === '1003') return '7EC 02 50 03';
+          if (norm === '220002') {
+            return '7EC 10 0B 62 00 02 53 55 50\n7EC 21 45 52 4C 55 58 00 00';
+          }
+          if (norm === '1902FF') return '7EC 03 59 02 FF';
+        }
+        if (norm.startsWith('AT')) return 'OK';
+        return 'NO DATA';
+      }
+    });
+    await elm.requestAndConnect();
+
+    const found = await VazBodyScanner.scanAllBodyModules(elm, { bus: 'CAN' });
+    expect(found.map((r) => r.module.id)).toEqual([
+      'eps_xray_can',
+      'at_jatco_can',
+      'ccs_visteon_superlux_can'
+    ]);
+    expect(found[0].ident).toBe('7881R');
+    expect(found[1].ident).toBe('3NX1A');
+    // После переключения на eps_xray_can первым запросом DTC должен идти 17FF00, а не 1902FF
+    expect(dtcCmdsByHeader['742']).toEqual(['17FF00']);
   });
 });

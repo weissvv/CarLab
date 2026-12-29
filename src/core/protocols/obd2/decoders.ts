@@ -41,6 +41,7 @@ export function extractStandardObdDtcs(
         desc: lookupDesc(code),
         ecu: ecuId,
         statusByte: isActive ? 0x40 : 0x20,
+        statusFormat: 'obd',
         isActive,
         statusText
       });

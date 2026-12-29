@@ -5,6 +5,7 @@
 import { parseAmtZfCanFrames, parseJatcoAyk3CanFrames } from '../vaz-transmission-params';
 import { _decodeCanIdent, _extractCanNegativeResponse, _extractCanPayload } from './codec';
 import {
+  parseAbsB53,
   parseAbsB80,
   parseAbsB81,
   parseAbsB90,
@@ -36,6 +37,7 @@ import {
 import type { VazBodyModule, VazBodyParamItem } from './types';
 
 export const VazBodyFrameParsers = {
+  parseAbsB53,
   parseAbsB80,
   parseAbsB81,
   parseAbsB90,
@@ -131,6 +133,8 @@ export const VazBodyFrameParsers = {
         return this.parseAmtZfCan(frames);
       case 'at_jatco_can':
         return this.parseJatcoAyk3Can(frames, paramGroupId);
+      case 'abs_b53':
+        return this.parseAbsB53(frames);
       case 'abs_b80':
         return this.parseAbsB80(frames);
       case 'abs_b81':

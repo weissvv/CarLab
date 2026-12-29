@@ -27,6 +27,7 @@ import {
   rcoSaving,
   rcoValue,
   releaseRcoAction,
+  releaseRcoIfActiveAction,
   resetConfigurationAction,
   resetControllerAction,
   resetRcoState,
@@ -197,11 +198,13 @@ export async function readRegulatorSetpointAction(
     return null;
   }
 
+  const startTab = host.getCurrentTab();
   host.beginBusyOperation(false);
   const prevPolling = host.isPollingOrShouldBeConnected();
   await host.stopPolling();
   try {
     const rawByte = await proto.readActuatorSetpoint(cfg.idHex);
+    if (host.isOperationAborted(startTab)) return null;
     if (rawByte === null || !Number.isFinite(rawByte)) {
       host.showToast('Блок не вернул текущее значение регулятора');
       return null;
@@ -615,5 +618,6 @@ registerLazyFeatureHooks({
   resetActuatorsFeatureState,
   syncActiveRegulatorKey: (key) => syncActiveRegulatorKey(key as RegulatorKey | null),
   releaseRegulator: (host, key) =>
-    releaseRegulatorAction(host as ActuatorsHost, key as RegulatorKey, { silent: true })
+    releaseRegulatorAction(host as ActuatorsHost, key as RegulatorKey, { silent: true }),
+  releaseRcoIfActive: (host) => releaseRcoIfActiveAction(host as ActuatorsHost)
 });

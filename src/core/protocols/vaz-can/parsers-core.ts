@@ -256,6 +256,9 @@ export function parseFrame220003(
   const useVoltsScale =
     Boolean(opts?.isMap) ||
     opts?.familyId === 'vaz_m74_can_map' ||
+    opts?.familyId === 'vaz_m74m_map' ||
+    opts?.familyId === 'vaz_m74_8' ||
+    opts?.familyId === 'vaz_m74_9' ||
     opts?.familyId === 'vaz_m86' ||
     opts?.familyId === 'vaz_m86_cng';
   d.adc.maf = useVoltsScale ? _round3((rawAirAdc * 5) / 1023) : _round3(rawAirAdc / 10);
@@ -275,7 +278,11 @@ export function parseFrame220003(
   if (p.length > 24) {
     d.customSensors.adcAltSignal = p[24];
   }
-  if (isVazMe17Family(opts?.familyId) || opts?.familyId === 'vaz_m75') {
+  if (
+    isVazMe17Family(opts?.familyId) ||
+    opts?.familyId === 'vaz_m75' ||
+    opts?.familyId === 'vaz_m75_can'
+  ) {
     // ВАЗ Bosch ME17.9.7(1) CAN (`se.java` J1 L2340-2382) и М75 CAN (`zl.java` J1): концевики лежат в p[26] (биты 0..3)
     if (p.length > 26) {
       const sw = p[26];

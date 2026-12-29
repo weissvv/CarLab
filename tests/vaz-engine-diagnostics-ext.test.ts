@@ -603,7 +603,7 @@ describe('VazCanUdsProtocol & VazExtendedProtocol: extra standard sensors and dy
 describe('Bosch MP7.0 ReadMemoryByAddress (23 40000001..0D01) with NRC auto-disable', () => {
   it('parses RAM channels and disables individual NRC-rejected addresses without aborting others', async () => {
     expect(MP70_RAM_CHANNELS.some((c) => c.cmd === '2340000D01')).toBe(true);
-    expect(MP70_RAM_CHANNELS.some((c) => c.cmd === '2340000101')).toBe(true);
+    expect(MP70_RAM_CHANNELS.some((c) => c.cmd === '2340000101')).toBe(false);
 
     const chVolt = parseMp70ReadMemoryChannel('2340000401', '6394');
     expect(chVolt?.value).toBe(13.96);
@@ -615,12 +615,11 @@ describe('Bosch MP7.0 ReadMemoryByAddress (23 40000001..0D01) with NRC auto-disa
       const up = cmd.replace(/\s+/g, '').toUpperCase();
       sent.push(up);
       if (up === '2340000001') return '6333'; // MAF 0.996V
-      if (up === '2340000101') return '7F2331'; // unsupported RAM address -> auto-disable
       if (up === '2340000201') return '6328'; // Temp 0.781V
       if (up === '2340000301') return '6318'; // TPS 0.469V
       if (up === '2340000401') return '6394'; // Volt 13.96V
       if (up === '2340000501') return '6319'; // O2 0.488V
-      if (up === '2340000D01') return '6340'; // Knock RAM 0D -> 1.250V
+      if (up === '2340000D01') return '7F2331'; // unsupported RAM address -> auto-disable
       return 'OK';
     });
 
@@ -635,14 +634,12 @@ describe('Bosch MP7.0 ReadMemoryByAddress (23 40000001..0D01) with NRC auto-disa
     expect(first).not.toBeNull();
     expect(first?.adc.maf).toBe(0.996);
     expect(first?.adc.volt).toBe(13.96);
-    expect(first?.knockVolt).toBe(1.25);
-    expect(first?.customSensors.mp70Ram0D).toBe(1.25);
-    expect(mp._mp70UnsupportedRamCmds.has('2340000101')).toBe(true);
+    expect(mp._mp70UnsupportedRamCmds.has('2340000D01')).toBe(true);
 
-    // Second cycle must skip 2340000101 while still reading supported addresses
+    // Second cycle must skip 2340000D01 while still reading supported addresses
     await mp.pollAdcCycle();
-    expect(sent.filter((c) => c === '2340000101')).toHaveLength(1);
-    expect(sent.filter((c) => c === '2340000D01')).toHaveLength(2);
+    expect(sent.filter((c) => c === '2340000D01')).toHaveLength(1);
+    expect(sent.filter((c) => c === '2340000401')).toHaveLength(2);
   });
 
   it('falls back to 21 03 when service 23 returns NRC 11 (ServiceNotSupported)', async () => {

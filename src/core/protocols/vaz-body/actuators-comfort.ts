@@ -581,32 +581,10 @@ export const BCM_GRANTA_CAN_ACTUATORS: readonly VazBodyActuatorAction[] = Object
   )
 ]);
 
-export const BCM_KALINA_NORMA_ACTUATORS: readonly VazBodyActuatorAction[] = Object.freeze([
-  {
-    id: 'bcm_kalina_siren',
-    label: 'Охранная сирена (вкл / выкл)',
-    description: 'Проверка срабатывания штатной охранной сирены',
-    preCmd: '3E',
-    onCmd: '3B310F',
-    offCmd: '3B31F0',
-    durationMs: 1200
-  },
-  {
-    id: 'bcm_kalina_unlock_doors',
-    label: 'Отпирание дверей',
-    description: 'Проверка режима разблокировки центрального замка',
-    preCmd: '3E',
-    onCmd: '3B360F',
-    offCmd: '3B36F0',
-    durationMs: 1200
-  },
-  {
-    id: 'bcm_kalina_relock_doors',
-    label: 'Автовозврат блокировки дверей',
-    description: 'Проверка режима автоматического запирания дверей',
-    preCmd: '3E',
-    onCmd: '3B370F',
-    offCmd: '3B37F0',
-    durationMs: 1200
-  }
-]);
+/**
+ * В OpenDiag (`kq.java`, `pcunorm_im_menu.xml`) команды `3B 31/36/37 0F/F0`
+ * являются сервисом WriteDataByLocalIdentifier (постоянная запись в EEPROM),
+ * а не временными тестами ИМ. Они безопасно реализованы в `BCM_KALINA_NORMA_SCHEMA`
+ * (редактор конфигурации ЦБКЭ с RMW и заводским бэкапом) и исключены из ИМ.
+ */
+export const BCM_KALINA_NORMA_ACTUATORS: readonly VazBodyActuatorAction[] = Object.freeze([]);

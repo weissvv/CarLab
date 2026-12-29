@@ -6,7 +6,10 @@
 
 import assert from 'node:assert';
 import { describe, test } from 'vitest';
+import { evaluateAdcHealth } from '../src/core/adc-evaluator.ts';
 import { VazExtendedProtocol } from '../src/core/protocols/vaz.ts';
+import { parseFrame220003 } from '../src/core/protocols/vaz-can/parsers-core.ts';
+import { VazCanUdsProtocol } from '../src/core/protocols/vaz-can-uds.ts';
 import { identifyEcuFirmware } from '../src/core/protocols/vaz-firmware-registry.ts';
 import {
   getLegacyVazBusConfig,
@@ -402,12 +405,22 @@ describe('Этап 5: Ранние ВАЗ K-Line (Январь 5.1 / VS5.1 / M1.
   test('Профили, маршрутизация протоколов, группы датчиков и каталоги ИМ', async () => {
     const mgr = new VehicleProfileManager({ storage: null });
     const ids = BUILTIN_PROFILES.map((p) => p.id);
-    for (const reqId of ['vaz_j5', 'vaz_mp70']) {
+    for (const reqId of [
+      'vaz_m154_r83',
+      'vaz_m154_e2',
+      'vaz_mp70_e3',
+      'vaz_mp70_e2',
+      'vaz_j5_r83',
+      'vaz_j5_e2',
+      'vaz_vs51_r83',
+      'vaz_vs51_e2'
+    ]) {
       assert.ok(ids.includes(reqId), `Профиль ${reqId} должен присутствовать в BUILTIN_PROFILES`);
     }
     const elm = makeFakeElm(() => 'OK');
     const mp70Prof = mgr.getProfileById('vaz_mp70');
     assert.ok(mp70Prof);
+    assert.strictEqual(mp70Prof.id, 'vaz_mp70_e2');
     assert.strictEqual(getProfileCategory(mp70Prof), 'vaz');
     assert.strictEqual(resolveProfileGroup(mp70Prof), 'vaz_kline');
     const mp70Inst = await mgr.createProtocolInstance(elm, mp70Prof);
@@ -422,7 +435,7 @@ describe('Этап 5: Ранние ВАЗ K-Line (Январь 5.1 / VS5.1 / M1.
     assert.ok(mpCat.relays.some((r) => r.id === 'fan2_on'));
     assert.strictEqual(
       identifyEcuFirmware({ softwareId: 'I455GDB1', busHint: 'CAN' })?.familyId,
-      'vaz_m74_can'
+      'vaz_m74_can_map'
     );
     assert.strictEqual(
       identifyEcuFirmware({ hardwareId: '2130-1411020-02', busHint: 'KLINE' })?.familyId,
@@ -839,16 +852,15 @@ describe('Этап 5: Ранние ВАЗ K-Line (Январь 5.1 / VS5.1 / M1.
       ['coCorrection']
     );
 
-    // 3) Bosch MP7.0: 7 extra sensors, флаги ac/o2Ready, customPids mp70Ram01 + mp70Ram0D с автоотключением при NRC
+    // 3) Bosch MP7.0: extra sensors, флаги ac/o2Ready, customPid mp70Ram0D с автоотключением при NRC
     const elmMp70 = makeFakeElm((cmd) => {
       const up = cmd.replace(/\s+/g, '').toUpperCase();
       if (up === '2340000001') return '6333';
-      if (up === '2340000101') return '7F2331';
       if (up === '2340000201') return '6328';
       if (up === '2340000301') return '6318';
       if (up === '2340000401') return '6394';
       if (up === '2340000501') return '6319';
-      if (up === '2340000D01') return '6340';
+      if (up === '2340000D01') return '7F2331';
       return 'OK';
     });
     const mp70 = new VazLegacyKlineProtocol(elmMp70, {
@@ -876,8 +888,8 @@ describe('Этап 5: Ранние ВАЗ K-Line (Январь 5.1 / VS5.1 / M1.
     await mp70.pollAdcCycle();
     assert.deepStrictEqual(
       mp70.customPids.map((p) => p.id),
-      ['mp70Ram0D'],
-      'NRC on 2340000101 must hide mp70Ram01 while keeping mp70Ram0D'
+      [],
+      'NRC on 2340000D01 must hide mp70Ram0D'
     );
 
     // 4) Проброс от активного _legacyDelegate в VazExtendedProtocol
@@ -888,7 +900,124 @@ describe('Этап 5: Ранние ВАЗ K-Line (Январь 5.1 / VS5.1 / M1.
     assert.deepStrictEqual(vazWrap.getExtraSupportedFlagKeys(), ['ac', 'o2Ready']);
     assert.deepStrictEqual(
       vazWrap.customPids.map((p) => p.id),
-      ['mp70Ram0D']
+      []
     );
+  });
+
+  test('Список ЭБУ ВАЗ соответствует OpenDiag 2.17.27 (30 отдельных блоков), алиасы и профильный АЦП', async () => {
+    const vazIds = BUILTIN_PROFILES.filter((p) => p.category === 'vaz').map((p) => p.id);
+    assert.deepStrictEqual(vazIds, [
+      'vaz_auto',
+      'vaz_m74_can',
+      'vaz_m74',
+      'vaz_m74_can_map',
+      'vaz_m86',
+      'vaz_m74_9',
+      'vaz_m74_8',
+      'vaz_m74m',
+      'vaz_m74m_map',
+      'vaz_j72',
+      'vaz_b797_e3',
+      'vaz_b797_e2',
+      'vaz_m73',
+      'vaz_me1797',
+      'vaz_me1797_can',
+      'vaz_ems3132',
+      'vaz_ems3120',
+      'vaz_ems3125',
+      'vaz_j5_e2',
+      'vaz_j5_r83',
+      'vaz_m75',
+      'vaz_m75_can',
+      'vaz_m86_cng',
+      'vaz_m74k',
+      'vaz_vs51_e2',
+      'vaz_vs51_r83',
+      'vaz_m154_e2',
+      'vaz_m154_r83',
+      'vaz_mp70_e2',
+      'vaz_mp70_e3'
+    ]);
+
+    // Алиасы обратной совместимости для старых сохранённых ID
+    const mgr = new VehicleProfileManager({ storage: null });
+    assert.strictEqual(mgr.getProfileById('vaz_j5')?.id, 'vaz_j5_e2');
+    assert.strictEqual(mgr.getProfileById('vaz_mp70')?.id, 'vaz_mp70_e2');
+    assert.strictEqual(mgr.getProfileById('vaz_b797')?.id, 'vaz_b797_e3');
+    assert.strictEqual(mgr.getProfileById('vaz_ems31xx')?.id, 'vaz_ems3120');
+
+    // R83: отдельный профиль АЦП vaz_r83 (потенциометр СО 2.5В = Норма, без ложного danger по ДК1)
+    const elm = makeFakeElm(() => 'OK');
+    const r83Profile = mgr.getProfileById('vaz_j5_r83');
+    assert.ok(r83Profile);
+    const r83Legacy = new VazLegacyKlineProtocol(elm, {
+      id: r83Profile.id,
+      ecuFamily: 'vaz_j5',
+      variant: 'r83'
+    });
+    assert.strictEqual(r83Legacy.getAdcProfile(), 'vaz_r83');
+    const r83Eval = evaluateAdcHealth({
+      adc: { maf: 1.01, tps: 0.5, volt: 12.6, temp: 2.5, o2: 2.5 },
+      adcProfile: 'vaz_r83'
+    });
+    assert.ok(r83Eval);
+    assert.strictEqual(r83Eval.channels.o2.status, 'ok');
+    assert.strictEqual(r83Eval.channels.o2.badgeText, 'Норма (СО R83)');
+
+    // M74M CAN (freq MAF) vs M74M CAN MAP / M74.8 / M74.9 (MAP volts) & M75CAN (freq MAF + p[26] switches)
+    for (const mapFam of ['vaz_m74m_map', 'vaz_m74_8', 'vaz_m74_9'] as const) {
+      const p = new VazCanUdsProtocol(elm, { id: mapFam, ecuFamily: mapFam });
+      assert.strictEqual(p.isMapVariant, true, `${mapFam} должен использовать ДАД (MAP)`);
+      assert.strictEqual(p.getAdcProfile(), 'vaz_can_map');
+    }
+    const m74mFreq = new VazCanUdsProtocol(elm, { id: 'vaz_m74m', ecuFamily: 'vaz_m74m' });
+    assert.strictEqual(m74mFreq.isMapVariant, false);
+    assert.strictEqual(m74mFreq.getAdcProfile(), 'vaz_can_freq_maf');
+
+    const m75Can = new VazCanUdsProtocol(elm, { id: 'vaz_m75_can', ecuFamily: 'vaz_m75_can' });
+    assert.strictEqual(m75Can.getAdcProfile(), 'vaz_can_freq_maf');
+
+    // Проверка parseFrame220003: сырое 800 на M74M MAP -> Вольты (~3.91В), на M74M CAN / M75 CAN -> мкс (80.0 мкс)
+    const raw220003 = new Uint8Array(28);
+    raw220003[0] = 0x62;
+    raw220003[1] = 0x00;
+    raw220003[2] = 0x03;
+    raw220003[3] = 140; // volt
+    raw220003[6] = 0x03;
+    raw220003[7] = 0x20; // 800
+    raw220003[27] = 0x05; // p[26]: brake1 + clutch
+    const parsedMap = parseFrame220003(raw220003, null, { familyId: 'vaz_m74m_map' });
+    const parsedFreq = parseFrame220003(raw220003, null, { familyId: 'vaz_m75_can' });
+    assert.ok(parsedMap && parsedFreq);
+    assert.ok(parsedMap.adc.maf !== null && Math.abs(parsedMap.adc.maf - 3.91) < 0.02);
+    assert.strictEqual(parsedFreq.adc.maf, 80);
+    assert.strictEqual(parsedFreq.customSensors?.adcBrakeSwitch1, 1);
+    assert.strictEqual(parsedFreq.customSensors?.adcClutchSwitch, 1);
+
+    // M75 K-Line vs M75 CAN & EMS3132 K-Line vs EMS3120/3125 CAN pre-init profile groups
+    const m75KlineProf = mgr.getProfileById('vaz_m75');
+    const m75CanProf = mgr.getProfileById('vaz_m75_can');
+    const ems3132Prof = mgr.getProfileById('vaz_ems3132');
+    const ems3125Prof = mgr.getProfileById('vaz_ems3125');
+    assert.ok(m75KlineProf && m75CanProf && ems3132Prof && ems3125Prof);
+    assert.strictEqual(resolveProfileGroup(m75KlineProf), 'vaz_kline');
+    assert.strictEqual(resolveProfileGroup(m75CanProf), 'obd2');
+    assert.strictEqual(resolveProfileGroup(ems3132Prof), 'vaz_kline');
+    assert.strictEqual(resolveProfileGroup(ems3125Prof), 'obd2');
+
+    // M75 K-Line не должен опрашивать CAN при явном выборе профиля vaz_m75
+    const sentM75Kline: string[] = [];
+    const elmM75Kline = makeFakeElm((cmd) => {
+      sentM75Kline.push(cmd);
+      const up = cmd.replace(/\s+/g, '').toUpperCase();
+      if (up === 'ATFI') return 'BUS INIT: OK';
+      if (up === '1A9A') return '5A 9A 49 35 37 34 44 44 30 32'; // I574DD02
+      return 'OK';
+    });
+    const m75KlineProto = new VazExtendedProtocol(elmM75Kline, m75KlineProf);
+    m75KlineProto.delay = async () => {};
+    await m75KlineProto.initEcu();
+    assert.strictEqual(m75KlineProto.detectedBus, 'KLINE');
+    assert.ok(!sentM75Kline.some((c) => /AT\s*SP\s*6/i.test(c)));
   });
 });

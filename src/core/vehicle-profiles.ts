@@ -21,6 +21,14 @@ import type { CustomPidDef, ElmTransportLike, KeyValueStorage, VehicleProfile } 
 const STORAGE_ACTIVE_PROFILE = 'carlab_active_profile_id_v1';
 const STORAGE_PROFILE_USER_PIDS = 'carlab_profile_user_pids_v1';
 
+/** Совместимость со старыми объединёнными ID профилей ВАЗ из localStorage/бэкапов. */
+const LEGACY_PROFILE_ID_ALIASES: Readonly<Record<string, string>> = Object.freeze({
+  vaz_j5: 'vaz_j5_e2',
+  vaz_mp70: 'vaz_mp70_e2',
+  vaz_b797: 'vaz_b797_e3',
+  vaz_ems31xx: 'vaz_ems3120'
+});
+
 export const READ_ONLY_DIAG_SIDS: ReadonlySet<string> = new Set([
   '01',
   '02',
@@ -77,8 +85,9 @@ export class VehicleProfileManager {
       const storage = this._getStorage();
       if (storage) {
         const saved = storage.getItem(STORAGE_ACTIVE_PROFILE);
-        if (saved && this.getProfileById(saved)) {
-          return saved;
+        if (saved) {
+          const resolved = this.getProfileById(saved);
+          if (resolved) return resolved.id;
         }
       }
     } catch {
@@ -173,11 +182,14 @@ export class VehicleProfileManager {
   }
 
   getProfileById(id: string): VehicleProfile | null {
-    const direct = this.getAllProfiles().find((p) => p.id === id);
+    const canonicalId = Object.hasOwn(LEGACY_PROFILE_ID_ALIASES, id)
+      ? LEGACY_PROFILE_ID_ALIASES[id]
+      : id;
+    const direct = this.getAllProfiles().find((p) => p.id === canonicalId);
     if (direct) return direct;
-    const cachedCatalog = getCachedCatalogProfile(id);
+    const cachedCatalog = getCachedCatalogProfile(canonicalId);
     if (cachedCatalog) return this._withMergedUserPids(cachedCatalog);
-    const catalogEntry = getCatalogEntryById(id);
+    const catalogEntry = getCatalogEntryById(canonicalId);
     if (catalogEntry) return this._withMergedUserPids(buildCatalogStubProfile(catalogEntry));
     return null;
   }

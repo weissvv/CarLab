@@ -307,6 +307,7 @@ export async function runPollLoop(ctx: SessionInternalContext): Promise<void> {
                     } catch {
                       // ignore release error
                     }
+                    void ctx.syncNativeBgConfig();
                     const reason =
                       fresh && Number.isFinite(fresh.speed) && fresh.speed > 0
                         ? `Автомобиль начал движение (${fresh.speed} км/ч) — ручное управление отключено`
@@ -359,6 +360,7 @@ export async function runPollLoop(ctx: SessionInternalContext): Promise<void> {
                     } catch {
                       // ignore release error
                     }
+                    void ctx.syncNativeBgConfig();
                     const warnMsg = isSafetyReject
                       ? `${msg} Ручное управление отключено.`
                       : `Автомобиль прекратил удержание настройки: ${msg}`;

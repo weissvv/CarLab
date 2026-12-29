@@ -889,22 +889,23 @@ test('ItelmaM73Protocol parseFrame2105 and readRecorder2105 decode M73 black-box
   buf[0] = 0x61; buf[1] = 0x05;
   const writeAscii = (off, str) => { for (let i = 0; i < str.length; i++) buf[off + i] = str.charCodeAt(i); };
   writeAscii(2, 'XTA21703090123456');
-  writeAscii(19, '21126     ');
+  writeAscii(19, '2009-05-12');
   writeAscii(29, 'A373DB0');
-  writeAscii(36, '2009-05');
+  writeAscii(36, '21126  ');
   // Mileage = 123456.7 km -> raw 1234567 = 0x0012D687 (Little-Endian)
   buf[43] = 0x87; buf[44] = 0xD6; buf[45] = 0x12; buf[46] = 0x00;
   // Fuel = 9876.54 L -> raw 987654 = 0x000F1206 (Little-Endian)
   buf[47] = 0x06; buf[48] = 0x12; buf[49] = 0x0F; buf[50] = 0x00;
   // Engine time = 4200 min -> 0x00001068 (Little-Endian)
   buf[51] = 0x68; buf[52] = 0x10; buf[53] = 0x00; buf[54] = 0x00;
-  // Overheat = 12 min, Knock = 35 min, OverRev = 4, Starts = 5120 (Little-Endian)
+  // Overheat = 12 sec, Knock = 35 min, StartAttempts = 4, Starts = 5120 (Little-Endian)
   buf[55] = 0x0C; buf[56] = 0x00;
   buf[57] = 0x23; buf[58] = 0x00;
   buf[59] = 0x04; buf[60] = 0x00;
   buf[61] = 0x00; buf[62] = 0x14;
-  // Unfilled 0xFFFF for MIL time
-  buf[63] = 0xFF; buf[64] = 0xFF;
+  // OverRevTime = 7 min at b[63..64], Unfilled 0xFFFF for MIL time at b[79..80] (OpenDiag hk.java)
+  buf[63] = 0x07; buf[64] = 0x00;
+  buf[79] = 0xFF; buf[80] = 0xFF;
   // Recorder active flag
   buf[81] = 0x01;
 
@@ -914,6 +915,7 @@ test('ItelmaM73Protocol parseFrame2105 and readRecorder2105 decode M73 black-box
   const rec = await m73.readRecorder2105();
 
   assert.strictEqual(rec.vin, 'XTA21703090123456');
+  assert.strictEqual(rec.manufactureDate, '2009-05-12');
   assert.strictEqual(rec.engineCode, '21126');
   assert.strictEqual(rec.firmwareId, 'A373DB0');
   assert.strictEqual(rec.totalMileageKm, 123456.7);
@@ -921,7 +923,9 @@ test('ItelmaM73Protocol parseFrame2105 and readRecorder2105 decode M73 black-box
   assert.strictEqual(rec.totalEngineTimeMin, 4200);
   assert.strictEqual(rec.overheatTimeSec, 12);
   assert.strictEqual(rec.knockTimeMin, 35);
+  assert.strictEqual(rec.startAttemptsCount, 4);
   assert.strictEqual(rec.overRevCount, 4);
+  assert.strictEqual(rec.overRevTimeMin, 7);
   assert.strictEqual(rec.engineStartsCount, 5120);
   assert.strictEqual(rec.milTimeMin, null, '0xFFFF counter must decode to null');
   assert.strictEqual(rec.recorderActive, true);
@@ -1170,25 +1174,27 @@ test('MockElm327Adapter simulates M73 2101/2103/2105/1800FF00, 7F..78 pending, a
 test('ItelmaM73Protocol readEcuInfo falls back to 1A 80 / 1A 91 / 1A 9A when 21 05 returns 7F 21 or NO DATA', async () => {
   const { ctx } = loadAppContext();
 
-  // 1) Отказ 21 05 (7F 21 12) -> fallback на 1A 80 / 1A 91 / 1A 9A
+  // 1) Отказ 21 05 (7F 21 12) -> fallback на 1A 80 / 1A 91 / 1A 97 / 1A 9A (OpenDiag i9)
   const sent1 = [];
   const elm7F = makeFakeElm((cmd) => {
     const up = cmd.replace(/\s+/g, '').toUpperCase();
     sent1.push(up);
     if (up === '2105') return '7F 21 12';
     if (up === '1A80') return '5A80' + Buffer.from('21126-1411020-11 M73').toString('hex').toUpperCase();
-    if (up === '1A91') return '5A91' + Buffer.from('I373DA02').toString('hex').toUpperCase();
-    if (up === '1A9A') return '5A9A' + Buffer.from('21126').toString('hex').toUpperCase();
+    if (up === '1A91') return '5A91' + Buffer.from('21126-1411020-11').toString('hex').toUpperCase();
+    if (up === '1A97') return '5A97' + Buffer.from('21126').toString('hex').toUpperCase();
+    if (up === '1A9A') return '5A9A' + Buffer.from('I373DA02').toString('hex').toUpperCase();
     return 'OK';
   });
   const m73a = new ctx.ItelmaM73Protocol(elm7F);
   const info7F = await m73a.readEcuInfo();
+  assert.strictEqual(info7F.hardwareId, '21126-1411020-11');
   assert.strictEqual(info7F.calibrationId, 'I373DA02');
-  assert.strictEqual(info7F.ecuName, '21126-1411020-11 M73');
   assert.strictEqual(info7F.engineCode, '21126');
+  assert.strictEqual(info7F.ecuMeta?.confidence, 'high');
   assert.strictEqual(info7F.recorder, undefined);
   assert.strictEqual(m73a._busConfigDirty, false, 'readEcuInfo fallback must restore bus config');
-  assert.ok(sent1.includes('1A80') && sent1.includes('1A91') && sent1.includes('1A9A'));
+  assert.ok(sent1.includes('1A80') && sent1.includes('1A91') && sent1.includes('1A97') && sent1.includes('1A9A'));
 
   // 2) NO DATA на 21 05, отвечает только 1A 9A
   const elmNoData = makeFakeElm((cmd) => {

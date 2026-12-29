@@ -135,12 +135,13 @@ export function parseFrame22200D(
   target?: TelemetryData | null
 ): TelemetryData | null {
   const raw = _extractUdsPayload(rawOrBytes, '22', 0x62, 0x20, 0x0d);
-  if (!raw || raw.length < 4) return null;
+  // OpenDiag dn.java:1869 / un.java:1954: строго 2-байтный uint16 BE (raw = 62 20 0D HI LO)
+  if (!raw || raw.length < 5) return null;
   const p = raw.subarray(1);
   const d = target || BaseProtocol.createEmptyData();
   if (!d.customSensors) d.customSensors = {};
 
-  const rawVal = p.length > 3 ? _u16be(p[2], p[3]) : p[2];
+  const rawVal = _u16be(p[2], p[3]);
   d.customSensors.m86Aux200D = rawVal;
   d.customSensors.adcAux200D = _round2(rawVal / 100);
   d.timestamp = Date.now();
@@ -347,6 +348,7 @@ export function parseUdsDtcs5902(
       desc: formatDtcWithSymptom(baseCode, ftbHex, { system: 'engine', brand }),
       ecu: ecuLabel,
       statusByte: status,
+      statusFormat: 'uds',
       isActive,
       statusText,
       ftbHex,

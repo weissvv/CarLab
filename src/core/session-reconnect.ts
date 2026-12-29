@@ -196,6 +196,7 @@ export async function handleVisibilityChangeImpl(ctx: ReconnectHost): Promise<vo
       ctx._cancelRegulatorRequested = true;
       abortAllActuatorTests(ctx);
     }
+    void ctx.callbacks.onReleaseRcoIfActive?.();
     if (ctx.logger?.isRecording) {
       ctx.logger.saveCheckpoint(ctx.peakRpm || 0).catch(() => {});
     }

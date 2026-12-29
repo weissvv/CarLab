@@ -21,7 +21,7 @@ import type {
   ReadinessResult,
   VehicleProfile
 } from '../../core/types';
-import { registerLazyFeatureHooks } from '../../state/feature-hooks';
+import { getLazyFeatureHooks, registerLazyFeatureHooks } from '../../state/feature-hooks';
 import { type ConfirmOptions, closeModal, openModal } from '../../state/modals';
 import {
   buildCanScanSections,
@@ -40,8 +40,10 @@ export type { PassportClearAction, PassportRow, PassportRowAction, PassportSecti
 
 export interface PassportProtocolLike {
   isInitialized?: boolean;
+  detectedBus?: string;
   capabilities?: Partial<ProtocolCapabilities>;
   customPids?: Array<{ id?: string }>;
+  isNativeKline?(): boolean;
   initEcu?(options?: unknown): Promise<unknown>;
   readEcuInfo?(): Promise<EcuInfo>;
   readReadinessMonitors?(): Promise<ReadinessResult>;
@@ -108,8 +110,53 @@ export function openEcuPassportModalAction(host: PassportHost): void {
   }
 }
 
+export function openFreezeFrameModalAction(host: PassportHost): void {
+  openModal('ecuPassport');
+  if (host.isEcuChannelReady()) {
+    void runFreezeFrameAction(host);
+  } else {
+    batch(() => {
+      passportMessage.value = 'Подключитесь к адаптеру для чтения стоп-кадра ошибки';
+      passportSections.value = [];
+      passportViewMode.value = 'idle';
+    });
+  }
+}
+
 export function closeEcuPassportModalAction(): void {
   closeModal('ecuPassport');
+}
+
+async function ensureBodyLivePollStoppedForPassport(host: PassportHost): Promise<boolean> {
+  const hooks = getLazyFeatureHooks();
+  if (hooks.isBodyLiveSessionAcquired?.()) {
+    await hooks.stopBodyLivePollAndWait?.();
+  }
+  return host.isEcuChannelReady() && !host.isActuatorBusy();
+}
+
+async function closeEngineKlineBeforePassportBodyOp(host: PassportHost): Promise<void> {
+  const elm = host.getElm();
+  if (!elm?.isConnected || host.isDisconnectingOrReconnecting()) return;
+  const proto = host.getActiveProtocol();
+  const isKlineEngine =
+    proto?.isNativeKline?.() === true || /K[\s-]?LINE/i.test(String(proto?.detectedBus || ''));
+  if (!isKlineEngine) return;
+  await elm.send('AT SH 81 10 F1', 300).catch(() => {});
+  await elm.send('82', 400).catch(() => {});
+}
+
+function detectPassportBodyBus(host: PassportHost): 'KLINE' | 'CAN' | 'ALL' {
+  const proto = host.getActiveProtocol();
+  if (proto?.detectedBus) {
+    if (/CAN/i.test(proto.detectedBus)) return 'CAN';
+    if (/K[\s-]?LINE/i.test(proto.detectedBus)) return 'KLINE';
+  }
+  if (proto?.isNativeKline?.() === true) return 'KLINE';
+  const caps = proto?.capabilities;
+  if (caps?.canScan || caps?.udsScan) return 'CAN';
+  if (caps?.vazBodyScan) return 'KLINE';
+  return 'ALL';
 }
 
 export async function refreshEcuPassportAction(host: PassportHost): Promise<void> {
@@ -117,12 +164,18 @@ export async function refreshEcuPassportAction(host: PassportHost): Promise<void
     host.showToast('Сначала подключитесь к автомобилю');
     return;
   }
-  if (host.isActuatorBusy()) {
+  const myOpSeq = ++_passportOpSeq;
+  if (getLazyFeatureHooks().isBodyLiveSessionAcquired?.()) {
+    if (!(await ensureBodyLivePollStoppedForPassport(host))) {
+      host.showToast('Адаптер занят другой операцией, подождите');
+      return;
+    }
+    if (myOpSeq !== _passportOpSeq) return;
+  } else if (host.isActuatorBusy()) {
     host.showToast('Адаптер занят другой операцией, подождите');
     return;
   }
 
-  const myOpSeq = ++_passportOpSeq;
   host.beginBusyOperation();
   setLoading('Чтение паспорта автомобиля...');
   const prevPolling = host.isPollingOrShouldBeConnected();
@@ -151,17 +204,25 @@ export async function refreshEcuPassportAction(host: PassportHost): Promise<void
 
 export async function runVazBodyScanAction(host: PassportHost): Promise<void> {
   const elm = host.getElm();
-  if (!elm || !host.isEcuChannelReady() || host.isActuatorBusy()) return;
-
+  if (!elm || !host.isEcuChannelReady()) return;
   const myOpSeq = ++_passportOpSeq;
+  if (getLazyFeatureHooks().isBodyLiveSessionAcquired?.()) {
+    if (!(await ensureBodyLivePollStoppedForPassport(host))) return;
+    if (myOpSeq !== _passportOpSeq) return;
+  } else if (host.isActuatorBusy()) {
+    return;
+  }
+
+  const bus = detectPassportBodyBus(host);
   host.beginBusyOperation();
   setLoading('Поиск кузовных блоков ВАЗ (усилитель руля, АБС, подушки, блок комфорта)...');
   const prevPolling = host.isPollingOrShouldBeConnected();
   await host.stopPolling();
+  await closeEngineKlineBeforePassportBodyOp(host);
 
   try {
     await ensureDtcCatalogLoaded();
-    const results = await VazBodyScanner.scanAllBodyModules(elm);
+    const results = await VazBodyScanner.scanAllBodyModules(elm, { bus });
     if (myOpSeq !== _passportOpSeq) return;
     setSections(buildVazBodySections(results));
   } catch (err) {
@@ -196,7 +257,13 @@ export async function clearVazBodyModuleAction(
   moduleName: string
 ): Promise<void> {
   const elm = host.getElm();
-  if (!elm || !host.isEcuChannelReady() || host.isActuatorBusy()) return;
+  if (
+    !elm ||
+    !host.isEcuChannelReady() ||
+    (host.isActuatorBusy() && !getLazyFeatureHooks().isBodyLiveSessionAcquired?.())
+  ) {
+    return;
+  }
 
   const confirmed = await host.showConfirm(`Сбросить ошибки в блоке «${moduleName}»?`, {
     title: 'Сброс ошибок кузовного блока',
@@ -204,11 +271,12 @@ export async function clearVazBodyModuleAction(
     danger: true
   });
   if (!confirmed) return;
-  if (!host.isEcuChannelReady() || host.isActuatorBusy()) return;
+  if (!(await ensureBodyLivePollStoppedForPassport(host))) return;
 
   host.beginBusyOperation();
   const prevPolling = host.isPollingOrShouldBeConnected();
   await host.stopPolling();
+  await closeEngineKlineBeforePassportBodyOp(host);
 
   try {
     const ok = await VazBodyScanner.clearBodyModuleDtc(elm, moduleId);
@@ -240,7 +308,14 @@ export async function clearVazBodyModuleAction(
 }
 
 export async function runReadinessAction(host: PassportHost): Promise<void> {
-  if (!host.isEcuChannelReady() || host.isActuatorBusy()) return;
+  if (!host.isEcuChannelReady()) return;
+  const myOpSeq = ++_passportOpSeq;
+  if (getLazyFeatureHooks().isBodyLiveSessionAcquired?.()) {
+    if (!(await ensureBodyLivePollStoppedForPassport(host))) return;
+    if (myOpSeq !== _passportOpSeq) return;
+  } else if (host.isActuatorBusy()) {
+    return;
+  }
   const proto = host.getActiveProtocol();
   const allowed = proto?.capabilities ? Boolean(proto.capabilities.readiness) : host.isObd2Mode();
   if (!allowed && !host.isObd2Mode()) return;
@@ -249,7 +324,6 @@ export async function runReadinessAction(host: PassportHost): Promise<void> {
     return;
   }
 
-  const myOpSeq = ++_passportOpSeq;
   host.beginBusyOperation();
   setLoading('Проверка готовности систем автомобиля...');
   const prevPolling = host.isPollingOrShouldBeConnected();
@@ -270,7 +344,14 @@ export async function runReadinessAction(host: PassportHost): Promise<void> {
 }
 
 export async function runMode06Action(host: PassportHost): Promise<void> {
-  if (!host.isEcuChannelReady() || host.isActuatorBusy()) return;
+  if (!host.isEcuChannelReady()) return;
+  const myOpSeq = ++_passportOpSeq;
+  if (getLazyFeatureHooks().isBodyLiveSessionAcquired?.()) {
+    if (!(await ensureBodyLivePollStoppedForPassport(host))) return;
+    if (myOpSeq !== _passportOpSeq) return;
+  } else if (host.isActuatorBusy()) {
+    return;
+  }
   const proto = host.getActiveProtocol();
   const allowed = proto?.capabilities ? Boolean(proto.capabilities.mode06) : host.isObd2Mode();
   if (!allowed && !host.isObd2Mode()) return;
@@ -279,7 +360,6 @@ export async function runMode06Action(host: PassportHost): Promise<void> {
     return;
   }
 
-  const myOpSeq = ++_passportOpSeq;
   host.beginBusyOperation();
   setLoading('Чтение бортовых тестов (пропуски, катализатор, датчики кислорода)...');
   const prevPolling = host.isPollingOrShouldBeConnected();
@@ -307,7 +387,14 @@ export async function runMode06Action(host: PassportHost): Promise<void> {
 }
 
 export async function runFreezeFrameAction(host: PassportHost): Promise<void> {
-  if (!host.isEcuChannelReady() || host.isActuatorBusy()) return;
+  if (!host.isEcuChannelReady()) return;
+  const myOpSeq = ++_passportOpSeq;
+  if (getLazyFeatureHooks().isBodyLiveSessionAcquired?.()) {
+    if (!(await ensureBodyLivePollStoppedForPassport(host))) return;
+    if (myOpSeq !== _passportOpSeq) return;
+  } else if (host.isActuatorBusy()) {
+    return;
+  }
   const proto = host.getActiveProtocol();
   const allowed = proto?.capabilities ? Boolean(proto.capabilities.freezeFrame) : host.isObd2Mode();
   if (!allowed && !host.isObd2Mode()) return;
@@ -316,7 +403,6 @@ export async function runFreezeFrameAction(host: PassportHost): Promise<void> {
     return;
   }
 
-  const myOpSeq = ++_passportOpSeq;
   host.beginBusyOperation();
   setLoading('Чтение стоп-кадра ошибки...');
   const prevPolling = host.isPollingOrShouldBeConnected();
@@ -337,7 +423,14 @@ export async function runFreezeFrameAction(host: PassportHost): Promise<void> {
 }
 
 export async function runCanEcuScanAction(host: PassportHost): Promise<void> {
-  if (!host.isEcuChannelReady() || host.isActuatorBusy()) return;
+  if (!host.isEcuChannelReady()) return;
+  const myOpSeq = ++_passportOpSeq;
+  if (getLazyFeatureHooks().isBodyLiveSessionAcquired?.()) {
+    if (!(await ensureBodyLivePollStoppedForPassport(host))) return;
+    if (myOpSeq !== _passportOpSeq) return;
+  } else if (host.isActuatorBusy()) {
+    return;
+  }
   const proto = host.getActiveProtocol();
   const allowed = proto?.capabilities ? Boolean(proto.capabilities.canScan) : host.isObd2Mode();
   if (!allowed && !host.isObd2Mode()) return;
@@ -346,7 +439,6 @@ export async function runCanEcuScanAction(host: PassportHost): Promise<void> {
     return;
   }
 
-  const myOpSeq = ++_passportOpSeq;
   host.beginBusyOperation();
   setLoading('Поиск блоков управления автомобиля...');
   const prevPolling = host.isPollingOrShouldBeConnected();

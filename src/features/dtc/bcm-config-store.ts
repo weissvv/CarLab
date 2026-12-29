@@ -25,10 +25,11 @@ import {
   ensureInitialBcmConfigBackup,
   getBcmConfigBackup
 } from './bcm-config-backup';
-import { stopBodyModuleLivePollAction } from './body-store';
+import { isBodyLiveSessionAcquired, stopAndWaitBodyModuleLivePoll } from './body-store';
 import {
   bcmConfigBusy,
   bodyLiveBusy,
+  closeEngineKlineBeforeBodyOp,
   type DtcHost,
   restoreEngineChannelAfterBodyOp,
   transServiceBusy
@@ -97,8 +98,8 @@ export async function readBcmConfigAction(
     return false;
   }
   if (
-    host.isActuatorBusy() ||
-    bodyLiveBusy.value ||
+    (host.isActuatorBusy() && !isBodyLiveSessionAcquired()) ||
+    (bodyLiveBusy.value && !isBodyLiveSessionAcquired()) ||
     transServiceBusy.value ||
     bcmConfigBusy.value
   ) {
@@ -109,8 +110,12 @@ export async function readBcmConfigAction(
   const mod = VazBodyScanner.getModuleById(moduleId);
   if (!mod) return false;
 
+  await stopAndWaitBodyModuleLivePoll();
+  if (!host.isEcuChannelReady() || host.isActuatorBusy() || bcmConfigBusy.value) {
+    host.showToast('Адаптер занят другой операцией, подождите');
+    return false;
+  }
   const myOpSeq = ++_bcmConfigOpSeq;
-  stopBodyModuleLivePollAction();
   host.beginBusyOperation();
   batch(() => {
     bcmConfigBusy.value = true;
@@ -121,6 +126,7 @@ export async function readBcmConfigAction(
   host.logSys('sys', `ACTION readBcmConfig(${moduleId})`);
   const prevPolling = host.isPollingOrShouldBeConnected();
   await host.stopPolling();
+  await closeEngineKlineBeforeBodyOp(host);
 
   try {
     const prevWriteByte =
@@ -199,8 +205,8 @@ export async function writeBcmConfigAction(
     return null;
   }
   if (
-    host.isActuatorBusy() ||
-    bodyLiveBusy.value ||
+    (host.isActuatorBusy() && !isBodyLiveSessionAcquired()) ||
+    (bodyLiveBusy.value && !isBodyLiveSessionAcquired()) ||
     transServiceBusy.value ||
     bcmConfigBusy.value
   ) {
@@ -255,8 +261,8 @@ export async function writeBcmConfigAction(
   if (
     !elm.isConnected ||
     !host.isEcuChannelReady() ||
-    host.isActuatorBusy() ||
-    bodyLiveBusy.value ||
+    (host.isActuatorBusy() && !isBodyLiveSessionAcquired()) ||
+    (bodyLiveBusy.value && !isBodyLiveSessionAcquired()) ||
     transServiceBusy.value ||
     bcmConfigBusy.value ||
     bcmConfigModuleId.value !== moduleId
@@ -279,7 +285,15 @@ export async function writeBcmConfigAction(
     );
   }
 
-  stopBodyModuleLivePollAction();
+  await stopAndWaitBodyModuleLivePoll();
+  if (
+    !elm.isConnected ||
+    !host.isEcuChannelReady() ||
+    host.isActuatorBusy() ||
+    bcmConfigBusy.value
+  ) {
+    return null;
+  }
   host.beginBusyOperation();
   batch(() => {
     bcmConfigBusy.value = true;
@@ -309,6 +323,7 @@ export async function writeBcmConfigAction(
       return null;
     }
 
+    await closeEngineKlineBeforeBodyOp(host);
     const res = await writeBcmConfig(elm, moduleId, originalRaw, draftValues, options);
     batch(() => {
       if (res.verifiedRawSlots) {
@@ -375,8 +390,8 @@ export async function restoreBcmConfigBackupAction(
     return null;
   }
   if (
-    host.isActuatorBusy() ||
-    bodyLiveBusy.value ||
+    (host.isActuatorBusy() && !isBodyLiveSessionAcquired()) ||
+    (bodyLiveBusy.value && !isBodyLiveSessionAcquired()) ||
     transServiceBusy.value ||
     bcmConfigBusy.value
   ) {
@@ -441,15 +456,23 @@ export async function restoreBcmConfigBackupAction(
   if (
     !elm.isConnected ||
     !host.isEcuChannelReady() ||
-    host.isActuatorBusy() ||
-    bodyLiveBusy.value ||
+    (host.isActuatorBusy() && !isBodyLiveSessionAcquired()) ||
+    (bodyLiveBusy.value && !isBodyLiveSessionAcquired()) ||
     transServiceBusy.value ||
     bcmConfigBusy.value
   ) {
     return null;
   }
 
-  stopBodyModuleLivePollAction();
+  await stopAndWaitBodyModuleLivePoll();
+  if (
+    !elm.isConnected ||
+    !host.isEcuChannelReady() ||
+    host.isActuatorBusy() ||
+    bcmConfigBusy.value
+  ) {
+    return null;
+  }
   host.beginBusyOperation();
   batch(() => {
     bcmConfigBusy.value = true;
@@ -476,6 +499,7 @@ export async function restoreBcmConfigBackupAction(
       return null;
     }
 
+    await closeEngineKlineBeforeBodyOp(host);
     const res = await writeBcmConfig(elm, moduleId, baseRaw, backup.values, options);
     batch(() => {
       bcmConfigModuleId.value = moduleId;

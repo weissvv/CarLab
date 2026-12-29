@@ -203,11 +203,7 @@ export const VAZ_ECU_FAMILIES: Record<string, VazEcuFamily> = {
     txHeader: '7E0',
     rxHeader: '7E8',
     protocolCode: '6',
-    fwPatterns: [
-      /\b[IL]4(?:44G|84G|27|45|55|64|65|66|74|75|85|86)\w*/i,
-      /M74\.5/i,
-      /\bM74C(?:AN)?\b/i
-    ]
+    fwPatterns: [/\b[IL]4(?:44G|84G|84A|45|55|64|65|66|74|75|85|86)\w*/i, /\bM74C(?:AN)?\b/i]
   },
   vaz_m74_can_map: {
     id: 'vaz_m74_can_map',
@@ -220,7 +216,7 @@ export const VAZ_ECU_FAMILIES: Record<string, VazEcuFamily> = {
     txHeader: '7E0',
     rxHeader: '7E8',
     protocolCode: '6',
-    fwPatterns: [/\bI4(?:45|55|65|75|84M|85)\w*/i, /M74\s*CAN\s*MAP/i, /M74\.5\s*MAP/i]
+    fwPatterns: [/\bI427\w*/i, /\bI455GDB1\b/i, /M74\s*CAN\s*MAP/i, /M74\.5/i]
   },
   vaz_m74m: {
     id: 'vaz_m74m',
@@ -233,7 +229,20 @@ export const VAZ_ECU_FAMILIES: Record<string, VazEcuFamily> = {
     txHeader: '7E0',
     rxHeader: '7E8',
     protocolCode: '6',
-    fwPatterns: [/\bI5(?:32|35|45|65|75)\w*/i, /\bM74M\b/i]
+    fwPatterns: [/\bI5(?:45|65)\w*/i, /\bM74M\b/i]
+  },
+  vaz_m74m_map: {
+    id: 'vaz_m74m_map',
+    brand: 'vaz',
+    name: 'Итэлма М74М (CAN, MAP)',
+    shortBadge: 'М74М MAP',
+    bus: 'CAN',
+    euroClass: 'E5',
+    throttleType: 'electronic',
+    txHeader: '7E0',
+    rxHeader: '7E8',
+    protocolCode: '6',
+    fwPatterns: [/\bI5(?:32|35|75)\w*/i, /M74M\s*(?:CAN\s*)?MAP/i]
   },
   vaz_m74_8: {
     id: 'vaz_m74_8',
@@ -279,6 +288,19 @@ export const VAZ_ECU_FAMILIES: Record<string, VazEcuFamily> = {
     rxHeader: '7E8',
     protocolCode: '6',
     fwPatterns: [/\bI(?:574|614|674)\w*/i, /\bM75\b/i]
+  },
+  vaz_m75_can: {
+    id: 'vaz_m75_can',
+    brand: 'vaz',
+    name: 'Итэлма М75 CAN',
+    shortBadge: 'М75 CAN',
+    bus: 'CAN',
+    euroClass: 'E4',
+    throttleType: 'electronic',
+    txHeader: '7E0',
+    rxHeader: '7E8',
+    protocolCode: '6',
+    fwPatterns: [/\bI(?:574|614|674)\w*/i, /\bM75\s*CAN\b/i]
   },
   vaz_m86: {
     id: 'vaz_m86',
@@ -390,7 +412,7 @@ export const FIRMWARE_IDENT_RULES: FirmwareRule[] = [
     bus: 'KLINE',
     euroClass: 'E2',
     throttleType: 'mechanical',
-    patterns: [/\bM1V(?:03|05)\w*/i]
+    patterns: [/\bM1V(?:03|05|26)\w*/i]
   },
   {
     familyId: 'vaz_m154',
@@ -408,7 +430,7 @@ export const FIRMWARE_IDENT_RULES: FirmwareRule[] = [
     bus: 'KLINE',
     euroClass: 'E3',
     throttleType: 'mechanical',
-    patterns: [/\bM7[VN]20\w*/i]
+    patterns: [/\bM7V(?:08|16)\w*/i, /\bM7N21\w*/i]
   },
   {
     familyId: 'vaz_mp70',
@@ -426,7 +448,7 @@ export const FIRMWARE_IDENT_RULES: FirmwareRule[] = [
     bus: 'KLINE',
     euroClass: 'R83',
     throttleType: 'mechanical',
-    patterns: [/\b[JA]5V13\w*/i]
+    patterns: [/\b[JA]5V(?:13|07)\w*/i]
   },
   {
     familyId: 'vaz_j5',
@@ -435,7 +457,7 @@ export const FIRMWARE_IDENT_RULES: FirmwareRule[] = [
     bus: 'KLINE',
     euroClass: 'E2',
     throttleType: 'mechanical',
-    patterns: [/\b[JA]5V(?:03|05|07)\w*/i]
+    patterns: [/\b[JA]5V(?:03|05|26)\w*/i]
   },
   {
     familyId: 'vaz_j5',
@@ -462,7 +484,7 @@ export const FIRMWARE_IDENT_RULES: FirmwareRule[] = [
     bus: 'KLINE',
     euroClass: 'E2',
     throttleType: 'mechanical',
-    patterns: [/\bV5V(?:03|05)\w*/i]
+    patterns: [/\bV5V(?:03|05|26)\w*/i]
   },
   {
     familyId: 'vaz_vs51',
@@ -493,7 +515,7 @@ export const FIRMWARE_IDENT_RULES: FirmwareRule[] = [
     bus: 'KLINE',
     euroClass: 'E3/E4',
     throttleType: 'mechanical',
-    patterns: [/\bB1(?:08|09|14|1K|26|3K|73|74)\w*/i, /\b22Y[BC]\w*/i]
+    patterns: [/\bB1(?:02|03CU|04CR|04DN09|08|09|14|18|19|1K|21|3K|73|74|C02)\w*/i, /\b22Y[BC]\w*/i]
   },
   {
     familyId: 'vaz_b797',
@@ -502,7 +524,7 @@ export const FIRMWARE_IDENT_RULES: FirmwareRule[] = [
     bus: 'KLINE',
     euroClass: 'E2',
     throttleType: 'mechanical',
-    patterns: [/\bB1(?:0[1-7]|[1-6]\d|7[0-2]|C02)\w*/i, /\b(?:22|33)XC\w*/i, /M7\.9\.7/i]
+    patterns: [/\bB1(?:0[1-7]|[1-6]\d|7[0-2])\w*/i, /\b(?:22|33)XC\w*/i, /M7\.9\.7/i]
   },
 
   // --- Итэлма / Автэл М73 ---
@@ -528,25 +550,17 @@ export const FIRMWARE_IDENT_RULES: FirmwareRule[] = [
     patterns: [/\bI4(?:64|74|75|84G)\w*/i]
   },
 
-  // --- Итэлма М74 CAN / М74 CAN MAP / М74.5 (строго ДО общих M74 K-Line!) ---
+  // --- Итэлма М74 CAN MAP / М74.5 (OpenDiag ECU=18, строго ДО общих M74 CAN и M74 K-Line!) ---
   {
-    familyId: 'vaz_m74_can',
+    familyId: 'vaz_m74_can_map',
     brand: 'vaz',
-    name: 'Итэлма М74.5 (CAN)',
+    name: 'Итэлма М74.5 / М74 CAN (MAP)',
     bus: 'CAN',
     euroClass: 'E4',
     throttleType: 'electronic',
-    patterns: [/\bI427\w*/i, /M74\.5/i]
+    patterns: [/\bI427\w*/i, /\bI455GDB1\b/i, /M74\.5/i, /M74\s*CAN\s*MAP/i]
   },
-  {
-    familyId: 'vaz_m74_can',
-    brand: 'vaz',
-    name: 'Итэлма М74 CAN MAP',
-    bus: 'CAN',
-    euroClass: 'E4/E5',
-    throttleType: 'electronic',
-    patterns: [/\b[IL]4(?:84G|55GD|64|65|66|74|75|85|86)\w*/i]
-  },
+  // --- Итэлма М74 CAN (OpenDiag ECU=17, ДМРВ) ---
   {
     familyId: 'vaz_m74_can',
     brand: 'vaz',
@@ -554,7 +568,7 @@ export const FIRMWARE_IDENT_RULES: FirmwareRule[] = [
     bus: 'CAN',
     euroClass: 'E4',
     throttleType: 'electronic',
-    patterns: [/\bI4(?:44G|45|55)\w*/i, /\bM74C(?:AN)?\b/i]
+    patterns: [/\b[IL]4(?:44G|84G|84A|45|55|64|65|66|74|75|85|86)\w*/i, /\bM74C(?:AN)?\b/i]
   },
 
   // --- Итэлма М74K (классика, тросиковый дроссель) ---
@@ -589,14 +603,15 @@ export const FIRMWARE_IDENT_RULES: FirmwareRule[] = [
   },
 
   // --- Итэлма М74М / М74.8(+) / М74.9 (CAN) ---
+  // По OpenDiag ecudb.sqlite: ECU=86 (M74M CAN MAP) = I532/I535/I575, ECU=89 (M74M CAN) = I545/I565
   {
-    familyId: 'vaz_m74m',
+    familyId: 'vaz_m74m_map',
     brand: 'vaz',
     name: 'Итэлма М74М (CAN, MAP)',
     bus: 'CAN',
     euroClass: 'E5',
     throttleType: 'electronic',
-    patterns: [/\bI5(?:45|65)\w*/i, /M74M\s*(?:CAN\s*)?MAP/i]
+    patterns: [/\bI5(?:32|35|75)\w*/i, /M74M\s*(?:CAN\s*)?MAP/i]
   },
   {
     familyId: 'vaz_m74m',
@@ -605,7 +620,7 @@ export const FIRMWARE_IDENT_RULES: FirmwareRule[] = [
     bus: 'CAN',
     euroClass: 'E5',
     throttleType: 'electronic',
-    patterns: [/\bI5(?:32|35|75)\w*/i, /\bM74M\b/i]
+    patterns: [/\bI5(?:45|65)\w*/i, /\bM74M\b/i]
   },
   {
     familyId: 'vaz_m74_8',
@@ -623,12 +638,16 @@ export const FIRMWARE_IDENT_RULES: FirmwareRule[] = [
     bus: 'CAN',
     euroClass: 'E5',
     throttleType: 'electronic',
-    patterns: [/\bI(?:8(?:1[25]|3[256]|6[25]|7[256]|85)|9(?:25|35|65|75))\w*/i, /M74\.9/i]
+    patterns: [
+      /\bI(?:8(?:1[25]|3[256]|6[25]|7[256]|85)|9(?:25|35|65|75))\w*/i,
+      /\b(?:0800[78]|1901\d|15700\d)_\d+\b/i,
+      /M74\.9/i
+    ]
   },
 
   // --- Итэлма М75 (K-Line / CAN) ---
   {
-    familyId: 'vaz_m75',
+    familyId: 'vaz_m75_can',
     brand: 'vaz',
     name: 'Итэлма М75 (CAN)',
     bus: 'CAN',
@@ -659,7 +678,7 @@ export const FIRMWARE_IDENT_RULES: FirmwareRule[] = [
 
   // --- Итэлма М86 / М86 CNG (CAN, ВАЗ) ---
   {
-    familyId: 'vaz_m86',
+    familyId: 'vaz_m86_cng',
     brand: 'vaz',
     name: 'Итэлма М86 CNG (CAN)',
     bus: 'CAN',
@@ -768,16 +787,20 @@ export const HARDWARE_IDENT_RULES: HardwareRule[] = [
   {
     familyId: 'vaz_mp70',
     brand: 'vaz',
-    name: 'Bosch MP7.0',
+    name: 'Bosch MP7.0 (Евро-3)',
     bus: 'KLINE',
-    euroClass: 'E2/E3',
+    euroClass: 'E3',
     throttleType: 'mechanical',
-    patterns: [
-      /\b2111-1411020-(?:40|50)\b/i,
-      /\b2112-1411020-50\b/i,
-      /\b2123-1411020-10\b/i,
-      /\b21214-1411020\b(?!-)/i
-    ]
+    patterns: [/\b2111-1411020-50\b/i, /\b2112-1411020-50\b/i, /\b21214-1411020\b(?!-)/i]
+  },
+  {
+    familyId: 'vaz_mp70',
+    brand: 'vaz',
+    name: 'Bosch MP7.0 (Евро-2)',
+    bus: 'KLINE',
+    euroClass: 'E2',
+    throttleType: 'mechanical',
+    patterns: [/\b2111-1411020-40\b/i, /\b2123-1411020-10\b/i]
   },
   {
     familyId: 'vaz_m154',
@@ -967,17 +990,22 @@ export const HARDWARE_IDENT_RULES: HardwareRule[] = [
     patterns: [/\b2112[68]-1411020-(?:42|47|49)\b/i]
   },
   {
+    familyId: 'vaz_m74_can_map',
+    brand: 'vaz',
+    name: 'Итэлма М74.5 / М74 CAN (MAP)',
+    bus: 'CAN',
+    euroClass: 'E4',
+    throttleType: 'electronic',
+    patterns: [/\b21127-1411020-(?:12|22|23)\b/i, /\b21128-1411020-12\b/i]
+  },
+  {
     familyId: 'vaz_m74_can',
     brand: 'vaz',
     name: 'Итэлма М74 CAN',
     bus: 'CAN',
     euroClass: 'E4',
     throttleType: 'electronic',
-    patterns: [
-      /\b21126-1411020-(?:08|37|67|77|90|91|97)\b/i,
-      /\b11189-1411020-46\b/i,
-      /\b21128-1411020-12\b/i
-    ]
+    patterns: [/\b21126-1411020-(?:08|37|67|77|90|91|97)\b/i, /\b11189-1411020-46\b/i]
   },
 
   // 11183-1411020-* (Kalina 8V: B7.9.7+, Я7.2, М74)
@@ -1022,16 +1050,13 @@ export const HARDWARE_IDENT_RULES: HardwareRule[] = [
     bus: 'CAN',
     euroClass: 'E4',
     throttleType: 'electronic',
-    patterns: [/\b11186-1411020-\w*/i, /\b11186-\w*/i, /\b21116-1411020-\w*/i]
-  },
-  {
-    familyId: 'vaz_m74_can',
-    brand: 'vaz',
-    name: 'Итэлма М74.5 (CAN)',
-    bus: 'CAN',
-    euroClass: 'E4',
-    throttleType: 'electronic',
-    patterns: [/\b21127-1411020-\w*/i, /\b21127-\w*/i]
+    patterns: [
+      /\b11186-1411020-\w*/i,
+      /\b11186-\w*/i,
+      /\b21116-1411020-\w*/i,
+      /\b21127-1411020-\w*/i,
+      /\b21127-\w*/i
+    ]
   },
 
   // 8450* (Vesta / XRAY / Largus / Granta FL / Niva: M74 CAN / M74M / M74.8 / M74.9 / M86)
@@ -1045,13 +1070,13 @@ export const HARDWARE_IDENT_RULES: HardwareRule[] = [
     patterns: [/\b845010(?:4480|6125)\b/i]
   },
   {
-    familyId: 'vaz_m74m',
+    familyId: 'vaz_m74m_map',
     brand: 'vaz',
     name: 'Итэлма М74М (CAN, MAP)',
     bus: 'CAN',
     euroClass: 'E5',
     throttleType: 'electronic',
-    patterns: [/\b84501068(?:49|50)\b/i]
+    patterns: [/\b8450(?:106(?:524|84[78])|110(?:266|518|664)|111210)\b/i]
   },
   {
     familyId: 'vaz_m74m',
@@ -1060,7 +1085,7 @@ export const HARDWARE_IDENT_RULES: HardwareRule[] = [
     bus: 'CAN',
     euroClass: 'E5',
     throttleType: 'electronic',
-    patterns: [/\b8450(?:106(?:524|84[78])|110(?:266|518|664)|111210)\b/i]
+    patterns: [/\b84501068(?:49|50)\b/i]
   },
   {
     familyId: 'vaz_m74_8',

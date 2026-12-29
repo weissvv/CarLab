@@ -1059,7 +1059,6 @@ test('VAZ K-Line UI exposes per-family extra sensors, ECU flags, customPids, and
     'extra-air-idle',
     'altitude',
     'extra-temp-start',
-    'custom:mp70Ram01',
     'custom:mp70Ram0D'
   ]) {
     assert.ok(mp70Gallery.includes(wid), `Bosch MP7.0 gallery must include ${wid}`);
@@ -1068,8 +1067,6 @@ test('VAZ K-Line UI exposes per-family extra sensors, ECU flags, customPids, and
   assert.ok(!mp70Flags.includes('purgeActive'));
 
   const mp70Adc = await mp70Delegate.pollAdcCycle();
-  assert.ok(Number.isFinite(mp70Adc?.adc?.airTemp), 'MP7.0 RAM 01 must populate core ADC airTemp channel');
-  assert.ok(Number.isFinite(mp70Adc?.customSensors?.mp70Ram01), 'MP7.0 RAM 01 must populate customSensors.mp70Ram01');
   assert.ok(Number.isFinite(mp70Adc?.customSensors?.mp70Ram0D), 'MP7.0 RAM 0D must populate customSensors.mp70Ram0D');
   assert.ok(
     EXTENDED_ADC_CHANNELS.some((c) => c.key === 'adcKnockBg') &&

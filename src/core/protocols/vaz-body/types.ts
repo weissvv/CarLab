@@ -38,6 +38,7 @@ export const VAZ_BODY_GROUPS: readonly VazBodyGroup[] = Object.freeze([
 export type VazBodyBrand = 'ВАЗ';
 
 export type VazBodyParserKind =
+  | 'abs_b53'
   | 'abs_b80'
   | 'abs_b81'
   | 'abs_b90'
@@ -148,6 +149,8 @@ export interface VazBodyActuatorAction {
   durationMs: number;
   /** Для клапанов/насоса АБС требуется двойное предупреждение о стоянке */
   requiresDoubleParkingWarning?: boolean;
+  /** Команда KWP2000 длиннее 7 байт: стандартный ELM327 её отклоняет (требуется STN/vLinker или прямой K-Line) */
+  requiresLongKwpTx?: boolean;
 }
 
 export interface VazBodyModule {
@@ -199,9 +202,11 @@ export interface VazBodyScanResult {
   module: VazBodyModule;
   online: boolean;
   ident: string;
-  /** Детализация успешно прочитанных UDS DID идентификации (например 22F187, 22F190, 22F194, 22F195) */
+  /** Детализация успешно прочитанных UDS DID / K-Line идентификации (например 22F187, 1AE0) */
   identDetails?: Record<string, string>;
   dtcs: DtcCode[];
+  /** Сообщение, если блок вышел на связь, но чтение DTC отклонено (например 7F1822 / 7F1811) */
+  dtcError?: string;
 }
 
 export interface VazBodyActuatorRunOptions {

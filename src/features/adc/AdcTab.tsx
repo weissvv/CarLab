@@ -83,6 +83,8 @@ function getEffectiveChannelTitle(meta: AdcChannelMeta, adcProfile: AdcProfileKi
   } else if (adcProfile === 'vaz_can_uds') {
     if (meta.key === 'maf') return 'ДМРВ — расход воздуха';
     if (meta.key === 'tps') return 'ДПДЗ — электронный дроссель';
+  } else if (adcProfile === 'vaz_r83') {
+    if (meta.key === 'o2') return 'Потенциометр СО (R83)';
   }
   return meta.title;
 }
@@ -392,7 +394,7 @@ function AdcTabContent({ host }: AdcTabProps) {
         ) : null}
       </div>
 
-      <AdcReferenceModal />
+      <AdcReferenceModal adcProfile={adcProfile} />
     </>
   );
 }

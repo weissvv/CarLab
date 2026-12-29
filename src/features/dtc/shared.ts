@@ -41,6 +41,7 @@ export interface DtcHost {
   }): Promise<{ speed: number; rpm: number } | null>;
   updateDockDtcBadge(count: number): void;
   openEcuPassportModal(): void;
+  openFreezeFrameModal?(): void;
   switchTab?(
     tabId: 'tab-dashboard' | 'tab-adc' | 'tab-dtc' | 'tab-actuators' | 'tab-terminal'
   ): void;
@@ -54,6 +55,21 @@ export const bodyScanBusy = signal<boolean>(false);
 export const bodyLiveBusy = signal<boolean>(false);
 export const transServiceBusy = signal<boolean>(false);
 export const bcmConfigBusy = signal<boolean>(false);
+
+/**
+ * Корректно завершает активную K-Line сессию ЭБУ ДВС (KWP2000 StopCommunication `82` до `AT PC`),
+ * чтобы ЭБУ двигателя сразу освободил K-Line, не удерживая шину 5 с (P3max) перед переключением на кузовной блок.
+ */
+export async function closeEngineKlineBeforeBodyOp(host: DtcHost): Promise<void> {
+  const elm = host.getElm();
+  if (!elm?.isConnected || host.isDisconnectingOrReconnecting?.()) return;
+  const proto = host.getActiveProtocol();
+  const isKlineEngine =
+    proto?.isNativeKline?.() === true || /K[\s-]?LINE/i.test(String(proto?.detectedBus || ''));
+  if (!isKlineEngine) return;
+  await elm.send('AT SH 81 10 F1', 300).catch(() => {});
+  await elm.send('82', 400).catch(() => {});
+}
 
 export async function restoreEngineChannelAfterBodyOp(host: DtcHost): Promise<boolean> {
   const elm = host.getElm();

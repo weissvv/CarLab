@@ -23,6 +23,7 @@ import {
   bcmConfigBusy,
   bodyLiveBusy,
   bodyScanBusy,
+  closeEngineKlineBeforeBodyOp,
   type DtcHost,
   restoreEngineChannelAfterBodyOp,
   transServiceBusy
@@ -54,6 +55,15 @@ let _bodyLivePollWatchDispose: (() => void) | null = null;
 let _bodyLivePollConsecutiveErrors = 0;
 let _bodyLiveOpSeq = 0;
 
+// Удержание одной открытой сессии кузовного блока между тиками живого опроса:
+// закрытие (`82` + `AT PC`) и восстановление канала ДВС выполняются ровно 1 раз при остановке/паузе.
+let _bodyLiveSessionOpen = false;
+let _bodyLiveSessionAcquired = false;
+let _bodyLiveSessionModuleId: string | null = null;
+let _bodyLiveSessionHost: DtcHost | null = null;
+let _bodyLiveSessionPrevPolling = false;
+let _bodyLiveSessionClosing: Promise<void> | null = null;
+
 export function invalidateBodyLiveRequests(): void {
   _bodyLiveOpSeq += 1;
 }
@@ -72,6 +82,65 @@ function disposeBodyLivePollWatch(): void {
   }
 }
 
+function releaseBodyLiveSession(): Promise<void> {
+  if (!_bodyLiveSessionAcquired && !_bodyLiveSessionOpen && !_bodyLiveSessionHost) {
+    return _bodyLiveSessionClosing ?? Promise.resolve();
+  }
+  const host = _bodyLiveSessionHost;
+  const moduleId = _bodyLiveSessionModuleId;
+  const prevPolling = _bodyLiveSessionPrevPolling;
+  const wasOpen = _bodyLiveSessionOpen;
+  const wasAcquired = _bodyLiveSessionAcquired;
+
+  _bodyLiveSessionOpen = false;
+  _bodyLiveSessionAcquired = false;
+  _bodyLiveSessionModuleId = null;
+  _bodyLiveSessionHost = null;
+  _bodyLiveSessionPrevPolling = false;
+
+  const prevClosing = _bodyLiveSessionClosing;
+  const inFlight = _bodyLivePollInFlight;
+
+  const closePromise = (async () => {
+    if (prevClosing) await prevClosing.catch(() => {});
+    if (inFlight) await inFlight.catch(() => {});
+    const elm = host?.getElm();
+    try {
+      if (wasOpen && elm?.isConnected && moduleId) {
+        await VazBodyScanner.closeBodySession(elm, moduleId).catch(() => {});
+      }
+    } finally {
+      if (wasAcquired && host) {
+        const restored = await restoreEngineChannelAfterBodyOp(host);
+        await host.finishBusy(prevPolling, { forceRestartPolling: !restored });
+      }
+    }
+  })();
+
+  _bodyLiveSessionClosing = closePromise;
+  void closePromise.finally(() => {
+    if (_bodyLiveSessionClosing === closePromise) {
+      _bodyLiveSessionClosing = null;
+    }
+  });
+  return closePromise;
+}
+
+export function isBodyLiveSessionAcquired(): boolean {
+  return _bodyLiveSessionAcquired || Boolean(_bodyLiveSessionClosing);
+}
+
+export async function waitForBodyLiveSessionClose(): Promise<void> {
+  if (_bodyLiveSessionClosing) {
+    await _bodyLiveSessionClosing.catch(() => {});
+  }
+}
+
+export async function stopAndWaitBodyModuleLivePoll(): Promise<void> {
+  stopBodyModuleLivePollAction();
+  await waitForBodyLiveSessionClose();
+}
+
 export function stopBodyModuleLivePollAction(): void {
   _bodyLivePollToken += 1;
   clearBodyLivePollTimer();
@@ -85,6 +154,7 @@ export function stopBodyModuleLivePollAction(): void {
       bodyLivePollingPaused.value = false;
     });
   }
+  void releaseBodyLiveSession();
 }
 
 function pauseBodyModuleLivePoll(): boolean {
@@ -92,6 +162,7 @@ function pauseBodyModuleLivePoll(): boolean {
   _bodyLivePollToken += 1;
   clearBodyLivePollTimer();
   bodyLivePollingPaused.value = true;
+  void releaseBodyLiveSession();
   return true;
 }
 
@@ -146,7 +217,7 @@ async function runBodyLivePollTick(token: number): Promise<void> {
     bodyScanBusy.value ||
     transServiceBusy.value ||
     bcmConfigBusy.value ||
-    host.isActuatorBusy() ||
+    (host.isActuatorBusy() && !_bodyLiveSessionAcquired) ||
     !host.isEcuChannelReady()
   ) {
     if (
@@ -159,13 +230,93 @@ async function runBodyLivePollTick(token: number): Promise<void> {
     return;
   }
 
-  const readPromise = readBodyModuleParamsAction(host, moduleId, { fromLivePoll: true });
-  _bodyLivePollInFlight = readPromise;
+  const mod = VazBodyScanner.getModuleById(moduleId);
+  if (!mod) {
+    stopBodyModuleLivePollAction();
+    return;
+  }
+
+  const effectiveGroupId =
+    mod.paramGroups && mod.paramGroups.length > 0
+      ? bodyParamGroupId.value &&
+        (bodyParamGroupId.value === 'ALL' ||
+          mod.paramGroups.some((g) => g.id === bodyParamGroupId.value))
+        ? bodyParamGroupId.value
+        : mod.defaultParamGroupId || mod.paramGroups[0].id
+      : undefined;
+
+  const isCancelled = () =>
+    token !== _bodyLivePollToken || !bodyLivePollingActive.value || bodyLivePollingPaused.value;
+
+  const tickPromise = (async (): Promise<boolean> => {
+    await waitForBodyLiveSessionClose();
+    if (isCancelled()) return false;
+    const elm = host.getElm();
+    if (!elm?.isConnected || host.isDisconnectingOrReconnecting?.()) return false;
+
+    const myOpSeq = ++_bodyLiveOpSeq;
+    batch(() => {
+      if (effectiveGroupId && bodyParamGroupId.value !== effectiveGroupId) {
+        bodyParamGroupId.value = effectiveGroupId;
+      }
+      bodyLiveBusy.value = true;
+    });
+
+    try {
+      if (!_bodyLiveSessionAcquired) {
+        _bodyLiveSessionAcquired = true;
+        _bodyLiveSessionHost = host;
+        _bodyLiveSessionModuleId = moduleId;
+        _bodyLiveSessionPrevPolling = host.isPollingOrShouldBeConnected();
+        host.beginBusyOperation();
+        await host.stopPolling();
+        await closeEngineKlineBeforeBodyOp(host);
+      }
+      if (isCancelled()) return false;
+
+      if (!_bodyLiveSessionOpen) {
+        await VazBodyScanner.openBodySession(elm, moduleId);
+        if (isCancelled() || myOpSeq !== _bodyLiveOpSeq) {
+          await VazBodyScanner.closeBodySession(elm, moduleId).catch(() => {});
+          return false;
+        }
+        _bodyLiveSessionOpen = true;
+      }
+
+      const live = await VazBodyScanner.readBodyModuleParamsInSession(elm, moduleId, {
+        ...(effectiveGroupId ? { paramGroupId: effectiveGroupId } : {}),
+        strictBusCheck: true
+      });
+      if (isCancelled() || myOpSeq !== _bodyLiveOpSeq || bodyActiveModuleId.value !== moduleId) {
+        return false;
+      }
+      batch(() => {
+        bodyLiveData.value = live;
+        bodyLiveError.value = '';
+      });
+      return true;
+    } catch (err) {
+      if (_bodyLiveSessionOpen && elm.isConnected) {
+        _bodyLiveSessionOpen = false;
+        await VazBodyScanner.closeBodySession(elm, moduleId).catch(() => {});
+      }
+      if (myOpSeq === _bodyLiveOpSeq && bodyActiveModuleId.value === moduleId) {
+        bodyLiveError.value = err instanceof Error ? err.message : String(err);
+      }
+      return false;
+    } finally {
+      if (myOpSeq === _bodyLiveOpSeq) {
+        bodyLiveBusy.value = false;
+      }
+    }
+  })();
+
+  _bodyLivePollInFlight = tickPromise;
   let ok = false;
   try {
-    ok = await readPromise;
+    ok = await tickPromise;
   } finally {
-    if (_bodyLivePollInFlight === readPromise) {
+    if (_bodyLivePollInFlight === tickPromise) {
       _bodyLivePollInFlight = null;
     }
   }
@@ -364,7 +515,7 @@ export async function scanBodyModulesAction(
     host.showToast('Идёт подключение к автомобилю, подождите');
     return;
   }
-  if (host.isActuatorBusy() || bodyScanBusy.value) {
+  if ((host.isActuatorBusy() && !isBodyLiveSessionAcquired()) || bodyScanBusy.value) {
     host.showToast('Адаптер занят другой операцией, подождите');
     return;
   }
@@ -377,7 +528,11 @@ export async function scanBodyModulesAction(
   const busLabel =
     effectiveBus === 'CAN' ? 'CAN' : effectiveBus === 'KLINE' ? 'K-Line' : 'K-Line + CAN';
 
-  stopBodyModuleLivePollAction();
+  await stopAndWaitBodyModuleLivePoll();
+  if (!host.isEcuChannelReady() || host.isActuatorBusy() || bodyScanBusy.value) {
+    host.showToast('Адаптер занят другой операцией, подождите');
+    return;
+  }
   host.beginBusyOperation();
   bodyScanBusy.value = true;
   bodyScanStatus.value = group
@@ -386,6 +541,7 @@ export async function scanBodyModulesAction(
   host.logSys('sys', `ACTION scanBodyModules(group=${group || 'ALL'}, bus=${effectiveBus})`);
   const prevPolling = host.isPollingOrShouldBeConnected();
   await host.stopPolling();
+  await closeEngineKlineBeforeBodyOp(host);
 
   try {
     await ensureDtcCatalogLoaded();
@@ -424,7 +580,7 @@ export async function connectSingleBodyModuleAction(
     host.showToast('Идёт подключение к автомобилю, подождите');
     return null;
   }
-  if (host.isActuatorBusy() || bodyScanBusy.value) {
+  if ((host.isActuatorBusy() && !isBodyLiveSessionAcquired()) || bodyScanBusy.value) {
     host.showToast('Адаптер занят другой операцией, подождите');
     return null;
   }
@@ -435,13 +591,18 @@ export async function connectSingleBodyModuleAction(
     return null;
   }
 
-  stopBodyModuleLivePollAction();
+  await stopAndWaitBodyModuleLivePoll();
+  if (!host.isEcuChannelReady() || host.isActuatorBusy() || bodyScanBusy.value) {
+    host.showToast('Адаптер занят другой операцией, подождите');
+    return null;
+  }
   host.beginBusyOperation();
   bodyScanBusy.value = true;
   bodyScanStatus.value = `Подключение к «${mod.shortName}»...`;
   host.logSys('sys', `ACTION connectSingleBodyModule(${moduleId})`);
   const prevPolling = host.isPollingOrShouldBeConnected();
   await host.stopPolling();
+  await closeEngineKlineBeforeBodyOp(host);
 
   try {
     await ensureDtcCatalogLoaded();
@@ -452,10 +613,14 @@ export async function connectSingleBodyModuleAction(
       return res;
     }
 
-    const prev = bodyScanResults.value.filter((item) => item.module.id !== moduleId);
+    const prev = bodyScanResults.value.filter(
+      (item) => item.module.id !== moduleId && item.module.id !== res.module.id
+    );
     batch(() => {
       bodyScanResults.value = [res, ...prev];
-      bodyScanStatus.value = `Подключено: ${mod.shortName} (ошибок: ${res.dtcs.length})`;
+      bodyScanStatus.value = res.dtcError
+        ? `Подключено: ${res.module.shortName} (${res.dtcError})`
+        : `Подключено: ${res.module.shortName} (ошибок: ${res.dtcs.length})`;
     });
     return res;
   } catch (err) {
@@ -472,7 +637,13 @@ export async function connectSingleBodyModuleAction(
 
 export async function clearBodyModuleDtcAction(host: DtcHost, moduleId: string): Promise<void> {
   const elm = host.getElm();
-  if (!elm?.isConnected || !host.isEcuChannelReady() || host.isActuatorBusy()) return;
+  if (
+    !elm?.isConnected ||
+    !host.isEcuChannelReady() ||
+    (host.isActuatorBusy() && !isBodyLiveSessionAcquired())
+  ) {
+    return;
+  }
   const mod = VazBodyScanner.getModuleById(moduleId);
   if (!mod) return;
 
@@ -482,14 +653,16 @@ export async function clearBodyModuleDtcAction(host: DtcHost, moduleId: string):
     danger: true
   });
   if (!confirmed) return;
-  if (!host.isEcuChannelReady() || host.isActuatorBusy()) return;
+  if (!host.isEcuChannelReady() || (host.isActuatorBusy() && !isBodyLiveSessionAcquired())) return;
 
-  stopBodyModuleLivePollAction();
+  await stopAndWaitBodyModuleLivePoll();
+  if (!host.isEcuChannelReady() || host.isActuatorBusy()) return;
   host.beginBusyOperation();
   bodyScanBusy.value = true;
   host.logSys('sys', `ACTION clearBodyModuleDtc(${moduleId})`);
   const prevPolling = host.isPollingOrShouldBeConnected();
   await host.stopPolling();
+  await closeEngineKlineBeforeBodyOp(host);
 
   try {
     const ok = await VazBodyScanner.clearBodyModuleDtc(elm, moduleId);
@@ -530,8 +703,8 @@ export async function readBodyModuleParamsAction(
     return false;
   }
   if (
-    host.isActuatorBusy() ||
-    bodyLiveBusy.value ||
+    (host.isActuatorBusy() && !isBodyLiveSessionAcquired()) ||
+    (bodyLiveBusy.value && !bodyLivePollingActive.value) ||
     transServiceBusy.value ||
     bcmConfigBusy.value
   ) {
@@ -551,6 +724,15 @@ export async function readBodyModuleParamsAction(
         : mod.defaultParamGroupId || mod.paramGroups[0].id
       : undefined;
 
+  if (!fromLivePoll && bodyLivePollingActive.value) {
+    await stopAndWaitBodyModuleLivePoll();
+  } else {
+    await waitForBodyLiveSessionClose();
+  }
+  if (!host.isEcuChannelReady() || host.isActuatorBusy() || bodyLiveBusy.value) {
+    if (!fromLivePoll) host.showToast('Адаптер занят другой операцией, подождите');
+    return false;
+  }
   const myOpSeq = ++_bodyLiveOpSeq;
   host.beginBusyOperation();
   batch(() => {
@@ -571,6 +753,7 @@ export async function readBodyModuleParamsAction(
   }
   const prevPolling = host.isPollingOrShouldBeConnected();
   await host.stopPolling();
+  await closeEngineKlineBeforeBodyOp(host);
 
   try {
     const live = await VazBodyScanner.readBodyModuleParams(elm, moduleId, {
@@ -650,7 +833,10 @@ export async function runBodyModuleActuatorAction(
     host.showToast('Идёт подключение к автомобилю, подождите');
     return false;
   }
-  if (bodyRunningActuatorId.value || (host.isActuatorBusy() && !_bodyLivePollInFlight)) {
+  if (
+    bodyRunningActuatorId.value ||
+    (host.isActuatorBusy() && !_bodyLivePollInFlight && !_bodyLiveSessionAcquired)
+  ) {
     host.showToast('Адаптер занят выполнением другой команды, подождите');
     return false;
   }
@@ -707,6 +893,7 @@ export async function runBodyModuleActuatorAction(
     if (_bodyLivePollInFlight) {
       await _bodyLivePollInFlight.catch(() => {});
     }
+    await waitForBodyLiveSessionClose();
 
     if (!host.isEcuChannelReady() || host.isActuatorBusy()) return false;
 
@@ -736,6 +923,7 @@ export async function runBodyModuleActuatorAction(
         return false;
       }
 
+      await closeEngineKlineBeforeBodyOp(host);
       const res = await VazBodyScanner.runBodyModuleActuator(elm, moduleId, actuatorId, {
         speed: fresh.speed
       });

@@ -174,13 +174,33 @@ export function buildEcuInfoSections(info: EcuInfo): PassportSection[] {
   if (info.passport1A80) {
     const p80 = info.passport1A80;
     const rows80: PassportRow[] = [];
-    if (p80.hardwareId) rows80.push(['Каталожный номер ЭБУ', p80.hardwareId]);
-    if (p80.engineType) rows80.push(['Система / тип двигателя', p80.engineType]);
-    if (p80.supplierCode) rows80.push(['Код ЭБУ поставщика', p80.supplierCode]);
-    if (p80.softwareCode) rows80.push(['Код программы поставщика', p80.softwareCode]);
-    if (p80.softwareVersion) rows80.push(['Версия программы поставщика', p80.softwareVersion]);
-    if (p80.diagDataId) rows80.push(['Идентификатор диагн. данных', p80.diagDataId]);
-    if (p80.approvalNumber) rows80.push(['Номер утверждения', p80.approvalNumber]);
+    const seenValues = new Set<string>();
+    const pushUnique = (label: string, value?: string) => {
+      const trimmed = String(value || '').trim();
+      if (!trimmed) return;
+      const key = `${label}::${trimmed}`;
+      if (seenValues.has(key)) return;
+      seenValues.add(key);
+      rows80.push([label, trimmed]);
+    };
+    pushUnique('Модель автомобиля', p80.vehicleModel);
+    pushUnique('Каталожный номер ЭБУ', p80.hardwareId);
+    pushUnique('Система / тип двигателя', p80.engineType);
+    pushUnique('Код ЭБУ поставщика', p80.supplierCode);
+    pushUnique('Код программы поставщика', p80.softwareCode);
+    pushUnique('Версия программы поставщика', p80.softwareVersion);
+    pushUnique('Код для запасных частей', p80.sparePartCode);
+    pushUnique('Дата подготовки прошивки ПЗУ', p80.programDate);
+    if (p80.diagDataId && p80.diagDataId !== info.calibrationId) {
+      pushUnique('Идентификатор диагн. данных', p80.diagDataId);
+    }
+    pushUnique('Номер утверждения', p80.approvalNumber);
+    pushUnique('Запись иммобилайзера', p80.immoRecord);
+    if (p80.bodySerial && p80.bodySerial !== info.vin) {
+      pushUnique('Серийный № кузова', p80.bodySerial);
+    }
+    pushUnique('Серийный № двигателя', p80.engineSerial);
+    pushUnique('Дата изготовления автомобиля', p80.manufactureDate);
     if (rows80.length > 0) {
       sections.push({
         title: 'Идентификация ЭБУ (1A 80)',
@@ -191,11 +211,18 @@ export function buildEcuInfoSections(info: EcuInfo): PassportSection[] {
 
   if (info.recorder) {
     const r = info.recorder;
-    if (r.schema === 'j72') {
-      const isJ72Ecu =
-        /Январь\s*7\.2|J72|Я7\.2/i.test(String(info.protocol || '')) ||
-        /Январь\s*7\.2|J72|Я7\.2/i.test(String(info.ecuName || ''));
-      const j72Rows: PassportRow[] = [
+    const isJ72Ecu =
+      /Январь\s*7\.2|J72|Я7\.2/i.test(String(info.protocol || '')) ||
+      /Январь\s*7\.2|J72|Я7\.2/i.test(String(info.ecuName || ''));
+    const isM73Recorder =
+      /М73|M73/i.test(String(info.protocol || '')) || /М73|M73/i.test(String(info.ecuName || ''));
+    const hasOpenDiagLayout =
+      r.schema === 'j72' ||
+      r.startAttemptsCount !== undefined ||
+      r.overRevTimeMin !== undefined ||
+      r.breakInOverspeed1Min !== undefined;
+    if (hasOpenDiagLayout) {
+      const recRows: PassportRow[] = [
         ['Дата изготовления автомобиля', r.manufactureDate || r.programDate || '—'],
         ['Код для запасных частей', r.sparePartCode || r.firmwareId || '—'],
         ['Серийный номер двигателя', r.engineSerial || r.engineCode || '—'],
@@ -226,20 +253,24 @@ export function buildEcuInfoSections(info: EcuInfo): PassportSection[] {
         ]
       ];
       if (r.starterDriveBefore5KmSec !== null && r.starterDriveBefore5KmSec !== undefined) {
-        j72Rows.push([
+        recRows.push([
           'Езда на стартере (до 5 км)',
           formatRecorderSeconds(r.starterDriveBefore5KmSec)
         ]);
       }
       if (r.starterDriveAfter5KmSec !== null && r.starterDriveAfter5KmSec !== undefined) {
-        j72Rows.push([
+        recRows.push([
           'Езда на стартере (после 5 км)',
           formatRecorderSeconds(r.starterDriveAfter5KmSec)
         ]);
       }
       sections.push({
-        title: isJ72Ecu ? 'Бортовой регистратор Январь 7.2' : 'Бортовой регистратор',
-        rows: j72Rows
+        title: isJ72Ecu
+          ? 'Бортовой регистратор Январь 7.2'
+          : isM73Recorder
+            ? 'Бортовой регистратор М73'
+            : 'Бортовой регистратор',
+        rows: recRows
       });
     } else {
       const isM73Recorder =
@@ -391,7 +422,9 @@ export function buildVazBodySections(results: VazBodyScanResult[]): PassportSect
       ['Идентификатор', item.ident || 'Ответил']
     ];
     let clearAction: PassportClearAction | undefined;
-    if (!item.dtcs || item.dtcs.length === 0) {
+    if (item.dtcError) {
+      rows.push(['Ошибки', item.dtcError]);
+    } else if (!item.dtcs || item.dtcs.length === 0) {
       rows.push(['Ошибки', 'Ошибок нет (0)']);
     } else {
       for (const dtc of item.dtcs) {

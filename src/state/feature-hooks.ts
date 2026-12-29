@@ -7,13 +7,17 @@
 export interface LazyFeatureHooks {
   resetDtcFeatureState?: () => void;
   resetDtcErrorToIdle?: () => void;
+  isBodyLiveSessionAcquired?: () => boolean;
+  stopBodyLivePollAndWait?: () => Promise<void>;
   resetActuatorsFeatureState?: () => void;
   syncActiveRegulatorKey?: (key: string | null) => void;
   releaseRegulator?: (host: unknown, key: string) => Promise<void> | void;
+  releaseRcoIfActive?: (host: unknown) => Promise<void> | void;
   resetPassportFeatureState?: () => void;
   feedSpeedTestSample?: (speedKmh: number) => void;
   isSpeedTestActiveOrOpen?: () => boolean;
   reloadSpeedTestFromStorage?: () => void;
+  resetSpeedTestSession?: () => void;
   openVehicleProfileModal?: () => void;
   openSpeedTestModal?: () => void;
 }

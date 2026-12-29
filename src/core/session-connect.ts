@@ -82,6 +82,8 @@ export async function toggleConnectionImpl(ctx: ConnectHost): Promise<void> {
     ctx.userExplicitDisconnect = true;
     ctx.shouldBeConnected = false;
     try {
+      await ctx.callbacks.onStopBodyLivePoll?.();
+      await ctx.callbacks.onReleaseRcoIfActive?.();
       if (ctx.isActuatorBusy) {
         ctx._cancelRegulatorRequested = true;
         if (ctx.m73) ctx.m73._abortActuatorTest = true;

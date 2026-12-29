@@ -1213,7 +1213,7 @@ describe('Интеграция EMS31xx с VazExtendedProtocol, UI виджета
     assert.strictEqual(data?.rpm, 780);
 
     // Проверяем интеграцию с Dashboard стором, «Всеми датчиками», флагами и осциллографом
-    const profile = BUILTIN_PROFILES.find((p) => p.id === 'vaz_ems31xx');
+    const profile = BUILTIN_PROFILES.find((p) => p.id === 'vaz_ems3120');
     assert.ok(profile);
     resetDashboardFeatureState();
     applyProfileContext(profile, vaz);
@@ -1336,7 +1336,7 @@ describe('Интеграция EMS31xx с VazExtendedProtocol, UI виджета
       initHeader: 'AT SH 81 7A F1'
     });
 
-    const profile = BUILTIN_PROFILES.find((p) => p.id === 'vaz_ems31xx');
+    const profile = BUILTIN_PROFILES.find((p) => p.id === 'vaz_ems3132');
     assert.ok(profile);
     resetDashboardFeatureState();
     applyProfileContext(profile, vaz);
@@ -1382,17 +1382,28 @@ describe('Интеграция EMS31xx с VazExtendedProtocol, UI виджета
     resetDashboardFeatureState();
   });
 
-  test('профиль vaz_ems31xx зарегистрирован в BUILTIN_PROFILES и каталоге ИМ (EMS3132 vs EMS3120/3125)', async () => {
-    const profile = BUILTIN_PROFILES.find((p) => p.id === 'vaz_ems31xx');
-    assert.ok(profile, 'Профиль vaz_ems31xx должен присутствовать в BUILTIN_PROFILES');
-    assert.strictEqual(profile.protocolType, 'vaz_ext');
-    assert.strictEqual(profile.ecuFamily, 'vaz_ems31xx');
+  test('профили vaz_ems3132 / vaz_ems3120 / vaz_ems3125 зарегистрированы в BUILTIN_PROFILES и каталоге ИМ', async () => {
+    const profile3132 = BUILTIN_PROFILES.find((p) => p.id === 'vaz_ems3132');
+    const profile3120 = BUILTIN_PROFILES.find((p) => p.id === 'vaz_ems3120');
+    const profile3125 = BUILTIN_PROFILES.find((p) => p.id === 'vaz_ems3125');
+    assert.ok(profile3132, 'Профиль vaz_ems3132 должен присутствовать в BUILTIN_PROFILES');
+    assert.ok(profile3120, 'Профиль vaz_ems3120 должен присутствовать в BUILTIN_PROFILES');
+    assert.ok(profile3125, 'Профиль vaz_ems3125 должен присутствовать в BUILTIN_PROFILES');
+    for (const p of [profile3132, profile3120, profile3125]) {
+      assert.strictEqual(p.protocolType, 'vaz_ext');
+      assert.strictEqual(p.ecuFamily, 'vaz_ems31xx');
+    }
+    assert.strictEqual(profile3132.ecuVariant, 'ems3132');
+    assert.strictEqual(profile3120.ecuVariant, 'ems3120');
+    assert.strictEqual(profile3125.ecuVariant, 'ems3125');
 
     const mgr = new VehicleProfileManager();
     const fakeElm = makeFakeElm(() => 'OK');
-    const proto = await mgr.createProtocolInstance(fakeElm, profile);
+    const proto = await mgr.createProtocolInstance(fakeElm, profile3120);
     assert.ok(proto instanceof VazExtendedProtocol);
-    assert.strictEqual(resolveProfileGroup(profile), 'obd2');
+    assert.strictEqual(resolveProfileGroup(profile3132), 'vaz_kline');
+    assert.strictEqual(resolveProfileGroup(profile3120), 'obd2');
+    assert.strictEqual(resolveProfileGroup(profile3125), 'obd2');
 
     const cat3132 = getActuatorCatalogForFamily('vaz_ems3132');
     assert.strictEqual(cat3132.isCanUds, false);

@@ -10,14 +10,14 @@ import { isBusInitErrorResponse, isLegacyElmV13 } from '../kline-helpers';
 import { hasStoppedToken } from '../kwp-frame';
 import {
   _bodyGroupToDtcSystem,
-  _bytesToAscii,
   _cleanHex,
   _decodeCanIdent,
+  _decodeKlineBodyIdent,
   _extractCanNegativeResponse,
   _extractCanPayload,
   _extractKwpPayload,
+  _formatBodyDtcError,
   _formatUdsIdentSummary,
-  _hexToBytes,
   _isAtOk,
   _isCanBusFatalError,
   _parseKwpCanDtcs,
@@ -41,6 +41,96 @@ export const VAZ_BODY_MODULES: VazBodyModule[] = [
   ...VAZ_CHASSIS_BODY_MODULES,
   ...VAZ_COMFORT_BODY_MODULES
 ];
+
+function _resolveBodyModuleSubtype(
+  mod: VazBodyModule,
+  ident: string,
+  options?: { fastScan?: boolean; matchedBy2183?: boolean }
+): VazBodyModule {
+  const allowRefine = Boolean(options?.fastScan || mod.scanRepresentative);
+  const byId = (id: string): VazBodyModule => VAZ_BODY_MODULES.find((m) => m.id === id) || mod;
+  const up = String(ident || '').toUpperCase();
+
+  if (mod.bus === 'CAN') {
+    if (!allowRefine) return mod;
+    const tx = (mod.txId || mod.radr).toUpperCase();
+    // КПП CAN 7E1/7E9: OpenDiag Main.a2() — АМТ ZF ("31959"/"00044") vs АКПП Jatco ("3NX1A" / ответ на 2183)
+    if (tx === '7E1' && mod.group === 'КПП / Трансмиссия') {
+      if (options?.matchedBy2183 || /3NX1A|\bJATCO\b/.test(up)) {
+        return byId('at_jatco_can');
+      }
+      if (/31959|00044/.test(up)) {
+        return byId('amt_zf_can');
+      }
+    }
+    // ЭУР CAN 742/762: OpenDiag Main.a2() — Vesta ("0830R") vs XRay ("7881R")
+    if (tx === '742' && mod.group === 'ЭУР' && up) {
+      if (/7881R|\bXRAY\b/.test(up)) {
+        return byId('eps_xray_can');
+      }
+      if (/0830R|\bVESTA\b/.test(up)) {
+        return byId('eps_vesta_can');
+      }
+    }
+    // Климат CAN 7E4/7EC: Visteon Lux vs SuperLux
+    if (tx === '7E4' && mod.group === 'Климат / САУО' && up) {
+      if (/SUPER\s*LUX/.test(up)) {
+        return byId('ccs_visteon_superlux_can');
+      }
+    }
+    return mod;
+  }
+
+  if (!up) return mod;
+  const radr = mod.radr.toUpperCase();
+
+  // ЭУР 0x30 (OpenDiag Main.java:4728-4735). Блоки Mando живут на отдельном адресе 0x04 — не подменяем 0x30 на eps_04.
+  if (radr === '30' && mod.group === 'ЭУР') {
+    if (
+      up.includes('11186-3450008-02') ||
+      up.includes('1117-3450008-02') ||
+      up.includes('2172-3450008-02') ||
+      up.includes('2172-3450008-10')
+    ) {
+      return byId('eps_avtel');
+    }
+    if (up.includes('11186-3450008-00')) {
+      return byId('eps_aviaagr3');
+    }
+  }
+
+  // Климат / САУО 0xB1: подбор профиля Приоры по 1A80 вместо жёсткого ccs_kalina
+  if (radr === 'B1' && mod.group === 'Климат / САУО' && allowRefine) {
+    if (/PANASONIC/.test(up)) return byId('ccs_panasonic');
+    if (/HALLA|\bVIS\b|21703-?8121020/.test(up)) return byId('ccs_halla');
+    if (/2170-?8121020/.test(up)) return byId('ccs_priora');
+    if (/1118-?8121020|2110-?8121020/.test(up)) return byId('ccs_kalina');
+  }
+
+  // АБС Bosch 0x22 (OpenDiag Main.java:4136-4170)
+  if (radr === '22' && mod.group === 'АБС' && allowRefine) {
+    if (/ABS\s*5\.3/.test(up)) return byId('abs_b53');
+    if (
+      /ABS\s*9\.[01]|ESP\s*9\.[01]|ABS90|2190[01]-3538010|02190-3538010|21230-3538010-10/.test(up)
+    ) {
+      return byId('abs_b90');
+    }
+    if (/ABS\s*8\.[01]|11183538010/.test(up)) return byId('abs_b81_90');
+  }
+
+  return mod;
+}
+
+function _isBodyLiveResponseError(raw: string): boolean {
+  const up = String(raw || '')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .toUpperCase();
+  if (!up) return true;
+  return /BUS\s*INIT\s*:?.*ERROR|CAN\s*ERROR|BUS\s*ERROR|UNABLE\s*TO\s*CONNECT|FB\s*ERROR|NO\s*DATA|STOPPED/.test(
+    up
+  );
+}
 
 export const VazBodyScanner = {
   getModules(): VazBodyModule[] {
@@ -97,7 +187,11 @@ export const VazBodyScanner = {
     return _isAtOk(resp);
   },
 
-  async _initKlineTarget(elm: ElmTransportLike, mod: VazBodyModule): Promise<boolean> {
+  async _initKlineTarget(
+    elm: ElmTransportLike,
+    mod: VazBodyModule,
+    options?: { fastScan?: boolean }
+  ): Promise<boolean> {
     const elmOpts = getActiveElmOptions();
     const spacesCmd = getSpacesAtCommand(elmOpts);
     await elm.send('AT PC', 400).catch(() => {});
@@ -123,14 +217,19 @@ export const VazBodyScanner = {
       return up.includes('OK') || up.includes('C1');
     };
 
+    const tryBypassInit = async (): Promise<string> => {
+      await elm.send('AT BI', 1200).catch(() => '');
+      let resp = await elm.send('81', 2200).catch(() => '');
+      if (hasStoppedToken(resp)) {
+        await new Promise((r) => setTimeout(r, 200));
+        resp = await elm.send('81', 2200).catch(() => '');
+      }
+      return resp;
+    };
+
     let fi = '';
     if (elmOpts.bypassKlineInit) {
-      await elm.send('AT BI', 1200).catch(() => '');
-      fi = await elm.send('81', 2200).catch(() => '');
-      if (hasStoppedToken(fi)) {
-        await new Promise((r) => setTimeout(r, 200));
-        fi = await elm.send('81', 2200).catch(() => '');
-      }
+      fi = await tryBypassInit();
     } else if (isLegacyElmV13(elm)) {
       fi = await elm.send('81', 2200).catch(() => '');
       if (hasStoppedToken(fi)) {
@@ -138,20 +237,30 @@ export const VazBodyScanner = {
         fi = await elm.send('81', 2200).catch(() => '');
       }
     } else {
-      fi = await elm.send('AT FI', 2200).catch(() => '');
-      if (hasStoppedToken(fi)) {
-        await new Promise((r) => setTimeout(r, 200));
+      const maxAttempts = options?.fastScan || mod.id === 'abs_b90' ? 1 : 3;
+      for (let attempt = 0; attempt < maxAttempts; attempt++) {
+        if (attempt > 0) {
+          await new Promise((r) => setTimeout(r, 200));
+        }
         fi = await elm.send('AT FI', 2200).catch(() => '');
-      }
-      // Фикс Bosch ABS 9.0 K-Line: при первом BUS INIT: ERROR fallback на AT BI + 81
-      if (mod.id === 'abs_b90' && isBusInitErrorResponse(fi)) {
-        elm.log('info', 'АБС Bosch 9.0 K-Line: BUS INIT: ERROR на AT FI — fallback на AT BI + 81');
-        await elm.send('AT BI', 1200).catch(() => '');
-        fi = await elm.send('81', 2200).catch(() => '');
         if (hasStoppedToken(fi)) {
           await new Promise((r) => setTimeout(r, 200));
-          fi = await elm.send('81', 2200).catch(() => '');
+          fi = await elm.send('AT FI', 2200).catch(() => '');
         }
+        if (isKlineOk(fi)) break;
+        if (!isBusInitErrorResponse(fi)) break;
+      }
+      // Fallback AT BI + 81 при BUS INIT: ERROR (для АБС Bosch 9.0 и нестабильных K-Line блоков при прямом подключении)
+      if (
+        !isKlineOk(fi) &&
+        isBusInitErrorResponse(fi) &&
+        (!options?.fastScan || mod.id === 'abs_b90')
+      ) {
+        elm.log(
+          'info',
+          `${mod.shortName} K-Line: BUS INIT: ERROR на AT FI — fallback на AT BI + 81`
+        );
+        fi = await tryBypassInit();
       }
     }
     if (!isKlineOk(fi)) {
@@ -265,13 +374,23 @@ export const VazBodyScanner = {
   ): Promise<boolean> {
     return mod.bus === 'CAN'
       ? this._initCanTarget(elm, mod, options)
-      : this._initKlineTarget(elm, mod);
+      : this._initKlineTarget(elm, mod, options);
   },
 
-  async _closeTarget(elm: ElmTransportLike, mod: VazBodyModule): Promise<void> {
+  async _closeTarget(
+    elm: ElmTransportLike,
+    mod: VazBodyModule,
+    options?: { sessionOpened?: boolean }
+  ): Promise<void> {
     if (mod.bus === 'CAN') {
       await this._closeCanTarget(elm);
     } else {
+      if (options?.sessionOpened !== false) {
+        // KWP2000 StopCommunication (0x82) до AT PC (OpenDiag Main.java:431, 640):
+        // блок сразу освобождает шину K-Line вместо удержания сессии P3max (~5 с).
+        await elm.send(`AT SH 81 ${mod.radr} ${mod.tadr || 'F1'}`, 300).catch(() => {});
+        await elm.send('82', 400).catch(() => {});
+      }
       await elm.send('AT PC', 400).catch(() => {});
     }
   },
@@ -288,7 +407,7 @@ export const VazBodyScanner = {
 
     const alive = await this._initTarget(elm, mod, options);
     if (!alive) {
-      await this._closeTarget(elm, mod);
+      await this._closeTarget(elm, mod, { sessionOpened: false });
       return { module: mod, online: false, ident: '', dtcs: [] };
     }
 
@@ -301,9 +420,13 @@ export const VazBodyScanner = {
           const idHdrOk = await this._setKlineHeaderForCmd(elm, mod, idCmd);
           if (!idHdrOk) continue;
           const rawId = await elm.send(idCmd, 1200).catch(() => '');
-          const b = _hexToBytes(rawId);
-          if (b.length > 3 && b[0] !== 0x7f) {
-            ident = _bytesToAscii(b, 2);
+          const reqSid = Number.parseInt(idCmd.slice(0, 2), 16);
+          const posSid = (reqSid + 0x40) & 0xff;
+          const expectedSub =
+            idCmd.length >= 4 ? Number.parseInt(idCmd.slice(2, 4), 16) : undefined;
+          const payload = _extractKwpPayload(rawId, posSid, expectedSub);
+          if (payload && payload.length > 2) {
+            ident = _decodeKlineBodyIdent(mod.radr, idCmd, payload);
             if (ident) break;
           }
         } else {
@@ -335,6 +458,21 @@ export const VazBodyScanner = {
           }
         }
       }
+      // ЦБКЭ 0x41: опционально дочитываем 1AE0 (идентификатор модуля двери водителя, OpenDiag q9.java)
+      if (mod.bus === 'KLINE' && mod.radr.toUpperCase() === '41') {
+        const mdvHdrOk = await this._setKlineHeaderForCmd(elm, mod, '1AE0');
+        if (mdvHdrOk) {
+          const rawMdv = await elm.send('1AE0', 900).catch(() => '');
+          const pMdv = _extractKwpPayload(rawMdv, 0x5a, 0xe0);
+          if (pMdv && pMdv.length > 2) {
+            const mdvId = _decodeKlineBodyIdent(mod.radr, '1AE0', pMdv);
+            if (mdvId) {
+              identDetails['1AE0'] = mdvId;
+              ident = ident ? `${ident} • МДВ ${mdvId}` : `МДВ ${mdvId}`;
+            }
+          }
+        }
+      }
       if (mod.collectAllIdents) {
         if (Object.keys(identDetails).length === 0 && mod.bus === 'CAN') {
           // Резервная идентификация KWP-over-CAN 21 80, если блок не поддержал ни один 22 F1xx
@@ -350,18 +488,47 @@ export const VazBodyScanner = {
         ident = _formatUdsIdentSummary(identDetails);
       }
 
-      const dtcSystem = _bodyGroupToDtcSystem(mod.group, mod.id);
+      let matchedBy2183 = false;
+      // КПП CAN 7E1/7E9: если АМТ-запросы 2180/2181/2184 не ответили, пробуем 2183 (Jatco AY-K3, OpenDiag QID=11)
+      if (
+        mod.bus === 'CAN' &&
+        (mod.txId || mod.radr).toUpperCase() === '7E1' &&
+        !ident &&
+        (options?.fastScan || mod.scanRepresentative)
+      ) {
+        const raw2183 = await elm.send('2183', 1400).catch(() => '');
+        if (!_extractCanNegativeResponse(raw2183, '21')) {
+          const p2183 = _extractCanPayload(raw2183, '21', 0x61, 0x83, undefined, mod.rxId);
+          if (p2183) {
+            ident = _decodeCanIdent(p2183, '2183');
+            matchedBy2183 = true;
+          }
+        }
+      }
+
+      const resolvedMod = _resolveBodyModuleSubtype(mod, ident, {
+        ...options,
+        matchedBy2183
+      });
+      const dtcSystem = _bodyGroupToDtcSystem(resolvedMod.group, resolvedMod.id);
       let dtcs: DtcCode[] = [];
       let dtcReadOk = false;
-      for (const cmd of mod.dtcCmds) {
+      let lastNegHex = '';
+      for (const cmd of resolvedMod.dtcCmds) {
         const cmdSid = cmd.slice(0, 2).toUpperCase();
         if (mod.bus === 'KLINE') {
           const hdrOk = await this._setKlineHeaderForCmd(elm, mod, cmd);
           if (!hdrOk) continue;
           const rawDtc = await elm.send(cmd, 1800).catch(() => '');
           const clean = _cleanHex(rawDtc).replace(new RegExp(`^(?:7F${cmdSid}78)+`), '');
-          if (!clean || clean.startsWith('7F')) continue;
-          const parsed = _parseKwpDtcs(rawDtc, mod.name, (c) => this.lookupDtc(c, dtcSystem));
+          if (!clean) continue;
+          if (clean.startsWith('7F')) {
+            lastNegHex = clean.slice(0, 6);
+            continue;
+          }
+          const parsed = _parseKwpDtcs(rawDtc, resolvedMod.name, (c) =>
+            this.lookupDtc(c, dtcSystem)
+          );
           if (parsed !== null) {
             dtcs = parsed;
             dtcReadOk = true;
@@ -370,19 +537,21 @@ export const VazBodyScanner = {
         } else {
           const rawDtc = await elm.send(cmd, 2200).catch(() => '');
           if (_isCanBusFatalError(rawDtc)) {
-            throw new Error(`Ошибка шины CAN при чтении DTC блока «${mod.shortName}»`);
+            throw new Error(`Ошибка шины CAN при чтении DTC блока «${resolvedMod.shortName}»`);
           }
-          if (_extractCanNegativeResponse(rawDtc, cmdSid)) {
+          const neg = _extractCanNegativeResponse(rawDtc, cmdSid);
+          if (neg) {
+            lastNegHex = neg.rawHex;
             continue;
           }
           let parsed: DtcCode[] | null = null;
           if (cmdSid === '19') {
-            parsed = _parseUdsDtcs(rawDtc, mod.name, dtcSystem, mod.rxId);
+            parsed = _parseUdsDtcs(rawDtc, resolvedMod.name, dtcSystem, mod.rxId);
           } else if (cmdSid === '18' || cmdSid === '17') {
             parsed = _parseKwpCanDtcs(
               rawDtc,
               cmdSid,
-              mod.name,
+              resolvedMod.name,
               (c) => this.lookupDtc(c, dtcSystem),
               mod.rxId
             );
@@ -394,27 +563,48 @@ export const VazBodyScanner = {
           }
         }
       }
-      if (!dtcReadOk) {
-        throw new Error(`Блок «${mod.shortName}» вышел на связь, но не ответил на чтение ошибок`);
-      }
 
       return {
-        module: mod,
+        module: resolvedMod,
         online: true,
         ident,
         ...(Object.keys(identDetails).length > 0 ? { identDetails } : {}),
-        dtcs
+        dtcs,
+        ...(!dtcReadOk ? { dtcError: _formatBodyDtcError(lastNegHex) } : {})
       };
     } finally {
-      await this._closeTarget(elm, mod);
+      await this._closeTarget(elm, mod, { sessionOpened: true });
     }
   },
 
-  /** Чтение живых параметров выбранного кузовного/CAN блока (с поддержкой подгрупп опроса) */
-  async readBodyModuleParams(
+  /** Открывает диагностическую сессию кузовного/CAN блока для серии живых запросов без переинициализации. */
+  async openBodySession(elm: ElmTransportLike, moduleId: string): Promise<VazBodyModule> {
+    const mod = VAZ_BODY_MODULES.find((m) => m.id === moduleId);
+    if (!mod) throw new Error(`Неизвестный кузовной блок: ${moduleId}`);
+    if (!elm?.isConnected) throw new Error('Адаптер не подключен');
+
+    const alive = await this._initTarget(elm, mod);
+    if (!alive) {
+      await this._closeTarget(elm, mod, { sessionOpened: false });
+      throw new Error(
+        `Блок «${mod.shortName}» (${this.getModuleAddressLabel(mod)}) не ответил на инициализацию`
+      );
+    }
+    return mod;
+  },
+
+  /** Закрывает ранее открытую сессию кузовного/CAN блока (K-Line: 82 + AT PC, CAN: AT CRA/FCSM/PC). */
+  async closeBodySession(elm: ElmTransportLike, moduleId: string): Promise<void> {
+    const mod = VAZ_BODY_MODULES.find((m) => m.id === moduleId);
+    if (!mod || !elm?.isConnected) return;
+    await this._closeTarget(elm, mod, { sessionOpened: true });
+  },
+
+  /** Читает один срез живых параметров внутри уже открытой сессии кузовного/CAN блока. */
+  async readBodyModuleParamsInSession(
     elm: ElmTransportLike,
     moduleId: string,
-    options?: { paramGroupId?: string }
+    options?: { paramGroupId?: string; strictBusCheck?: boolean }
   ): Promise<VazBodyLiveData> {
     const mod = VAZ_BODY_MODULES.find((m) => m.id === moduleId);
     if (!mod) throw new Error(`Неизвестный кузовной блок: ${moduleId}`);
@@ -446,41 +636,59 @@ export const VazBodyScanner = {
       };
     }
 
-    const alive = await this._initTarget(elm, mod);
-    if (!alive) {
-      await this._closeTarget(elm, mod);
-      throw new Error(
-        `Блок «${mod.shortName}» (${this.getModuleAddressLabel(mod)}) не ответил на инициализацию`
-      );
+    const rawFrames: Record<string, string> = {};
+    let hadValidResponse = false;
+    for (const cmd of cmdsToPoll) {
+      if (mod.bus === 'KLINE') {
+        const hdrOk = await this._setKlineHeaderForCmd(elm, mod, cmd);
+        if (!hdrOk) continue;
+      }
+      const raw = await elm.send(cmd, 1800).catch(() => '');
+      const text = String(raw || '');
+      rawFrames[cmd] = text;
+      if (!_isBodyLiveResponseError(text)) {
+        hadValidResponse = true;
+      }
+    }
+    if (options?.strictBusCheck && !hadValidResponse) {
+      throw new Error(`Потеряна связь с блоком «${mod.shortName}»`);
+    }
+    const params = VazBodyFrameParsers.parseForModule(mod, rawFrames, activeGroupId);
+    const prioraMdv =
+      mod.parserKind === 'bcm_priora'
+        ? (VazBodyFrameParsers.parseBcmPrioraMdvButtons(rawFrames['2101'] || '') ?? undefined)
+        : undefined;
+    return {
+      moduleId: mod.id,
+      moduleName: mod.name,
+      group: mod.group,
+      timestamp: Date.now(),
+      params,
+      rawFrames,
+      ...(activeGroupId ? { paramGroupId: activeGroupId } : {}),
+      ...(prioraMdv ? { prioraMdv } : {})
+    };
+  },
+
+  /** Чтение живых параметров выбранного кузовного/CAN блока (одиночный запрос с открытием и закрытием сессии) */
+  async readBodyModuleParams(
+    elm: ElmTransportLike,
+    moduleId: string,
+    options?: { paramGroupId?: string }
+  ): Promise<VazBodyLiveData> {
+    const mod = VAZ_BODY_MODULES.find((m) => m.id === moduleId);
+    if (!mod) throw new Error(`Неизвестный кузовной блок: ${moduleId}`);
+    if (!elm?.isConnected) throw new Error('Адаптер не подключен');
+
+    if (mod.paramCmds.length === 0) {
+      return this.readBodyModuleParamsInSession(elm, moduleId, options);
     }
 
+    await this.openBodySession(elm, moduleId);
     try {
-      const rawFrames: Record<string, string> = {};
-      for (const cmd of cmdsToPoll) {
-        if (mod.bus === 'KLINE') {
-          const hdrOk = await this._setKlineHeaderForCmd(elm, mod, cmd);
-          if (!hdrOk) continue;
-        }
-        const raw = await elm.send(cmd, 1800).catch(() => '');
-        rawFrames[cmd] = String(raw || '');
-      }
-      const params = VazBodyFrameParsers.parseForModule(mod, rawFrames, activeGroupId);
-      const prioraMdv =
-        mod.parserKind === 'bcm_priora'
-          ? (VazBodyFrameParsers.parseBcmPrioraMdvButtons(rawFrames['2101'] || '') ?? undefined)
-          : undefined;
-      return {
-        moduleId: mod.id,
-        moduleName: mod.name,
-        group: mod.group,
-        timestamp: Date.now(),
-        params,
-        rawFrames,
-        ...(activeGroupId ? { paramGroupId: activeGroupId } : {}),
-        ...(prioraMdv ? { prioraMdv } : {})
-      };
+      return await this.readBodyModuleParamsInSession(elm, moduleId, options);
     } finally {
-      await this._closeTarget(elm, mod);
+      await this._closeTarget(elm, mod, { sessionOpened: true });
     }
   },
 
@@ -517,7 +725,7 @@ export const VazBodyScanner = {
 
     const alive = await this._initTarget(elm, mod);
     if (!alive) {
-      await this._closeTarget(elm, mod);
+      await this._closeTarget(elm, mod, { sessionOpened: false });
       throw new Error(
         `Блок «${mod.shortName}» (${this.getModuleAddressLabel(mod)}) не ответил на инициализацию`
       );
@@ -631,7 +839,7 @@ export const VazBodyScanner = {
 
     const alive = await this._initTarget(elm, mod);
     if (!alive) {
-      await this._closeTarget(elm, mod);
+      await this._closeTarget(elm, mod, { sessionOpened: false });
       return false;
     }
 
@@ -662,7 +870,7 @@ export const VazBodyScanner = {
 
   /**
    * Автосканирование уникальных физических адресов кузовных и CAN-блоков:
-   *  - K-Line: 9 адресов (01, 04, 22, 28/F0, 2C, 30, 41, 60, B1)
+   *  - K-Line: 8 адресов (01, 04, 22, 2C, 30, 41, 60, B1)
    *  - CAN 11-bit: 15 пар TX/RX (7E3/7EB, 740/760, 742/762, 7E5/7ED, 752/772, 7E1/7E9,
    *    7E4/7EC, 744/764, 7E7/7EF, 743/763, 710/730, 74D/76D, 7CA/7DA, 712/732, 74E/76E)
    * Поддерживает фильтрацию по группе (`group`) и шине (`bus: 'KLINE' | 'CAN' | 'ALL'`).

@@ -287,8 +287,8 @@ export const VazFrameParsers = {
     d.throttle = b[12];
     d.rpm = b[13] * 40;
     d.idleRpm = b[14] * 10;
-    d.iacSteps = b[15];
-    // b[16] — желаемое положение РХХ (шаги)
+    // OpenDiag yj.java / z/g.java: b[15] — желаемое положение РХХ, b[16] — текущее положение РХХ (шаги)
+    d.iacSteps = b[16];
     d.lambdaCorr = _round3(b[17] / 256 + 0.5);
     d.spark = _round1(_s8(b[18]) / 2);
     d.speed = b[19];
@@ -321,7 +321,6 @@ export const VazFrameParsers = {
     }
     if (d.flags) {
       const f1 = b[4] || 0;
-      const f2 = b[5] || 0;
       const o2Flags = b[23] || 0;
       d.flags.idle = (f1 & 0x02) !== 0;
       d.flags.fullLoad = (f1 & 0x04) !== 0;
@@ -330,10 +329,7 @@ export const VazFrameParsers = {
       d.flags.knock = (f1 & 0x20) !== 0;
       d.flags.purgeActive = (f1 & 0x40) !== 0;
       d.flags.baseAdapt = (f1 & 0x80) !== 0;
-      d.flags.fuelPump = (f2 & 0x01) !== 0;
-      d.flags.fan1 = (f2 & 0x02) !== 0;
-      d.flags.fan2 = (f2 & 0x04) !== 0;
-      d.flags.mil = (f2 & 0x08) !== 0;
+      // В OpenDiag yj.java:673-755 байт b[5] — флаги режимов предыдущего такта, а не реле
       d.flags.o2Ready = (o2Flags & 0x01) !== 0;
     }
     d.timestamp = Date.now();
@@ -724,24 +720,25 @@ export class VazExtendedProtocol extends BaseProtocol {
 
   private _createInitialCapabilities(ecuFamily: string): ProtocolCapabilities {
     if (ecuFamily === 'vaz_ems31xx') {
+      const isKline3132 = this.profile?.ecuVariant === 'ems3132';
       return BaseProtocol.createDefaultCapabilities({
         adc: false,
         actuators: true,
         regulators: false,
         resetWithInit: false,
         recorder2105: false,
-        freezeFrame: true,
+        freezeFrame: !isKline3132,
         readiness: true,
-        mode06: true,
-        canScan: true,
+        mode06: !isKline3132,
+        canScan: !isKline3132,
         obd2: true,
-        udsScan: true,
+        udsScan: !isKline3132,
         vazBodyScan: true
       });
     }
     const fam = ecuFamily && ecuFamily !== 'auto' ? VAZ_ECU_FAMILIES[ecuFamily] : null;
     const isLegacy = isLegacyVazFamily(ecuFamily);
-    const isCan = fam?.bus === 'CAN';
+    const isCan = fam?.bus === 'CAN' && this.profile?.ecuVariant !== 'kline';
     const isM73Family = ecuFamily === 'vaz_m73' || ecuFamily === 'vaz_b797';
     const isM74KlineReadiness =
       ecuFamily === 'vaz_m74' ||
@@ -867,6 +864,7 @@ export class VazExtendedProtocol extends BaseProtocol {
       spacesCmd,
       'AT H0',
       'AT AL',
+      'AT SW 00',
       'AT AT 0',
       'AT ST 40',
       'AT SP 5',
@@ -1035,14 +1033,24 @@ export class VazExtendedProtocol extends BaseProtocol {
 
   async _tryCanIdent(): Promise<VazIdentResult | null> {
     const spacesCmd = getSpacesAtCommand(this._getElmOptions());
-    // Явная настройка CAN Flow Control ВАЗ (избавляет от проблем клонов ELM327 на М74 CAN / М86)
+    const clearCanProbeState = async (): Promise<void> => {
+      this._canBusConfiguredInIdent = false;
+      await this.elm.send('AT CRA', 400).catch(() => '');
+      await this.elm.send('AT FCSM 0', 400).catch(() => '');
+      await this.elm.send('AT PC', 400).catch(() => '');
+    };
+    // Явная настройка CAN Flow Control ВАЗ (OpenDiag y0: AT SP 6, AT AL, AT D0, AT AT 1, AT ST 32, Flow Control 7E0/7E8)
     for (const cmd of [
+      'AT PC',
       'AT E0',
       'AT L0',
       spacesCmd,
       'AT H1',
       'AT AL',
+      'AT SW 00',
       'AT D0',
+      'AT AT 1',
+      'AT ST 32',
       'AT SP 6',
       'AT SH 7E0',
       'AT FCSH 7E0',
@@ -1059,17 +1067,36 @@ export class VazExtendedProtocol extends BaseProtocol {
     let hwRaw = '';
     let swId = '';
     let swRaw = '';
-    // OpenDiag QID 1: 22009A (SoftwareID) + 220091 (Hardware), затем резервные DIDs (220094/0904/22F194/22F187/22F191/2180)
-    for (const q of ['220091', '22009A', '220094', '0904', '22F194', '22F187', '22F191', '2180']) {
+    // OpenDiag forELM QID 1: сначала 22009A (SoftwareID, Sorting=0), затем 220091 (Hardware, Sorting=1);
+    // при нераспознанном ответе — резервные DIDs (220094/0904/22F194/22F187/22F191/2180 для EMS3120/3125 и OBD-II).
+    for (const q of ['22009A', '220091', '220094', '0904', '22F194', '22F187', '22F191', '2180']) {
       if (swId && hwId) break;
       const resp = await this.elm.send(q, 1400).catch(() => '');
-      if (!resp) continue;
-      // При CAN ERROR мгновенно пропускаем оставшиеся CAN-запросы
+      if (!resp) {
+        if (
+          q === '220091' &&
+          (swId || hwId) &&
+          identifyEcuFirmware({ softwareId: swId, hardwareId: hwId, busHint: 'CAN' })
+        ) {
+          break;
+        }
+        continue;
+      }
+      // При CAN ERROR мгновенно очищаем CAN-фильтры и пропускаем оставшиеся CAN-запросы
       if (this._isCanBusFatalError(resp)) {
-        this._canBusConfiguredInIdent = false;
+        await clearCanProbeState();
         return null;
       }
-      if (/NO\s*DATA|ERROR|UNABLE|\?/i.test(resp)) continue;
+      if (/NO\s*DATA|ERROR|UNABLE|\?/i.test(resp)) {
+        if (
+          q === '220091' &&
+          (swId || hwId) &&
+          identifyEcuFirmware({ softwareId: swId, hardwareId: hwId, busHint: 'CAN' })
+        ) {
+          break;
+        }
+        continue;
+      }
       cachedCanResponses[q] = resp;
       if (q === '2180') {
         const parsed2180 = Ems31xxFrameParsers.parseIdent2180(resp, 'CAN');
@@ -1106,8 +1133,14 @@ export class VazExtendedProtocol extends BaseProtocol {
           }
         }
       }
-      // Если уже нашли код ПО (swId) или каталожный номер (hwId), дальше Renault 2180 не шлём
-      if ((swId || hwId) && q === '22F191') break;
+      // После штатной пары OpenDiag (22009A + 220091) выходим сразу, если реестр уже распознал ЭБУ
+      if (
+        (q === '220091' || q === '22F191') &&
+        (swId || hwId) &&
+        identifyEcuFirmware({ softwareId: swId, hardwareId: hwId, busHint: 'CAN' })
+      ) {
+        break;
+      }
     }
     this._canIdentCache = cachedCanResponses;
     if (swId || hwId) {
@@ -1120,6 +1153,7 @@ export class VazExtendedProtocol extends BaseProtocol {
         cachedCanResponses
       };
     }
+    await clearCanProbeState();
     return null;
   }
 
@@ -1154,10 +1188,24 @@ export class VazExtendedProtocol extends BaseProtocol {
       this.ecuFamily && this.ecuFamily !== 'auto' ? VAZ_ECU_FAMILIES[this.ecuFamily] : null;
 
     if (requested?.id === 'vaz_ems31xx') {
+      const reqEmsVariant =
+        this.profile.ecuVariant === 'ems3132' ||
+        this.profile.ecuVariant === 'ems3120' ||
+        this.profile.ecuVariant === 'ems3125'
+          ? this.profile.ecuVariant
+          : undefined;
+      const reqEmsBusHint =
+        reqEmsVariant === 'ems3132'
+          ? 'KLINE'
+          : reqEmsVariant === 'ems3120' || reqEmsVariant === 'ems3125'
+            ? 'CAN'
+            : undefined;
       const ems = new VazEms31xxProtocol(this.elm, {
         id: this.profile.id,
         name: this.profile.name,
         ecuFamily: 'vaz_ems31xx',
+        variant: reqEmsVariant,
+        busHint: reqEmsBusHint,
         customPids: this.profile.customPids || [],
         elmOptions: this._elmOptionsOverride
       });
@@ -1205,7 +1253,7 @@ export class VazExtendedProtocol extends BaseProtocol {
         confidence: 'low',
         matchedBy: 'busFallback'
       };
-    } else if (requested && requested.bus === 'KLINE') {
+    } else if (requested && (requested.bus === 'KLINE' || this.profile.ecuVariant === 'kline')) {
       const targetRadr = requested.radr || '10';
       const klineDiag = { busInitErrorCount: 0 };
       const klId = await this._tryKlineIdent(targetRadr, klineDiag);
@@ -1225,6 +1273,16 @@ export class VazExtendedProtocol extends BaseProtocol {
       if (klId.hardwareId) {
         this.detectedHardwareId = klId.hardwareId;
       }
+      const explicitEuro =
+        this.profile.ecuVariant === 'r83'
+          ? 'R83'
+          : this.profile.ecuVariant === 'e2'
+            ? 'E2'
+            : this.profile.ecuVariant === 'e3'
+              ? requested.id === 'vaz_b797'
+                ? 'E3/E4'
+                : 'E3'
+              : requested.euroClass;
       this.detectedMatch = identifyEcuFirmware({
         softwareId: this.detectedFirmware,
         hardwareId: this.detectedHardwareId,
@@ -1232,16 +1290,16 @@ export class VazExtendedProtocol extends BaseProtocol {
       }) || {
         familyId: requested.id,
         brand: requested.brand,
-        name: requested.name,
-        bus: requested.bus,
-        euroClass: requested.euroClass,
+        name: this.profile.name || requested.name,
+        bus: 'KLINE',
+        euroClass: explicitEuro,
         throttleType: requested.throttleType,
         confidence: 'low',
         matchedBy: 'busFallback'
       };
     } else {
-      // Автоопределение или CAN_OR_KLINE (М75 / ME17.9.7 / Авто ВАЗ, включая MP7.0 RADR=11)
-      const preferCan = Boolean(requested && requested.protocolCode === '6');
+      // Автоопределение или CAN_OR_KLINE (по OpenDiag forELM: сначала CAN 7E0/7E8, затем K-Line 0x10, 0x11, 0x7A)
+      const preferCan = !requested || requested.protocolCode === '6';
       const klineDiag = { busInitErrorCount: 0 };
       let ident = preferCan
         ? await this._tryCanIdent()
@@ -1389,6 +1447,12 @@ export class VazExtendedProtocol extends BaseProtocol {
         VAZ_ECU_FAMILIES.vaz_m74_can_map
       ) {
         this.detectedFamily = VAZ_ECU_FAMILIES.vaz_m74_can_map;
+      } else if (
+        this._canDelegate.isMapVariant &&
+        this.detectedFamily.id === 'vaz_m74m' &&
+        VAZ_ECU_FAMILIES.vaz_m74m_map
+      ) {
+        this.detectedFamily = VAZ_ECU_FAMILIES.vaz_m74m_map;
       }
       this.latestData = this._canDelegate.latestData;
       this._lastFrame2101At = this._canDelegate._lastFrame2101At;
@@ -1396,8 +1460,13 @@ export class VazExtendedProtocol extends BaseProtocol {
         ...this._canDelegate.capabilities,
         vazBodyScan: true
       });
-    } else if (this.detectedFamily.id === 'vaz_m73' || this.detectedFamily.id === 'vaz_b797') {
-      // Для М73 и Bosch M7.9.7/M7.9.7+ делегируем весь функционал (21 01, АЦП 21 03, ИМ 30, регуляторы, 21 05, 11 01) ItelmaM73Protocol
+    } else if (
+      this.detectedFamily.id === 'vaz_m73' ||
+      this.detectedFamily.id === 'vaz_b797' ||
+      this.detectedFamily.id === 'vaz_m74k'
+    ) {
+      // Для М73, Bosch M7.9.7/M7.9.7+ и М74K (Классика, OpenDiag hk.java — тросовый дроссель + РХХ + HFM5)
+      // делегируем весь функционал (21 01, АЦП 21 03, ИМ 30, регуляторы, 21 05, 11 01) ItelmaM73Protocol
       const m73 = this._sharedM73 || new ItelmaM73Protocol(this.elm);
       if (m73.elm !== this.elm) m73.elm = this.elm;
       m73.delay = this.delay.bind(this);
@@ -1425,10 +1494,17 @@ export class VazExtendedProtocol extends BaseProtocol {
       });
     } else if (isLegacyVazFamily(this.detectedFamily.id)) {
       // Ранние K-Line ЭБУ ВАЗ (Я5.1 / VS5.1 / Bosch M1.5.4 / Я7.2 / Bosch MP7.0 RADR=0x11)
+      const explicitLegacyVariant =
+        this.profile.ecuVariant === 'r83' ||
+        this.profile.ecuVariant === 'e2' ||
+        this.profile.ecuVariant === 'e3'
+          ? this.profile.ecuVariant
+          : undefined;
       const legacy = new VazLegacyKlineProtocol(this.elm, {
         id: this.detectedFamily.id,
         name: this.detectedFamily.name,
         ecuFamily: this.detectedFamily.id,
+        variant: explicitLegacyVariant,
         firmwareId: this.detectedFirmware,
         hardwareId: this.detectedHardwareId,
         detectedMatch: this.detectedMatch,
@@ -1519,9 +1595,7 @@ export class VazExtendedProtocol extends BaseProtocol {
   }
 
   private _isM74KlineFamily(famId: string): boolean {
-    return (
-      famId === 'vaz_m74' || famId === 'vaz_m74k' || famId === 'vaz_m75' || isVazMe17Family(famId)
-    );
+    return famId === 'vaz_m74' || famId === 'vaz_m75' || isVazMe17Family(famId);
   }
 
   override getExtraSupportedSensorIds(): readonly string[] {
@@ -1899,7 +1973,14 @@ export class VazExtendedProtocol extends BaseProtocol {
     await this.elm.send('AT SH 83 10 F1', 500).catch(() => {});
     try {
       const raw = await this.elm.send('14FF00', 3500);
-      return _extractKwpPayload(raw, 0x54, this._headersFallbackActive) !== null;
+      if (_extractKwpPayload(raw, 0x54, this._headersFallbackActive) !== null) return true;
+      // OpenDiag s3.java / g4.java: часть K-Line прошивок принимает `14 00 00` вместо `14 FF 00`
+      const nrc = _checkKwpNegativeNrc(raw, '14');
+      if (nrc === '12' || nrc === '31' || nrc === '22') {
+        const rawFallback = await this.elm.send('140000', 3500).catch(() => '');
+        return _extractKwpPayload(rawFallback, 0x54, this._headersFallbackActive) !== null;
+      }
+      return false;
     } finally {
       await this.restoreBusConfig();
     }
@@ -1964,16 +2045,81 @@ export class VazExtendedProtocol extends BaseProtocol {
       const msg = err instanceof Error ? err.message : String(err);
       this.elm.log('warn', `Регистратор 21 05 недоступен (${msg}), возвращён базовый паспорт ЭБУ`);
     }
+
+    // Паспорт K-Line M74 / M75 / ME17.9.7 (OpenDiag l9.java: 1A 90..9D, 21 A1..A3)
+    const passport1A80: Record<string, string | undefined> = {};
+    let l9Found = false;
+    if (this.elm?.isConnected && this.detectedBus !== 'CAN') {
+      try {
+        await this.elm.send('AT AT 0', 500).catch(() => {});
+        await this.elm.send('AT ST 40', 500).catch(() => {});
+        await this.elm.send('AT SH 81 10 F1', 500).catch(() => {});
+        const readField = async (cmdHex: string, rawHex = false): Promise<string> => {
+          const sid = Number.parseInt(cmdHex.slice(0, 2), 16);
+          const sub = Number.parseInt(cmdHex.slice(2, 4), 16);
+          const resp = await this.elm.send(cmdHex, 900).catch(() => '');
+          const b = _extractKwpPayload(resp, (sid + 0x40) & 0xff, this._headersFallbackActive);
+          if (!b || b.length <= 2 || b[1] !== sub) return '';
+          if (rawHex) {
+            return Array.from(b.subarray(2))
+              .map((v) => v.toString(16).toUpperCase().padStart(2, '0'))
+              .join('');
+          }
+          return _bytesToAscii(b, 2);
+        };
+        const fields: ReadonlyArray<{ cmd: string; key: string; rawHex?: boolean }> = [
+          { cmd: '1A90', key: 'vehicleModel' },
+          { cmd: '1A91', key: 'hardwareId' },
+          { cmd: '1A92', key: 'supplierCode' },
+          { cmd: '1A94', key: 'softwareCode' },
+          { cmd: '1A97', key: 'engineType' },
+          { cmd: '1A98', key: 'sparePartCode' },
+          { cmd: '1A99', key: 'programDate' },
+          { cmd: '1A9A', key: 'diagDataId' },
+          { cmd: '1A9B', key: 'immoRecord', rawHex: true },
+          { cmd: '1A9C', key: 'softwareVersion' },
+          { cmd: '21A1', key: 'bodySerial' },
+          { cmd: '21A2', key: 'engineSerial' },
+          { cmd: '21A3', key: 'manufactureDate' }
+        ];
+        for (const f of fields) {
+          const val = await readField(f.cmd, Boolean(f.rawHex));
+          if (val) {
+            passport1A80[f.key] = val;
+            l9Found = true;
+          }
+        }
+      } catch {
+        // Игнорируем частичное отсутствие поддержки полей l9.java
+      } finally {
+        if (this.elm?.isConnected) {
+          await this.restoreBusConfig().catch(() => {});
+        }
+      }
+    }
+
+    const vin =
+      (passport1A80.bodySerial && /^[A-HJ-NPR-Z0-9]{17}$/i.test(passport1A80.bodySerial)
+        ? passport1A80.bodySerial
+        : '') ||
+      recorder?.vin ||
+      '—';
     return {
       protocol: this.detectedFamily?.name || this.profile.name,
       bus: busLabel,
-      vin: recorder?.vin || '—',
-      calibrationId: this.detectedFirmware || recorder?.firmwareId || '—',
-      hardwareId: this.detectedHardwareId || undefined,
+      vin,
+      calibrationId:
+        passport1A80.diagDataId ||
+        this.detectedFirmware ||
+        passport1A80.softwareCode ||
+        recorder?.firmwareId ||
+        '—',
+      hardwareId: passport1A80.hardwareId || this.detectedHardwareId || undefined,
       ecuName: this.detectedMatch?.name || this.detectedFamily?.name || 'ВАЗ ЭБУ',
       ecuMeta: this.detectedMatch || undefined,
-      engineCode: recorder?.engineCode || undefined,
-      programDate: recorder?.programDate || undefined,
+      engineCode: passport1A80.engineType || recorder?.engineCode || undefined,
+      programDate: passport1A80.programDate || recorder?.programDate || undefined,
+      passport1A80: l9Found ? passport1A80 : undefined,
       recorder,
       adapter: st
     };
@@ -2048,20 +2194,29 @@ export class VazExtendedProtocol extends BaseProtocol {
     if (this._ems31xxDelegate) return this._ems31xxDelegate.getAdcProfile();
     if (this._legacyDelegate) return this._legacyDelegate.getAdcProfile();
     if (this._m73Delegate) return 'm73_hfm5';
+    if (this.profile.ecuVariant === 'r83') return 'vaz_r83';
     const fam = this.detectedFamily?.id || this.ecuFamily;
-    if (fam === 'vaz_m74_can_map' || fam === 'vaz_m86' || fam === 'vaz_m86_cng') {
+    if (
+      fam === 'vaz_m74_can_map' ||
+      fam === 'vaz_m74m_map' ||
+      fam === 'vaz_m74_8' ||
+      fam === 'vaz_m74_9' ||
+      fam === 'vaz_m86' ||
+      fam === 'vaz_m86_cng'
+    ) {
       return 'vaz_can_map';
     }
     if (
       fam === 'vaz_m74' ||
       fam === 'vaz_m75' ||
+      fam === 'vaz_m75_can' ||
       fam === 'vaz_m74_can' ||
       fam === 'vaz_m74m' ||
       fam === 'vaz_me1797_can'
     ) {
       return 'vaz_can_freq_maf';
     }
-    if (fam === 'vaz_m74_8' || fam === 'vaz_m74_9' || fam === 'vaz_m74k' || fam === 'vaz_me1797') {
+    if (fam === 'vaz_me1797') {
       return 'vaz_can_uds';
     }
     return 'm73_hfm5';
@@ -2158,6 +2313,10 @@ export class VazExtendedProtocol extends BaseProtocol {
     if (this._m73Delegate) {
       const d = await this._m73Delegate.readConfiguredCycle({ targetFrame: '2103' });
       if (d) {
+        if (this.detectedFamily?.id === 'vaz_b797' && this.profile.ecuVariant === 'e2') {
+          this._m73Delegate.latestData.adc.o2_2 = null;
+          this._m73Delegate.latestData.adc.o2Resist2 = null;
+        }
         this.latestData = this._m73Delegate.latestData;
         this._lastFrame2101At = this._m73Delegate._lastFrame2101At || this._lastFrame2101At;
       }
@@ -2409,7 +2568,29 @@ export class VazExtendedProtocol extends BaseProtocol {
     if (this._m73Delegate) {
       return this._m73Delegate.readActuatorSetpoint(idHex);
     }
-    return null;
+    if (!this.elm?.isConnected || this.detectedBus === 'CAN') return null;
+    const idUp = String(idHex || '')
+      .replace(/[^0-9A-Fa-f]/g, '')
+      .toUpperCase()
+      .padStart(2, '0');
+    if (idUp.length !== 2) return null;
+    const idByte = Number.parseInt(idUp, 16);
+    await this.elm.send('AT AT 0', 500).catch(() => {});
+    await this.elm.send('AT ST 40', 500).catch(() => {});
+    try {
+      const res = await this._sendKlineIoControl(`30${idUp}01`, 1200);
+      if (!res.ok) return null;
+      const b = _extractKwpPayload(res.raw, 0x70, this._headersFallbackActive);
+      if (!b || b.length < 4 || b[1] !== idByte) return null;
+      // OpenDiag m75_im_menu.xml:59 — на M75 K-Line обороты ХХ (`42`) возвращаются в байте 4
+      const fam = this.detectedFamily?.id || this.ecuFamily;
+      const valueIdx = fam === 'vaz_m75' && idUp === '42' && b.length > 4 ? 4 : 3;
+      return b[valueIdx];
+    } catch {
+      return null;
+    } finally {
+      await this.restoreBusConfig().catch(() => {});
+    }
   }
 
   async setActuatorSetpoint(

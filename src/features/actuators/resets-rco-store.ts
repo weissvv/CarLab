@@ -380,6 +380,7 @@ export async function applyRcoTemporaryAction(host: ActuatorsHost): Promise<bool
     if (host.isOperationAborted(startTab)) return false;
 
     const freshData = await host.readFresh2101ForSafety({ checkRegCancel: true });
+    if (host.isOperationAborted(startTab)) return false;
     if (!freshData || !Number.isFinite(freshData.speed)) {
       pendingAlert = 'Не удалось проверить скорость автомобиля перед регулировкой смеси.';
       return false;
@@ -388,6 +389,7 @@ export async function applyRcoTemporaryAction(host: ActuatorsHost): Promise<bool
       pendingAlert = 'Регулировка смеси (СО) разрешена только на стоянке (0 км/ч).';
       return false;
     }
+    if (host.isOperationAborted(startTab)) return false;
 
     const proto = resolveActuatorProto(host, 'setRcoTemporary');
     if (!proto?.setRcoTemporary) {
@@ -411,19 +413,28 @@ export async function applyRcoTemporaryAction(host: ActuatorsHost): Promise<bool
   return ok;
 }
 
-export async function releaseRcoAction(host: ActuatorsHost): Promise<void> {
-  rcoActive.value = false;
+export async function releaseRcoAction(
+  host: ActuatorsHost,
+  options?: { silent?: boolean }
+): Promise<void> {
+  const silent = Boolean(options?.silent);
   const elm = host.getElm();
   if (!elm?.isConnected) {
-    host.showToast('Адаптер не подключен к автомобилю');
+    rcoActive.value = false;
+    if (!silent) host.showToast('Адаптер не подключен к автомобилю');
     return;
   }
   if (!host.isEcuChannelReady()) {
-    host.showToast('Идёт подключение к автомобилю, подождите');
+    if (!silent) host.showToast('Идёт подключение к автомобилю, подождите');
     return;
   }
-  if (host.isActuatorBusy()) return;
+  if (host.isActuatorBusy()) {
+    // Если шина занята другой операцией — ставим `61` в отложенную очередь освобождения, не сбрасывая UI преждевременно
+    host.addPendingRelease('61');
+    return;
+  }
 
+  rcoActive.value = false;
   host.beginBusyOperation(false);
   const prevPolling = host.isPollingOrShouldBeConnected();
   await host.stopPolling();
@@ -431,10 +442,15 @@ export async function releaseRcoAction(host: ActuatorsHost): Promise<void> {
     const proto = resolveActuatorProto(host, 'releaseRcoControl');
     await proto?.releaseRcoControl?.();
   } catch {
-    // ignore release errors
+    host.addPendingRelease('61');
   } finally {
     await host.finishBusy(prevPolling);
   }
+}
+
+export async function releaseRcoIfActiveAction(host: ActuatorsHost): Promise<void> {
+  if (!rcoActive.value) return;
+  await releaseRcoAction(host, { silent: true });
 }
 
 /**

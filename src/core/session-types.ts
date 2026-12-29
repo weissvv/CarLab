@@ -17,7 +17,7 @@ import type {
 } from './types';
 import type { VehicleProfileManager } from './vehicle-profiles';
 
-export const APP_VERSION = 'v70.4';
+export const APP_VERSION = 'v70.5';
 
 export type SessionTabId =
   'tab-dashboard' | 'tab-dtc' | 'tab-adc' | 'tab-actuators' | 'tab-terminal';
@@ -229,6 +229,8 @@ export interface SessionUiCallbacks {
   onResetAdcPending?: () => void;
   onResetAdcWindow?: () => void;
   onResetDtcErrorToIdle?: () => void;
+  onStopBodyLivePoll?: () => Promise<void> | void;
+  onReleaseRcoIfActive?: () => Promise<void> | void;
   onResetFeatureStatesOnDisconnect?: () => void;
   onResetFeatureStatesOnProfileChange?: () => void;
   onStopOscLoop?: () => void;

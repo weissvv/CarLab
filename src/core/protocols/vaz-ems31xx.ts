@@ -340,7 +340,7 @@ function _extractKlinePayload(
   const minLen =
     expectedSecondByte !== undefined
       ? 2
-      : positiveSidByte === 0x54 || positiveSidByte === 0x7e
+      : positiveSidByte === 0x51 || positiveSidByte === 0x54 || positiveSidByte === 0x7e
         ? 1
         : 2;
   if (rawResp instanceof Uint8Array) {
@@ -716,6 +716,7 @@ export const Ems31xxFrameParsers = {
         desc: formatDtcWithSymptom(baseCode, ftbHex, { system: 'engine', brand: 'vaz' }),
         ecu: ecuLabel,
         statusByte: status,
+        statusFormat: 'uds',
         isActive,
         statusText,
         ftbHex,
@@ -1372,7 +1373,21 @@ export class VazEms31xxProtocol extends BaseProtocol {
       ident2180?.softwareNumber ||
       '';
     const softwareVersion = (await readDid('F195')) || ident2180?.softwareVersion || '';
-    const vin = await readDid('F190');
+    let vin = await readDid('F190');
+    if (!vin || vin.length < 10) {
+      // OpenDiag b9.java / k9.java: VIN EMS3120/3125 также читается командой `21 81` (`61 81` + 17 ASCII)
+      const raw2181 = await this._sendWithPending78Retry('2181', '21', 1200, 1).catch(() => '');
+      const b81 = _extractCanPayload(raw2181, '21', 0x61, 0x81);
+      if (b81 && b81.length >= 19) {
+        let asciiVin = '';
+        for (let i = 2; i < Math.min(b81.length, 19); i++) {
+          const ch = b81[i];
+          if (ch >= 0x20 && ch <= 0x7e) asciiVin += String.fromCharCode(ch);
+        }
+        asciiVin = asciiVin.trim();
+        if (asciiVin.length >= 10) vin = asciiVin;
+      }
+    }
 
     const hasAnyIdent = Boolean(
       ident2180 ||
@@ -2046,8 +2061,10 @@ export class VazEms31xxProtocol extends BaseProtocol {
 
   /**
    * Входит в нативный диагностический контекст EMS31xx (актуально, если активен OBD-II fallback).
+   * При `preferExtended === true` (для ИМ `30 xx` и сброса `11 01` на CAN EMS3120/3125)
+   * открывает расширенную сессию `10 C0` / `10 03` вместо Default Session `10 81`.
    */
-  private async _enterNativeDiagContext(): Promise<void> {
+  private async _enterNativeDiagContext(options?: { preferExtended?: boolean }): Promise<void> {
     this._busConfigDirty = true;
     if (this.detectedBus === 'KLINE') {
       await this.configureKlineBus(this._klineProtocolCode, 'AT ST 40');
@@ -2058,14 +2075,96 @@ export class VazEms31xxProtocol extends BaseProtocol {
       await this.configureCanBus('AT ST 40');
       await this.elm.send('AT AT 0', 500).catch(() => '');
       await this.elm.send('AT ST 40', 500).catch(() => '');
-      await this._sendWithPending78Retry(this._canSessionCmd, '10', 1500, 1).catch(() => '');
+      if (options?.preferExtended && this._canSessionCmd === '1081') {
+        let extOpened = false;
+        for (const extCmd of ['10C0', '1003'] as const) {
+          const raw = await this._sendWithPending78Retry(extCmd, '10', 1500, 1).catch(() => '');
+          if (_extractCanPayload(raw, '10', 0x50) !== null) {
+            extOpened = true;
+            break;
+          }
+        }
+        if (!extOpened) {
+          await this._sendWithPending78Retry(this._canSessionCmd, '10', 1500, 1).catch(() => '');
+        }
+      } else {
+        await this._sendWithPending78Retry(this._canSessionCmd, '10', 1500, 1).catch(() => '');
+      }
     }
   }
 
   /**
+   * Разбирает проприетарные битовые карты ошибок Siemens EMS3132 (`21 A0`, `21 A1`, `21 AC`, `21 AD`),
+   * в точности по алгоритму OpenDiag `e3.java` (`x0`, `y0`, `z0`, `A0`).
+   */
+  private _parseEms3132BitmapDtcs(
+    frames: ReadonlyArray<{ cmd: '21A0' | '21A1' | '21AC' | '21AD'; raw: string }>,
+    ecuLabel: string
+  ): DtcCode[] | null {
+    const specs: Record<
+      '21A0' | '21A1' | '21AC' | '21AD',
+      { sub: number; startByte: number; baseIdx: number; masks: readonly number[] }
+    > = {
+      '21A0': { sub: 0xa0, startByte: 2, baseIdx: 0, masks: [255, 255, 255, 255, 254, 254, 240] },
+      '21A1': {
+        sub: 0xa1,
+        startByte: 2,
+        baseIdx: 50,
+        masks: [
+          252, 252, 252, 252, 252, 255, 255, 255, 255, 255, 248, 248, 248, 255, 255, 224, 224, 224,
+          224, 224
+        ]
+      },
+      '21AC': { sub: 0xac, startByte: 2, baseIdx: 166, masks: [252, 255, 188, 193] },
+      '21AD': { sub: 0xad, startByte: 6, baseIdx: 209, masks: [247, 247, 247, 247] }
+    };
+
+    let anyValid = false;
+    const seen = new Set<string>();
+    const dtcs: DtcCode[] = [];
+    for (const f of frames) {
+      const spec = specs[f.cmd];
+      const payload = _extractKlinePayload(f.raw, 0x61, this._headersFallbackActive);
+      if (!payload || payload.length < spec.startByte + 1 || payload[1] !== spec.sub) continue;
+      anyValid = true;
+      let idx = spec.baseIdx;
+      for (let i = 0; i < spec.masks.length; i++) {
+        const byteOff = spec.startByte + i;
+        if (byteOff >= payload.length) break;
+        const val = payload[byteOff];
+        const mask = spec.masks[i];
+        for (let bit = 0; bit < 8; bit++) {
+          const bitMask = 0x80 >>> bit;
+          if ((mask & bitMask) !== 0) {
+            idx++;
+            if ((val & bitMask) !== 0) {
+              const hexId = idx.toString(16).toUpperCase().padStart(4, '0');
+              const code = `P${hexId}`;
+              if (!seen.has(code)) {
+                seen.add(code);
+                dtcs.push({
+                  code,
+                  desc:
+                    lookupCatalogDtc(code, { system: 'engine', brand: 'vaz' }) ||
+                    `Ошибка EMS3132 (EMS${hexId})`,
+                  ecu: ecuLabel,
+                  statusByte: 0x40,
+                  isActive: true,
+                  statusText: 'Активная (EMS3132)'
+                });
+              }
+            }
+          }
+        }
+      }
+    }
+    return anyValid ? dtcs : null;
+  }
+
+  /**
    * Чтение DTC:
-   *  - K-Line (EMS3132): `17 FF 00` -> `18 00 FF 00` -> OBD-II Mode `03`/`07` fallback;
-   *  - CAN (EMS3120/3125): `19 02 FF` -> `19 02 09` -> `17 FF 00` -> OBD-II Mode `03`/`07` fallback.
+   *  - K-Line (EMS3132): `17 FF 00` -> `18 00 FF 00` -> проприетарные битовые карты `21 A0/A1/AC/AD` (OpenDiag e3.java) -> OBD-II Mode `03`/`07`;
+   *  - CAN (EMS3120/3125): `19 02 FF` -> `19 02 AF` -> `19 02 09` -> `17 FF 00` -> OBD-II Mode `03`/`07`.
    * Поддерживает `7F xx 78` ResponsePending и словарь `src/core/dtc-catalog`.
    */
   async readDtcCodes(): Promise<DtcCode[]> {
@@ -2094,11 +2193,22 @@ export class VazEms31xxProtocol extends BaseProtocol {
             return parsed;
           }
         }
+        // OpenDiag e3.java: проприетарные битовые карты ошибок EMS3132 `21 A0 / 21 A1 / 21 AC / 21 AD`
+        await this.elm.send('AT SH 82 7A F1', 400).catch(() => '');
+        const bitmapFrames: Array<{ cmd: '21A0' | '21A1' | '21AC' | '21AD'; raw: string }> = [];
+        for (const bmCmd of ['21A0', '21A1', '21AC', '21AD'] as const) {
+          const rawBm = await this._sendWithPending78Retry(bmCmd, '21', 1800, 1).catch(() => '');
+          if (rawBm) bitmapFrames.push({ cmd: bmCmd, raw: rawBm });
+        }
+        const parsedBitmap = this._parseEms3132BitmapDtcs(bitmapFrames, ecuLabel);
+        if (parsedBitmap !== null) {
+          return parsedBitmap;
+        }
         return await this._getObdAuxHelper().readDtcCodes();
       }
 
-      // CAN EMS3120 / EMS3125: UDS 19 02 FF -> 19 02 09 -> Renault KWP-over-CAN 17 FF 00
-      for (const cmd of ['1902FF', '190209']) {
+      // CAN EMS3120 / EMS3125: UDS 19 02 FF -> 19 02 AF (OpenDiag b3.java) -> 19 02 09 -> Renault 17 FF 00
+      for (const cmd of ['1902FF', '1902AF', '190209']) {
         const raw = await this._sendWithPending78Retry(cmd, '19', 2400, 2).catch(() => '');
         if (_isFatalBusError(raw)) {
           throw new Error(`Ошибка шины CAN при чтении DTC (${String(raw).trim().slice(0, 40)})`);
@@ -2255,26 +2365,46 @@ export class VazEms31xxProtocol extends BaseProtocol {
     const tail = mode === 'start' ? '00' : mode === 'status' ? '01' : '11';
 
     if (this.detectedBus === 'KLINE') {
-      const cmd = `30${idUp}${tail}`;
-      const shResp = await this.elm.send(this._klineHeaderForCmd(cmd), 500).catch(() => '');
-      if (!_isAtOk(shResp)) {
-        throw new Error(`Адаптер не подтвердил заголовок K-Line 0x7A (${shResp || 'пусто'})`);
+      // OpenDiag gj.java:1395-1441 / dj.java / ej.java: EMS3132 K-Line принимает 4-байтные команды
+      // `30 <ID> 00 0A` (старт), `30 <ID> 01 0A` (статус), `30 <ID> 11 00` (стоп), заголовок `AT SH 84 7A F1`.
+      const tail4 = mode === 'start' ? '000A' : mode === 'status' ? '010A' : '1100';
+      const sendKlineCmd = async (cmd: string) => {
+        const shResp = await this.elm.send(this._klineHeaderForCmd(cmd), 500).catch(() => '');
+        if (!_isAtOk(shResp)) {
+          throw new Error(`Адаптер не подтвердил заголовок K-Line 0x7A (${shResp || 'пусто'})`);
+        }
+        const raw = await this._sendWithPending78Retry(cmd, '30', timeoutMs, 1);
+        const neg = _extractNegativeResponse(raw, '30', 'KLINE');
+        if (neg) {
+          return { ok: false, raw, negHex: neg.rawHex, nrc: neg.nrc, usedUds2f: false };
+        }
+        const okPayload = _extractKlinePayload(raw, 0x70, this._headersFallbackActive);
+        return { ok: okPayload !== null, raw, negHex: '', nrc: 0, usedUds2f: false };
+      };
+      const primary = await sendKlineCmd(`30${idUp}${tail4}`);
+      if (primary.ok || (primary.negHex && primary.nrc !== 0x13)) {
+        return { ok: primary.ok, raw: primary.raw, negHex: primary.negHex, usedUds2f: false };
       }
-      const raw = await this._sendWithPending78Retry(cmd, '30', timeoutMs, 1);
-      const neg = _extractNegativeResponse(raw, '30', 'KLINE');
-      if (neg) {
-        return { ok: false, raw, negHex: neg.rawHex, usedUds2f: false };
-      }
-      const okPayload = _extractKlinePayload(raw, 0x70, this._headersFallbackActive);
-      return { ok: okPayload !== null, raw, negHex: '', usedUds2f: false };
+      // Fallback на 3-байтную форму `30 <ID> <00|01|11>` при NRC 13 или отсутствии ответа
+      const fallback = await sendKlineCmd(`30${idUp}${tail}`);
+      return { ok: fallback.ok, raw: fallback.raw, negHex: fallback.negHex, usedUds2f: false };
     }
 
-    // CAN EMS3120 / EMS3125: Renault IOControl `30 <ID> <00|01|11>`, при 7F 30 11 пробуем UDS `2F 00 <ID> <03FF|00>`
+    // CAN EMS3120 / EMS3125: Renault IOControl `30 <ID> <00|01|11>`;
+    // при 7F 30 7F (OpenDiag zi.java:2234-2248) открываем 10 C0 и повторяем `30`;
+    // при 7F 30 11/12 пробуем UDS `2F 00 <ID> <03FF|00>`
     const sendCan30 = async () => {
       const cmd = `30${idUp}${tail}`;
       const raw = await this._sendWithPending78Retry(cmd, '30', timeoutMs, 1);
       if (_extractCanPayload(raw, '30', 0x70) !== null) {
-        return { ok: true, raw, negHex: '', usedUds2f: false, unsupported: false };
+        return {
+          ok: true,
+          raw,
+          negHex: '',
+          usedUds2f: false,
+          unsupported: false,
+          wrongSession: false
+        };
       }
       const neg = _extractNegativeResponse(raw, '30', 'CAN');
       return {
@@ -2282,7 +2412,8 @@ export class VazEms31xxProtocol extends BaseProtocol {
         raw,
         negHex: neg?.rawHex || '',
         usedUds2f: false,
-        unsupported: Boolean(neg && (neg.nrc === 0x11 || neg.nrc === 0x12))
+        unsupported: Boolean(neg && (neg.nrc === 0x11 || neg.nrc === 0x12)),
+        wrongSession: Boolean(neg && neg.nrc === 0x7f)
       };
     };
 
@@ -2301,8 +2432,13 @@ export class VazEms31xxProtocol extends BaseProtocol {
       return sendCan2f();
     }
 
-    const res30 = await sendCan30();
+    let res30 = await sendCan30();
     if (res30.ok) return res30;
+    if (res30.wrongSession) {
+      await this._sendWithPending78Retry('10C0', '10', 1500, 1).catch(() => '');
+      res30 = await sendCan30();
+      if (res30.ok) return res30;
+    }
     if (res30.unsupported && mode === 'start') {
       const res2f = await sendCan2f();
       if (res2f.ok) return res2f;
@@ -2400,7 +2536,7 @@ export class VazEms31xxProtocol extends BaseProtocol {
     let usedUds2f = false;
 
     try {
-      await this._enterNativeDiagContext();
+      await this._enterNativeDiagContext({ preferExtended: true });
       if (this._abortActuatorTest) return false;
 
       activationAttempted = true;
@@ -2463,13 +2599,11 @@ export class VazEms31xxProtocol extends BaseProtocol {
   }
 
   /**
-   * Аппаратный сброс контроллера CAN UDS (`11 01`, строго `speed === 0 && rpm === 0`).
-   * На EMS3132 K-Line неподтверждённые команды сброса не отправляются.
+   * Аппаратный сброс контроллера / адаптаций (строго `speed === 0 && rpm === 0`):
+   *  - CAN EMS3120/3125: UDS `11 01` (расширенная сессия `10 C0`);
+   *  - K-Line EMS3132: OpenDiag `e3.java`/`d3.java` — сброс адаптаций `11 FF` (`AT SH 82 7A F1`).
    */
   async resetController(): Promise<Ems31xxResetResult> {
-    if (this.detectedBus !== 'CAN') {
-      throw new Error('Сброс контроллера (UDS 11 01) недоступен для EMS3132 K-Line.');
-    }
     if (!this.elm?.isConnected) return 'failed';
 
     const safety = await this._readFreshSafetyState();
@@ -2485,8 +2619,26 @@ export class VazEms31xxProtocol extends BaseProtocol {
     const wasInitialized = this.isInitialized;
     let dispatched = false;
     try {
-      await this._enterNativeDiagContext();
+      await this._enterNativeDiagContext({ preferExtended: true });
       await this.elm.send('AT ST FF', 500).catch(() => '');
+      if (this.detectedBus === 'KLINE') {
+        await this.elm.send('AT SH 82 7A F1', 400).catch(() => '');
+        dispatched = true;
+        const raw = await this.elm.send('11FF', 3500);
+        const okBytes = _extractKlinePayload(raw, 0x51, this._headersFallbackActive);
+        if (okBytes) {
+          this.isInitialized = false;
+          return 'ok';
+        }
+        const neg = _extractNegativeResponse(raw, '11', 'KLINE');
+        if (neg) return 'failed';
+        if ((/NO\s*DATA|STOPPED/i.test(raw) || _hasPending78(raw, '11')) && wasInitialized) {
+          this.isInitialized = false;
+          return 'uncertain';
+        }
+        return 'failed';
+      }
+
       dispatched = true;
       const raw = await this.elm.send('1101', 3500);
       const okBytes = _extractCanPayload(raw, '11', 0x51);

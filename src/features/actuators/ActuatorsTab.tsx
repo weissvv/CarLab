@@ -84,9 +84,10 @@ export function ActuatorsTab({ host }: ActuatorsTabProps) {
   const catalog = useMemo(
     () =>
       getActuatorCatalogForFamily(activeFamily, {
-        bus: activeBus
+        bus: activeBus,
+        ecuVariant: profile.ecuVariant ?? null
       }),
-    [activeFamily, activeBus]
+    [activeFamily, activeBus, profile.ecuVariant]
   );
 
   const [regDrafts, setRegDrafts] = useState<Partial<Record<RegulatorKey, string>>>({});

@@ -141,43 +141,96 @@ function getErrorMessage(err: unknown): string {
   return String(err ?? '');
 }
 
+// Таблица MacCyrillic (байты 0x80..0xFE) — соответствует m8.F0(..., "MacCyrillic") в OpenDiag.
+// Байты 0x00 и 0xFF отбрасываются как заполнители ПЗУ ЭБУ ВАЗ.
+const MAC_CYRILLIC_HIGH =
+  'АБВГДЕЖЗИЙКЛМНОП' +
+  'РСТУФХЦЧШЩЪЫЬЭЮЯ' +
+  '\u2020\u00B0\u00A2\u00A3\u00A7\u2022\u00B6\u0406\u00AE\u00A9\u2122\u0402\u0452\u2260\u0403\u0453' +
+  '\u221E\u00B1\u2264\u2265\u0456\u00B5\u2202\u0408\u0404\u0454\u0407\u0457\u0409\u0459\u040A\u045A' +
+  '\u0458\u0405\u00AC\u221A\u0192\u2248\u2206\u00AB\u00BB\u2026 \u040B\u045B\u040C\u045C\u0455' +
+  '\u2013\u2014\u201C\u201D\u2018\u2019\u00F7\u201E\u040E\u045E\u040F\u045F\u2116\u0401\u0451\u044F' +
+  'абвгдежзийклмноп' +
+  'рстуфхцчшщъыьэю';
+
+function decodeMacCyrillicByte(b: number): string {
+  if (b === 0x00 || b === 0xff) return '';
+  if (b >= 0x20 && b <= 0x7e) return String.fromCharCode(b);
+  if (b >= 0x80 && b <= 0xfe) return MAC_CYRILLIC_HIGH[b - 0x80] || '';
+  return '';
+}
+
 function decodeHexAsciiSlice(hex: string, startHex: number, endHex: number): string {
-  if (endHex > hex.length || startHex >= endHex) return '';
+  const safeEnd = Math.min(hex.length, endHex);
+  if (startHex < 0 || startHex >= safeEnd) return '';
   let out = '';
-  for (let i = startHex; i + 1 < endHex; i += 2) {
+  for (let i = startHex; i + 1 < safeEnd; i += 2) {
     const b = Number.parseInt(hex.slice(i, i + 2), 16);
-    if (Number.isNaN(b) || b === 0x00 || b === 0xff) continue;
-    if (b >= 0x20 && b <= 0x7e) {
-      out += String.fromCharCode(b);
-    }
+    if (Number.isNaN(b)) continue;
+    out += decodeMacCyrillicByte(b);
   }
   return out.replace(/\s+/g, ' ').trim();
 }
 
 function decodeHexRawSlice(hex: string, startHex: number, endHex: number): string {
-  if (endHex > hex.length || startHex >= endHex) return '';
-  const slice = hex.slice(startHex, endHex).toUpperCase();
+  const safeEnd = Math.min(hex.length, endHex);
+  if (startHex < 0 || startHex >= safeEnd) return '';
+  const slice = hex.slice(startHex, safeEnd).toUpperCase();
   if (!/^[0-9A-F]+$/.test(slice) || /^(?:00|FF)+$/.test(slice)) return '';
   return slice;
 }
 
+function looksLikeVin(value: string | undefined): boolean {
+  if (!value) return false;
+  return /^[A-HJ-NPR-Z0-9]{17}$/i.test(value.trim());
+}
+
 /**
- * Разбор ответа KWP2000 `1A 80` (`5A 80 ...`) по эталонной раскладке ВАЗ (OpenDiag `t8`):
- *  - длинный кадр (>= 86 hex-символов / 43 байта): `0..32` каталожный №, `32..36` ID диагн. данных,
- *    `36..48` тип ДВС, `48..58` код поставщика, `58..68` код ПО, `68..84` версия ПО, `84..86` № утверждения;
- *  - укороченный кадр (76..85 hex-символов): те же поля со сдвигом −10 hex-символов;
- *  - нестандартный короткий ASCII-ответ: плоский текст + автоизвлечение каталожного номера ВАЗ.
+ * Разбор ответа KWP2000 `1A 80` (`5A 80 ...`) с различением двух раскладок ВАЗ:
+ *  - ДВС ВАЗ / М73 (`>= 170` hex-символов / 85..95+ байт — эквивалент поштучных `1A 90..9A` OpenDiag `i9`):
+ *    `0..34` модель авто (`1A90`), `34..66` каталожный № (`1A91`), `66..86` код ЭБУ поставщика (`1A92`),
+ *    `86..106` код ПО (`1A94`), `106..150` система / тип ДВС (`1A97`), `150..170` дата прошивки (`1A99`),
+ *    `170..190` идентификатор прошивки (`1A9A`);
+ *  - АБС Bosch / короткий структурированный кадр OpenDiag `t8` (`76..120` hex-символов / 38..60 байт):
+ *    длинный (`>= 86` hex): `0..32` каталожный №, `32..36` ID диагн. данных, `36..48` тип ДВС/системы,
+ *    `48..58` код поставщика, `58..68` код ПО, `68..84` версия ПО, `84..86` № утверждения;
+ *    укороченный (`76..85` hex): те же поля со сдвигом −10 hex-символов;
+ *  - нестандартный ASCII-ответ: плоский текст + автоизвлечение каталожного номера ВАЗ.
  */
 export function parseKwp1A80Payload(payloadHex: string): {
   ascii: string;
   passport?: Kwp1A80Passport;
+  layout?: 'm73' | 't8' | 'ascii';
 } {
   const clean = String(payloadHex || '')
     .replace(/[\s\r\n>]/g, '')
     .toUpperCase();
   if (clean.length < 2) return { ascii: '' };
 
-  if (clean.length >= 76) {
+  if (clean.length >= 170) {
+    const passport: Kwp1A80Passport = {
+      vehicleModel: decodeHexAsciiSlice(clean, 0, 34) || undefined,
+      hardwareId: decodeHexAsciiSlice(clean, 34, 66) || undefined,
+      supplierCode: decodeHexAsciiSlice(clean, 66, 86) || undefined,
+      softwareCode: decodeHexAsciiSlice(clean, 86, 106) || undefined,
+      engineType: decodeHexAsciiSlice(clean, 106, 150) || undefined,
+      programDate: decodeHexAsciiSlice(clean, 150, 170) || undefined,
+      diagDataId: decodeHexAsciiSlice(clean, 170, Math.min(clean.length, 190)) || undefined
+    };
+    const hasAnyStructured = Object.values(passport).some(Boolean);
+    const fallbackAscii =
+      passport.hardwareId ||
+      passport.diagDataId ||
+      passport.vehicleModel ||
+      decodeHexAsciiSlice(clean, 0, clean.length);
+    return {
+      ascii: fallbackAscii,
+      passport: hasAnyStructured ? passport : undefined,
+      layout: 'm73'
+    };
+  }
+
+  if (clean.length >= 76 && clean.length <= 120) {
     const isLong = clean.length >= 86;
     const hwEnd = isLong ? 32 : 22;
     const passport: Kwp1A80Passport = {
@@ -197,7 +250,8 @@ export function parseKwp1A80Payload(payloadHex: string): {
       decodeHexAsciiSlice(clean, 0, clean.length);
     return {
       ascii: fallbackAscii,
-      passport: hasAnyStructured ? passport : undefined
+      passport: hasAnyStructured ? passport : undefined,
+      layout: 't8'
     };
   }
 
@@ -206,7 +260,7 @@ export function parseKwp1A80Payload(payloadHex: string): {
   const passport: Kwp1A80Passport | undefined = hwMatch
     ? { hardwareId: hwMatch[1].toUpperCase() }
     : undefined;
-  return { ascii, passport };
+  return { ascii, passport, layout: 'ascii' };
 }
 
 export class ItelmaM73Protocol extends BaseProtocol {
@@ -1413,11 +1467,7 @@ export class ItelmaM73Protocol extends BaseProtocol {
     let out = '';
     const end = Math.min(bytes.length, start + length);
     for (let i = start; i < end; i++) {
-      const b = bytes[i];
-      if (b === 0x00 || b === 0xff) continue;
-      if (b >= 0x20 && b <= 0x7e) {
-        out += String.fromCharCode(b);
-      }
+      out += decodeMacCyrillicByte(bytes[i]);
     }
     return out.trim();
   }
@@ -1478,42 +1528,96 @@ export class ItelmaM73Protocol extends BaseProtocol {
     }
   }
 
-  async _readKwpIdentRawPayload(
-    cmdHex: '1A80' | '1A91' | '1A9A',
-    timeoutMs = 1500
-  ): Promise<string> {
-    const expectedHeader = `5A${cmdHex.slice(2, 4)}`;
-    const raw = await this.elm.send(cmdHex, timeoutMs).catch(() => '');
-    const { hex } = this._cleanServiceResp(raw, '1A');
+  async _readKwpIdentRawPayload(cmdHex: string, timeoutMs = 1200): Promise<string> {
+    const up = cmdHex.toUpperCase();
+    const reqSid = up.slice(0, 2);
+    const subHex = up.slice(2, 4);
+    const posSid = reqSid === '1A' ? '5A' : reqSid === '21' ? '61' : '';
+    if (!posSid || !subHex) return '';
+    const expectedHeader = `${posSid}${subHex}`;
+    const raw = await this.elm.send(up, timeoutMs).catch(() => '');
+    const { hex } = this._cleanServiceResp(raw, reqSid);
     if (!hex || /NODATA|ERROR|UNABLE|\?/.test(hex)) return '';
-    if (hex.startsWith('7F') || hex.includes('7F1A')) return '';
+    if (hex.startsWith('7F') || hex.includes(`7F${reqSid}`)) return '';
     const idx = this._findFrameHeaderIndex(hex, expectedHeader);
     if (idx === -1) return '';
     const payloadHex = hex.slice(idx + 4);
     return payloadHex.length >= 2 ? payloadHex : '';
   }
 
-  async _readKwpIdentField(cmdHex: '1A80' | '1A91' | '1A9A'): Promise<string> {
-    const payloadHex = await this._readKwpIdentRawPayload(cmdHex);
+  async _readKwpIdentField(cmdHex: string, rawHex = false, timeoutMs = 1000): Promise<string> {
+    const payloadHex = await this._readKwpIdentRawPayload(cmdHex, timeoutMs);
     if (!payloadHex) return '';
-    const buf = new Uint8Array(128);
-    const len = this._hexToBytes(payloadHex, 0, buf);
-    if (len === 0) return '';
-    return this._decodeAsciiField(buf, 0, len).replace(/\s+/g, ' ').trim();
+    if (rawHex) {
+      return decodeHexRawSlice(payloadHex, 0, payloadHex.length);
+    }
+    return decodeHexAsciiSlice(payloadHex, 0, payloadHex.length);
   }
 
-  async _tryReadKwp1A80Passport(): Promise<{ ascii: string; passport?: Kwp1A80Passport }> {
-    if (!this.elm?.isConnected) return { ascii: '' };
+  async _readKwpPassportBundle(): Promise<{
+    ascii80: string;
+    passport?: Kwp1A80Passport;
+    ident9A: string;
+    ident94: string;
+  }> {
+    if (!this.elm?.isConnected) {
+      return { ascii80: '', ident9A: '', ident94: '' };
+    }
     this._regulatorBusActive = false;
     this._busConfigDirty = true;
     try {
       await this.elm.send('AT AT 0', 500).catch(() => {});
       await this.elm.send('AT ST 40', 500).catch(() => {});
       await this.elm.send('AT SH 81 10 F1', 500).catch(() => {});
-      const payloadHex = await this._readKwpIdentRawPayload('1A80', 1000);
-      return payloadHex ? parseKwp1A80Payload(payloadHex) : { ascii: '' };
+
+      const payload80 = await this._readKwpIdentRawPayload('1A80', 1200);
+      const parsed80 = payload80 ? parseKwp1A80Payload(payload80) : { ascii: '' };
+      const merged: Kwp1A80Passport = { ...(parsed80.passport || {}) };
+      const isFullM73 = parsed80.layout === 'm73';
+
+      const identFields: ReadonlyArray<{
+        cmd: string;
+        key: keyof Kwp1A80Passport;
+        always?: boolean;
+        rawHex?: boolean;
+      }> = [
+        { cmd: '1A90', key: 'vehicleModel' },
+        { cmd: '1A91', key: 'hardwareId' },
+        { cmd: '1A92', key: 'supplierCode' },
+        { cmd: '1A94', key: 'softwareCode' },
+        { cmd: '1A97', key: 'engineType' },
+        { cmd: '1A98', key: 'sparePartCode', always: true },
+        { cmd: '1A99', key: 'programDate' },
+        { cmd: '1A9A', key: 'diagDataId' },
+        { cmd: '21A0', key: 'immoRecord', always: true, rawHex: true },
+        { cmd: '21A1', key: 'bodySerial', always: true },
+        { cmd: '21A2', key: 'engineSerial', always: true },
+        { cmd: '21A3', key: 'manufactureDate', always: true }
+      ];
+
+      let ident9A = '';
+      let ident94 = '';
+      for (const item of identFields) {
+        if (!item.always && isFullM73 && merged[item.key]) {
+          continue;
+        }
+        const val = await this._readKwpIdentField(item.cmd, Boolean(item.rawHex), 900);
+        if (val) {
+          merged[item.key] = val;
+          if (item.cmd === '1A9A') ident9A = val;
+          if (item.cmd === '1A94') ident94 = val;
+        }
+      }
+
+      const hasAny = Object.values(merged).some(Boolean);
+      return {
+        ascii80: parsed80.ascii,
+        passport: hasAny ? merged : undefined,
+        ident9A,
+        ident94
+      };
     } catch {
-      return { ascii: '' };
+      return { ascii80: '', ident9A: '', ident94: '' };
     } finally {
       await this.restoreBusConfig();
     }
@@ -1521,99 +1625,80 @@ export class ItelmaM73Protocol extends BaseProtocol {
 
   /**
    * Унифицированный паспорт ЭБУ (совместим с контрактом BaseProtocol).
-   * Читает регистратор `21 05` и дополнительно мягко дочитывает идентификацию `1A 80` (каталожный номер, поля поставщика).
-   * При отказе `21 05` (7F 21 / NO DATA) автоматически читает `1A 80 / 1A 91 / 1A 9A`.
+   * Читает регистратор `21 05` и полный паспорт KWP2000 по схеме OpenDiag `i9`
+   * (`1A 80`, поштучные `1A 90..9A` и сервисные `21 A0..A3`).
    */
   async readEcuInfo(): Promise<EcuInfo> {
+    let rec: Recorder2105Data | undefined;
+    let recErr: unknown = null;
     try {
-      const rec = await this.readRecorder2105();
-      const ident80Parsed = await this._tryReadKwp1A80Passport();
-      const passport1A80 = ident80Parsed.passport;
-      const hardwareId = passport1A80?.hardwareId || undefined;
-      const fwId = rec.firmwareId || passport1A80?.softwareVersion || '';
-      const ecuMeta =
-        identifyEcuFirmware({
-          softwareId: fwId || undefined,
-          hardwareId,
-          busHint: 'KLINE'
-        }) || undefined;
-      return {
-        protocol: this.protocolName,
-        bus: 'KWP2000 Fast Init (ISO 14230-4, 10400 бод)',
-        vin: rec.vin || '—',
-        calibrationId: fwId || '—',
-        hardwareId,
-        ecuName: ecuMeta?.name || 'Итэлма / Автэл М73',
-        ecuMeta,
-        engineCode: rec.engineCode || passport1A80?.engineType || '—',
-        programDate: rec.programDate || '—',
-        passport1A80,
-        recorder: rec,
-        adapter: this.elm?.state ? this.elm.state.getSummary() : null
-      };
-    } catch (recErr) {
-      if (!this.elm?.isConnected) throw recErr;
+      rec = await this.readRecorder2105();
+    } catch (err) {
+      if (!this.elm?.isConnected) throw err;
+      recErr = err;
       this.elm.log(
         'warn',
-        `Регистратор 21 05 недоступен (${getErrorMessage(recErr)}), переход к идентификации KWP2000 (1A 80 / 1A 91 / 1A 9A)...`
+        `Регистратор 21 05 недоступен (${getErrorMessage(err)}), переход к идентификации KWP2000 (1A 80 / 1A 90..9A / 21 A0..A3)...`
       );
-      this._regulatorBusActive = false;
-      this._busConfigDirty = true;
-      let ident80Payload = '';
-      let ident91 = '';
-      let ident9A = '';
-      try {
-        await this.elm.send('AT AT 0', 500).catch(() => {});
-        await this.elm.send('AT ST 40', 500).catch(() => {});
-        await this.elm.send('AT SH 81 10 F1', 500).catch(() => {});
-        ident80Payload = await this._readKwpIdentRawPayload('1A80');
-        ident91 = await this._readKwpIdentField('1A91');
-        ident9A = await this._readKwpIdentField('1A9A');
-      } finally {
-        await this.restoreBusConfig();
-      }
-      const parsed80 = ident80Payload ? parseKwp1A80Payload(ident80Payload) : { ascii: '' };
-      const ident80 = parsed80.ascii;
-      const passport1A80 = parsed80.passport;
-      if (!ident80 && !ident91 && !ident9A) {
-        throw recErr;
-      }
-      const fwFrom80Match = ident80.match(
-        /\b([IA]3\w{4,6}|B1\w{4,6}|22Y[BC]\w{3,5}|[IA]2\w{4,6})\b/i
-      );
-      const calibrationId =
-        ident91 ||
-        ident9A ||
-        passport1A80?.softwareVersion ||
-        (fwFrom80Match ? fwFrom80Match[1] : '') ||
-        ident80 ||
-        '—';
-      const hardwareId = passport1A80?.hardwareId || undefined;
-      const ecuMeta =
-        identifyEcuFirmware({
-          softwareId: calibrationId !== '—' ? calibrationId : undefined,
-          hardwareId: hardwareId || ident80 || undefined,
-          busHint: 'KLINE'
-        }) || undefined;
-      const ecuName =
-        ident80 && ident80 !== calibrationId ? ident80 : ecuMeta?.name || 'Итэлма / Автэл М73';
-      const engineCode =
-        (ident9A && ident9A !== calibrationId ? ident9A : '') || passport1A80?.engineType || '—';
-      return {
-        protocol: this.protocolName,
-        bus: 'KWP2000 Fast Init (ISO 14230-4, 10400 бод)',
-        vin: '—',
-        calibrationId,
-        hardwareId,
-        ecuName,
-        ecuMeta,
-        engineCode,
-        programDate: '—',
-        passport1A80,
-        recorder: undefined,
-        adapter: this.elm?.state ? this.elm.state.getSummary() : null
-      };
     }
+
+    const bundle = await this._readKwpPassportBundle();
+    const ident80 = bundle.ascii80;
+    let passport1A80 = bundle.passport;
+
+    if (!rec && !ident80 && !passport1A80) {
+      throw recErr instanceof Error ? recErr : new Error(getErrorMessage(recErr));
+    }
+
+    const recVinIsReal = looksLikeVin(rec?.vin);
+    if (!passport1A80?.vehicleModel && rec?.vin && !recVinIsReal) {
+      passport1A80 = { ...(passport1A80 || {}), vehicleModel: rec.vin };
+    }
+
+    const hardwareId = passport1A80?.hardwareId || undefined;
+    const fwFrom80Match = ident80.match(
+      /\b([IA]3\w{4,6}|B1\w{4,6}|22Y[BC]\w{3,5}|[IA]2\w{4,6})\b/i
+    );
+    const fwId =
+      bundle.ident9A ||
+      passport1A80?.softwareVersion ||
+      passport1A80?.diagDataId ||
+      bundle.ident94 ||
+      passport1A80?.softwareCode ||
+      (fwFrom80Match ? fwFrom80Match[1] : '') ||
+      rec?.firmwareId ||
+      (!rec ? ident80 : '') ||
+      '';
+    const calibrationId = fwId || '—';
+
+    const ecuMeta =
+      identifyEcuFirmware({
+        softwareId: calibrationId !== '—' ? calibrationId : undefined,
+        hardwareId: hardwareId || (!rec && ident80 ? ident80 : undefined),
+        busHint: 'KLINE'
+      }) || undefined;
+
+    const vin = passport1A80?.bodySerial || (recVinIsReal ? rec?.vin : '') || '—';
+    const engineCode = passport1A80?.engineType || rec?.engineCode || '—';
+    const programDate = passport1A80?.programDate || rec?.programDate || '—';
+    const ecuName =
+      ecuMeta?.name ||
+      (!rec && ident80 && ident80 !== calibrationId ? ident80 : 'Итэлма / Автэл М73');
+
+    return {
+      protocol: this.protocolName,
+      bus: 'KWP2000 Fast Init (ISO 14230-4, 10400 бод)',
+      vin,
+      calibrationId,
+      hardwareId,
+      ecuName,
+      ecuMeta,
+      engineCode,
+      programDate,
+      passport1A80,
+      recorder: rec,
+      adapter: this.elm?.state ? this.elm.state.getSummary() : null
+    };
   }
 
   /**
@@ -1827,7 +1912,13 @@ export class ItelmaM73Protocol extends BaseProtocol {
           'ЭБУ сообщил об ожидании стирания EEPROM (7F 14 78), но финальный ответ не успел прийти — считайте ошибки повторно'
         );
       }
-      if (resp.startsWith('7F') || resp.includes('7F14')) return false;
+      if (resp.startsWith('7F') || resp.includes('7F14')) {
+        // OpenDiag s3.java / g4.java: часть K-Line прошивок принимает `14 00 00` вместо `14 FF 00`
+        const fallbackRaw = await this.elm.send('140000', 3500).catch(() => '');
+        const fb = this._cleanServiceResp(fallbackRaw, '14');
+        if (fb.hex.startsWith('54') || fb.hex.includes('5400')) return true;
+        return false;
+      }
       if (!resp || /NODATA|ERROR|UNABLE|\?/.test(resp)) {
         throw new Error('Нет ответа от ЭБУ на команду сброса ошибок (проверьте зажигание)');
       }

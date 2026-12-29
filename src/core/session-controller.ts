@@ -137,6 +137,7 @@ export class SessionController implements SessionInternalContext {
   private _linkHealth: SessionLinkHealth = 'ok';
   private _lastPageHideAt = 0;
   private _profileSwitchSeq = 0;
+  private _unsubscribeElmOptions: (() => void) | null = null;
 
   constructor(deps: SessionControllerDeps) {
     this.elm = deps.elm;
@@ -179,7 +180,7 @@ export class SessionController implements SessionInternalContext {
     }
 
     this.elm.interCommandDelayMs = getActiveElmOptions().interCommandDelayMs;
-    subscribeElmOptions((opts) => {
+    this._unsubscribeElmOptions = subscribeElmOptions((opts) => {
       if (this.elm) {
         this.elm.interCommandDelayMs = opts.interCommandDelayMs;
         if (this.elm.isConnected) {
@@ -612,6 +613,7 @@ export class SessionController implements SessionInternalContext {
         this._cancelRegulatorRequested = true;
         this._setAbortActuatorTest(true);
       }
+      void this.callbacks.onReleaseRcoIfActive?.();
     }
     if (
       prevTab === 'tab-terminal' &&
@@ -1005,6 +1007,7 @@ export class SessionController implements SessionInternalContext {
       this._cancelRegulatorRequested = true;
       this._setAbortActuatorTest(true);
     }
+    void this.callbacks.onReleaseRcoIfActive?.();
     if (this.logger?.isRecording) {
       this.logger.saveCheckpoint(this.peakRpm || 0).catch(() => {});
     }
@@ -1013,6 +1016,13 @@ export class SessionController implements SessionInternalContext {
       maxEntries: pagehideMax,
       strictMaxEntries: true
     });
+  }
+
+  dispose(): void {
+    if (this._unsubscribeElmOptions) {
+      this._unsubscribeElmOptions();
+      this._unsubscribeElmOptions = null;
+    }
   }
 }
 

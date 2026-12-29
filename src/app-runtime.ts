@@ -234,8 +234,16 @@ export function createCarLabRuntime(): CarLabRuntime {
       onResetAdcPending: () => resetAdcPending(),
       onResetAdcWindow: () => resetAdcWindowState(),
       onResetDtcErrorToIdle: () => getLazyFeatureHooks().resetDtcErrorToIdle?.(),
+      onStopBodyLivePoll: () => getLazyFeatureHooks().stopBodyLivePollAndWait?.(),
+      onReleaseRcoIfActive: () => {
+        if (hostsRef) return getLazyFeatureHooks().releaseRcoIfActive?.(hostsRef.actuators);
+      },
       onResetFeatureStatesOnDisconnect: () => {
-        getLazyFeatureHooks().resetActuatorsFeatureState?.();
+        const lazyHooks = getLazyFeatureHooks();
+        lazyHooks.resetActuatorsFeatureState?.();
+        lazyHooks.resetPassportFeatureState?.();
+        lazyHooks.resetSpeedTestSession?.();
+        dtcCount.value = 0;
         resetAdcPending();
         resetAdcFrame();
       },

@@ -2205,6 +2205,7 @@ export class Obd2Protocol extends BaseProtocol {
               desc: `${ecu.name}: ${formatDtcWithSymptom(baseCode, ftbHex, dtcContext)}`,
               ecu: `${ecu.tx}/${ecu.rx}`,
               statusByte: st,
+              statusFormat: 'uds',
               isActive,
               statusText:
                 st & 0x01

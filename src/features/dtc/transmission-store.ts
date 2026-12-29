@@ -14,7 +14,7 @@ import {
   runJatcoOilAgingReset,
   type TransmissionServiceSnapshot
 } from '../../core/protocols/vaz-transmission-service';
-import { stopBodyModuleLivePollAction } from './body-store';
+import { isBodyLiveSessionAcquired, stopAndWaitBodyModuleLivePoll } from './body-store';
 import {
   bodyLiveBusy,
   bodyScanBusy,
@@ -59,12 +59,21 @@ export async function checkAmtKissPointPreconditionsAction(
     host.showToast('Идёт подключение к автомобилю, подождите');
     return null;
   }
-  if (host.isActuatorBusy() || bodyLiveBusy.value || transServiceBusy.value || bodyScanBusy.value) {
+  if (
+    (host.isActuatorBusy() && !isBodyLiveSessionAcquired()) ||
+    (bodyLiveBusy.value && !isBodyLiveSessionAcquired()) ||
+    transServiceBusy.value ||
+    bodyScanBusy.value
+  ) {
     host.showToast('Адаптер занят другой операцией, подождите');
     return null;
   }
 
-  stopBodyModuleLivePollAction();
+  await stopAndWaitBodyModuleLivePoll();
+  if (!host.isEcuChannelReady() || host.isActuatorBusy() || transServiceBusy.value) {
+    host.showToast('Адаптер занят другой операцией, подождите');
+    return null;
+  }
   host.beginBusyOperation();
   batch(() => {
     transServiceBusy.value = true;
@@ -142,7 +151,12 @@ export async function runAmtKissPointAdaptationAction(
     host.showToast('Идёт подключение к автомобилю, подождите');
     return null;
   }
-  if (host.isActuatorBusy() || bodyLiveBusy.value || transServiceBusy.value || bodyScanBusy.value) {
+  if (
+    (host.isActuatorBusy() && !isBodyLiveSessionAcquired()) ||
+    (bodyLiveBusy.value && !isBodyLiveSessionAcquired()) ||
+    transServiceBusy.value ||
+    bodyScanBusy.value
+  ) {
     host.showToast('Адаптер занят другой операцией, подождите');
     return null;
   }
@@ -166,9 +180,12 @@ export async function runAmtKissPointAdaptationAction(
     }
   );
   if (!confirmed) return null;
-  if (!host.isEcuChannelReady() || host.isActuatorBusy()) return null;
+  if (!host.isEcuChannelReady() || (host.isActuatorBusy() && !isBodyLiveSessionAcquired())) {
+    return null;
+  }
 
-  stopBodyModuleLivePollAction();
+  await stopAndWaitBodyModuleLivePoll();
+  if (!host.isEcuChannelReady() || host.isActuatorBusy() || transServiceBusy.value) return null;
   host.beginBusyOperation();
   transServiceBusy.value = true;
   const abortController = new AbortController();
@@ -257,12 +274,21 @@ export async function readJatcoOilAgingCounterAction(
     host.showToast('Идёт подключение к автомобилю, подождите');
     return null;
   }
-  if (host.isActuatorBusy() || bodyLiveBusy.value || transServiceBusy.value || bodyScanBusy.value) {
+  if (
+    (host.isActuatorBusy() && !isBodyLiveSessionAcquired()) ||
+    (bodyLiveBusy.value && !isBodyLiveSessionAcquired()) ||
+    transServiceBusy.value ||
+    bodyScanBusy.value
+  ) {
     host.showToast('Адаптер занят другой операцией, подождите');
     return null;
   }
 
-  stopBodyModuleLivePollAction();
+  await stopAndWaitBodyModuleLivePoll();
+  if (!host.isEcuChannelReady() || host.isActuatorBusy() || transServiceBusy.value) {
+    host.showToast('Адаптер занят другой операцией, подождите');
+    return null;
+  }
   host.beginBusyOperation();
   batch(() => {
     transServiceBusy.value = true;
@@ -329,7 +355,12 @@ export async function runJatcoOilAgingResetAction(
     host.showToast('Идёт подключение к автомобилю, подождите');
     return null;
   }
-  if (host.isActuatorBusy() || bodyLiveBusy.value || transServiceBusy.value || bodyScanBusy.value) {
+  if (
+    (host.isActuatorBusy() && !isBodyLiveSessionAcquired()) ||
+    (bodyLiveBusy.value && !isBodyLiveSessionAcquired()) ||
+    transServiceBusy.value ||
+    bodyScanBusy.value
+  ) {
     host.showToast('Адаптер занят другой операцией, подождите');
     return null;
   }
@@ -352,9 +383,12 @@ export async function runJatcoOilAgingResetAction(
     }
   );
   if (!confirmed) return null;
-  if (!host.isEcuChannelReady() || host.isActuatorBusy()) return null;
+  if (!host.isEcuChannelReady() || (host.isActuatorBusy() && !isBodyLiveSessionAcquired())) {
+    return null;
+  }
 
-  stopBodyModuleLivePollAction();
+  await stopAndWaitBodyModuleLivePoll();
+  if (!host.isEcuChannelReady() || host.isActuatorBusy() || transServiceBusy.value) return null;
   host.beginBusyOperation();
   transServiceBusy.value = true;
   host.logSys('sys', 'ACTION runJatcoOilAgingReset()');

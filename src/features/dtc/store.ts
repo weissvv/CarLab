@@ -48,6 +48,7 @@ import {
   connectSingleBodyModuleAction,
   filterBodyModules,
   invalidateBodyLiveRequests,
+  isBodyLiveSessionAcquired,
   readBodyModuleParamsAction,
   runBodyModuleActuatorAction,
   scanBodyModulesAction,
@@ -56,6 +57,7 @@ import {
   selectBodyModuleAction,
   selectBodyParamGroupAction,
   startBodyModuleLivePollAction,
+  stopAndWaitBodyModuleLivePoll,
   stopBodyModuleLivePollAction,
   syncBodyBusWithActiveEngine,
   toggleBodyModuleLivePollAction
@@ -183,12 +185,16 @@ export async function readDtcAction(host: DtcHost): Promise<void> {
     host.showToast('Идёт подключение к автомобилю, подождите');
     return;
   }
-  if (host.isActuatorBusy()) {
+  if (host.isActuatorBusy() && !isBodyLiveSessionAcquired()) {
     host.showToast('Адаптер занят предыдущей командой, подождите');
     return;
   }
 
-  stopBodyModuleLivePollAction();
+  await stopAndWaitBodyModuleLivePoll();
+  if (!host.isEcuChannelReady() || host.isActuatorBusy()) {
+    host.showToast('Адаптер занят предыдущей командой, подождите');
+    return;
+  }
   host.beginBusyOperation();
   host.logSys('sys', 'ACTION readDtc()');
   dtcViewMode.value = 'loading';
@@ -252,7 +258,7 @@ export async function clearDtcAction(host: DtcHost): Promise<void> {
     host.showToast('Идёт подключение к автомобилю, подождите');
     return;
   }
-  if (host.isActuatorBusy()) {
+  if (host.isActuatorBusy() && !isBodyLiveSessionAcquired()) {
     host.showToast('Адаптер занят предыдущей командой, подождите');
     return;
   }
@@ -263,9 +269,10 @@ export async function clearDtcAction(host: DtcHost): Promise<void> {
     danger: true
   });
   if (!confirmed) return;
-  if (!host.isEcuChannelReady() || host.isActuatorBusy()) return;
+  if (!host.isEcuChannelReady() || (host.isActuatorBusy() && !isBodyLiveSessionAcquired())) return;
 
-  stopBodyModuleLivePollAction();
+  await stopAndWaitBodyModuleLivePoll();
+  if (!host.isEcuChannelReady() || host.isActuatorBusy()) return;
   host.beginBusyOperation();
   host.logSys('sys', 'ACTION clearDtc()');
   const prevPolling = host.isPollingOrShouldBeConnected();
@@ -382,5 +389,7 @@ export function resetDtcFeatureState(): void {
 
 registerLazyFeatureHooks({
   resetDtcFeatureState,
-  resetDtcErrorToIdle
+  resetDtcErrorToIdle,
+  isBodyLiveSessionAcquired,
+  stopBodyLivePollAndWait: stopAndWaitBodyModuleLivePoll
 });
