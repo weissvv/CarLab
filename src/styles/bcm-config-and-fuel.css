@@ -493,20 +493,6 @@
   cursor: pointer;
 }
 
-.all-sensors-modal-sheet {
-  max-width: 520px;
-  max-height: 86vh;
-  display: flex;
-  flex-direction: column;
-}
-
-.all-sensors-title-wrap {
-  display: flex;
-  flex-direction: column;
-  gap: 2px;
-  min-width: 0;
-}
-
 .all-sensors-status-bar {
   display: flex;
   align-items: center;
@@ -517,12 +503,6 @@
 .all-sensors-subtitle {
   font-size: 0.72rem;
   color: var(--text-secondary);
-}
-
-.all-sensors-header-actions {
-  display: flex;
-  align-items: center;
-  gap: 8px;
 }
 
 .all-sensors-toolbar {

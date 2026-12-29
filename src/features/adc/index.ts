@@ -14,12 +14,10 @@ export {
   type AdcHost,
   closeAdcReferenceModal,
   evaluateAndStoreAdcHealth,
-  initEuro2Mode,
   isAdcReferenceModalOpen,
   openAdcReferenceModal,
   resetAdcFeatureState,
   resetAdcPending,
   resetAdcWindowState,
-  supportsAdc,
-  toggleEuro2Mode
+  supportsAdc
 } from './store';

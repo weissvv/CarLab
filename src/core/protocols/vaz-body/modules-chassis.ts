@@ -182,7 +182,7 @@ export const VAZ_CHASSIS_BODY_MODULES: VazBodyModule[] = [
     actuators: []
   },
 
-  // АБС (ВАЗ / ГАЗ / УАЗ, K-Line)
+  // АБС (ВАЗ, K-Line)
   {
     id: 'abs_b80',
     name: 'АБС Bosch 8.0 / Largus',
@@ -204,10 +204,10 @@ export const VAZ_CHASSIS_BODY_MODULES: VazBodyModule[] = [
   },
   {
     id: 'abs_b81_90',
-    name: 'АБС Bosch 8.0 / 8.1 (ВАЗ / ГАЗ / УАЗ)',
+    name: 'АБС Bosch 8.0 / 8.1 (ВАЗ)',
     shortName: 'АБС Bosch 8.0 / 8.1',
     group: 'АБС',
-    brands: ['ВАЗ', 'ГАЗ', 'УАЗ'],
+    brands: ['ВАЗ'],
     bus: 'KLINE',
     radr: '22',
     tadr: 'F1',
@@ -241,10 +241,10 @@ export const VAZ_CHASSIS_BODY_MODULES: VazBodyModule[] = [
   },
   {
     id: 'abs_b90',
-    name: 'АБС Bosch 9.0 K-Line (ВАЗ / ГАЗ / УАЗ)',
+    name: 'АБС Bosch 9.0 K-Line (ВАЗ)',
     shortName: 'АБС Bosch 9.0 K-Line',
     group: 'АБС',
-    brands: ['ВАЗ', 'ГАЗ', 'УАЗ'],
+    brands: ['ВАЗ'],
     bus: 'KLINE',
     radr: '22',
     tadr: 'F1',
@@ -258,13 +258,13 @@ export const VAZ_CHASSIS_BODY_MODULES: VazBodyModule[] = [
     parserKind: 'abs_b90',
     actuators: ABS_B90_ACTUATORS
   },
-  // АБС / ESP CAN 11-bit 500 кбод (ВАЗ / УАЗ)
+  // АБС / ESP CAN 11-bit 500 кбод (ВАЗ)
   {
     id: 'abs_b90_can',
-    name: 'АБС Bosch 9.0 / 9.1 CAN (Granta / Kalina 2 / Priora 2 / УАЗ)',
+    name: 'АБС Bosch 9.0 / 9.1 CAN (Granta / Kalina 2 / Priora 2)',
     shortName: 'АБС Bosch 9.0/9.1 CAN',
     group: 'АБС',
-    brands: ['ВАЗ', 'УАЗ'],
+    brands: ['ВАЗ'],
     bus: 'CAN',
     radr: '7E3',
     tadr: '7EB',
@@ -308,7 +308,7 @@ export const VAZ_CHASSIS_BODY_MODULES: VazBodyModule[] = [
     actuators: ABS_ESP_VESTA_ACTUATORS
   },
 
-  // SRS (ВАЗ / УАЗ, K-Line и CAN — ТОЛЬКО ident + DTC + сброс, ИМ строго отключены по безопасности!)
+  // SRS (ВАЗ, K-Line и CAN — ТОЛЬКО ident + DTC + сброс, ИМ строго отключены по безопасности!)
   {
     id: 'srs_acu3',
     name: 'SRS Autoliv ACU3 (Подушки безопасности)',
@@ -354,10 +354,10 @@ export const VAZ_CHASSIS_BODY_MODULES: VazBodyModule[] = [
   },
   {
     id: 'srs_takata_can',
-    name: 'SRS Takata CAN (Granta / Kalina 2 / Priora 2 / УАЗ)',
+    name: 'SRS Takata CAN (Granta / Kalina 2 / Priora 2)',
     shortName: 'SRS Takata CAN',
     group: 'SRS',
-    brands: ['ВАЗ', 'УАЗ'],
+    brands: ['ВАЗ'],
     bus: 'CAN',
     radr: '7E5',
     tadr: '7ED',

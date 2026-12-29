@@ -64,19 +64,6 @@
   gap: 6px;
 }
 
-@media (min-width: 520px) {
-  .profile-cat-tabs {
-    grid-template-columns: repeat(4, minmax(0, 1fr));
-  }
-  .profile-cat-tabs.profile-cat-tabs-3 {
-    grid-template-columns: repeat(3, minmax(0, 1fr));
-  }
-}
-
-.profile-cat-tabs.profile-cat-tabs-3 {
-  grid-template-columns: repeat(3, minmax(0, 1fr));
-}
-
 .profile-search-row {
   display: flex;
   align-items: center;
@@ -304,20 +291,19 @@
   transform: rotate(180deg);
 }
 
-.profile-advanced-details .profile-import-card {
-  border-top: none;
-  padding-top: 8px;
-}
-
 .profile-item-card {
   display: flex;
   align-items: center;
   justify-content: space-between;
   gap: 10px;
+  width: 100%;
   padding: 10px 12px;
   border-radius: 14px;
   background: rgba(255, 255, 255, 0.04);
   border: 1px solid rgba(255, 255, 255, 0.1);
+  color: inherit;
+  font-family: inherit;
+  text-align: left;
   cursor: pointer;
   transition: border-color 0.18s ease, background 0.18s ease;
 }
@@ -351,21 +337,6 @@
   line-height: 1.35;
 }
 
-.profile-item-actions {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  flex-shrink: 0;
-}
-
-.profile-import-card {
-  border-top: 1px solid rgba(255, 255, 255, 0.1);
-  padding-top: 12px;
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-}
-
 .profile-import-title {
   font-size: 0.85rem;
   font-weight: 700;
@@ -377,19 +348,6 @@
   color: var(--text-secondary);
   margin: 0;
   line-height: 1.35;
-}
-
-.profile-import-name,
-.profile-import-textarea {
-  width: 100%;
-  box-sizing: border-box;
-  font-size: 16px;
-}
-
-.profile-import-textarea {
-  resize: vertical;
-  min-height: 68px;
-  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
 }
 
 .profile-import-actions {

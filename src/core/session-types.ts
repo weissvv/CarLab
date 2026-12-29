@@ -17,7 +17,7 @@ import type {
 } from './types';
 import type { VehicleProfileManager } from './vehicle-profiles';
 
-export const APP_VERSION = 'v70.2';
+export const APP_VERSION = 'v70.3';
 
 export type SessionTabId =
   'tab-dashboard' | 'tab-dtc' | 'tab-adc' | 'tab-actuators' | 'tab-terminal';
@@ -30,7 +30,7 @@ export type SessionBannerLevel = 'normal' | 'info' | 'warn' | 'danger';
 export type SessionLinkHealth = 'ok' | 'ecu_silent' | 'adapter_silent';
 
 export interface ActiveRegulatorState {
-  key: 'idleRpm' | 'rxx' | 'purge' | 'throttleOpen' | 'gasReducerValve';
+  key: 'idleRpm' | 'rxx' | 'purge';
   idHex: string;
   rawByte: number;
 }

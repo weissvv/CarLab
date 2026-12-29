@@ -51,7 +51,7 @@ export function parseCcsKalina(raw2101: string): VazBodyParamItem[] {
     { id: 'temp_target', label: 'Задатчик температуры', value: tempSet },
     {
       id: 'flap_pos',
-      label: 'Положение заслонки печки',
+      label: 'Положение заслонки смешения (тепло/холод)',
       value: `${flapPos} Ом`,
       numericValue: flapPos,
       unit: 'Ом'
@@ -108,7 +108,7 @@ export function parseCcsPriora(raw2101: string): VazBodyParamItem[] {
     },
     {
       id: 'flap_pos',
-      label: 'Положение заслонки температуры',
+      label: 'Положение заслонки смешения (тепло/холод)',
       value: `${flapPos}`,
       numericValue: flapPos
     },
@@ -163,7 +163,7 @@ export function parseCcsPanasonic(raw2101: string): VazBodyParamItem[] {
     },
     {
       id: 'flap_pos',
-      label: 'Положение заслонки смешения',
+      label: 'Положение заслонки смешения (тепло/холод)',
       value: `${flapDeg} °`,
       numericValue: flapDeg,
       unit: '°'
@@ -233,7 +233,7 @@ export function parseCcsHalla(raw2101: string): VazBodyParamItem[] {
     },
     {
       id: 'flap_pos',
-      label: 'Положение заслонки смешения',
+      label: 'Положение заслонки смешения (тепло/холод)',
       value: `${flapDeg} °`,
       numericValue: flapDeg,
       unit: '°'
@@ -253,77 +253,6 @@ export function parseCcsHalla(raw2101: string): VazBodyParamItem[] {
       status: acClutch ? 'info' : 'neutral'
     },
     { id: 'recirc', label: 'Рециркуляция', value: _onOff(recirc), numericValue: recirc ? 1 : 0 }
-  ];
-}
-
-/** Климат УАЗ до 2016: кадр 2101 */
-export function parseCcsUaz(raw2101: string): VazBodyParamItem[] {
-  const b = _extractKwpPayload(raw2101, 0x61, 0x01);
-  if (!b || b.length < 21) return [];
-  const volt = _round1(b[2] / 10.0);
-  const flapMix = b[5];
-  const flapDist = b[6];
-  const fanLevel = b[10];
-  const fanPwm = Math.round((b[11] * 100) / 255);
-  const acClutch = (b[12] & 0x80) !== 0;
-  const evapTemp = b[15] - 60;
-  const cabinTemp = b[16] - 60;
-  const modeMap: Record<number, string> = {
-    1: 'Ручной',
-    2: 'Auto',
-    3: 'Лобовое стекло',
-    4: 'Обогрев салона'
-  };
-  const mode = modeMap[b[20] & 0x07] || '—';
-  return [
-    {
-      id: 'cabin_temp',
-      label: 'Температура салона',
-      value: `${cabinTemp} °C`,
-      numericValue: cabinTemp,
-      unit: '°C'
-    },
-    {
-      id: 'evap_temp',
-      label: 'Температура испарителя',
-      value: `${evapTemp} °C`,
-      numericValue: evapTemp,
-      unit: '°C'
-    },
-    {
-      id: 'flap_pos',
-      label: 'Положение заслонки подмешивания',
-      value: `${flapMix}`,
-      numericValue: flapMix
-    },
-    {
-      id: 'flap_dist',
-      label: 'Положение заслонки распределения',
-      value: `${flapDist}`,
-      numericValue: flapDist
-    },
-    {
-      id: 'fan_speed',
-      label: 'Скорость вентилятора',
-      value: `${fanLevel} (${fanPwm}%)`,
-      numericValue: fanPwm,
-      unit: '%'
-    },
-    {
-      id: 'ac_clutch',
-      label: 'Муфта кондиционера',
-      value: _onOff(acClutch),
-      numericValue: acClutch ? 1 : 0,
-      status: acClutch ? 'info' : 'neutral'
-    },
-    { id: 'ccs_mode', label: 'Режим работы', value: mode },
-    {
-      id: 'voltage',
-      label: 'Напряжение сети',
-      value: `${volt.toFixed(1)} В`,
-      numericValue: volt,
-      unit: 'В'
-    }
   ];
 }
 
@@ -410,7 +339,7 @@ export function parseCcsVestaCan(frames: Record<string, string>): VazBodyParamIt
       v === 1 ? 'Нет' : v === 9 ? '900 / 1000 Вт' : v === 21 ? '1500 / 1800 Вт' : `Код ${v}`;
     out.push({
       id: 'ccs_vesta_ptc',
-      label: 'Электродогреватель печки',
+      label: 'Электродогреватель салона (PTC)',
       value: text,
       numericValue: v
     });

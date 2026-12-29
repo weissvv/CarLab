@@ -119,8 +119,13 @@ export const DEFAULT_GROUP_LAYOUTS: Readonly<
 
 export const FLAGS_CATALOG: readonly EcuFlagMeta[] = Object.freeze([
   { id: 'flagIdle', flagKey: 'idle', label: 'Холостой ход', groups: ['m73', 'vaz_kline'] },
-  { id: 'flagLambda', flagKey: 'lambda', label: 'Контроль смеси', groups: ['m73', 'vaz_kline'] },
-  { id: 'flagKnock', flagKey: 'knock', label: 'Датчик детонации', groups: ['m73', 'vaz_kline'] },
+  {
+    id: 'flagLambda',
+    flagKey: 'lambda',
+    label: 'ОС по ДК1 (лямбда)',
+    groups: ['m73', 'vaz_kline']
+  },
+  { id: 'flagKnock', flagKey: 'knock', label: 'Контроль детонации', groups: ['m73', 'vaz_kline'] },
   { id: 'flagFuelCut', flagKey: 'fuelCut', label: 'Отсечка топлива', groups: ['m73', 'vaz_kline'] },
   { id: 'flagPump', flagKey: 'fuelPump', label: 'Бензонасос', groups: ['m73', 'vaz_kline'] },
   { id: 'flagFan1', flagKey: 'fan1', label: 'Вентилятор 1', groups: ['m73', 'vaz_kline'] },
@@ -132,7 +137,7 @@ export const FLAGS_CATALOG: readonly EcuFlagMeta[] = Object.freeze([
     alert: true,
     groups: ['m73', 'vaz_kline']
   },
-  { id: 'flagO2Ready', flagKey: 'o2Ready', label: 'Лямбда 1 готова', groups: ['m73'] },
+  { id: 'flagO2Ready', flagKey: 'o2Ready', label: 'Готовность ДК1', groups: ['m73'] },
   { id: 'flagAc', flagKey: 'ac', label: 'Кондиционер', groups: ['m73'] },
   {
     id: 'flagFullLoad',
@@ -142,11 +147,11 @@ export const FLAGS_CATALOG: readonly EcuFlagMeta[] = Object.freeze([
   },
   { id: 'flagPurgeActive', flagKey: 'purgeActive', label: 'Продувка адсорбера', groups: ['m73'] },
   { id: 'flagRoughRoad', flagKey: 'roughRoadFlag', label: 'Неровная дорога', groups: ['m73'] },
-  { id: 'flagO2Loop2', flagKey: 'o2_2_loop', label: 'Контроль катализатора', groups: ['m73'] },
+  { id: 'flagO2Loop2', flagKey: 'o2_2_loop', label: 'ОС по ДК2', groups: ['m73'] },
   {
     id: 'flagO2Ready2',
     flagKey: 'o2_2_ready',
-    label: 'Лямбда 2 готова',
+    label: 'Готовность ДК2',
     groups: ['m73'],
     defaultHidden: true
   },
@@ -167,14 +172,14 @@ export const FLAGS_CATALOG: readonly EcuFlagMeta[] = Object.freeze([
   {
     id: 'flagBaseAdapt',
     flagKey: 'baseAdapt',
-    label: 'Адаптация смеси',
+    label: 'Базовая адаптация',
     groups: ['m73', 'vaz_kline'],
     defaultHidden: true
   },
   {
     id: 'flagMisfirePaused',
     flagKey: 'misfirePaused',
-    label: 'Пауза контроля пропусков',
+    label: 'Запрет контроля пропусков',
     groups: ['m73'],
     defaultHidden: true
   }

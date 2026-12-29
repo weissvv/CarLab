@@ -411,7 +411,7 @@ function AdapterPickerModalContent() {
 
             <div class="elm-option-row">
               <label class="elm-option-switch-row" htmlFor="elmOptBypassInit">
-                <span>Альтернативный запуск связи (старые ВАЗ / ГАЗ)</span>
+                <span>Альтернативный запуск связи (старые ВАЗ)</span>
                 <span class="auto-rec-label">
                   <input
                     type="checkbox"

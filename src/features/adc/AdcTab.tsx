@@ -1,6 +1,6 @@
 /**
- * Вкладка «Проверка датчиков (АЦП)»: 11 каналов АЦП поверх evaluateAdcHealth,
- * режим Евро-2 и модалка справочника заводских допусков.
+ * Вкладка «Проверка датчиков (АЦП)»: 11 каналов АЦП поверх evaluateAdcHealth
+ * и модалка справочника заводских допусков.
  */
 
 import type { AdcProfileKind } from '../../core/adc-evaluator';
@@ -20,8 +20,7 @@ import {
   adcValvePurge,
   adcVolt,
   customSensors,
-  hasAdcFrame,
-  isEuro2Mode
+  hasAdcFrame
 } from '../../state/telemetry';
 import { AdcReferenceModal } from './AdcReferenceModal';
 import {
@@ -34,13 +33,7 @@ import {
   formatAdcChannelValue,
   formatExtendedAdcValue
 } from './channels';
-import {
-  type AdcHost,
-  adcPendingAwaitingFrame,
-  openAdcReferenceModal,
-  supportsAdc,
-  toggleEuro2Mode
-} from './store';
+import { type AdcHost, adcPendingAwaitingFrame, openAdcReferenceModal, supportsAdc } from './store';
 
 export interface AdcTabProps {
   host: AdcHost;
@@ -78,19 +71,18 @@ interface AdcChannelRowProps {
   adcProfile: AdcProfileKind;
   hasFrame: boolean;
   awaitingFrame: boolean;
-  euro2: boolean;
 }
 
 function getEffectiveChannelTitle(meta: AdcChannelMeta, adcProfile: AdcProfileKind): string {
   if (adcProfile === 'vaz_can_map') {
-    if (meta.key === 'maf') return 'Давление во впуске';
-    if (meta.key === 'tps') return 'Электронный дроссель';
+    if (meta.key === 'maf') return 'ДАД — давление во впуске';
+    if (meta.key === 'tps') return 'ДПДЗ — электронный дроссель';
   } else if (adcProfile === 'vaz_can_freq_maf') {
-    if (meta.key === 'maf') return 'ДМРВ (период сигнала)';
-    if (meta.key === 'tps') return 'Электронный дроссель';
+    if (meta.key === 'maf') return 'ДМРВ — период сигнала';
+    if (meta.key === 'tps') return 'ДПДЗ — электронный дроссель';
   } else if (adcProfile === 'vaz_can_uds') {
-    if (meta.key === 'maf') return 'ДМРВ';
-    if (meta.key === 'tps') return 'Электронный дроссель';
+    if (meta.key === 'maf') return 'ДМРВ — расход воздуха';
+    if (meta.key === 'tps') return 'ДПДЗ — электронный дроссель';
   }
   return meta.title;
 }
@@ -107,12 +99,11 @@ function formatAdcValueForProfile(
   return formatAdcChannelValue(meta, value);
 }
 
-function AdcChannelRow({ meta, adcProfile, hasFrame, awaitingFrame, euro2 }: AdcChannelRowProps) {
+function AdcChannelRow({ meta, adcProfile, hasFrame, awaitingFrame }: AdcChannelRowProps) {
   const health = adcHealth.value;
   const ch = hasFrame && health ? health.channels[meta.key] : null;
   const rawValue = getChannelSignalValue(meta.key);
   const roughRoadGVal = meta.key === 'roughRoad' ? adcRoughRoadG.value : null;
-  const mutedByEuro2 = Boolean(meta.euro2Muted && euro2);
 
   let displayValue: string;
   if (ch) {
@@ -139,9 +130,6 @@ function AdcChannelRow({ meta, adcProfile, hasFrame, awaitingFrame, euro2 }: Adc
     barRatio = ch.barRatio;
     barFillClass = ch.barFillClass;
     valueColor = ch.color;
-  } else if (mutedByEuro2) {
-    badgeText = 'Откл. (Евро-2)';
-    descText = 'Исключён из оценки (режим Евро-2 без катализатора)';
   }
 
   if (
@@ -154,16 +142,12 @@ function AdcChannelRow({ meta, adcProfile, hasFrame, awaitingFrame, euro2 }: Adc
     descText = `${descText} • ускорение: ${sign}${roughRoadGVal.toFixed(2)}\u00A0g`;
   }
 
-  const rowClasses = [
-    'adc-row-glass',
-    meta.highlight ? 'highlight-row' : '',
-    mutedByEuro2 ? 'adc-row-muted' : ''
-  ]
+  const rowClasses = ['adc-row-glass', meta.highlight ? 'highlight-row' : '']
     .filter(Boolean)
     .join(' ');
 
   return (
-    <div class={rowClasses} id={meta.rowId} hidden={mutedByEuro2}>
+    <div class={rowClasses} id={meta.rowId}>
       <div class="adc-info">
         <div class="adc-title-line">
           <strong>{getEffectiveChannelTitle(meta, adcProfile)}</strong>
@@ -235,7 +219,6 @@ function AdcTabContent({ host }: AdcTabProps) {
   const canReadAdc = supportsAdc.value;
   const hasFrame = hasAdcFrame.value;
   const awaitingFrame = adcPendingAwaitingFrame.value;
-  const euro2 = isEuro2Mode.value;
   const health = adcHealth.value;
   const extraSensors = customSensors.value;
   // Подписка на профиль и фазу подключения обновляет заголовки каналов АЦП после автоопределения ЭБУ
@@ -255,8 +238,8 @@ function AdcTabContent({ host }: AdcTabProps) {
       <div id="obdAdcNotice" class="glass-card obd-mode-notice">
         <h2 class="panel-heading">Проверка напряжений недоступна для этого авто</h2>
         <p class="panel-sub">
-          Прямая проверка напряжений датчиков поддерживается на автомобилях ВАЗ / LADA, ГАЗ, УАЗ и
-          ЗАЗ. Для остальных автомобилей доступны паспорт (VIN), стоп-кадр ошибки и поиск блоков.
+          Прямая проверка напряжений датчиков поддерживается на автомобилях ВАЗ / LADA. Для
+          остальных автомобилей доступны паспорт (VIN), стоп-кадр ошибки и поиск блоков.
         </p>
         <div class="obd-notice-actions">
           <button
@@ -347,21 +330,6 @@ function AdcTabContent({ host }: AdcTabProps) {
               <span id="adcCountDanger">{countDanger}</span> отказ
             </div>
           </div>
-
-          <div class="adc-mode-row">
-            <label class="auto-rec-label" for="chkEuro2Mode">
-              <input
-                type="checkbox"
-                id="chkEuro2Mode"
-                checked={euro2}
-                onChange={(e) => {
-                  toggleEuro2Mode((e.currentTarget as HTMLInputElement).checked, host);
-                }}
-              />
-              <span class="switch-slider" />
-              <span class="auto-rec-text">Режим Евро-2 (не проверять второй датчик кислорода)</span>
-            </label>
-          </div>
         </div>
 
         <div class="adc-stack-wrap">
@@ -373,7 +341,6 @@ function AdcTabContent({ host }: AdcTabProps) {
                 adcProfile={adcProfile}
                 hasFrame={hasFrame}
                 awaitingFrame={awaitingFrame}
-                euro2={euro2}
               />
             ))}
           </div>

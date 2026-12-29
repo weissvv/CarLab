@@ -9,11 +9,6 @@ import path from 'node:path';
 import vm from 'node:vm';
 import { test } from 'vitest';
 import { loadCatalogProfile } from '../src/core/profiles-catalog/index.ts';
-import {
-  MIKAS12_BIFUEL_CUSTOM_PIDS,
-  MikasFrameParsers,
-  MikasKwpProtocol
-} from '../src/core/protocols/mikas-kwp.ts';
 import { VagTp20Protocol } from '../src/core/protocols/vag-tp20.ts';
 import {
   VAZ_M74_KLINE_2102_CUSTOM_PIDS,
@@ -34,7 +29,6 @@ import { VazLegacyKlineProtocol } from '../src/core/protocols/vaz-legacy-kline.t
 import {
   VAZ_CAN_220001_CUSTOM_PIDS,
   VAZ_CAN_220002_CUSTOM_PIDS,
-  VAZ_CAN_220006_ME17_CUSTOM_PIDS,
   VAZ_CAN_220007_CUSTOM_PIDS,
   VAZ_CAN_22000C_CNG_CUSTOM_PIDS,
   VazCanUdsProtocol
@@ -45,6 +39,14 @@ import {
   EXTENDED_ADC_CHANNELS,
   formatExtendedAdcValue
 } from '../src/features/adc/channels.ts';
+import {
+  createVibroTapController,
+  readRegulatorSetpointAction,
+  regulatorValues,
+  releaseRegulatorAction,
+  setRegulatorValueAction
+} from '../src/features/actuators/index.ts';
+import { releaseRcoAction } from '../src/features/actuators/resets-rco-store.ts';
 import {
   ROOT,
   readStylesCss,
@@ -165,7 +167,7 @@ test('v57.4 UI polish: monochrome dock, SVG resize, toast, alert monoText, and p
   assert.ok(cssSrc.includes('word-break: normal;') && cssSrc.includes('overflow-wrap: anywhere;'), 'Terminal must wrap cleanly without break-all');
   assert.ok(!dashTabSrc.includes("'⤢'") && dashTabSrc.includes('widget-btn-resize') && dashTabSrc.includes('<svg'), 'Jiggle resize button must use crisp SVG instead of ⤢ glyph');
   assert.ok(
-    sensorsSrc.includes("shortTitle: 'Лямбда 1'") &&
+    sensorsSrc.includes("shortTitle: 'ДК1 (Лямбда 1)'") &&
     sensorsSrc.includes("shortTitle: 'Обороты'") &&
     sensorsSrc.includes("shortTitle: 'Форсунки %'"),
     'Oscilloscope channel catalog must use user-friendly Russian shortTitle labels'
@@ -293,18 +295,34 @@ test('v60.2: Dynamic OBD-II filtering after initEcu hides unsupported PIDs, pres
   const getGridIds = () => dashboard.dashboardLayout.value.map((w) => w.id);
   const getGalleryIds = () => dashboard.getSupportedWidgetsCatalog().map((w) => w.id);
 
-  const customProf = app.profileManager.importTorqueCsv(
-    [
-      'Name,ShortName,ModeAndPID,Equation,Min,Max,Units,Header',
-      'Темп. АКПП,ATF,221001,A-40,-40,160,°C,7E1',
-      'Давл. турбины 2,Turbo2,221002,A*2,0,500,кПа,7E1'
-    ].join('\n'),
-    'Toyota Custom Filter'
-  );
-  const pidOk = customProf.customPids[0].id;
-  const pidBad = customProf.customPids[1].id;
+  const pidOk = 'atf_filter_ok';
+  const pidBad = 'turbo_filter_bad';
+  app.profileManager.addCustomPidToProfile('obd2_uds_can11', {
+    id: pidOk,
+    title: 'Темп. АКПП',
+    shortTitle: 'ATF',
+    cmd: '221001',
+    header: '7E1',
+    formula: 'A-40',
+    unit: '°C',
+    decimals: 1,
+    priority: 3,
+    supported: true
+  });
+  app.profileManager.addCustomPidToProfile('obd2_uds_can11', {
+    id: pidBad,
+    title: 'Давл. турбины 2',
+    shortTitle: 'Turbo2',
+    cmd: '221002',
+    header: '7E1',
+    formula: 'A*2',
+    unit: 'кПа',
+    decimals: 1,
+    priority: 3,
+    supported: true
+  });
 
-  await app.selectVehicleProfile(customProf.id);
+  await app.selectVehicleProfile('obd2_uds_can11');
   assert.ok(getGridIds().includes(`custom:${pidOk}`) && getGridIds().includes(`custom:${pidBad}`), 'Both custom PIDs must appear before initEcu');
 
   const elm = makeFakeElm((cmd) => {
@@ -378,12 +396,20 @@ test('v60.2: Layouts persist independently per profile group and getActiveObdSen
   assert.ok(!getGridIds().includes('extra-baro') && !getGridIds().includes('extra-ambient-temp'), 'OBD-II custom removals must survive profile roundtrip');
 
   // 5) Проверяем getActiveObdSensorIds()
-  const customProf = app.profileManager.importTorqueCsv(
-    'Name,ShortName,ModeAndPID,Equation,Min,Max,Units,Header\nТемп АКПП,ATF,221001,A-40,-40,160,°C,7E1',
-    'Poll Scope Test'
-  );
-  const customId = customProf.customPids[0].id;
-  await app.selectVehicleProfile(customProf.id);
+  const customId = 'atf_poll_scope';
+  app.profileManager.addCustomPidToProfile('obd2_uds_can11', {
+    id: customId,
+    title: 'Темп АКПП',
+    shortTitle: 'ATF',
+    cmd: '221001',
+    header: '7E1',
+    formula: 'A-40',
+    unit: '°C',
+    decimals: 1,
+    priority: 3,
+    supported: true
+  });
+  await app.selectVehicleProfile('obd2_uds_can11');
   oscEngine.setChannel('oilTemp');
   const activeIds = app.getActiveObdSensorIds();
   assert.ok(Array.isArray(activeIds), 'getActiveObdSensorIds must return array when logger is idle');
@@ -829,48 +855,12 @@ test('VAZ CAN UDS UI exposes standard extra sensors, frame customPids, and exten
   );
   assert.ok(!oscEngine.oscChannels['custom:cngActiveFuelMode'], 'Oscilloscope must drop disabled CNG channel');
 
-  // 3) УАЗ ME17.9.71 CAN: все 6 датчиков 22 00 06 + valueMap передачи и безопасное отключение при NRC
-  const me17Profile = { id: 'uaz_me1797', name: 'УАЗ ME17.9.71 CAN', protocolType: 'vaz_ext', ecuFamily: 'uaz_me1797' };
-  const me17Proto = await makeVazCanProto('uaz_me1797', { rejectFrames: ['220006', '220007'] });
-  dashboard.applyProfileContext(me17Profile, me17Proto);
-
-  const me17GalleryIds = dashboard.getSupportedWidgetsCatalog(me17Profile, me17Proto).map((w) => w.id);
-  const me17OscIds = Object.keys(oscEngine.oscChannels);
-  const me17AllRows = dashboard.buildAllSensorsRows({
-    profile: me17Profile,
-    protocol: me17Proto,
-    data: { customSensors: { me17Gear: 0, me17BatteryChargePct: 86.3, me17FuelRate06: 0.72 } },
-    hasLiveFrame: true
-  });
-  const me17RowById = new Map(me17AllRows.map((r) => [r.id, r]));
-
-  for (const def of VAZ_CAN_220006_ME17_CUSTOM_PIDS) {
-    assert.ok(me17GalleryIds.includes(`custom:${def.id}`), `UAZ ME17 gallery must include custom:${def.id}`);
-    assert.ok(me17OscIds.includes(`custom:${def.id}`), `UAZ ME17 oscilloscope must include custom:${def.id}`);
-    assert.ok(me17RowById.has(def.id), `UAZ ME17 All Sensors must include ${def.id}`);
-  }
-  assert.strictEqual(me17RowById.get('me17Gear')?.displayValue, 'Нейтр.');
-  assert.ok(!me17GalleryIds.includes('custom:cngActiveFuelMode'), 'UAZ ME17 gallery must not expose CNG sensors');
-
-  // ВАЗ ME17.9.7(1) CAN (`se.java`) НЕ должен показывать УАЗ-датчики 22 00 06
+  // 3) ВАЗ ME17.9.7(1) CAN (`se.java`)
   const vazMe17Profile = { id: 'vaz_me1797', name: 'ВАЗ ME17.9.7 CAN', protocolType: 'vaz_ext', ecuFamily: 'vaz_me1797' };
   const vazMe17Proto = await makeVazCanProto('vaz_me1797');
   assert.ok(
     !dashboard.getSupportedWidgetsCatalog(vazMe17Profile, vazMe17Proto).some((w) => w.id === 'custom:me17Gear'),
-    'VAZ ME17 CAN gallery must not expose UAZ 220006 sensors'
-  );
-
-  for (let i = 0; i < 8; i++) {
-    await me17Proto.pollCycle();
-  }
-  dashboard.applyProfileContext(me17Profile, me17Proto);
-  assert.ok(
-    !dashboard.getSupportedWidgetsCatalog(me17Profile, me17Proto).some((w) => w.id === 'custom:me17Gear'),
-    'UAZ ME17 gallery must hide 220006 widgets after _supports220006 becomes false'
-  );
-  assert.ok(
-    !dashboard.getSupportedWidgetsCatalog(me17Profile, me17Proto).some((w) => w.id === 'custom:knockNoiseAvg'),
-    'UAZ ME17 gallery must hide 220007 widgets after _supports220007 becomes false'
+    'VAZ ME17 CAN gallery must not expose non-VAZ sensors'
   );
 
   // 4) Расширенная вкладка АЦП: 5 новых каналов 22 00 03 и 8-й канал ГБО 22 00 04
@@ -897,184 +887,6 @@ test('VAZ CAN UDS UI exposes standard extra sensors, frame customPids, and exten
     adcTabSrc.includes('ADC_CHANNELS.length + EXTENDED_ADC_CHANNELS.length'),
     'AdcTab.tsx must compute total extended ADC channel count dynamically'
   );
-});
-
-// 89. Микас KWP UI (7.6 / 10.3 / 11 / 12 / 12 CNG / 12.3): стандартные поля, флаги, customPids ГБО и АЦП
-test('Mikas KWP UI exposes family extra sensors, ECU flags, bifuel customPids, and extended/CNG ADC channels with NRC auto-disable', async () => {
-  const { dashboard, oscEngine } = makeInteractiveDashboardEnv();
-  const dummyElm = makeFakeElm(() => 'OK');
-
-  // 1) Микас 7.6: mapKpa без o2Volt2, флаги ac / purgeActive / o2Ready, без битопливных customPids
-  const m76Profile = { id: 'zaz_mikas76', name: 'Микас 7.6', protocolType: 'mikas_kwp', ecuFamily: 'zaz_mikas76' };
-  const m76Proto = new MikasKwpProtocol(dummyElm, m76Profile);
-  dashboard.resetDashboardFeatureState();
-  dashboard.applyProfileContext(m76Profile, m76Proto);
-
-  const m76GalleryIds = dashboard.getSupportedWidgetsCatalog(m76Profile, m76Proto).map((w) => w.id);
-  const m76FlagKeys = dashboard.getSupportedFlagsCatalog(m76Profile, m76Proto).map((f) => f.flagKey);
-  assert.ok(m76GalleryIds.includes('extra-map'), 'Mikas 7.6 gallery must include extra-map');
-  assert.ok(!m76GalleryIds.includes('o2-volt2'), 'Mikas 7.6 gallery must not include o2-volt2');
-  assert.ok(m76FlagKeys.includes('ac') && m76FlagKeys.includes('purgeActive') && m76FlagKeys.includes('o2Ready'));
-  assert.ok(!m76FlagKeys.includes('o2_2_ready'));
-  assert.ok(!m76GalleryIds.includes('custom:mikas12_fuel_mode'));
-
-  // 2) Микас 10.3 и Микас 12.3: mapKpa + o2Volt2, флаги ac / purgeActive / o2Ready
-  for (const fam of ['mikas_10_3', 'mikas_12_3']) {
-    const prof = { id: fam, name: fam, protocolType: 'mikas_kwp', ecuFamily: fam };
-    const proto = new MikasKwpProtocol(dummyElm, prof);
-    const galleryIds = dashboard.getSupportedWidgetsCatalog(prof, proto).map((w) => w.id);
-    const flagKeys = dashboard.getSupportedFlagsCatalog(prof, proto).map((f) => f.flagKey);
-    assert.ok(galleryIds.includes('extra-map'), `${fam} must include extra-map`);
-    assert.ok(galleryIds.includes('o2-volt2'), `${fam} must include o2-volt2`);
-    assert.ok(flagKeys.includes('ac') && flagKeys.includes('purgeActive') && flagKeys.includes('o2Ready'));
-  }
-
-  // 3) Микас 11: purgeRate, multAdapt, addAdapt + флаги ac, purgeActive
-  const m11Profile = { id: 'mikas_11_et', name: 'Микас 11ET', protocolType: 'mikas_kwp', ecuFamily: 'mikas_11_et' };
-  const m11Proto = new MikasKwpProtocol(dummyElm, m11Profile);
-  const m11GalleryIds = dashboard.getSupportedWidgetsCatalog(m11Profile, m11Proto).map((w) => w.id);
-  const m11FlagKeys = dashboard.getSupportedFlagsCatalog(m11Profile, m11Proto).map((f) => f.flagKey);
-  for (const wid of ['purge-rate', 'mult-adapt', 'add-adapt']) {
-    assert.ok(m11GalleryIds.includes(wid), `Mikas 11 gallery must include ${wid}`);
-  }
-  assert.ok(m11FlagKeys.includes('ac') && m11FlagKeys.includes('purgeActive'));
-  assert.ok(!m11FlagKeys.includes('o2Ready'));
-
-  // 4) Микас 12 CNG: полный набор extra датчиков, 4 флага и 20 газовых customPids с valueMap + автоотключение при NRC
-  const m12Frame = new Uint8Array(89);
-  m12Frame[0] = 0x61;
-  m12Frame[1] = 0x07;
-  m12Frame[2] = 0x68;
-  m12Frame[3] = 0x06; // 820 rpm
-  m12Frame[52] = 2;
-  const m12FrameHex = Array.from(m12Frame, (b) => b.toString(16).toUpperCase().padStart(2, '0')).join('');
-
-  const elmReject = makeFakeElm((cmd) => {
-    const up = cmd.replace(/\s+/g, '').toUpperCase();
-    if (up === '2107') return m12FrameHex;
-    if (up === '2104') return '7F 21 12';
-    if (up === '2109') return '7F 21 31';
-    return 'OK';
-  });
-  const m12CngProfile = {
-    id: 'mikas_12_cng',
-    name: 'Микас 12 CNG',
-    protocolType: 'mikas_kwp',
-    ecuFamily: 'mikas_12_cng',
-    bifuel: true
-  };
-  const m12CngProto = new MikasKwpProtocol(elmReject, m12CngProfile);
-  m12CngProto.delay = async () => {};
-  dashboard.applyProfileContext(m12CngProfile, m12CngProto);
-
-  const m12GalleryIds = dashboard.getSupportedWidgetsCatalog(m12CngProfile, m12CngProto).map((w) => w.id);
-  const m12OscIds = Object.keys(oscEngine.oscChannels);
-  const m12FlagKeys = dashboard.getSupportedFlagsCatalog(m12CngProfile, m12CngProto).map((f) => f.flagKey);
-  const m12AllRows = dashboard.buildAllSensorsRows({
-    profile: m12CngProfile,
-    protocol: m12CngProto,
-    data: {
-      mapKpa: 38,
-      baroKpa: 100.5,
-      o2Volt2: 0.52,
-      purgeRate: 12,
-      multAdapt: 1.01,
-      addAdapt: -0.005,
-      fuelPressureKpa: 185,
-      customSensors: {
-        mikas12_fuel_mode: 2,
-        mikas12_fuel_request: 1,
-        mikas12_gas_valve_1: 1,
-        mikas12_gas_valve_3: 0,
-        mikas12_gas_refuel_switch: 1,
-        mikas12_gas_temp: 46.5
-      }
-    },
-    hasLiveFrame: true
-  });
-  const m12RowById = new Map(m12AllRows.map((r) => [r.id, r]));
-
-  for (const { sensorId, widgetId } of [
-    { sensorId: 'mapKpa', widgetId: 'extra-map' },
-    { sensorId: 'baroKpa', widgetId: 'extra-baro' },
-    { sensorId: 'o2Volt2', widgetId: 'o2-volt2' },
-    { sensorId: 'purgeRate', widgetId: 'purge-rate' },
-    { sensorId: 'multAdapt', widgetId: 'mult-adapt' },
-    { sensorId: 'addAdapt', widgetId: 'add-adapt' },
-    { sensorId: 'fuelPressureKpa', widgetId: 'extra-fuel-pressure' }
-  ]) {
-    assert.ok(m12GalleryIds.includes(widgetId), `Mikas 12 CNG gallery must include ${widgetId}`);
-    assert.ok(m12RowById.has(sensorId), `Mikas 12 CNG All Sensors must include ${sensorId}`);
-  }
-  assert.ok(m12GalleryIds.includes('misfires'), 'Mikas 12 CNG gallery must include misfires');
-  for (const fk of ['ac', 'purgeActive', 'o2Ready', 'o2_2_ready']) {
-    assert.ok(m12FlagKeys.includes(fk), `Mikas 12 CNG flags must include ${fk}`);
-  }
-  for (const def of MIKAS12_BIFUEL_CUSTOM_PIDS) {
-    assert.ok(m12GalleryIds.includes(`custom:${def.id}`), `Mikas 12 CNG gallery must include custom:${def.id}`);
-    assert.ok(m12OscIds.includes(`custom:${def.id}`), `Mikas 12 CNG osc must include custom:${def.id}`);
-    assert.ok(m12RowById.has(def.id), `Mikas 12 CNG All Sensors must include ${def.id}`);
-  }
-  assert.strictEqual(m12RowById.get('mikas12_fuel_mode')?.displayValue, 'Смесь');
-  assert.strictEqual(m12RowById.get('mikas12_fuel_request')?.displayValue, 'Газ');
-  assert.strictEqual(m12RowById.get('mikas12_gas_valve_1')?.displayValue, 'Откр.');
-  assert.strictEqual(m12RowById.get('mikas12_gas_valve_3')?.displayValue, 'Закр.');
-  assert.strictEqual(m12RowById.get('mikas12_gas_refuel_switch')?.displayValue, 'Вкл');
-
-  // Добавляем битопливный виджет и пропуски на панель, затем 4 цикла с NRC -> скрытие без ошибок
-  dashboard.addWidget('custom:mikas12_fuel_mode');
-  dashboard.addWidget('misfires');
-  for (let i = 0; i < 4; i++) {
-    await m12CngProto.pollCycle();
-  }
-  dashboard.applyProfileContext(m12CngProfile, m12CngProto);
-  const afterGalleryIds = dashboard.getSupportedWidgetsCatalog(m12CngProfile, m12CngProto).map((w) => w.id);
-  assert.ok(!afterGalleryIds.includes('custom:mikas12_fuel_mode'), 'Gallery must hide bifuel customPid after NRC 21 09');
-  assert.ok(!afterGalleryIds.includes('misfires'), 'Gallery must hide misfires after NRC 21 04');
-  assert.ok(!afterGalleryIds.includes('extra-fuel-pressure'), 'Gallery must hide fuelPressureKpa after NRC 21 09');
-  assert.ok(!dashboard.dashboardLayout.value.some((w) => w.id === 'custom:mikas12_fuel_mode'));
-  assert.ok(!dashboard.dashboardLayout.value.some((w) => w.id === 'misfires'));
-
-  // 5) Совместимость ключей АЦП Микас 12 с EXTENDED_ADC_CHANNELS и CNG_ADC_CHANNELS
-  const m12AdcBytes = new Uint8Array(28);
-  m12AdcBytes[0] = 0x61;
-  m12AdcBytes[1] = 0x03;
-  m12AdcBytes[22] = 0x80;
-  m12AdcBytes[23] = 0x03; // adcTps2
-  m12AdcBytes[24] = 0x9a;
-  m12AdcBytes[25] = 0x00; // adcPedal1
-  m12AdcBytes[26] = 0x4d;
-  m12AdcBytes[27] = 0x00; // adcPedal2
-  const parsedM12Adc = MikasFrameParsers.parseMikas12Frame2103(
-    Array.from(m12AdcBytes, (b) => b.toString(16).toUpperCase().padStart(2, '0')).join('')
-  );
-  const extKeySet = new Set(EXTENDED_ADC_CHANNELS.map((c) => c.key));
-  for (const k of ['adcTps2', 'adcPedal1', 'adcPedal2']) {
-    assert.ok(extKeySet.has(k), `EXTENDED_ADC_CHANNELS must contain ${k}`);
-    assert.ok(Number.isFinite(parsedM12Adc?.customSensors?.[k]), `parseMikas12Frame2103 must populate ${k}`);
-  }
-
-  const m12GasBytes = new Uint8Array(24);
-  m12GasBytes[0] = 0x61;
-  m12GasBytes[1] = 0x09;
-  m12GasBytes[2] = 0x00;
-  m12GasBytes[3] = 0x02;
-  const parsedM12Gas = MikasFrameParsers.parseMikas12Frame2109(
-    Array.from(m12GasBytes, (b) => b.toString(16).toUpperCase().padStart(2, '0')).join('')
-  );
-  const cngKeySet = new Set(CNG_ADC_CHANNELS.map((c) => c.key));
-  for (const k of [
-    'cngAdcGasTemp',
-    'cngAdcLowPress',
-    'cngAdcFuelType',
-    'cngAdcGasLevel',
-    'cngAdcHighPress',
-    'cngAdcPetrolLevel',
-    'cngAdcRefuelSwitch'
-  ]) {
-    assert.ok(cngKeySet.has(k), `CNG_ADC_CHANNELS must contain ${k}`);
-    assert.ok(Number.isFinite(parsedM12Gas?.customSensors?.[k]), `parseMikas12Frame2109 must populate ${k}`);
-  }
 });
 
 // 90. ВАЗ K-Line UI (М74/М75, ME17.9.7, Я7.2, Я5.1 R83/E2, Bosch MP7.0): датчики, флаги, customPids и АЦП
@@ -1169,34 +981,8 @@ test('VAZ K-Line UI exposes per-family extra sensors, ECU flags, customPids, and
   assert.ok(!m74AfterNrc.includes('custom:roughCyl1'), 'M74 K-Line must hide roughCyl1 after 2102 NRC');
   assert.ok(!m74AfterNrc.includes('custom:knockNoiseAvg'), 'M74 K-Line must hide knockNoiseAvg after 2107 NRC');
 
-  // 2) УАЗ Bosch ME17.9.7 K-Line: 10 extra sensors + флаг o2Ready; ВАЗ ME17.9.7 K-Line: полный набор M74 K-Line
+  // 2) ВАЗ Bosch ME17.9.7 K-Line: полный набор M74 K-Line
   const dummyElm = makeFakeElm(() => 'OK');
-  const me17Profile = { id: 'uaz_me1797', name: 'УАЗ Bosch ME17.9.7', protocolType: 'vaz_ext', ecuFamily: 'uaz_me1797' };
-  const me17Proto = new VazExtendedProtocol(dummyElm, me17Profile);
-  me17Proto.detectedFamily = VAZ_ECU_FAMILIES.uaz_me1797;
-  me17Proto.detectedBus = 'KLINE';
-  me17Proto.isInitialized = true;
-  dashboard.applyProfileContext(me17Profile, me17Proto);
-  const me17Gallery = dashboard.getSupportedWidgetsCatalog(me17Profile, me17Proto).map((w) => w.id);
-  const me17Flags = dashboard.getSupportedFlagsCatalog(me17Profile, me17Proto).map((f) => f.flagKey);
-  for (const wid of [
-    'misfires',
-    'o2-volt2',
-    'frl-load',
-    'calc-load',
-    'mult-adapt',
-    'target-lambda',
-    'altitude',
-    'extra-idle-adapt',
-    'extra-air-idle',
-    'extra-temp-start',
-    'custom:pedalPos'
-  ]) {
-    assert.ok(me17Gallery.includes(wid), `UAZ ME17.9.7 K-Line gallery must include ${wid}`);
-  }
-  assert.ok(me17Flags.includes('o2Ready'));
-  assert.ok(!me17Flags.includes('ac') && !me17Flags.includes('purgeActive'));
-
   const vazMe17KProfile = { id: 'vaz_me1797', name: 'ВАЗ Bosch ME17.9.7', protocolType: 'vaz_ext', ecuFamily: 'vaz_me1797' };
   const vazMe17KProto = new VazExtendedProtocol(dummyElm, vazMe17KProfile);
   vazMe17KProto.detectedFamily = VAZ_ECU_FAMILIES.vaz_me1797;
@@ -1480,4 +1266,98 @@ test('EMS31xx UI exposes extra standard sensors, baroKpa osc, ECU flags, and com
   assert.strictEqual(statusesRows.get('ems_handbrake')?.displayValue, 'Вкл');
   assert.strictEqual(statusesRows.get('ems_vss_valid')?.displayValue, 'Да');
   assert.strictEqual(statusesRows.get('ems_stop_lamp')?.displayValue, 'Выкл');
+});
+
+test('UI regressions: ADC badge alignment, actuators read/release warnings and manual input, terminal buttons, profile tabs & removal of sensor file import', async () => {
+  // 1) CSS: .adc-info не перебивает .badge-health / .badge-dot, кнопки терминала не обрезаются, табы авто 2-колоночные
+  const diagCss = fs.readFileSync(path.join(ROOT, 'src/styles/diagnostics-tabs.css'), 'utf8');
+  assert.ok(!/\.adc-info\s+span\s*\{/.test(diagCss), '.adc-info span must not override nested .badge-health / .badge-dot');
+  assert.ok(diagCss.includes('.adc-info > .adc-subtext'), 'ADC subtext must target direct child .adc-subtext');
+  assert.ok(/\.terminal-actions\s*\{[^}]*flex-wrap:\s*wrap/s.test(diagCss), 'terminal-actions must allow wrapping');
+  assert.ok(/\.terminal-actions\s+\.glass-btn\s*\{[^}]*flex:\s*1 1 auto/s.test(diagCss), 'terminal-actions buttons must size to content');
+
+  const profCss = fs.readFileSync(path.join(ROOT, 'src/styles/profiles-and-speedtest.css'), 'utf8');
+  assert.ok(!profCss.includes('profile-cat-tabs-3'), '3-column profile tabs class must be removed');
+  assert.ok(/\.profile-cat-tabs\s*\{[^}]*repeat\(2,\s*minmax\(0,\s*1fr\)\)/s.test(profCss), 'profile-cat-tabs must use 2 equal columns');
+
+  // 2) vibroTap перехватывает button[data-reg-read] («Считать»)
+  const dispatched = [];
+  const vibro = createVibroTapController((btn) => dispatched.push(btn.getAttribute('data-reg-read')));
+  const readBtn = {
+    disabled: false,
+    isConnected: true,
+    getAttribute: (attr) => (attr === 'data-reg-read' ? 'idleRpm' : null),
+    closest(sel) {
+      return sel.includes('data-reg-read') ? this : null;
+    }
+  };
+  vibro.onClick({ target: readBtn });
+  assert.deepStrictEqual(dispatched, ['idleRpm'], 'vibroTap must dispatch data-reg-read button clicks');
+
+  // 3) Кнопки «Считать» и «Вернуть штатно» (регулятор и RCO) предупреждают, если адаптер не подключен
+  const toasts = [];
+  let activeReg = null;
+  let forceSend = false;
+  const mockHost = {
+    getElm: () => ({ isConnected: false, log() {} }),
+    getActiveProtocol: () => ({ capabilities: { regulators: true } }),
+    getActiveEcuFamily: () => 'vaz_m73',
+    isEcuChannelReady: () => false,
+    isActuatorBusy: () => false,
+    getActiveRegulator: () => activeReg,
+    setActiveRegulator: (r) => { activeReg = r; },
+    setForceRegulatorSend: (v) => { forceSend = v; },
+    setCancelRegulatorRequested() {},
+    resetRegHoldFailCount() {},
+    addPendingRelease() {},
+    clearPendingReleases() {},
+    syncNativeBgConfig() {},
+    getCurrentTab: () => 'tab-actuators',
+    beginBusyOperation() {},
+    isPollingOrShouldBeConnected: () => false,
+    stopPolling: async () => {},
+    finishBusy: async () => {},
+    endBusyAfterDisconnect() {},
+    isOperationAborted: () => false,
+    readFresh2101ForSafety: async () => null,
+    setResettingEcu() {},
+    disconnectAfterEcuReset: async () => {},
+    saveRawLogSnapshot() {},
+    logSys() {},
+    showToast: (msg) => toasts.push(msg),
+    showAlert() {},
+    showConfirm: async () => true,
+    openEcuPassportModal() {},
+    openVehicleProfileModal() {}
+  };
+
+  await readRegulatorSetpointAction(mockHost, 'idleRpm');
+  await releaseRegulatorAction(mockHost, 'idleRpm');
+  await releaseRcoAction(mockHost);
+  assert.deepStrictEqual(
+    toasts,
+    [
+      'Адаптер не подключен к автомобилю',
+      'Адаптер не подключен к автомобилю',
+      'Адаптер не подключен к автомобилю'
+    ],
+    'Read, release regulator, and release RCO must warn when adapter is disconnected'
+  );
+
+  // 4) Ручной ввод значений регулятора зажимает диапазон и обновляет удерживаемый регулятор
+  activeReg = { key: 'idleRpm', idHex: '42', rawByte: 88 };
+  forceSend = false;
+  assert.strictEqual(setRegulatorValueAction(mockHost, 'idleRpm', 1240), 1240);
+  assert.strictEqual(regulatorValues.value.idleRpm, 1240);
+  assert.strictEqual(activeReg.rawByte, 124);
+  assert.strictEqual(forceSend, true);
+  assert.strictEqual(setRegulatorValueAction(mockHost, 'idleRpm', 9999), 1800);
+  assert.strictEqual(setRegulatorValueAction(mockHost, 'rxx', 1), 10);
+  assert.strictEqual(setRegulatorValueAction(mockHost, 'purge', 55), 55);
+
+  // 5) Модалка выбора авто: убран импорт файлов датчиков и подпись (полная) у М73
+  const modalSrc = fs.readFileSync(path.join(ROOT, 'src/features/profiles/VehicleProfileModal.tsx'), 'utf8');
+  assert.ok(!modalSrc.includes('profileImportFile') && !modalSrc.includes('Torque') && !modalSrc.includes('OBDb'));
+  const builtinSrc = fs.readFileSync(path.join(ROOT, 'src/core/builtin-vehicle-profiles.ts'), 'utf8');
+  assert.ok(builtinSrc.includes("name: 'Итэлма / Автэл М73'") && !builtinSrc.includes('(полная)'));
 });

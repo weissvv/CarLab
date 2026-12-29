@@ -1,6 +1,6 @@
 /**
  * Низкоуровневые бинарные, KWP2000 и CAN 11-bit (ISO-TP / UDS) утилиты
- * для кузовных и вспомогательных блоков ВАЗ / ГАЗ / УАЗ.
+ * для кузовных и вспомогательных блоков ВАЗ / LADA.
  */
 
 import {
@@ -22,8 +22,7 @@ import {
   round2 as _round2,
   s16beAt as _s16be,
   s16leAt as _s16le,
-  u16beAt as _u16be,
-  u16leAt as _u16le
+  u16beAt as _u16be
 } from '../hex-utils';
 import { looksLikeKwpHeaderedFrame, parseKwpFrame, stripDataErrorTail } from '../kwp-frame';
 
@@ -40,8 +39,7 @@ export {
   _round2,
   _s16be,
   _s16le,
-  _u16be,
-  _u16le
+  _u16be
 };
 
 export function _extractKwpPayload(

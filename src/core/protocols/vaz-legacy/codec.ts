@@ -170,7 +170,6 @@ export function _computeDerivedEngineMetrics(d: TelemetryData): void {
 
 export const RCO_MIN = -0.5;
 export const RCO_MAX = 0.5;
-export const RCO_STEP = 0.004;
 
 export interface RcoValidationResult {
   valid: boolean;

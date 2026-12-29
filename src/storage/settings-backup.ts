@@ -1,10 +1,10 @@
 /**
  * Резервное копирование и перенос всех пользовательских настроек CarLab одним JSON-файлом:
- *  - активный и импортированные профили автомобилей
+ *  - активный профиль автомобиля и добавленные датчики Mode 06
  *  - раскладки приборной панели (для всех групп профилей) и настройки флагов ЭБУ
  *  - продвинутые опции ELM327, Wi-Fi адрес, кэш длин UDS Mode 22
  *  - единицы измерения, параметры ДВС, история замеров динамики
- *  - настройки осциллографа, автозаписи, фонового аудио и режима Евро-2
+ *  - настройки осциллографа, автозаписи и фонового аудио
  *
  * Чистый модуль (не зависит от UI и Capacitor).
  */
@@ -18,7 +18,6 @@ const MAX_BACKUP_TEXT_BYTES = 5 * 1024 * 1024;
 /** Полный белый список ключей настроек CarLab в localStorage. */
 export const CARLAB_BACKUP_KEYS: readonly string[] = Object.freeze([
   'carlab_active_profile_id_v1',
-  'carlab_custom_profiles_v1',
   'carlab_profile_user_pids_v1',
   'carlab_elm_options_v1',
   'carlab_unit_prefs_v1',
@@ -38,8 +37,7 @@ export const CARLAB_BACKUP_KEYS: readonly string[] = Object.freeze([
   'carlab_uds_did_lengths_v1',
   'carlab_bcm_config_backups_v1',
   'm73_autorecord',
-  'm73_native_bg_audio',
-  'm73_euro2_mode'
+  'm73_native_bg_audio'
 ]);
 
 const ALLOWED_BACKUP_KEY_SET = new Set<string>(CARLAB_BACKUP_KEYS);
@@ -48,7 +46,6 @@ const ALLOWED_BACKUP_KEY_SET = new Set<string>(CARLAB_BACKUP_KEYS);
 const PRESERVE_WHEN_MISSING_KEYS = new Set<string>(['carlab_bcm_config_backups_v1']);
 
 const JSON_ENCODED_KEYS = new Set<string>([
-  'carlab_custom_profiles_v1',
   'carlab_profile_user_pids_v1',
   'carlab_elm_options_v1',
   'carlab_unit_prefs_v1',
@@ -105,7 +102,7 @@ function resolveStorage(storage?: KeyValueStorage | null): KeyValueStorage | nul
  */
 export function exportSettingsBackup(
   storage?: KeyValueStorage | null,
-  appVersion = '70.2.0'
+  appVersion = '70.3.0'
 ): CarLabSettingsBackup {
   const st = resolveStorage(storage);
   const entries: Record<string, string> = {};

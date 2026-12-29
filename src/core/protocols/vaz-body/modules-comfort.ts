@@ -16,7 +16,7 @@ import {
 import type { VazBodyModule } from './types';
 
 export const VAZ_COMFORT_BODY_MODULES: VazBodyModule[] = [
-  // Климат / САУО (ВАЗ + УАЗ, K-Line)
+  // Климат / САУО (ВАЗ, K-Line)
   {
     id: 'ccs_kalina',
     name: 'САУО / Отопитель (ВАЗ 2110 / Калина)',
@@ -89,25 +89,6 @@ export const VAZ_COMFORT_BODY_MODULES: VazBodyModule[] = [
     paramCmds: ['2101'],
     parserKind: 'ccs_halla',
     actuators: CCS_HALLA_ACTUATORS
-  },
-  {
-    id: 'ccs_uaz',
-    name: 'Климат УАЗ (до 2016)',
-    shortName: 'Климат УАЗ',
-    group: 'Климат / САУО',
-    brands: ['УАЗ'],
-    bus: 'KLINE',
-    radr: '28',
-    tadr: 'F0',
-    sds: null,
-    tp: '3E01',
-    identCmd: '1A80',
-    dtcCmds: ['1800FF00', '1802FF00'],
-    clearCmds: ['14FF00', '14'],
-    paramCmds: ['2101'],
-    parserKind: 'ccs_uaz',
-    scanRepresentative: true,
-    actuators: []
   },
   // Климат CAN 11-bit 500 кбод (Visteon Lux / SuperLux, Vesta)
   {

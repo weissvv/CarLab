@@ -27,12 +27,7 @@ import {
 } from './session-native-bg';
 import { checkPendingNativeBackgroundLogs } from './session-native-recovery';
 import { runNativeStreamSession } from './session-native-stream';
-import {
-  estimateGear,
-  type GenericTripFuelTracker,
-  runPollLoop,
-  updateGenericTripFuel
-} from './session-polling';
+import { type GenericTripFuelTracker, runPollLoop, updateGenericTripFuel } from './session-polling';
 import {
   handleUnexpectedDisconnectImpl,
   handleVisibilityChangeImpl,
@@ -221,8 +216,7 @@ export class SessionController implements SessionInternalContext {
       return this.m73 as unknown as SessionProtocolLike;
     }
     const isVazExt = profile.protocolType === 'vaz_ext';
-    const isMikas = profile.protocolType === 'mikas_kwp';
-    const isObd = !isVazExt && !isMikas;
+    const isObd = !isVazExt;
     const isCanEms = profile.ecuFamily === 'vaz_ems31xx';
     const caps = BaseProtocol.createDefaultCapabilities(
       isObd
@@ -234,16 +228,14 @@ export class SessionController implements SessionInternalContext {
             canScan: true,
             udsScan: Boolean(profile.enableUdsScan)
           }
-        : isMikas
-          ? { adc: true, actuators: true, regulators: true, resetWithInit: true }
-          : {
-              adc: true,
-              actuators: true,
-              regulators: true,
-              resetWithInit: true,
-              vazBodyScan: true,
-              obd2: isCanEms
-            }
+        : {
+            adc: true,
+            actuators: true,
+            regulators: true,
+            resetWithInit: true,
+            vazBodyScan: true,
+            obd2: isCanEms
+          }
     );
     const stub: SessionProtocolLike = {
       elm: this.elm,
@@ -254,7 +246,7 @@ export class SessionController implements SessionInternalContext {
       customPids: Array.isArray(profile.customPids) ? [...profile.customPids] : [],
       detectedProtocolName: profile.name,
       isPureObd2: () => isObd || isCanEms,
-      isNativeKline: () => isMikas || (isVazExt && !isCanEms),
+      isNativeKline: () => isVazExt && !isCanEms,
       getDisplayName: () => profile.name || profile.shortBadge || '',
       initEcu: async () => {
         const real = await this.ensureProtocolReady();
@@ -1025,4 +1017,4 @@ export class SessionController implements SessionInternalContext {
 }
 
 export type * from './session-types';
-export { APP_VERSION, estimateGear, updateGenericTripFuel };
+export { APP_VERSION, updateGenericTripFuel };

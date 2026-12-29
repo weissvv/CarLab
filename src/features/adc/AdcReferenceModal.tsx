@@ -23,7 +23,7 @@ interface AdcRefSection {
 
 const ADC_REFERENCE_SECTIONS: readonly AdcRefSection[] = [
   {
-    title: 'Датчик массового расхода воздуха',
+    title: 'ДМРВ — датчик массового расхода воздуха',
     hintPrefix: 'Проверяется при включённом зажигании на ',
     hintBold: 'заглушенном двигателе',
     hintSuffix: ':',
@@ -55,7 +55,7 @@ const ADC_REFERENCE_SECTIONS: readonly AdcRefSection[] = [
     ]
   },
   {
-    title: 'Датчик положения дроссельной заслонки',
+    title: 'ДПДЗ — датчик положения дроссельной заслонки',
     hintPrefix: 'Питание датчика 5.0\u00A0В:',
     rows: [
       {
@@ -108,7 +108,7 @@ const ADC_REFERENCE_SECTIONS: readonly AdcRefSection[] = [
     ]
   },
   {
-    title: 'Датчики температуры ОЖ и Воздуха',
+    title: 'ДТОЖ и ДТВ — датчики температуры ОЖ и впуска',
     hintPrefix: 'Проверка целостности проводки и датчика:',
     rows: [
       {
@@ -132,7 +132,7 @@ const ADC_REFERENCE_SECTIONS: readonly AdcRefSection[] = [
     ]
   },
   {
-    title: 'Лямбда 1/2 и датчик неровной дороги',
+    title: 'ДК1 / ДК2 (Лямбда 1/2) и датчик неровной дороги (ДНД)',
     rows: [
       {
         badgeClass: 'badge-health-ok',
@@ -155,7 +155,7 @@ const ADC_REFERENCE_SECTIONS: readonly AdcRefSection[] = [
     ]
   },
   {
-    title: 'Нагреватели Лямбда 1/2 и Клапан продувки адсорбера',
+    title: 'Нагреватели ДК1 / ДК2 и клапан продувки адсорбера (КПА)',
     rows: [
       {
         badgeClass: 'badge-health-ok',

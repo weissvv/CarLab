@@ -10,7 +10,6 @@ export interface AdcChannelMeta {
   key: AdcChannelKey;
   title: string;
   highlight?: boolean;
-  euro2Muted?: boolean;
   rowId: string;
   valId: string;
   healthId: string;
@@ -26,7 +25,7 @@ export interface AdcChannelMeta {
 export const ADC_CHANNELS: readonly AdcChannelMeta[] = Object.freeze([
   {
     key: 'maf',
-    title: 'ДМРВ',
+    title: 'ДМРВ — расход воздуха',
     highlight: true,
     rowId: 'rowAdcMaf',
     valId: 'adcMaf',
@@ -41,13 +40,13 @@ export const ADC_CHANNELS: readonly AdcChannelMeta[] = Object.freeze([
   },
   {
     key: 'tps',
-    title: 'ДПДЗ',
+    title: 'ДПДЗ — дроссельная заслонка',
     rowId: 'rowAdcThrottle',
     valId: 'adcThrottle',
     healthId: 'healthAdcThrottle',
     descId: 'descAdcThrottle',
     barId: 'barAdcThrottle',
-    idleDesc: 'Датчик заслонки (закрыта: 0.35–0.65\u00A0В)',
+    idleDesc: 'Датчик положения дросселя (закрыта: 0.35–0.65\u00A0В)',
     pendingDesc: 'Закрытая заслонка (0%): 0.35–0.65\u00A0В',
     idleValue: '0.000 В',
     decimals: 3,
@@ -55,7 +54,7 @@ export const ADC_CHANNELS: readonly AdcChannelMeta[] = Object.freeze([
   },
   {
     key: 'volt',
-    title: 'Бортовая сеть',
+    title: 'Бортовая сеть (АКБ / генератор)',
     rowId: 'rowAdcVolt',
     valId: 'adcVolt',
     healthId: 'healthAdcVolt',
@@ -69,13 +68,13 @@ export const ADC_CHANNELS: readonly AdcChannelMeta[] = Object.freeze([
   },
   {
     key: 'temp',
-    title: 'ДТОЖ',
+    title: 'ДТОЖ — температура ОЖ',
     rowId: 'rowAdcTemp',
     valId: 'adcTemp',
     healthId: 'healthAdcTemp',
     descId: 'descAdcTemp',
     barId: 'barAdcTemp',
-    idleDesc: 'Сигнал датчика охлаждающей жидкости (0.2–4.8\u00A0В)',
+    idleDesc: 'Датчик температуры охлаждающей жидкости (0.2–4.8\u00A0В)',
     pendingDesc: 'Рабочий диапазон сигнала: 0.20–4.80\u00A0В',
     idleValue: '0.000 В',
     decimals: 3,
@@ -83,13 +82,13 @@ export const ADC_CHANNELS: readonly AdcChannelMeta[] = Object.freeze([
   },
   {
     key: 'airTemp',
-    title: 'ДТВ',
+    title: 'ДТВ — температура впуска',
     rowId: 'rowAdcAirTemp',
     valId: 'adcAirTemp',
     healthId: 'healthAdcAirTemp',
     descId: 'descAdcAirTemp',
     barId: 'barAdcAirTemp',
-    idleDesc: 'Сигнал датчика воздуха на впуске (0.2–4.8\u00A0В)',
+    idleDesc: 'Датчик температуры воздуха на впуске (0.2–4.8\u00A0В)',
     pendingDesc: 'Рабочий диапазон сигнала: 0.20–4.80\u00A0В',
     idleValue: '0.000 В',
     decimals: 3,
@@ -97,13 +96,13 @@ export const ADC_CHANNELS: readonly AdcChannelMeta[] = Object.freeze([
   },
   {
     key: 'o2',
-    title: 'Лямбда 1',
+    title: 'ДК1 (Лямбда 1) — до катализатора',
     rowId: 'rowAdcO2',
     valId: 'adcO2',
     healthId: 'healthAdcO2',
     descId: 'descAdcO2',
     barId: 'barAdcO2',
-    idleDesc: 'До катализатора • норма в работе: 0.1–0.9\u00A0В',
+    idleDesc: 'Управляющий датчик • норма в работе: 0.1–0.9\u00A0В',
     pendingDesc: 'Регулирование смеси: 0.1–0.9\u00A0В (опорное ~0.45\u00A0В)',
     idleValue: '0.000 В',
     decimals: 3,
@@ -111,14 +110,13 @@ export const ADC_CHANNELS: readonly AdcChannelMeta[] = Object.freeze([
   },
   {
     key: 'o2_2',
-    title: 'Лямбда 2',
-    euro2Muted: true,
+    title: 'ДК2 (Лямбда 2) — после катализатора',
     rowId: 'rowAdcO2_2',
     valId: 'adcO2_2',
     healthId: 'healthAdcO2_2',
     descId: 'descAdcO2_2',
     barId: 'barAdcO2_2',
-    idleDesc: 'После катализатора (норма: 0.55–0.78\u00A0В)',
+    idleDesc: 'Диагностический датчик (норма: 0.55–0.78\u00A0В)',
     pendingDesc: 'Контроль катализатора (0.55–0.78\u00A0В)',
     idleValue: '0.000 В',
     decimals: 3,
@@ -126,7 +124,7 @@ export const ADC_CHANNELS: readonly AdcChannelMeta[] = Object.freeze([
   },
   {
     key: 'roughRoad',
-    title: 'Датчик неровной дороги',
+    title: 'ДНД — датчик неровной дороги',
     rowId: 'rowAdcRoughRoad',
     valId: 'adcRoughRoad',
     healthId: 'healthAdcRoughRoad',
@@ -140,7 +138,7 @@ export const ADC_CHANNELS: readonly AdcChannelMeta[] = Object.freeze([
   },
   {
     key: 'o2Resist1',
-    title: 'Нагреватель Лямбды 1',
+    title: 'Нагреватель ДК1 (сопротивление)',
     rowId: 'rowAdcO2Resist1',
     valId: 'adcO2Resist1',
     healthId: 'healthAdcO2Resist1',
@@ -154,8 +152,7 @@ export const ADC_CHANNELS: readonly AdcChannelMeta[] = Object.freeze([
   },
   {
     key: 'o2Resist2',
-    title: 'Нагреватель Лямбды 2',
-    euro2Muted: true,
+    title: 'Нагреватель ДК2 (сопротивление)',
     rowId: 'rowAdcO2Resist2',
     valId: 'adcO2Resist2',
     healthId: 'healthAdcO2Resist2',
@@ -169,7 +166,7 @@ export const ADC_CHANNELS: readonly AdcChannelMeta[] = Object.freeze([
   },
   {
     key: 'valvePurge',
-    title: 'Клапан продувки адсорбера',
+    title: 'КПА — клапан продувки адсорбера',
     rowId: 'rowAdcValvePurge',
     valId: 'adcValvePurge',
     healthId: 'healthAdcValvePurge',
@@ -201,14 +198,14 @@ export interface ExtendedAdcChannelMeta {
 }
 
 /**
- * 18 расширенных каналов АЦП для CAN-блоков ВАЗ/УАЗ (М74/М74.8/М74.9/М86/ME17.9.7).
+ * 18 расширенных каналов АЦП для CAN-блоков ВАЗ (М74/М74.8/М74.9/М86/ME17.9.7).
  * Вместе с 11 базовыми каналами `ADC_CHANNELS` дают до 29 каналов на вкладке АЦП,
  * не изменяя контракт анализатора `adc-evaluator.ts`.
  */
 export const EXTENDED_ADC_CHANNELS: readonly ExtendedAdcChannelMeta[] = Object.freeze([
   {
     key: 'adcTps1',
-    title: 'Датчик дросселя 1',
+    title: 'ДПДЗ — датчик дросселя 1 (АЦП)',
     desc: 'Основной датчик электронной заслонки (0.3–4.7\u00A0В)',
     unit: 'В',
     decimals: 3,
@@ -216,7 +213,7 @@ export const EXTENDED_ADC_CHANNELS: readonly ExtendedAdcChannelMeta[] = Object.f
   },
   {
     key: 'adcTps2',
-    title: 'Датчик дросселя 2',
+    title: 'ДПДЗ — датчик дросселя 2 (АЦП)',
     desc: 'Дублирующий датчик заслонки (в сумме с 1-м ≈ 5\u00A0В)',
     unit: 'В',
     decimals: 3,
@@ -224,7 +221,7 @@ export const EXTENDED_ADC_CHANNELS: readonly ExtendedAdcChannelMeta[] = Object.f
   },
   {
     key: 'adcPedal1',
-    title: 'Педаль газа (датчик 1)',
+    title: 'Датчик педали газа 1 (АЦП)',
     desc: 'Основной сигнал педали газа (0.3–4.6\u00A0В)',
     unit: 'В',
     decimals: 3,
@@ -232,7 +229,7 @@ export const EXTENDED_ADC_CHANNELS: readonly ExtendedAdcChannelMeta[] = Object.f
   },
   {
     key: 'adcPedal2',
-    title: 'Педаль газа (датчик 2)',
+    title: 'Датчик педали газа 2 (АЦП)',
     desc: 'Контрольный сигнал педали (≈ половина от датчика 1)',
     unit: 'В',
     decimals: 3,
@@ -240,7 +237,7 @@ export const EXTENDED_ADC_CHANNELS: readonly ExtendedAdcChannelMeta[] = Object.f
   },
   {
     key: 'adcKnockBg',
-    title: 'Датчик детонации (АЦП)',
+    title: 'Датчик детонации — ДД (АЦП)',
     desc: 'Сигнал датчика детонации (0–5\u00A0В)',
     unit: 'В',
     decimals: 3,
@@ -280,8 +277,8 @@ export const EXTENDED_ADC_CHANNELS: readonly ExtendedAdcChannelMeta[] = Object.f
   },
   {
     key: 'adcHumidityV',
-    title: 'Дополнительный вход датчика',
-    desc: 'Дополнительный канал напряжения блока (0–5\u00A0В)',
+    title: 'Аналоговый вход КК/ОС (АЦП)',
+    desc: 'Напряжение аналогового входа круиз-контроля / доп. датчика (0–5\u00A0В)',
     unit: 'В',
     decimals: 3,
     maxScale: 5
@@ -336,39 +333,39 @@ export const EXTENDED_ADC_CHANNELS: readonly ExtendedAdcChannelMeta[] = Object.f
   },
   {
     key: 'adcDiagFlag4',
-    title: 'Дополнительный вход 1',
-    desc: 'Служебный вход выключателей блока управления',
+    title: 'Круиз-контроль / ограничитель (вход 1)',
+    desc: 'Дискретный вход 1 системы круиз-контроля и ограничителя скорости',
     unit: 'flag',
     decimals: 0,
     maxScale: 1
   },
   {
     key: 'adcDiagFlag5',
-    title: 'Дополнительный вход 2',
-    desc: 'Служебный вход выключателей блока управления',
+    title: 'Круиз-контроль / ограничитель (вход 2)',
+    desc: 'Дискретный вход 2 системы круиз-контроля и ограничителя скорости',
     unit: 'flag',
     decimals: 0,
     maxScale: 1
   },
   {
     key: 'adcExtraTemp',
-    title: 'Дополнительная температура',
-    desc: 'Дополнительный температурный датчик блока',
+    title: 'Температура генератора',
+    desc: 'Температура генератора по данным блока управления (°C)',
     unit: '°C',
     decimals: 0,
     maxScale: 130
   },
   {
     key: 'adcExtraRpm',
-    title: 'Контрольные обороты',
-    desc: 'Дополнительный канал контроля оборотов двигателя',
+    title: 'Обороты генератора',
+    desc: 'Частота вращения ротора генератора (об/мин)',
     unit: 'об/мин',
     decimals: 0,
     maxScale: 7000
   }
 ]);
 
-/** 8 каналов АЦП заводского ГБО (М86 CNG / УАЗ М86, кадр `22 00 04`). */
+/** 8 каналов АЦП заводского ГБО (М86 CNG, кадр `22 00 04`). */
 export const CNG_ADC_CHANNELS: readonly ExtendedAdcChannelMeta[] = Object.freeze([
   {
     key: 'cngAdcHighPress',

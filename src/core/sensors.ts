@@ -5,7 +5,6 @@
  */
 
 import {
-  obdHasFuelPer100,
   obdHasFuelRate,
   obdHasMafOrSd,
   readNumField,
@@ -24,7 +23,7 @@ import type {
   VehicleProfile
 } from './types';
 
-export { obdHasFuelPer100, obdHasFuelRate, obdHasMafOrSd, SENSOR_DEFINITIONS };
+export { obdHasFuelRate, obdHasMafOrSd, SENSOR_DEFINITIONS };
 
 export const SENSORS_BY_ID: ReadonlyMap<string, SensorDefinition> = new Map(
   SENSOR_DEFINITIONS.map((def) => [def.id, def])
@@ -224,7 +223,6 @@ export function resolveProfileGroup(
   const pType = profile?.protocolType || 'm73';
   if (pType === 'm73') return 'm73';
   if (pType === 'vag_tp20') return 'vag';
-  if (pType === 'mikas_kwp') return 'vaz_kline';
   if (pType === 'vaz_ext') {
     if (protocol?.isInitialized) {
       const famId = protocol.detectedFamily?.id;

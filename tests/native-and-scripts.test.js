@@ -13,8 +13,8 @@ import vm from 'node:vm';
 import { test } from 'vitest';
 import { ROOT, readStylesCss, loadAppContext, makeTestApp, buildSample6101Hex, makeMockCapacitor } from './helpers/test-env.js';
 
-// 16. Синхронность версии v70.2 и бренда CarLab во всех файлах + 45k RawLogger, src/, без XLSX и UI без msValue
-test('Version 70.2, CarLab branding, src/ layout, CSV-only logger, and UI fixes are consistent across files', () => {
+// 16. Синхронность версии v70.3 и бренда CarLab во всех файлах + 45k RawLogger, src/, без XLSX и UI без msValue
+test('Version 70.3, CarLab branding, src/ layout, CSV-only logger, and UI fixes are consistent across files', () => {
   const htmlSrc = fs.readFileSync(path.join(ROOT, 'index.html'), 'utf8');
   const cssSrc = readStylesCss();
   const sessionTypesSrc = fs.readFileSync(path.join(ROOT, 'src', 'core', 'session-types.ts'), 'utf8');
@@ -36,7 +36,7 @@ test('Version 70.2, CarLab branding, src/ layout, CSV-only logger, and UI fixes 
   assert.ok(
     htmlSrc.includes('<div id="app"></div>') &&
     htmlSrc.includes('<script type="module" src="/src/main.tsx"></script>') &&
-    !htmlSrc.includes('?v=70.2') &&
+    !htmlSrc.includes('?v=70.3') &&
     navbarSrc.includes('CarLab') &&
     navbarSrc.includes('APP_VERSION'),
     'index.html must mount Preact root #app via /src/main.tsx and NavbarHeader must render CarLab + APP_VERSION'
@@ -79,12 +79,11 @@ test('Version 70.2, CarLab branding, src/ layout, CSV-only logger, and UI fixes 
   );
   assert.ok(!htmlSrc.includes('58.0') && !htmlSrc.includes('58.1') && !htmlSrc.includes('59.0') && !htmlSrc.includes('60.0') && !htmlSrc.includes('60.1') && !htmlSrc.includes('btnExportXlsx') && !/приор/i.test(htmlSrc), 'index.html must not contain stale versions, Priora, or XLSX references');
   assert.ok(!htmlSrc.includes('msValue') && !navbarSrc.includes('msValue'), 'Navbar must omit msValue from cadence pill');
-  assert.ok(/\.adc-row-muted\s*\{\s*display:\s*none\s*!important;/m.test(cssSrc), 'styles.css must hide .adc-row-muted rows');
-  assert.ok(sessionTypesSrc.includes("APP_VERSION = 'v70.2'"), 'session-types.ts APP_VERSION must be v70.2');
-  assert.ok(rawLogSrc.includes("'v70.2'") && !rawLogSrc.includes("'v61.7'") && !rawLogSrc.includes("'v61.6'") && !rawLogSrc.includes("'v61.5'") && !rawLogSrc.includes("'v61.4'") && !rawLogSrc.includes("'v61.2'") && !rawLogSrc.includes("'v61.1'") && !rawLogSrc.includes("'v61.0'") && !rawLogSrc.includes("'v60.2'") && !rawLogSrc.includes("'v60.1'") && !rawLogSrc.includes("'v60.0'"), 'raw-logger.ts fallback version must be v70.2');
+  assert.ok(sessionTypesSrc.includes("APP_VERSION = 'v70.3'"), 'session-types.ts APP_VERSION must be v70.3');
+  assert.ok(rawLogSrc.includes("'v70.3'") && !rawLogSrc.includes("'v61.7'") && !rawLogSrc.includes("'v61.6'") && !rawLogSrc.includes("'v61.5'") && !rawLogSrc.includes("'v61.4'") && !rawLogSrc.includes("'v61.2'") && !rawLogSrc.includes("'v61.1'") && !rawLogSrc.includes("'v61.0'") && !rawLogSrc.includes("'v60.2'") && !rawLogSrc.includes("'v60.1'") && !rawLogSrc.includes("'v60.0'"), 'raw-logger.ts fallback version must be v70.3');
   assert.ok(logSrc.includes('CarLab_Trip_') && rawLogSrc.includes('CarLab_RawLog_'), 'loggers must export CarLab_*.csv and CarLab_*.txt');
   assert.strictEqual(pkgJson.name, 'carlab', 'package.json name must be carlab');
-  assert.strictEqual(pkgJson.version, '70.2.0', 'package.json version must be 70.2.0');
+  assert.strictEqual(pkgJson.version, '70.3.0', 'package.json version must be 70.3.0');
   assert.strictEqual(manifestJson.name, 'CarLab', 'manifest.json name must be CarLab');
   assert.strictEqual(manifestJson.short_name, 'CarLab', 'manifest.json short_name must be CarLab');
   assert.strictEqual(
@@ -298,8 +297,8 @@ test('scripts/prepare-ios.mjs and scripts/update-source-json.mjs work end-to-end
   }
 });
 
-// 48. v57.2: RTT в NativeElm327BLE, гонка BG_HANDOFF при visible, монотонность доклейки, 45k RawLogger и скрытие Евро-2
-test('NativeElm327BLE records RTT, _waitWhileHidden holds on _nativeBgActive race, resume skips stale timestamps, and Euro2 hides rows', async () => {
+// 48. v57.2: RTT в NativeElm327BLE, гонка BG_HANDOFF при visible, монотонность доклейки и 45k RawLogger
+test('NativeElm327BLE records RTT, _waitWhileHidden holds on _nativeBgActive race, and resume skips stale timestamps', async () => {
   const baseHex = buildSample6101Hex();
   const mock = makeMockCapacitor({
     onSend: (arg) => {
@@ -355,18 +354,6 @@ test('NativeElm327BLE records RTT, _waitWhileHidden holds on _nativeBgActive rac
   await app._resumeFromNativeBackground();
   assert.strictEqual(app.logger.records.length, 2, 'resume must skip older frame and append only monotonic frame');
   assert.strictEqual(app.logger.records[1][0], 1.3);
-
-  // Режим Евро-2 исключает ДК2 и нагреватель ДК2 из оценки АЦП
-  ctx.CarLabFeatures.adc.toggleEuro2Mode(true, app._adcHost);
-  assert.strictEqual(ctx.CarLabState.telemetry.isEuro2Mode.value, true, 'Euro-2 mode must be enabled in telemetry signal');
-  app.updateAdcUI({ adc: { volt: 14.1, maf: 1.01, tps: 0.5, temp: 2.0, o2: 0.45, o2_2: 0.1, o2Resist2: 120 } });
-  const euro2Health = ctx.CarLabState.telemetry.adcHealth.value;
-  assert.strictEqual(euro2Health.channels.o2_2.badgeText, 'Откл. (Евро-2)', 'Euro-2 mode must exclude o2_2');
-  assert.strictEqual(euro2Health.channels.o2Resist2.badgeText, 'Откл. (Евро-2)', 'Euro-2 mode must exclude o2Resist2');
-  ctx.CarLabFeatures.adc.toggleEuro2Mode(false, app._adcHost);
-  assert.strictEqual(ctx.CarLabState.telemetry.isEuro2Mode.value, false, 'Non-Euro-2 mode must disable Euro-2 signal');
-  const euro3Health = ctx.CarLabState.telemetry.adcHealth.value;
-  assert.notStrictEqual(euro3Health.channels.o2_2.badgeText, 'Откл. (Евро-2)', 'Non-Euro-2 mode must re-evaluate o2_2');
 });
 
 // 50. v57.5: Кросс-проверка DOM ID/CSS-классов, безопасность GitHub Actions и Swift BLE контракты

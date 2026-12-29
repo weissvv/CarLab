@@ -1,9 +1,8 @@
 /**
  * Модальное окно выбора профиля автомобиля:
  * - поиск по маркам, моделям, годам и шинам;
- * - группировка по разделам («Отечественные», «Иномарки», «Пользовательские») и маркам;
+ * - группировка по разделам («Отечественные», «Иномарки») и маркам;
  * - превью состава профиля (ECU и расширенные PID) из лёгкого синхронного индекса;
- * - ручной импорт OBDb JSON и Torque Pro CSV;
  * - настройка единиц измерения (`UnitConverter`) и параметров ДВС.
  */
 
@@ -30,17 +29,13 @@ import { activeProfile, isConnected } from '../../state/session';
 import { fuelCalcMethod } from '../../state/telemetry';
 import {
   closeVehicleProfileModal,
-  deleteCustomProfileAction,
   engineParamsSignal,
   exportSettingsBackupAction,
   getProfileCategory,
   getProfileUiTab,
   importSettingsBackupAction,
-  importVehicleProfileAction,
   loadingCatalogProfileId,
   type ProfilesHost,
-  profileImportName,
-  profileImportText,
   profileSearchQuery,
   profilesVersion,
   selectedForeignBrand,
@@ -127,12 +122,9 @@ function VehicleProfileModalContent({ host }: VehicleProfileModalProps) {
   const eng = engineParamsSignal.value;
   const activeFuelMethod = fuelCalcMethod.value;
   const activeVeMap = normalizeVeMap(eng.veMap, eng.volumetricEfficiency);
-  const importName = profileImportName.value;
-  const importText = profileImportText.value;
   // Подписка на изменения списка профилей
   void profilesVersion.value;
 
-  const fileInputRef = useRef<HTMLInputElement | null>(null);
   const backupFileInputRef = useRef<HTMLInputElement | null>(null);
   const mgr = host.getProfileManager();
   const allProfiles = mgr ? mgr.getAllProfiles() : [];
@@ -140,7 +132,6 @@ function VehicleProfileModalContent({ host }: VehicleProfileModalProps) {
     mgr && typeof mgr.getCatalogIndex === 'function' ? mgr.getCatalogIndex() : [];
 
   const builtinProfiles = allProfiles.filter((p) => p.builtin);
-  const customProfiles = allProfiles.filter((p) => !p.builtin);
 
   const vazProfiles = builtinProfiles.filter(
     (p) => getProfileCategory(p) === 'vaz' && !LEGACY_VAZ_PROFILE_IDS.has(p.id)
@@ -148,15 +139,12 @@ function VehicleProfileModalContent({ host }: VehicleProfileModalProps) {
   const legacyVazProfiles = builtinProfiles.filter(
     (p) => getProfileCategory(p) === 'vaz' && LEGACY_VAZ_PROFILE_IDS.has(p.id)
   );
-  const gazProfiles = builtinProfiles.filter((p) => getProfileCategory(p) === 'gaz');
-  const gazMe17Profiles = gazProfiles.filter((p) => p.protocolType === 'vaz_ext');
-  const gazMikasProfiles = gazProfiles.filter((p) => p.protocolType !== 'vaz_ext');
   const universalForeignProfiles = builtinProfiles.filter(
     (p) => getProfileCategory(p) === 'foreign'
   );
   const baseVagTp20Profile = builtinProfiles.find((p) => p.id === 'vag_tp20') ?? null;
 
-  const domesticTotal = vazProfiles.length + legacyVazProfiles.length + gazProfiles.length;
+  const domesticTotal = vazProfiles.length + legacyVazProfiles.length;
   const foreignTotal =
     universalForeignProfiles.length + catalogIndex.length + (baseVagTp20Profile ? 1 : 0);
 
@@ -171,13 +159,8 @@ function VehicleProfileModalContent({ host }: VehicleProfileModalProps) {
   }
 
   const tabs: readonly { id: ProfileUiTab; title: string; sub: string }[] = [
-    { id: 'domestic', title: 'Отечественные', sub: `ВАЗ, ГАЗ, УАЗ (${domesticTotal})` },
-    { id: 'foreign', title: 'Иномарки', sub: `15 марок (${foreignTotal})` },
-    {
-      id: 'custom',
-      title: 'Свои',
-      sub: customProfiles.length > 0 ? `Загружено: ${customProfiles.length}` : 'Из файла'
-    }
+    { id: 'domestic', title: 'Отечественные', sub: `ВАЗ / LADA (${domesticTotal})` },
+    { id: 'foreign', title: 'Иномарки', sub: `15 марок (${foreignTotal})` }
   ];
 
   const adapterSummary = (() => {
@@ -195,7 +178,6 @@ function VehicleProfileModalContent({ host }: VehicleProfileModalProps) {
     description?: string;
     badge?: string;
     recommended?: boolean;
-    builtin?: boolean;
     preview?: ProfilePreviewMeta | null;
     keySuffix?: string;
   }) => {
@@ -204,9 +186,9 @@ function VehicleProfileModalContent({ host }: VehicleProfileModalProps) {
     const preview = opts.preview ?? null;
 
     return (
-      // biome-ignore lint/a11y/useSemanticElements: карточка профиля содержит вложенную кнопку удаления
-      <div
+      <button
         key={`${opts.id}${opts.keySuffix || ''}`}
+        type="button"
         class={
           isActive
             ? 'profile-item-card profile-item-active'
@@ -214,16 +196,8 @@ function VehicleProfileModalContent({ host }: VehicleProfileModalProps) {
               ? 'profile-item-card profile-item-loading'
               : 'profile-item-card'
         }
-        role="button"
-        tabIndex={0}
         onClick={() => {
           void selectVehicleProfileAction(host, opts.id);
-        }}
-        onKeyDown={(e) => {
-          if (e.key === 'Enter' || e.key === ' ') {
-            e.preventDefault();
-            void selectVehicleProfileAction(host, opts.id);
-          }
         }}
       >
         <div class="profile-item-info">
@@ -265,22 +239,7 @@ function VehicleProfileModalContent({ host }: VehicleProfileModalProps) {
             </div>
           )}
         </div>
-        <div class="profile-item-actions">
-          {opts.builtin === false && (
-            <button
-              type="button"
-              class="glass-btn btn-glass-danger btn-compact"
-              title="Удалить загруженный профиль"
-              onClick={(ev) => {
-                ev.stopPropagation();
-                void deleteCustomProfileAction(host, opts.id);
-              }}
-            >
-              &times;
-            </button>
-          )}
-        </div>
-      </div>
+      </button>
     );
   };
 
@@ -291,7 +250,6 @@ function VehicleProfileModalContent({ host }: VehicleProfileModalProps) {
       description: prof.description,
       badge: prof.recommended ? 'Авто' : prof.shortBadge || 'Блок',
       recommended: prof.recommended,
-      builtin: prof.builtin,
       preview: buildProfilePreviewFromVehicle(prof),
       keySuffix
     });
@@ -303,7 +261,6 @@ function VehicleProfileModalContent({ host }: VehicleProfileModalProps) {
       description: entry.description,
       badge: entry.shortBadge,
       recommended: entry.recommended,
-      builtin: true,
       preview: buildProfilePreviewFromCatalog(entry),
       keySuffix
     });
@@ -311,7 +268,7 @@ function VehicleProfileModalContent({ host }: VehicleProfileModalProps) {
   // Глобальный поиск по всем разделам, если пользователь ввёл запрос
   const searchResults = (() => {
     if (!searchTrimmed) return null;
-    const matchedDomestic = [...vazProfiles, ...legacyVazProfiles, ...gazProfiles].filter((p) =>
+    const matchedDomestic = [...vazProfiles, ...legacyVazProfiles].filter((p) =>
       matchesQuery(searchTrimmed, [p.name, p.shortBadge, p.group, p.description])
     );
     const matchedUniversal = [
@@ -331,103 +288,13 @@ function VehicleProfileModalContent({ host }: VehicleProfileModalProps) {
         e.highlights
       ])
     );
-    const matchedCustom = customProfiles.filter((p) =>
-      matchesQuery(searchTrimmed, [p.name, p.shortBadge, p.group, p.description])
-    );
     return {
       domestic: matchedDomestic,
       universal: matchedUniversal,
       catalog: matchedCatalog,
-      custom: matchedCustom,
-      total:
-        matchedDomestic.length +
-        matchedUniversal.length +
-        matchedCatalog.length +
-        matchedCustom.length
+      total: matchedDomestic.length + matchedUniversal.length + matchedCatalog.length
     };
   })();
-
-  const renderImportCard = () => (
-    <div class="profile-import-card">
-      <p class="profile-import-hint">
-        Поддерживаются файлы датчиков <strong>OBDb</strong> и таблицы <strong>Torque Pro</strong>.
-      </p>
-      <input
-        type="text"
-        id="profileImportName"
-        class="glass-input profile-import-name"
-        placeholder="Название (например, Toyota Camry)"
-        autoComplete="off"
-        value={importName}
-        onInput={(e) => {
-          profileImportName.value = e.currentTarget.value;
-        }}
-      />
-      <textarea
-        id="profileImportInput"
-        class="glass-input profile-import-textarea"
-        rows={3}
-        placeholder="Вставьте содержимое файла или загрузите его ниже…"
-        value={importText}
-        onInput={(e) => {
-          profileImportText.value = e.currentTarget.value;
-        }}
-      />
-      <input
-        ref={fileInputRef}
-        type="file"
-        id="profileImportFile"
-        accept=".json,.csv,.txt"
-        style={{ display: 'none' }}
-        onChange={(e) => {
-          const input = e.currentTarget;
-          const file = input.files?.[0];
-          if (!file) return;
-          if (file.size > 2 * 1024 * 1024) {
-            host.showToast('Файл профиля слишком большой (максимум 2 МБ)');
-            input.value = '';
-            return;
-          }
-          const reader = new FileReader();
-          reader.onload = () => {
-            const text = String(reader.result || '');
-            const suggested =
-              profileImportName.value.trim() || file.name.replace(/\.(json|csv|txt)$/i, '');
-            importVehicleProfileAction(host, text, suggested);
-          };
-          reader.onerror = () => {
-            host.showToast('Не удалось прочитать выбранный файл профиля');
-          };
-          reader.readAsText(file, 'utf-8');
-          input.value = '';
-        }}
-      />
-      <div class="profile-import-actions">
-        <button
-          id="btnImportProfileFile"
-          class="glass-btn btn-glass-secondary btn-compact"
-          type="button"
-          onClick={() => fileInputRef.current?.click()}
-        >
-          Загрузить файл
-        </button>
-        <button
-          id="btnImportProfileText"
-          class="glass-btn btn-primary-glass btn-compact"
-          type="button"
-          onClick={() =>
-            importVehicleProfileAction(
-              host,
-              profileImportText.value,
-              profileImportName.value.trim()
-            )
-          }
-        >
-          Импортировать
-        </button>
-      </div>
-    </div>
-  );
 
   return (
     <div class="glass-modal gallery-modal-sheet">
@@ -508,20 +375,12 @@ function VehicleProfileModalContent({ host }: VehicleProfileModalProps) {
                       </div>
                     </>
                   )}
-                  {searchResults.custom.length > 0 && (
-                    <>
-                      <div class="profile-section-label">Пользовательские</div>
-                      <div class="profile-cat-list">
-                        {searchResults.custom.map((prof) => renderVehicleCard(prof, '-search'))}
-                      </div>
-                    </>
-                  )}
                 </>
               )}
             </>
           ) : (
             <>
-              <div class="profile-cat-tabs profile-cat-tabs-3">
+              <div class="profile-cat-tabs">
                 {tabs.map((tab) => (
                   <button
                     key={tab.id}
@@ -547,26 +406,6 @@ function VehicleProfileModalContent({ host }: VehicleProfileModalProps) {
                       <div class="profile-section-label">Классические ВАЗ (1997–2005)</div>
                       <div class="profile-cat-list">
                         {legacyVazProfiles.map((prof) => renderVehicleCard(prof))}
-                      </div>
-                    </>
-                  )}
-
-                  {gazMe17Profiles.length > 0 && (
-                    <>
-                      <div class="profile-section-label">
-                        ГАЗ / УАЗ (Bosch ME17.9.7 / ME17.9.71)
-                      </div>
-                      <div class="profile-cat-list">
-                        {gazMe17Profiles.map((prof) => renderVehicleCard(prof))}
-                      </div>
-                    </>
-                  )}
-
-                  {gazMikasProfiles.length > 0 && (
-                    <>
-                      <div class="profile-section-label">ГАЗ / УАЗ / ЗАЗ (Микас)</div>
-                      <div class="profile-cat-list">
-                        {gazMikasProfiles.map((prof) => renderVehicleCard(prof))}
                       </div>
                     </>
                   )}
@@ -638,41 +477,9 @@ function VehicleProfileModalContent({ host }: VehicleProfileModalProps) {
                     })}
                 </>
               )}
-
-              {activeTab === 'custom' && (
-                <>
-                  {customProfiles.length > 0 ? (
-                    <>
-                      <div class="profile-section-label">
-                        Мои загруженные профили ({customProfiles.length})
-                      </div>
-                      <div class="profile-cat-list">
-                        {customProfiles.map((prof) => renderVehicleCard(prof))}
-                      </div>
-                    </>
-                  ) : (
-                    <div class="profile-empty-box">
-                      Пользовательских профилей пока нет. Загрузите свой файл датчиков{' '}
-                      <strong>OBDb</strong> или таблицу <strong>Torque Pro</strong> ниже.
-                    </div>
-                  )}
-
-                  <div class="profile-section-label">Загрузка файла датчиков</div>
-                  {renderImportCard()}
-                </>
-              )}
             </>
           )}
         </div>
-
-        {activeTab !== 'custom' && (
-          <details class="profile-advanced-details">
-            <summary class="profile-advanced-summary">
-              Загрузить свой файл датчиков (OBDb / Torque)
-            </summary>
-            {renderImportCard()}
-          </details>
-        )}
 
         <div class="profile-units-card">
           <div class="profile-import-title">Единицы измерения и расчёт расхода топлива</div>
@@ -914,8 +721,8 @@ function VehicleProfileModalContent({ host }: VehicleProfileModalProps) {
         <div class="profile-units-card profile-backup-card">
           <div class="profile-import-title">Резервная копия и перенос настроек</div>
           <p class="profile-import-hint">
-            Сохраняет все раскладки панели, индикаторы, загруженные профили, настройки адаптера,
-            единицы измерения и историю замеров в один файл.
+            Сохраняет все раскладки панели, индикаторы, настройки адаптера, единицы измерения и
+            историю замеров в один файл.
           </p>
           <input
             ref={backupFileInputRef}

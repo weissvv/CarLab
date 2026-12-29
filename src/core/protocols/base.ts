@@ -10,7 +10,6 @@ import type {
   EcuInfo,
   ElmTransportLike,
   ProtocolCapabilities,
-  SensorDefinition,
   TelemetryData
 } from '../types';
 
@@ -221,10 +220,6 @@ export class BaseProtocol {
 
   async pollCycle(_activeSensorIds?: string[] | null): Promise<TelemetryData | null> {
     return this.latestData;
-  }
-
-  getSensors(): SensorDefinition[] {
-    return this.sensorRegistry.getAll();
   }
 
   getExtraSupportedSensorIds(): readonly string[] {

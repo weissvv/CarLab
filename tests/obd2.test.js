@@ -114,39 +114,32 @@ test('Obd2Protocol runs end-to-end CAN init, Multi-PID batching with fallback, D
   assert.ok(ecus.length >= 1 && ecus[0].partNumber === '04E9');
 });
 
-// 69. VehicleProfileManager: импорт OBDb JSON и Torque CSV + выполнение кастомных UDS PID + защита M73 в OBD-II
-test('VehicleProfileManager imports OBDb JSON and Torque CSV and M73Application enforces OBD-II safety guards', async () => {
+// 69. VehicleProfileManager: встроенные и каталожные профили + кастомные UDS PID + защита M73 в OBD-II
+test('VehicleProfileManager manages built-in profiles with UDS custom PIDs and M73Application enforces OBD-II safety guards', async () => {
   const { ctx, app } = makeTestApp();
   const pm = app.profileManager;
   assert.ok(pm, 'VehicleProfileManager must be initialized on M73Application');
+  assert.strictEqual(pm.getProfileById('vaz_m73')?.name, 'Итэлма / Автэл М73');
+  assert.strictEqual('importObdbJson' in pm, false, 'OBDb file import must be removed');
+  assert.strictEqual('importTorqueCsv' in pm, false, 'Torque CSV file import must be removed');
 
-  const obdbJson = JSON.stringify({
-    model: 'Toyota Test CAN',
-    commands: [
-      {
-        hdr: '7E1',
-        rax: '7E9',
-        cmd: { '22': '1001' },
-        freq: 2,
-        signals: [
-          { id: 'atf_temp', name: 'Температура ATF', fmt: { bix: 0, len: 16, mul: 1, div: 10, add: -40, sign: false, unit: '°C' } }
-        ]
-      }
-    ]
+  const added = pm.addCustomPidToProfile('obd2_auto', {
+    id: 'atf_temp',
+    title: 'Температура ATF',
+    shortTitle: 'ATF',
+    cmd: '221001',
+    header: '7E1',
+    rxFilter: '7E9',
+    fmt: { bix: 0, len: 16, mul: 1, div: 10, add: -40, sign: false, endian: 'big' },
+    unit: '°C',
+    decimals: 1,
+    priority: 3,
+    supported: true
   });
-  const profObdb = pm.importObdbJson(obdbJson);
-  assert.strictEqual(profObdb.customPids.length, 1);
-  assert.strictEqual(profObdb.customPids[0].cmd, '221001');
+  assert.strictEqual(added.pid.cmd, '221001');
+  const profObd = added.profile;
 
-  const torqueCsv = [
-    'Name,ShortName,ModeAndPID,Equation,Min Value,Max Value,Units,Header',
-    'Давление в рампе,RailP,22F423,((A*256)+B)*10,0,200000,кПа,7E0'
-  ].join('\n');
-  const profCsv = pm.importTorqueCsv(torqueCsv, 'VAG Custom');
-  assert.strictEqual(profCsv.customPids.length, 1);
-  assert.strictEqual(profCsv.customPids[0].header, '7E0');
-
-  // Проверяем живой опрос импортированного OBDb PID
+  // Проверяем живой опрос добавленного UDS PID с битовым декодером
   const elm = makeFakeElm((cmd) => {
     const up = cmd.replace(/\s+/g, '').toUpperCase();
     if (up === 'ATDPN') return 'A6';
@@ -154,13 +147,13 @@ test('VehicleProfileManager imports OBDb JSON and Torque CSV and M73Application 
     if (up === '221001') return '7E9 05 62 10 01 04 B0'; // 1200 / 10 - 40 = 80.0 °C
     return 'OK';
   });
-  const proto = await pm.createProtocolInstance(elm, profObdb);
+  const proto = await pm.createProtocolInstance(elm, profObd);
   await proto.initEcu();
   const d = await proto.pollCycle();
-  assert.strictEqual(d.customSensors[profObdb.customPids[0].id], 80);
+  assert.strictEqual(d.customSensors.atf_temp, 80);
 
   // Переключаем приложение в OBD-II профиль и проверяем блокировку M73 K-Line команд
-  await app.selectVehicleProfile(profObdb.id);
+  await app.selectVehicleProfile('obd2_auto');
   assert.strictEqual(app.isObd2Mode(), true);
   assert.strictEqual(app._canUseNativeStream(), false, 'Native M73 K-Line stream must be disabled in OBD-II mode');
 
@@ -330,18 +323,38 @@ test('P1 Obd2Protocol: Multi-PID partial fallback, Multi-ECU 7E8 priority, KWP v
 test('P1 managers: Cyrillic IDs + QuotaExceededError + CSV BOM/bad formula, SpeedTest spike/pause/roll, TripLogger schema lock + injection, Widgets units/resetLayout/Infinity', async () => {
   const { ctx, app } = makeTestApp();
 
-  // 1) VehicleProfileManager: кириллические ID уникальны, битая строка CSV не роняет валидные, QuotaExceededError пробрасывается
-  const p1 = app.profileManager.importTorqueCsv(
-    '\uFEFFName,ShortName,ModeAndPID,Equation,Min,Max,Units,Header\nТемп АКПП 1,АКПП1,221001,A-40,-40,160,°C,7E1\nБитая,BAD,221002,A +,0,100,x,7E1\nДавл масла 1,Масло1,221003,A*2,0,500,кПа,7E1',
-    'Тойота 1'
+  // 1) VehicleProfileManager: валидация формулы, добавление PID и проброс QuotaExceededError
+  assert.throws(
+    () =>
+      app.profileManager.addCustomPidToProfile('obd2_uds_can11', {
+        id: 'bad_formula',
+        title: 'Битая',
+        cmd: '221002',
+        formula: 'A +',
+        unit: 'x'
+      }),
+    /.+/,
+    'Broken formula must be rejected by addCustomPidToProfile'
   );
-  const p2 = app.profileManager.importTorqueCsv(
-    'Name,ShortName,ModeAndPID,Equation,Min,Max,Units,Header\nТемп АКПП 1,АКПП1,221001,A-40,-40,160,°C,7E1',
-    'Хонда 1'
-  );
-  assert.notStrictEqual(p1.id, p2.id, 'Cyrillic profiles "Тойота 1" and "Хонда 1" must get distinct IDs');
-  assert.strictEqual(p1.customPids.length, 2, 'CSV import must skip single broken formula and keep 2 valid PIDs');
-  assert.notStrictEqual(p1.customPids[0].id, p1.customPids[1].id, 'Cyrillic PIDs must get distinct IDs');
+  app.profileManager.addCustomPidToProfile('obd2_uds_can11', {
+    id: 'atf_temp_1',
+    title: 'Темп АКПП 1',
+    shortTitle: 'АКПП1',
+    cmd: '221001',
+    header: '7E1',
+    formula: 'A-40',
+    unit: '°C'
+  });
+  const p1 = app.profileManager.addCustomPidToProfile('obd2_uds_can11', {
+    id: 'oil_press_1',
+    title: 'Давл масла 1',
+    shortTitle: 'Масло1',
+    cmd: '221003',
+    header: '7E1',
+    formula: 'A*2',
+    unit: 'кПа'
+  }).profile;
+  assert.strictEqual(p1.customPids.length, 2, 'Two valid custom PIDs must be stored on profile');
 
   const origSetItem = ctx.localStorage.setItem;
   ctx.localStorage.setItem = () => {
@@ -350,9 +363,16 @@ test('P1 managers: Cyrillic IDs + QuotaExceededError + CSV BOM/bad formula, Spee
     throw err;
   };
   assert.throws(
-    () => app.profileManager.saveCustomProfile({ id: 'quota_test', name: 'Quota', protocolType: 'obd2', customPids: [] }),
+    () =>
+      app.profileManager.addCustomPidToProfile('obd2_auto', {
+        id: 'quota_pid',
+        title: 'Quota PID',
+        cmd: '221001',
+        formula: 'A-40',
+        unit: '°C'
+      }),
     /QuotaExceeded|памяти|переполнено/i,
-    'QuotaExceededError must propagate from saveCustomProfile'
+    'QuotaExceededError must propagate from addCustomPidToProfile'
   );
   ctx.localStorage.setItem = origSetItem;
 

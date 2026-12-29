@@ -49,10 +49,8 @@ import {
   hasAdcFrame,
   hasTelemetryFrame,
   isEngineRunning,
-  isEuro2Mode,
   peakRpm,
   rpm,
-  setEuro2Mode,
   speed,
   telemetryFrameSeq,
   temp,
@@ -195,7 +193,7 @@ describe('src/state/telemetry.ts', () => {
     }
   });
 
-  test('updates ADC channels and Euro-2 flag reactively', () => {
+  test('updates ADC channels reactively', () => {
     updateAdc({
       adc: {
         volt: 14.1,
@@ -217,9 +215,6 @@ describe('src/state/telemetry.ts', () => {
     expect(adcMaf.value).toBe(1.016);
     expect(adcVolt.value).toBe(14.1);
     expect(adcData.value.tps).toBe(0.48);
-
-    setEuro2Mode(true);
-    expect(isEuro2Mode.value).toBe(true);
   });
 });
 

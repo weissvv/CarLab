@@ -6,7 +6,7 @@
  *  2. Все записи `SENSOR_DEFINITIONS` (кроме системных вроде `dtcCount`) имеют виджет и доступны в UI.
  *  3. Все ключи `EcuFlags` покрыты `FLAGS_CATALOG`.
  *  4. Для каждого семейства ЭБУ (М73, ВАЗ CAN UDS, М86 CNG, ME17.9.7 CAN, М74 K-Line,
- *     ME17.9.7 K-Line, Январь 7.2 / 5.1, Bosch MP7.0, Микас 10.3 / 11 / 12 / 12.3,
+ *     ME17.9.7 K-Line, Январь 7.2 / 5.1, Bosch MP7.0,
  *     EMS3132, EMS3120/3125, VAG TP 2.0 ext/dsg, OBD-II) программно проверено, что все
  *     парсимые протоколом датчики, флаги и `customSensors` (кроме явно задокументированных
  *     внутренних/алиас-ключей) доступны в UI (панель / «Все датчики» / осциллограф / АЦП / паспорт).
@@ -19,7 +19,6 @@ import { beforeEach, describe, test } from 'vitest';
 import { loadCatalogProfile } from '../src/core/profiles-catalog/index.ts';
 import { BaseProtocol } from '../src/core/protocols/base.ts';
 import { ItelmaM73Protocol } from '../src/core/protocols/m73.ts';
-import { MikasFrameParsers, MikasKwpProtocol } from '../src/core/protocols/mikas-kwp.ts';
 import { Obd2Protocol } from '../src/core/protocols/obd2.ts';
 import { STANDARD_MODE01_PIDS } from '../src/core/protocols/obd2-pid-catalog.ts';
 import { VagTp20Protocol } from '../src/core/protocols/vag-tp20.ts';
@@ -813,90 +812,29 @@ describe('Step 7.2: Per-ECU-family sensor & customSensors UI coverage invariants
     });
   });
 
-  test('4) УАЗ ME17.9.71 CAN & ВАЗ ME17.9.7(1) CAN: all parsed frames fully covered in UI', async () => {
-    const sampleUaz620001 = new Uint8Array(67);
-    sampleUaz620001.set([0x62, 0x00, 0x01], 0);
-    sampleUaz620001[4] = 142; // 14.2 V
-    sampleUaz620001[5] = 184; // 90 C
-    const elmUaz = makeFakeElm((cmd) =>
-      cmd.replace(/\s+/g, '').toUpperCase() === '220001' ? encodeCan11IsoTp(sampleUaz620001) : 'OK'
+  test('4) ВАЗ ME17.9.7(1) CAN: all parsed frames fully covered in UI', async () => {
+    const sampleVaz620001 = new Uint8Array(64);
+    sampleVaz620001.set([0x62, 0x00, 0x01], 0);
+    sampleVaz620001[4] = 142; // 14.2 V
+    sampleVaz620001[6] = 184; // 90 C
+    const elmVaz = makeFakeElm((cmd) =>
+      cmd.replace(/\s+/g, '').toUpperCase() === '220001' ? encodeCan11IsoTp(sampleVaz620001) : 'OK'
     );
-    const uazProfile: VehicleProfile = {
-      id: 'uaz_me1797',
-      name: 'УАЗ ME17.9.71 CAN',
-      protocolType: 'vaz_ext',
-      ecuFamily: 'uaz_me1797'
-    };
-    const uazCanProto = new VazCanUdsProtocol(elmUaz, {
-      id: 'uaz_me1797',
-      ecuFamily: 'uaz_me1797'
-    });
-    uazCanProto.delay = async () => {};
-    await uazCanProto.initEcu();
-    const vazUaz = new VazExtendedProtocol(elmUaz, uazProfile);
-    vazUaz._canDelegate = uazCanProto;
-    vazUaz.detectedBus = 'CAN';
-    vazUaz.isInitialized = true;
 
-    const uazData = BaseProtocol.createEmptyData();
-    const u01 = new Uint8Array(67);
-    u01.set([0x62, 0x00, 0x01], 0);
-    for (let i = 3; i < u01.length; i++) u01[i] = 0x25;
-    assert.ok(VazCanFrameParsers.parseFrame220001(u01, uazData, { familyId: 'uaz_me1797' }));
-
-    const u02 = new Uint8Array(47);
-    u02.set([0x62, 0x00, 0x02], 0);
-    for (let i = 3; i < u02.length; i++) u02[i] = 0x15;
-    assert.ok(VazCanFrameParsers.parseFrame220002(u02, uazData, { familyId: 'uaz_me1797' }));
-
-    const u03 = new Uint8Array(28);
-    u03.set([0x62, 0x00, 0x03], 0);
-    for (let i = 3; i < u03.length; i++) u03[i] = 0x45;
-    assert.ok(VazCanFrameParsers.parseFrame220003(u03, uazData, { familyId: 'uaz_me1797' }));
-
-    const u06 = new Uint8Array(12);
-    u06.set([0x62, 0x00, 0x06], 0);
-    for (let i = 3; i < u06.length; i++) u06[i] = 0x22;
-    assert.ok(VazCanFrameParsers.parseFrame220006Me17(u06, uazData));
-
-    const u07 = new Uint8Array(32);
-    u07.set([0x62, 0x00, 0x07], 0);
-    for (let i = 3; i < u07.length; i++) u07[i] = 0x20;
-    assert.ok(VazCanFrameParsers.parseFrame220007(u07, uazData, { familyId: 'uaz_me1797' }));
-
-    const u0b = new Uint8Array([0x62, 0x00, 0x0b, 0x03, 0x00, 0x05, 0x40, 0x00]);
-    const cat = VazCanFrameParsers.parseFrame22000B(u0b, uazData, { familyId: 'uaz_me1797' });
-    assert.ok(cat && cat.me17CatDelta !== null);
-
-    assertFamilyCoverage({
-      familyName: 'УАЗ ME17.9.71 CAN',
-      profile: uazProfile,
-      protocol: vazUaz,
-      parsed: uazData,
-      documentedInternalCustomKeys: new Set(['egasCh1', 'egasCh2', 'egasCh3', 'egasCh4']),
-      passportCustomKeys: new Set([
-        'me17StatusFlags',
-        'me17CatCounter',
-        'me17CatDelta',
-        'me17CruiseState',
-        'me17CruiseMode'
-      ])
-    });
-
-    // ВАЗ Bosch ME17.9.7(1) CAN (`se.java`): 22 00 01/02/03/07 (без 22 00 06 и 22 00 0B)
+    // ВАЗ Bosch ME17.9.7(1) CAN (`se.java`): 22 00 01/02/03/07
     const vazProfile: VehicleProfile = {
       id: 'vaz_me1797',
       name: 'ВАЗ ME17.9.7 CAN',
       protocolType: 'vaz_ext',
       ecuFamily: 'vaz_me1797'
     };
-    const vazCanProto = new VazCanUdsProtocol(elmUaz, {
+    const vazCanProto = new VazCanUdsProtocol(elmVaz, {
       id: 'vaz_me1797',
       ecuFamily: 'vaz_me1797'
     });
     vazCanProto.delay = async () => {};
     await vazCanProto.initEcu();
-    const vazCanWrap = new VazExtendedProtocol(elmUaz, vazProfile);
+    const vazCanWrap = new VazExtendedProtocol(elmVaz, vazProfile);
     vazCanWrap._canDelegate = vazCanProto;
     vazCanWrap.detectedBus = 'CAN';
     vazCanWrap.isInitialized = true;
@@ -972,36 +910,8 @@ describe('Step 7.2: Per-ECU-family sensor & customSensors UI coverage invariants
     });
   });
 
-  test('6) УАЗ ME17.9.7 K-Line & ВАЗ ME17.9.7 K-Line: parsed sensors, misfires, ADC and flags fully covered in UI', () => {
-    // 6a) УАЗ Bosch ME17.9.7 / ME17.9.71 K-Line (встроенный АЦП + pedalPos + пропуски в 21 01)
-    const uazProfile: VehicleProfile = {
-      id: 'uaz_me1797',
-      name: 'УАЗ Bosch ME17.9.7 K-Line',
-      protocolType: 'vaz_ext',
-      ecuFamily: 'uaz_me1797'
-    };
-    const uazProto = new VazExtendedProtocol(dummyElm, uazProfile);
-    uazProto.detectedFamily = VAZ_ECU_FAMILIES.uaz_me1797;
-    uazProto.detectedBus = 'KLINE';
-    uazProto.isInitialized = true;
-
-    const uazData = BaseProtocol.createEmptyData();
-    const b01 = new Uint8Array(120);
-    b01.set([0x61, 0x01], 0);
-    for (let i = 2; i < b01.length; i++) b01[i] = 0x25;
-    b01[48] = 0x03;
-    b01[107] = 0x38;
-    b01[116] = 0x0f;
-    assert.ok(VazFrameParsers.parseMe1797KlineFrame2101(toHex(b01), uazData));
-
-    assertFamilyCoverage({
-      familyName: 'УАЗ ME17.9.7 K-Line',
-      profile: uazProfile,
-      protocol: uazProto,
-      parsed: uazData
-    });
-
-    // 6b) ВАЗ Bosch ME17.9.7(1) K-Line (карта М74: 21 01 / 02 / 03 / 07)
+  test('6) ВАЗ ME17.9.7 K-Line: parsed sensors, misfires, ADC and flags fully covered in UI', () => {
+    // ВАЗ Bosch ME17.9.7(1) K-Line (карта М74: 21 01 / 02 / 03 / 07)
     const vazProfile: VehicleProfile = {
       id: 'vaz_me1797',
       name: 'ВАЗ Bosch ME17.9.7 K-Line',
@@ -1142,123 +1052,6 @@ describe('Step 7.2: Per-ECU-family sensor & customSensors UI coverage invariants
       profile,
       protocol: wrap,
       parsed: delegate.latestData
-    });
-  });
-
-  test('9) Микас 10.3 / 11 / 12 CNG / 12.3: all parsed frames, flags, bifuel customSensors and ADC covered in UI', () => {
-    // 10.3
-    const m103Prof: VehicleProfile = {
-      id: 'mikas_10_3',
-      name: 'Микас 10.3',
-      protocolType: 'mikas_kwp',
-      ecuFamily: 'mikas_10_3'
-    };
-    const m103Proto = new MikasKwpProtocol(dummyElm, m103Prof);
-    const m103Bytes = new Uint8Array(44);
-    m103Bytes.set([0x61, 0x01], 0);
-    for (let i = 2; i < m103Bytes.length; i++) m103Bytes[i] = 0x25;
-    const m103Data = MikasFrameParsers.parseMikas103Frame2101(toHex(m103Bytes), {
-      variant: 'mikas103'
-    });
-    assert.ok(m103Data);
-    assertFamilyCoverage({
-      familyName: 'Микас 10.3',
-      profile: m103Prof,
-      protocol: m103Proto,
-      parsed: m103Data
-    });
-
-    // 11
-    const m11Prof: VehicleProfile = {
-      id: 'mikas_11_et',
-      name: 'Микас 11ET',
-      protocolType: 'mikas_kwp',
-      ecuFamily: 'mikas_11_et'
-    };
-    const m11Proto = new MikasKwpProtocol(dummyElm, m11Prof);
-    const m11Bytes = new Uint8Array(48);
-    m11Bytes.set([0x61, 0x01], 0);
-    for (let i = 2; i < m11Bytes.length; i++) m11Bytes[i] = 0x25;
-    const m11Data = MikasFrameParsers.parseMikas11Frame2101(toHex(m11Bytes));
-    assert.ok(m11Data);
-    assertFamilyCoverage({
-      familyName: 'Микас 11',
-      profile: m11Prof,
-      protocol: m11Proto,
-      parsed: m11Data
-    });
-
-    // 12 CNG (21 07 + 21 03 + 21 04 + 21 09)
-    const m12Prof: VehicleProfile = {
-      id: 'mikas_12_cng',
-      name: 'Микас 12 CNG',
-      protocolType: 'mikas_kwp',
-      ecuFamily: 'mikas_12_cng',
-      bifuel: true
-    };
-    const m12Proto = new MikasKwpProtocol(dummyElm, m12Prof);
-    const m12Data = BaseProtocol.createEmptyData();
-    const b07 = new Uint8Array(89);
-    b07.set([0x61, 0x07], 0);
-    for (let i = 2; i < b07.length; i++) b07[i] = 0x25;
-    assert.ok(MikasFrameParsers.parseMikas12Frame2107(toHex(b07), { target: m12Data }));
-
-    const b03 = new Uint8Array(28);
-    b03.set([0x61, 0x03], 0);
-    for (let i = 2; i < b03.length; i++) b03[i] = 0x40;
-    assert.ok(MikasFrameParsers.parseMikas12Frame2103(toHex(b03), { target: m12Data }));
-
-    const b04 = new Uint8Array(54);
-    b04.set([0x61, 0x04], 0);
-    for (let i = 2; i < b04.length; i++) b04[i] = 0x10;
-    assert.ok(MikasFrameParsers.parseMikas12Frame2104(toHex(b04), { target: m12Data }));
-
-    const b09 = new Uint8Array(46);
-    b09.set([0x61, 0x09], 0);
-    for (let i = 2; i < b09.length; i++) b09[i] = 0x20;
-    assert.ok(MikasFrameParsers.parseMikas12Frame2109(toHex(b09), { target: m12Data }));
-
-    assertFamilyCoverage({
-      familyName: 'Микас 12 CNG',
-      profile: m12Prof,
-      protocol: m12Proto,
-      parsed: m12Data,
-      documentedInternalCustomKeys: new Set([
-        // Внутренние raw-алиасы CNG АЦП (канонические ключи — cngAdc* в CNG_ADC_CHANNELS)
-        'mikas12_adc_gas_temp',
-        'mikas12_adc_gas_low_p',
-        'mikas12_adc_fuel_req',
-        'mikas12_adc_gas_level',
-        'mikas12_adc_gas_high_p',
-        'mikas12_adc_petrol_level',
-        'mikas12_adc_refuel_sw',
-        // Legacy-алиасы единиц измерения (канонические ключи — в MIKAS12_BIFUEL_CUSTOM_PIDS)
-        'mikas12_gas_pressure_kpa',
-        'mikas12_gas_low_pressure_mbar',
-        'mikas12_gas_rate',
-        'mikas12_gas_inj_us',
-        'mikas12_gas_inj_ms'
-      ])
-    });
-
-    // 12.3
-    const m123Prof: VehicleProfile = {
-      id: 'mikas_12_3',
-      name: 'Микас 12.3',
-      protocolType: 'mikas_kwp',
-      ecuFamily: 'mikas_12_3'
-    };
-    const m123Proto = new MikasKwpProtocol(dummyElm, m123Prof);
-    const m123Bytes = new Uint8Array(40);
-    m123Bytes.set([0x61, 0xe1], 0);
-    for (let i = 2; i < m123Bytes.length; i++) m123Bytes[i] = 0x25;
-    const m123Data = MikasFrameParsers.parseMikas123Frame21E1(toHex(m123Bytes));
-    assert.ok(m123Data);
-    assertFamilyCoverage({
-      familyName: 'Микас 12.3',
-      profile: m123Prof,
-      protocol: m123Proto,
-      parsed: m123Data
     });
   });
 

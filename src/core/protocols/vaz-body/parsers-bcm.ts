@@ -83,7 +83,7 @@ export function parseBcmPriora(raw2101: string): VazBodyParamItem[] {
     },
     {
       id: 'bcm_ign',
-      label: 'Зажигание',
+      label: 'Зажигание (кл. 15)',
       value: _onOff(ign),
       numericValue: ign ? 1 : 0,
       status: ign ? 'ok' : 'neutral'
@@ -125,7 +125,7 @@ export function parseBcmPriora(raw2101: string): VazBodyParamItem[] {
     },
     {
       id: 'lock_driver',
-      label: 'Замок двери водителя',
+      label: 'Блокировка двери водителя',
       value: drvLockOpen ? 'Разблокирован' : 'Заблокирован',
       numericValue: drvLockOpen ? 1 : 0
     },
@@ -177,7 +177,7 @@ export function parseBcmKalinaNorma(frames: Record<string, string>): VazBodyPara
       },
       {
         id: 'bcm_ign',
-        label: 'Зажигание',
+        label: 'Зажигание (кл. 15)',
         value: _onOff(ign),
         numericValue: ign ? 1 : 0,
         status: ign ? 'ok' : 'neutral'
@@ -291,7 +291,7 @@ export function parseBcmGrantaCan(frames: Record<string, string>): VazBodyParamI
     },
     {
       id: 'bcm_ign',
-      label: 'Зажигание',
+      label: 'Зажигание (кл. 15)',
       value: _onOff(ign),
       numericValue: ign ? 1 : 0,
       status: ign ? 'ok' : 'neutral'

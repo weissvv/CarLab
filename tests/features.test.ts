@@ -32,8 +32,7 @@ import {
   isAdcReferenceModalOpen,
   openAdcReferenceModal,
   resetAdcFeatureState,
-  supportsAdc,
-  toggleEuro2Mode
+  supportsAdc
 } from '../src/features/adc/index.ts';
 import {
   applyProfileContext,
@@ -85,7 +84,7 @@ import {
   setCapabilities,
   setConnectionState
 } from '../src/state/session.ts';
-import { adcHealth, isEuro2Mode } from '../src/state/telemetry.ts';
+import { adcHealth } from '../src/state/telemetry.ts';
 import { RawCommandLogger } from '../src/storage/raw-logger.ts';
 
 describe('src/features/terminal', () => {
@@ -260,7 +259,7 @@ describe('src/features/adc', () => {
     resetAdcFeatureState();
   });
 
-  test('gates ADC tab by protocol.capabilities.adc and evaluates 11 channels with Euro-2 & modal', () => {
+  test('gates ADC tab by protocol.capabilities.adc and evaluates 11 channels with modal', () => {
     expect(ADC_CHANNELS).toHaveLength(11);
 
     setCapabilities({ adc: false, obd2: true });
@@ -290,11 +289,6 @@ describe('src/features/adc', () => {
     expect(formatAdcChannelValue(ADC_CHANNELS[8], 12)).toBe('12 Ом');
     expect(formatAdcChannelValue(ADC_CHANNELS[0], null)).toBe('—');
 
-    toggleEuro2Mode(true);
-    expect(isEuro2Mode.value).toBe(true);
-    expect(adcHealth.value?.channels.o2_2.badgeText).toBe('Откл. (Евро-2)');
-    expect(adcHealth.value?.channels.o2Resist2.badgeText).toBe('Откл. (Евро-2)');
-
     openAdcReferenceModal();
     expect(isAdcReferenceModalOpen.value).toBe(true);
     closeAdcReferenceModal();
@@ -308,8 +302,8 @@ describe('src/features/actuators', () => {
     resetActuatorsFeatureState();
   });
 
-  test('exposes 41 actuator tests (14 base + M74.8/9 + ME17 + EMS31xx + Mikas 12 CNG gas + Mikas V8), capability-based gating, and vibro-tap geometry rules', async () => {
-    expect(ALL_ACTUATOR_TEST_IDS).toHaveLength(41);
+  test('exposes 21 actuator tests (14 base + M74.8/9 + EMS31xx), capability-based gating, and vibro-tap geometry rules', async () => {
+    expect(ALL_ACTUATOR_TEST_IDS).toHaveLength(21);
     expect(ALLOWED_ON_RUNNING_ENGINE.has('fan1_on')).toBe(true);
     expect(ALLOWED_ON_RUNNING_ENGINE.has('fan2_on')).toBe(true);
     expect(ALLOWED_ON_RUNNING_ENGINE.has('mil_test')).toBe(true);

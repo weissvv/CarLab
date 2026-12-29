@@ -1,7 +1,7 @@
 /**
  * Реактивный стор и фасад вкладки «Тесты механизмов и управление М73»:
  * регуляторы ХХ/РХХ/КПА, тесты ИМ и баланс цилиндров живут здесь;
- * сбросы ЭБУ + RCO вынесены в `resets-rco-store.ts`, сервис Микас — в `mikas-store.ts`.
+ * сбросы ЭБУ + RCO вынесены в `resets-rco-store.ts`.
  */
 
 import { batch, computed, signal } from '@preact/signals';
@@ -20,25 +20,6 @@ import {
   REGULATOR_DEF_MAP,
   type RegulatorKey
 } from './catalog';
-import {
-  adjustMikasCalibrationAction,
-  checkMikasThrottlePreconditionsAction,
-  mikasCalibrationBusy,
-  mikasCalibrationValues,
-  mikasServiceBusy,
-  mikasServiceLastResult,
-  mikasThrottleWizard,
-  mikasV8Enabled,
-  readMikasCalibrationAction,
-  releaseMikasCalibrationAction,
-  resetMikasServiceState,
-  resetMikasThrottleWizardAction,
-  runMikasServiceProcedureAction,
-  runMikasThrottleStep1Action,
-  runMikasThrottleStep2Action,
-  toggleMikasV8ModeAction,
-  writeMikasCalibrationAction
-} from './mikas-store';
 import {
   adjustRcoAction,
   applyRcoTemporaryAction,
@@ -74,41 +55,23 @@ export type {
 
 export {
   activeRegulatorKey,
-  adjustMikasCalibrationAction,
   adjustRcoAction,
   applyRcoTemporaryAction,
-  checkMikasThrottlePreconditionsAction,
-  mikasCalibrationBusy,
-  mikasCalibrationValues,
-  mikasServiceBusy,
-  mikasServiceLastResult,
-  mikasThrottleWizard,
-  mikasV8Enabled,
   rcoActive,
   rcoSaving,
   rcoValue,
-  readMikasCalibrationAction,
-  releaseMikasCalibrationAction,
   releaseRcoAction,
   resetConfigurationAction,
   resetControllerAction,
-  resetMikasThrottleWizardAction,
   resetWithInitAction,
-  runMikasServiceProcedureAction,
-  runMikasThrottleStep1Action,
-  runMikasThrottleStep2Action,
   saveRcoToEcuAction,
-  setRcoValueAction,
-  toggleMikasV8ModeAction,
-  writeMikasCalibrationAction
+  setRcoValueAction
 };
 
 const DEFAULT_REGULATOR_VALUES: Readonly<RegulatorValues> = Object.freeze({
   idleRpm: 880,
   rxx: 60,
-  purge: 20,
-  throttleOpen: 10,
-  gasReducerValve: 0
+  purge: 20
 });
 
 function resolveRegulatorRawByte(host: ActuatorsHost, key: RegulatorKey, value: number): number {
@@ -170,17 +133,16 @@ export function clearCylinderBalanceResultsAction(): void {
   cylinderBalanceResults.value = {};
 }
 
-export function adjustRegulatorAction(
+export function setRegulatorValueAction(
   host: ActuatorsHost,
   key: RegulatorKey,
-  delta: number
+  value: number
 ): number | null {
   const cfg = REGULATOR_DEF_MAP[key];
-  if (!cfg) return null;
+  if (!cfg || !Number.isFinite(value)) return null;
 
-  const current = regulatorValues.value[key];
-  const rawNext = Math.max(cfg.min, Math.min(cfg.max, current + delta));
-  const nextVal = cfg.step < 1 ? Math.round(rawNext * 1000) / 1000 : rawNext;
+  const clamped = Math.max(cfg.min, Math.min(cfg.max, value));
+  const nextVal = cfg.step < 1 ? Math.round(clamped * 1000) / 1000 : Math.round(clamped);
   regulatorValues.value = {
     ...regulatorValues.value,
     [key]: nextVal
@@ -193,6 +155,18 @@ export function adjustRegulatorAction(
     host.setForceRegulatorSend(true);
   }
   return nextVal;
+}
+
+export function adjustRegulatorAction(
+  host: ActuatorsHost,
+  key: RegulatorKey,
+  delta: number
+): number | null {
+  const cfg = REGULATOR_DEF_MAP[key];
+  if (!cfg) return null;
+
+  const current = regulatorValues.value[key];
+  return setRegulatorValueAction(host, key, current + delta);
 }
 
 /**
@@ -318,16 +292,6 @@ export async function applyRegulatorAction(host: ActuatorsHost, key: RegulatorKe
         'Внимание! Ручная регулировка разрешена только на стоянке (скорость 0 км/ч). При движении автомобиля управление блокируется в целях безопасности.';
       return;
     }
-    if (
-      (cfg.idHex === '55' || cfg.idHex === '82') &&
-      (!Number.isFinite(freshData.rpm) || freshData.rpm > 0)
-    ) {
-      pendingAlert =
-        cfg.idHex === '82'
-          ? 'Внимание! Ручное управление клапаном газового редуктора разрешено только при заглушенном двигателе (0 об/мин).'
-          : 'Внимание! Ручное открытие электронного дросселя разрешено только при заглушенном двигателе (0 об/мин).';
-      return;
-    }
     if (host.isOperationAborted(startTab)) {
       activeRegulatorKey.value = null;
       return;
@@ -376,7 +340,8 @@ export async function applyRegulatorAction(host: ActuatorsHost, key: RegulatorKe
 
 export async function releaseRegulatorAction(
   host: ActuatorsHost,
-  key: RegulatorKey
+  key: RegulatorKey,
+  options?: { silent?: boolean }
 ): Promise<void> {
   const cfg = REGULATOR_DEF_MAP[key];
   if (!cfg) return;
@@ -410,7 +375,17 @@ export async function releaseRegulatorAction(
     }
     return;
   }
+  const elm = host.getElm();
+  if (!elm?.isConnected) {
+    if (!options?.silent) {
+      host.showToast('Адаптер не подключен к автомобилю');
+    }
+    return;
+  }
   if (!host.isEcuChannelReady()) {
+    if (!options?.silent) {
+      host.showToast('Идёт подключение к автомобилю, подождите');
+    }
     return;
   }
   const activeProto = host.getActiveProtocol();
@@ -424,9 +399,8 @@ export async function releaseRegulatorAction(
   await host.stopPolling();
 
   try {
-    const elm = host.getElm();
     const proto = resolveActuatorProto(host, 'releaseActuatorControl');
-    if (elm?.isConnected && proto?.releaseActuatorControl) {
+    if (elm.isConnected && proto?.releaseActuatorControl) {
       const ok = await proto.releaseActuatorControl(idHex);
       if (ok === false) {
         elm.log(
@@ -475,17 +449,6 @@ export async function testActuatorAction(
   if (testType === 'starter_on') {
     confirmMsg =
       'ВНИМАНИЕ! Тест реле блокировки стартера.\n\nПеред запуском убедитесь, что коробка передач в НЕЙТРАЛИ, ручник затянут, двигатель заглушен (0 об/мин), а зажигание включено. Продолжить?';
-  } else if (testType === 'adapt_throttle') {
-    confirmMsg =
-      'ВНИМАНИЕ! Адаптация дроссельной заслонки.\n\nВыполнять строго на стоянке (0 км/ч) при ЗАГЛУШЕННОМ двигателе (0 об/мин) и включённом зажигании. Не нажимайте педаль газа во время процедуры. Запустить адаптацию?';
-  } else if (testType === 'diff_lock_on') {
-    confirmMsg =
-      'ВНИМАНИЕ! Тест привода блокировки дифференциала заднего моста УАЗ.\n\nВыполнять строго на стоянке (0 км/ч) при ЗАГЛУШЕННОМ двигателе (0 об/мин) и включённом зажигании. Убедитесь, что автомобиль на ровной площадке и ручник затянут. Запустить тест?';
-  } else if (testType === 'gas_switch_gas' || testType === 'gas_switch_petrol') {
-    confirmMsg = `ВНИМАНИЕ! Запрос переключения вида топлива ГБО (${testType === 'gas_switch_gas' ? 'ГАЗ' : 'БЕНЗИН'}).\n\nВыполнять строго на стоянке (0 км/ч) при заглушенном двигателе (0 об/мин) и включённом зажигании. Продолжить?`;
-  } else if (testType.startsWith('gas_')) {
-    confirmMsg =
-      'ВНИМАНИЕ! Проверка газового механизма ГБО.\n\nУбедитесь в отсутствии утечек газа и хорошей вентиляции. Выполнять строго на стоянке (0 км/ч) при заглушенном двигателе (0 об/мин). Запустить тест?';
   } else if (isIdleBalance) {
     confirmMsg =
       'Проверка баланса цилиндров: кратковременно отключить выбранную форсунку на 3 секунды для замера падения оборотов?\n\nАвтомобиль должен стоять (0 км/ч), педаль газа отпущена (холостой ход), обороты 500–1500 об/мин.';
@@ -501,20 +464,11 @@ export async function testActuatorAction(
     title:
       testType === 'starter_on'
         ? 'Тест реле стартера'
-        : testType === 'adapt_throttle'
-          ? 'Адаптация дросселя'
-          : testType === 'diff_lock_on'
-            ? 'Блокировка дифференциала'
-            : isIdleBalance
-              ? 'Баланс цилиндров (3 с)'
-              : 'Тест механизма',
-    confirmText: testType === 'adapt_throttle' ? 'Запустить адаптацию' : 'Запустить',
-    danger:
-      testType === 'starter_on' ||
-      testType === 'adapt_throttle' ||
-      testType === 'diff_lock_on' ||
-      testType.startsWith('gas_') ||
-      isIdleBalance
+        : isIdleBalance
+          ? 'Баланс цилиндров (3 с)'
+          : 'Тест механизма',
+    confirmText: 'Запустить',
+    danger: testType === 'starter_on' || isIdleBalance
   });
   if (!confirmed) return;
 
@@ -654,7 +608,6 @@ export function resetActuatorsFeatureState(): void {
     cylinderBalanceMode.value = false;
     cylinderBalanceResults.value = {};
     resetRcoState();
-    resetMikasServiceState();
   });
 }
 
@@ -662,5 +615,5 @@ registerLazyFeatureHooks({
   resetActuatorsFeatureState,
   syncActiveRegulatorKey: (key) => syncActiveRegulatorKey(key as RegulatorKey | null),
   releaseRegulator: (host, key) =>
-    releaseRegulatorAction(host as ActuatorsHost, key as RegulatorKey)
+    releaseRegulatorAction(host as ActuatorsHost, key as RegulatorKey, { silent: true })
 });

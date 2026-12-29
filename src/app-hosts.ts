@@ -7,7 +7,7 @@ import type { SessionController } from './core/session-controller';
 import type { SessionBannerLevel, SessionTabId } from './core/session-types';
 import type { AdapterDiagnosticsSummary, ElmTransportLike, UnitPreferences } from './core/types';
 import type { ActuatorsHost, ActuatorsProtocolLike } from './features/actuators/shared';
-import { type AdcHost, initEuro2Mode } from './features/adc/store';
+import type { AdcHost } from './features/adc/store';
 import {
   type ConnectionHost,
   initElmConnectionOptions,
@@ -393,7 +393,6 @@ export function createCarLabHosts(session: SessionController): CarLabHosts {
       session.setNativeBgAudioEnabled(nativeBgAudioEnabled.value);
       reloadRemovedCustomIdsFromStorage();
       reloadAllSensorsPrefsFromStorage();
-      initEuro2Mode();
       getLazyFeatureHooks().reloadSpeedTestFromStorage?.();
       oscEngine.reloadFromStorage();
       if (session.profileManager) {

@@ -91,7 +91,7 @@ export function NavbarHeader({ host, isEditMode }: NavbarHeaderProps) {
               id="btnVehicleProfile"
               class={obd2 ? 'profile-pill-btn profile-obd2' : 'profile-pill-btn'}
               type="button"
-              title="Выбор автомобиля (ВАЗ, ГАЗ, УАЗ, иномарки)"
+              title="Выбор автомобиля (ВАЗ / LADA, иномарки)"
               onClick={() => host.openVehicleProfileModal()}
             >
               <span id="vehicleProfileBadge">{profileBadgeText}</span>

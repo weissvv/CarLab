@@ -1,7 +1,6 @@
 import { afterEach, describe, expect, test, vi } from 'vitest';
 import { isBusyRepeatRequest21, sendWithBusyRetry } from '../src/core/protocols/kwp-frame.ts';
 import { ItelmaM73Protocol } from '../src/core/protocols/m73.ts';
-import { MikasKwpProtocol } from '../src/core/protocols/mikas-kwp.ts';
 import { IsoTpParser, Obd2Protocol } from '../src/core/protocols/obd2.ts';
 import { VazExtendedProtocol } from '../src/core/protocols/vaz.ts';
 import { VazCanUdsProtocol } from '../src/core/protocols/vaz-can-uds.ts';
@@ -300,8 +299,8 @@ describe('3. ISO-TP truncated multi-frame protection for truncated CAN ISO-TP re
   });
 });
 
-describe('4. Decoupling isObd2Mode() from native VAZ/Mikas K-Line and CAN UDS', () => {
-  test('Pure OBD-II vs native VAZ/Mikas K-Line and CAN UDS classification, keep-alive and status text', async () => {
+describe('4. Decoupling isObd2Mode() from native VAZ K-Line and CAN UDS', () => {
+  test('Pure OBD-II vs native VAZ K-Line and CAN UDS classification, keep-alive and status text', async () => {
     // 1. Чистый OBD-II
     const obd = await makeTestSession('obd2_auto');
     expect(obd.session.getActiveProtocol()).toBeInstanceOf(Obd2Protocol);
@@ -310,16 +309,7 @@ describe('4. Decoupling isObd2Mode() from native VAZ/Mikas K-Line and CAN UDS', 
     expect(obd.session.usesM73Pipeline()).toBe(false);
     expect(obd.session.getKeepAliveLabel()).toBe('01 00');
 
-    // 2. Микас K-Line
-    const mikas = await makeTestSession('mikas_auto');
-    expect(mikas.session.getActiveProtocol()).toBeInstanceOf(MikasKwpProtocol);
-    expect(mikas.session.isObd2Mode()).toBe(false);
-    expect(mikas.session.isKlineProtocol()).toBe(true);
-    expect(mikas.session.usesM73Pipeline()).toBe(false);
-    expect(mikas.session.getKeepAliveLabel()).toBe('3E01');
-    expect(mikas.session.getConnectedStatusText()).toContain('Микас');
-
-    // 3. Ранний ВАЗ K-Line (MP7.0 RADR=0x11 через делегат VazLegacyKlineProtocol)
+    // 2. Ранний ВАЗ K-Line (MP7.0 RADR=0x11 через делегат VazLegacyKlineProtocol)
     const legacy = await makeTestSession('vaz_mp70');
     const legacyHost = legacy.session.getActiveProtocol() as unknown as VazExtendedProtocol;
     const mp70Delegate = new VazLegacyKlineProtocol(legacy.elm, { ecuFamily: 'vaz_mp70' });
@@ -357,12 +347,12 @@ describe('4. Decoupling isObd2Mode() from native VAZ/Mikas K-Line and CAN UDS', 
     expect(vaz.session.getKeepAliveLabel()).toBe('01 00');
   });
 
-  test('K-Line Mikas uses fast tryFastKlineReinit on bus loss instead of full AT Z initEcu', async () => {
+  test('K-Line VAZ uses fast tryFastKlineReinit on bus loss instead of full AT Z initEcu', async () => {
     let fastReinitCalls = 0;
     let fullInitCalls = 0;
     const elm = createMockElm({ profile: 'm73' });
-    const mikas = new MikasKwpProtocol(elm);
-    mikas.initEcu = async () => {
+    const vaz = new VazExtendedProtocol(elm, { id: 'vaz_j72', ecuFamily: 'vaz_j72' });
+    vaz.initEcu = async () => {
       fullInitCalls++;
       return true;
     };
@@ -370,8 +360,8 @@ describe('4. Decoupling isObd2Mode() from native VAZ/Mikas K-Line and CAN UDS', 
     const ctx = {
       elm,
       m73: new ItelmaM73Protocol(elm),
-      protocol: mikas,
-      activeProfile: { id: 'gaz_uaz_mikas', name: 'Микас', shortBadge: 'Микас' },
+      protocol: vaz,
+      activeProfile: { id: 'vaz_j72', name: 'Январь 7.2', shortBadge: 'Я7.2' },
       logger: { isRecording: false, records: [], resetCadence() {} },
       currentTab: 'tab-dtc',
       isPolling: true,
@@ -382,12 +372,12 @@ describe('4. Decoupling isObd2Mode() from native VAZ/Mikas K-Line and CAN UDS', 
       callbacks: {},
       getVisibilityState: () => 'visible',
       delay: async () => {},
-      getActiveProtocol: () => mikas,
+      getActiveProtocol: () => vaz,
       isObd2Mode: () => false,
       isKlineProtocol: () => true,
       usesM73Pipeline: () => false,
       getKeepAliveLabel: () => '3E01',
-      getConnectedStatusText: () => 'Подключено (Микас 10.3)',
+      getConnectedStatusText: () => 'Подключено (Январь 7.2)',
       logSys: () => {},
       setConnectionStatus: () => {},
       setLinkHealth: () => {},
@@ -422,10 +412,10 @@ describe('4. Decoupling isObd2Mode() from native VAZ/Mikas K-Line and CAN UDS', 
     expect(fullInitCalls).toBe(0);
   });
 
-  test('Service-tab keep-alive error reports real TesterPresent command (3E01), not OBD-II (01 00)', async () => {
-    const { elm, session } = await makeTestSession('mikas_auto');
-    const mikas = session.getActiveProtocol();
-    mikas.checkEcuAlive = async () => false;
+  test('Service-tab keep-alive error reports real TesterPresent command (3E), not OBD-II (01 00)', async () => {
+    const { elm, session } = await makeTestSession('vaz_m74');
+    const vaz = session.getActiveProtocol();
+    vaz.checkEcuAlive = async () => false;
 
     const loggedErrors: string[] = [];
     session.currentTab = 'tab-dtc';
@@ -455,7 +445,7 @@ describe('4. Decoupling isObd2Mode() from native VAZ/Mikas K-Line and CAN UDS', 
     }
 
     expect(loggedErrors.length).toBeGreaterThan(0);
-    expect(loggedErrors[0]).toContain('TesterPresent (3E01)');
+    expect(loggedErrors[0]).toContain('TesterPresent (3E)');
     expect(loggedErrors[0]).not.toContain('OBD-II keep-alive');
   });
 });

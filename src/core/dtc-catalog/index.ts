@@ -24,7 +24,6 @@ import {
   VAZ_SRS_DTC_DICT
 } from './vaz-body-chassis';
 import {
-  GAZ_UAZ_ZAZ_DTC_DICT,
   M73_DTC_DICTIONARY,
   VAZ_ENGINE_EXTRA_DTC_DICT,
   VAZ_POWERTRAIN_DTC_DICT
@@ -45,7 +44,7 @@ export type DtcSystem =
   | 'glonass'
   | 'multimedia'
   | 'parktronic';
-export type DtcBrand = 'vaz' | 'gaz' | 'uaz' | 'zaz' | 'generic';
+export type DtcBrand = 'vaz' | 'generic';
 
 export interface DtcLookupContext {
   system?: DtcSystem;
@@ -159,9 +158,6 @@ function _fallbackDescription(baseCode: string, context?: DtcLookupContext): str
       return 'Диагностический код кузовного блока ВАЗ';
     }
   }
-  if (brand === 'gaz' || brand === 'uaz' || brand === 'zaz') {
-    return 'Диагностический код контроллера Микас / ГАЗ / УАЗ / ЗАЗ';
-  }
 
   const grp = baseCode[0];
   if (grp === 'P') return 'Код неисправности силовой установки (OBD-II)';
@@ -203,24 +199,7 @@ function _resolveBaseDtc(
   }
 
   // 2. Приоритет по марке автомобиля для ДВС / контекстно-независимых запросов
-  if (brand === 'gaz' || brand === 'uaz' || brand === 'zaz') {
-    if (GAZ_UAZ_ZAZ_DTC_DICT[baseCode]) {
-      return { description: GAZ_UAZ_ZAZ_DTC_DICT[baseCode], found: true, source: 'brand' };
-    }
-    if (M73_DTC_DICTIONARY[baseCode]) {
-      return { description: M73_DTC_DICTIONARY[baseCode], found: true, source: 'vaz_engine' };
-    }
-    if (VAZ_ENGINE_EXTRA_DTC_DICT[baseCode]) {
-      return {
-        description: VAZ_ENGINE_EXTRA_DTC_DICT[baseCode],
-        found: true,
-        source: 'vaz_engine'
-      };
-    }
-    if (OBD2_DTC_DICTIONARY[baseCode]) {
-      return { description: OBD2_DTC_DICTIONARY[baseCode], found: true, source: 'obd2_base' };
-    }
-  } else if (brand === 'vaz') {
+  if (brand === 'vaz') {
     if (M73_DTC_DICTIONARY[baseCode]) {
       return { description: M73_DTC_DICTIONARY[baseCode], found: true, source: 'vaz_engine' };
     }
@@ -268,9 +247,6 @@ function _resolveBaseDtc(
     }
     if (!sys && VAZ_BODY_DTC_DICT[baseCode]) {
       return { description: VAZ_BODY_DTC_DICT[baseCode], found: true, source: 'vaz_body' };
-    }
-    if (GAZ_UAZ_ZAZ_DTC_DICT[baseCode]) {
-      return { description: GAZ_UAZ_ZAZ_DTC_DICT[baseCode], found: true, source: 'brand' };
     }
   }
 
@@ -350,7 +326,6 @@ export function formatDtcWithSymptom(
 
 export {
   FTB_SYMPTOMS,
-  GAZ_UAZ_ZAZ_DTC_DICT,
   lookupFtbSymptom,
   M73_DTC_DICTIONARY,
   normalizeFtbHex,

@@ -15,8 +15,6 @@ import {
   parseFrame22000CCng,
   parseFrame22200D,
   parseFrame220004Cng,
-  parseFrame220004Me17,
-  parseFrame220006Me17,
   parseM86ExtraDid,
   parseUdsDtcs5902
 } from './parsers-ext';
@@ -31,8 +29,6 @@ export const VazCanFrameParsers = {
   parseFrame22000B,
   parseFrame220004Cng,
   parseFrame22000CCng,
-  parseFrame220006Me17,
-  parseFrame220004Me17,
   parseFrame22200D,
   parseM86ExtraDid,
   parseUdsDtcs5902

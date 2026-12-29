@@ -1,5 +1,5 @@
 /**
- * Типы и группы диагностики кузовных, шасси и трансмиссионных блоков ВАЗ / ГАЗ / УАЗ.
+ * Типы и группы диагностики кузовных, шасси и трансмиссионных блоков ВАЗ / LADA.
  */
 
 import type { DtcCode } from '../../types';
@@ -35,7 +35,7 @@ export const VAZ_BODY_GROUPS: readonly VazBodyGroup[] = Object.freeze([
   'Мультимедиа / Ассистенты'
 ]);
 
-export type VazBodyBrand = 'ВАЗ' | 'ГАЗ' | 'УАЗ';
+export type VazBodyBrand = 'ВАЗ';
 
 export type VazBodyParserKind =
   | 'abs_b80'
@@ -58,7 +58,6 @@ export type VazBodyParserKind =
   | 'ccs_priora'
   | 'ccs_panasonic'
   | 'ccs_halla'
-  | 'ccs_uaz'
   | 'ccs_visteon_lux_none'
   | 'ccs_visteon_superlux_can'
   | 'ccs_vesta_can'

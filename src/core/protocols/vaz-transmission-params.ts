@@ -900,7 +900,7 @@ export function parseAmtZfCanFrames(frames: Record<string, string>): Transmissio
       const val = round1(s16be(d, 0) * 0.01);
       out.push({
         id: 'amt_sel_current',
-        label: 'Ток привода выбора',
+        label: 'Ток актуатора выбора передачи',
         value: `${val.toFixed(1)} А`,
         numericValue: val,
         unit: 'А',
@@ -914,7 +914,7 @@ export function parseAmtZfCanFrames(frames: Record<string, string>): Transmissio
       const val = round1(s16be(d, 0) * 0.01);
       out.push({
         id: 'amt_shift_current',
-        label: 'Ток привода включения',
+        label: 'Ток актуатора включения передачи',
         value: `${val.toFixed(1)} А`,
         numericValue: val,
         unit: 'А',
@@ -1159,7 +1159,7 @@ export function parseAmtZfCanFrames(frames: Record<string, string>): Transmissio
       const val = u24be(d, 0);
       out.push({
         id: 'amt_odometer',
-        label: 'Пробег (память TCU)',
+        label: 'Пробег (память ЭБУ АМТ)',
         value: `${val} км`,
         numericValue: val,
         unit: 'км',
@@ -1176,7 +1176,7 @@ export function parseAmtZfCanFrames(frames: Record<string, string>): Transmissio
       const mode = decodeAmtTcuMode(d[0]);
       out.push({
         id: 'amt_tcu_mode',
-        label: 'Режим работы TCU',
+        label: 'Режим работы ЭБУ АМТ (TCU)',
         value: mode.text,
         numericValue: d[0] & 0x0f,
         status: mode.status,
@@ -1497,7 +1497,7 @@ export function parseAmtZfCanFrames(frames: Record<string, string>): Transmissio
       const c = d[0];
       out.push({
         id: 'amt_lv2_monitor',
-        label: 'Мониторинг безопасности TCU',
+        label: 'Мониторинг безопасности ЭБУ АМТ (TCU)',
         value: c === 0 ? 'Норма (нет ошибок)' : `Событие LV2 #${c}`,
         numericValue: c,
         status: c === 0 ? 'ok' : 'warn',
@@ -2001,7 +2001,7 @@ export function parseJatcoAyk3CanFrames(
     const shiftSw = (p[72] & 0x20) !== 0;
     all.push({
       id: 'jatco_od_off',
-      label: 'Кнопка O/D OFF',
+      label: 'Кнопка O/D OFF (откл. 4-й передачи)',
       value: onOff(odOff),
       numericValue: odOff ? 1 : 0,
       status: odOff ? 'info' : 'neutral',

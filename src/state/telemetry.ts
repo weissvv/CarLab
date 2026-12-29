@@ -126,7 +126,6 @@ export const adcValvePurge = signal<number | null>(null);
 
 export const adcHealth = signal<AdcEvaluationResult | null>(null);
 export const hasAdcFrame = signal<boolean>(false);
-export const isEuro2Mode = signal<boolean>(false);
 
 export const hasTelemetryFrame = computed<boolean>(() => telemetryFrameSeq.value > 0);
 export const isEngineRunning = computed<boolean>(() => rpm.value > 300);
@@ -344,10 +343,6 @@ export function resetAdcFrame(): void {
   });
 }
 
-export function setEuro2Mode(enabled: boolean): void {
-  isEuro2Mode.value = Boolean(enabled);
-}
-
 export function setPeakRpm(value: number): void {
   const safe = toFiniteNumber(value, 0);
   peakRpm.value = Math.max(safe, 0);
@@ -421,7 +416,6 @@ export function resetTelemetryState(): void {
     adcValvePurge.value = null;
     adcHealth.value = null;
     hasAdcFrame.value = false;
-    isEuro2Mode.value = false;
   });
 }
 
@@ -490,14 +484,12 @@ export const telemetryStore = {
   adcValvePurge,
   adcHealth,
   hasAdcFrame,
-  isEuro2Mode,
   hasTelemetryFrame,
   isEngineRunning,
   updateTelemetry,
   updateAdc,
   setAdcHealth,
   resetAdcFrame,
-  setEuro2Mode,
   setPeakRpm,
   resetTelemetryState
 };

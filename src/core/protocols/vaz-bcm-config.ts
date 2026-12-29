@@ -23,23 +23,14 @@ import {
   hexMapToRawSlots,
   hexToUint8Array,
   rawSlotsToHexMap,
-  validateBcmConfigValue,
   validateBcmConfigValues
 } from './vaz-bcm/codec';
 import {
   BCM_CONFIG_SCHEMAS,
-  type BcmConfigBooleanParam,
-  type BcmConfigDiffItem,
-  type BcmConfigEncodeResult,
-  type BcmConfigEnumOption,
-  type BcmConfigEnumParam,
   type BcmConfigMismatch,
   type BcmConfigModuleId,
-  type BcmConfigNumberParam,
-  type BcmConfigParamBase,
   type BcmConfigParamSpec,
   type BcmConfigReadResult,
-  type BcmConfigSchema,
   type BcmConfigValue,
   type BcmConfigValues,
   type BcmConfigWriteOptions,
@@ -51,18 +42,10 @@ import { VazBodyScanner } from './vaz-body-modules';
 import { decodeUdsNrc } from './vaz-transmission-service';
 
 export type {
-  BcmConfigBooleanParam,
-  BcmConfigDiffItem,
-  BcmConfigEncodeResult,
-  BcmConfigEnumOption,
-  BcmConfigEnumParam,
   BcmConfigMismatch,
   BcmConfigModuleId,
-  BcmConfigNumberParam,
-  BcmConfigParamBase,
   BcmConfigParamSpec,
   BcmConfigReadResult,
-  BcmConfigSchema,
   BcmConfigValue,
   BcmConfigValues,
   BcmConfigWriteOptions,
@@ -85,7 +68,6 @@ export {
   hexToUint8Array,
   isBcmConfigSupported,
   rawSlotsToHexMap,
-  validateBcmConfigValue,
   validateBcmConfigValues
 };
 

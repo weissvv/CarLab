@@ -6,10 +6,8 @@ export { AllSensorsPanel } from './AllSensorsModal';
 export {
   allSensorsVisibleIds,
   buildAllSensorsRows,
-  closeAllSensorsModal,
   filterAllSensorRows,
   formatAllSensorsSnapshotText,
-  openAllSensorsModal,
   reloadAllSensorsPrefsFromStorage,
   resetAllSensorsState,
   resolveAllSensorsPollIds,

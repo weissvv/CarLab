@@ -414,7 +414,15 @@ export async function applyRcoTemporaryAction(host: ActuatorsHost): Promise<bool
 export async function releaseRcoAction(host: ActuatorsHost): Promise<void> {
   rcoActive.value = false;
   const elm = host.getElm();
-  if (!elm?.isConnected || !host.isEcuChannelReady() || host.isActuatorBusy()) return;
+  if (!elm?.isConnected) {
+    host.showToast('Адаптер не подключен к автомобилю');
+    return;
+  }
+  if (!host.isEcuChannelReady()) {
+    host.showToast('Идёт подключение к автомобилю, подождите');
+    return;
+  }
+  if (host.isActuatorBusy()) return;
 
   host.beginBusyOperation(false);
   const prevPolling = host.isPollingOrShouldBeConnected();

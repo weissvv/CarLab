@@ -1,6 +1,6 @@
 /**
  * Сканер и транспортный клиент кузовных, шасси и трансмиссионных блоков
- * ВАЗ / ГАЗ / УАЗ по K-Line (ISO 14230) и CAN 11-bit 500 кбод (ISO-TP / UDS).
+ * ВАЗ / LADA по K-Line (ISO 14230) и CAN 11-bit 500 кбод (ISO-TP / UDS).
  */
 
 import { type DtcSystem, lookupDtc as lookupCatalogDtc } from '../../dtc-catalog';

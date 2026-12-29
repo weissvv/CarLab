@@ -53,7 +53,6 @@ export interface AdcEvaluationInput {
   adc: AdcRawInput | null | undefined;
   latestData?: AdcFrame2101Snapshot | null;
   lastFrame2101At?: number | null;
-  isEuro2Mode?: boolean;
   adcProfile?: AdcProfileKind;
   state?: Partial<AdcWindowState> | null;
   options?: AdcEvaluationOptions | null;
@@ -84,7 +83,6 @@ export interface AdcEvaluationResult {
   isRunning: boolean;
   hasFresh2101: boolean;
   isColdWarmup: boolean;
-  isEuro2Mode: boolean;
   channels: {
     maf: AdcChannelResult;
     tps: AdcChannelResult;
@@ -218,7 +216,6 @@ export function evaluateAdcHealth(input: AdcEvaluationInput): AdcEvaluationResul
     typeof input.options?.nowMs === 'number' && Number.isFinite(input.options.nowMs)
       ? input.options.nowMs
       : Date.now();
-  const isEuro2Mode = Boolean(input.isEuro2Mode);
   const adcProfile: AdcProfileKind = input.adcProfile || 'm73_hfm5';
   const isCanUdsProfile =
     adcProfile === 'vaz_can_uds' ||
@@ -822,16 +819,7 @@ export function evaluateAdcHealth(input: AdcEvaluationInput): AdcEvaluationResul
   // 7. Датчик кислорода 2 (после катализатора)
   const o2_2V = toFinite(adc.o2_2);
   let o2_2: AdcChannelResult;
-  if (isEuro2Mode) {
-    o2_2OutSince = 0;
-    o2_2 = buildChannel(
-      o2_2V,
-      'neutral',
-      'Откл. (Евро-2)',
-      'Исключён из оценки (режим Евро-2 без катализатора)',
-      0
-    );
-  } else if (o2_2V === null) {
+  if (o2_2V === null) {
     o2_2OutSince = 0;
     o2_2 = buildChannel(
       null,
@@ -970,15 +958,7 @@ export function evaluateAdcHealth(input: AdcEvaluationInput): AdcEvaluationResul
 
   // 9–10. Подогрев датчиков кислорода 1 и 2
   const o2Resist1 = evalHeaterResist(adc.o2Resist1, 'датчик кислорода 1', isRunning);
-  const o2Resist2 = isEuro2Mode
-    ? buildChannel(
-        toFinite(adc.o2Resist2),
-        'neutral',
-        'Откл. (Евро-2)',
-        'Исключён из оценки (режим Евро-2 без катализатора)',
-        0
-      )
-    : evalHeaterResist(adc.o2Resist2, 'датчик кислорода 2', isRunning);
+  const o2Resist2 = evalHeaterResist(adc.o2Resist2, 'датчик кислорода 2', isRunning);
 
   // 11. Клапан продувки бака (В)
   const vpV = toFinite(adc.valvePurge);
@@ -1068,7 +1048,6 @@ export function evaluateAdcHealth(input: AdcEvaluationInput): AdcEvaluationResul
     isRunning,
     hasFresh2101,
     isColdWarmup,
-    isEuro2Mode,
     channels: {
       maf,
       tps,

@@ -7,11 +7,6 @@ import { ElmBusTracker } from '../src/core/elm-bus-tracker.ts';
 import { FormulaEngine } from '../src/core/formula-engine.ts';
 import { extractCanNegativeResponse, extractCanPayload } from '../src/core/protocols/can-codec.ts';
 import { ItelmaM73Protocol } from '../src/core/protocols/m73.ts';
-import {
-  _extractNegativeNrc,
-  detectKwpSecurityAccessDenied
-} from '../src/core/protocols/mikas/codec.ts';
-import { MikasKwpProtocol } from '../src/core/protocols/mikas-kwp.ts';
 import { extractStandardObdDtcs } from '../src/core/protocols/obd2/decoders.ts';
 import { IsoTpParser } from '../src/core/protocols/obd2/framing.ts';
 import { Obd2Protocol } from '../src/core/protocols/obd2.ts';
@@ -36,11 +31,6 @@ import type { SessionInternalContext } from '../src/core/session-types.ts';
 import { SpeedTestEngine } from '../src/core/speed-test.ts';
 import type { ElmTransportLike } from '../src/core/types.ts';
 import { VehicleProfileManager } from '../src/core/vehicle-profiles.ts';
-import {
-  runMikasThrottleStep1Action,
-  runMikasThrottleStep2Action
-} from '../src/features/actuators/mikas-store.ts';
-import type { ActuatorsHost } from '../src/features/actuators/shared.ts';
 import { evaluateAndStoreAdcHealth } from '../src/features/adc/store.ts';
 import {
   clearAllHistoryAction,
@@ -301,13 +291,8 @@ describe('Audit regressions: Critical & High fixes', () => {
     expect(elm.sent).not.toContain('B10');
   });
 
-  test('H-6: MikasKwpProtocol and VazLegacyKlineProtocol handle 7F 11 78 and catch as uncertain with isInitialized=false', async () => {
+  test('H-6: VazLegacyKlineProtocol handles 7F 11 78 and catch as uncertain with isInitialized=false', async () => {
     const elmPending = makeScriptedElm((cmd) => (cmd === '1101' ? '7F 11 78' : 'OK'));
-    const mikas = new MikasKwpProtocol(elmPending);
-    mikas.isInitialized = true;
-    expect(await mikas.resetWithInit()).toBe('uncertain');
-    expect(mikas.isInitialized).toBe(false);
-
     const legacy = new VazLegacyKlineProtocol(elmPending);
     legacy.isInitialized = true;
     expect(await legacy.resetWithInit()).toBe('uncertain');
@@ -317,10 +302,10 @@ describe('Audit regressions: Critical & High fixes', () => {
       if (cmd === '1101') throw new Error('timeout');
       return 'OK';
     });
-    const mikas2 = new MikasKwpProtocol(elmErr);
-    mikas2.isInitialized = true;
-    expect(await mikas2.resetWithInit()).toBe('uncertain');
-    expect(mikas2.isInitialized).toBe(false);
+    const legacy2 = new VazLegacyKlineProtocol(elmErr);
+    legacy2.isInitialized = true;
+    expect(await legacy2.resetWithInit()).toBe('uncertain');
+    expect(legacy2.isInitialized).toBe(false);
   });
 
   test('H-7: VehicleProfileManager & Obd2Protocol reject non-read-only diagnostic SIDs', () => {
@@ -332,35 +317,41 @@ describe('Audit regressions: Critical & High fixes', () => {
       }
     });
 
-    const obdbProf = mgr.importObdbJson(
-      JSON.stringify({
-        commands: [
-          { cmd: { '22': '0100' }, signals: [{ id: 'safe_sig', name: 'Safe', fmt: { len: 8 } }] },
-          {
-            cmd: { '11': '01' },
-            signals: [{ id: 'reset_ecu', name: 'DangerReset', fmt: { len: 8 } }]
-          },
-          {
-            cmd: { '2F': '1203FF' },
-            signals: [{ id: 'io_ctrl', name: 'DangerIO', fmt: { len: 8 } }]
-          }
-        ]
-      }),
-      'SafetyTest'
-    );
-    expect(obdbProf.customPids.map((p) => p.cmd)).toEqual(['220100']);
-
-    const torqueProf = mgr.importTorqueCsv(
-      [
-        'Name,ShortName,ModeAndPID,Equation,Min Value,Max Value,Units,Header',
-        'SafeTemp,TMP,220102,A-40,-40,215,°C,7E0',
-        'EvilReset,RST,1101,A,0,255,,7E0',
-        'EvilClear,CLR,14FFFFFF,A,0,255,,7E0',
-        'EvilWrite,WRT,2E1234,A,0,255,,7E0'
-      ].join('\n'),
-      'TorqueSafety'
-    );
-    expect(torqueProf.customPids.map((p) => p.cmd)).toEqual(['220102']);
+    const addedSafe = mgr.addCustomPidToProfile('obd2_auto', {
+      id: 'safe_sig',
+      title: 'Safe',
+      cmd: '220100',
+      formula: 'A-40',
+      unit: '°C'
+    });
+    expect(addedSafe.pid.cmd).toBe('220100');
+    expect(() =>
+      mgr.addCustomPidToProfile('obd2_auto', {
+        id: 'reset_ecu',
+        title: 'DangerReset',
+        cmd: '1101',
+        formula: 'A',
+        unit: ''
+      })
+    ).toThrow(/read-only/i);
+    expect(() =>
+      mgr.addCustomPidToProfile('obd2_auto', {
+        id: 'io_ctrl',
+        title: 'DangerIO',
+        cmd: '2F1203FF',
+        formula: 'A',
+        unit: ''
+      })
+    ).toThrow(/read-only/i);
+    expect(() =>
+      mgr.addCustomPidToProfile('obd2_auto', {
+        id: 'evil_write',
+        title: 'DangerWrite',
+        cmd: '2E1234',
+        formula: 'A',
+        unit: ''
+      })
+    ).toThrow(/read-only/i);
 
     const obd = new Obd2Protocol(makeFakeElm(), {
       id: 'evil',
@@ -531,23 +522,19 @@ describe('Audit regressions: Critical & High fixes', () => {
 
   test('M-13: KWP clearDtcCodes accepts valid 1-byte positive response 54', async () => {
     const elm = makeScriptedElm((cmd) => (cmd === '14FF00' || cmd === '140000' ? '54' : 'OK'));
-    const mikas = new MikasKwpProtocol(elm);
-    expect(await mikas.clearDtcCodes()).toBe(true);
-
     const legacy = new VazLegacyKlineProtocol(elm);
     expect(await legacy.clearDtcCodes()).toBe(true);
   });
 
-  test('M-14: generic DTC lookup does not return VAZ/Mikas descriptions', async () => {
+  test('M-14: generic DTC lookup does not return VAZ descriptions', async () => {
     await ensureDtcCatalogLoaded();
     const desc = lookupDtc('P1570', { brand: 'generic' });
     expect(desc).not.toContain('Иммобилайзер');
     expect(desc).not.toContain('АПС');
-    expect(desc).not.toContain('Микас');
   });
 
   test('Wave 1 H1: VazCanUdsProtocol.setActuatorSetpoint enforces forceSafetyRead while regulator bus is active', async () => {
-    let speedKmh = 0;
+    const speedKmh = 0;
     let rpmVal = 0;
     const encodeIsoTp = (payload: Uint8Array): string => {
       const hex = (n: number) => n.toString(16).toUpperCase().padStart(2, '0');
@@ -602,79 +589,9 @@ describe('Audit regressions: Critical & High fixes', () => {
       proto.setActuatorSetpoint('55', 25, { keepBusConfig: true, forceSafetyRead: true })
     ).rejects.toThrow(/0 об\/мин/);
 
-    rpmVal = 0;
-    speedKmh = 20;
-    await expect(
-      proto.setActuatorSetpoint('42', 100, { keepBusConfig: true, forceSafetyRead: true })
-    ).rejects.toThrow(/движении/);
-  });
-
-  test('Wave 1 H3: Mikas throttle calibration steps require fresh 0 km/h and 0 rpm and release active regulator', async () => {
-    let step1Called = 0;
-    let step2Called = 0;
-    let releasedId: string | null = null;
-    let freshSample: { speed: number; rpm: number } | null = { speed: 12, rpm: 0 };
-    let activeReg: { key: 'idleRpm'; idHex: '42'; rawByte: number } | null = {
-      key: 'idleRpm',
-      idHex: '42',
-      rawByte: 100
-    };
-
-    const host = {
-      getElm: () => ({ isConnected: true, log: () => {} }),
-      getActiveProtocol: () => ({
-        startThrottleCalibrationStep1: async () => {
-          step1Called += 1;
-          return { phase: 'awaiting_pedal_cycle', stepIndex: 2, message: 'ok' };
-        },
-        finishThrottleCalibrationStep2: async () => {
-          step2Called += 1;
-          return { phase: 'completed', stepIndex: 3, message: 'done' };
-        },
-        releaseActuatorControl: async (id: string) => {
-          releasedId = id;
-          return true;
-        }
-      }),
-      getM73Protocol: () => null,
-      getCurrentTab: () => 'tab-actuators',
-      isEcuChannelReady: () => true,
-      isActuatorBusy: () => false,
-      isPollingOrShouldBeConnected: () => false,
-      isOperationAborted: () => false,
-      getActiveRegulator: () => activeReg,
-      setActiveRegulator: (r: typeof activeReg) => {
-        activeReg = r;
-      },
-      resetRegHoldFailCount: () => {},
-      beginBusyOperation: () => {},
-      stopPolling: async () => {},
-      finishBusy: async () => {},
-      readFresh2101ForSafety: async () => freshSample,
-      showToast: () => {},
-      showConfirm: async () => true
-    } as unknown as ActuatorsHost;
-
-    // 1) При движении (12 км/ч) шаг 1 заблокирован, но активный регулятор возвращён ЭБУ
-    const blocked1 = await runMikasThrottleStep1Action(host);
-    expect(blocked1?.phase).toBe('preconditions_failed');
-    expect(step1Called).toBe(0);
-    expect(releasedId).toBe('42');
-
-    // 2) При запущенном ДВС (900 об/мин) шаг 2 заблокирован
-    freshSample = { speed: 0, rpm: 900 };
-    const blocked2 = await runMikasThrottleStep2Action(host);
-    expect(blocked2?.phase).toBe('preconditions_failed');
-    expect(step2Called).toBe(0);
-
-    // 3) При свежих 0 км/ч и 0 об/мин оба шага разрешены
-    freshSample = { speed: 0, rpm: 0 };
-    const ok1 = await runMikasThrottleStep1Action(host);
-    expect(ok1?.phase).toBe('awaiting_pedal_cycle');
-    expect(step1Called).toBe(1);
-    const ok2 = await runMikasThrottleStep2Action(host);
-    expect(ok2?.phase).toBe('completed');
-    expect(step2Called).toBe(1);
+    expect(
+      await proto.setActuatorSetpoint('42', 100, { keepBusConfig: true, forceSafetyRead: true })
+    ).toBe(true);
   });
 
   test('Wave 1 H4: AMT & Jatco transmission actions fail-closed when readFresh2101ForSafety fails or is missing', async () => {
@@ -904,7 +821,7 @@ describe('Audit regressions: Critical & High fixes', () => {
     expect(parsed.entries.carlab_active_profile_id_v1).toBe('vaz_m86');
 
     const map = new Map<string, string>([
-      ['m73_euro2_mode', 'true'],
+      ['m73_autorecord', 'true'],
       ['unrelated_key', 'keep_me']
     ]);
     const mem = {
@@ -918,7 +835,7 @@ describe('Audit regressions: Critical & High fixes', () => {
     };
     restoreSettingsBackup(parsed, mem);
     expect(map.get('carlab_active_profile_id_v1')).toBe('vaz_m86');
-    expect(map.has('m73_euro2_mode')).toBe(false);
+    expect(map.has('m73_autorecord')).toBe(false);
     expect(map.get('unrelated_key')).toBe('keep_me');
   });
 
@@ -1034,7 +951,7 @@ describe('Audit regressions: Critical & High fixes', () => {
     expect(dtcs07.map((d) => d.code)).toEqual(['P0301', 'P0302', 'P0303', 'P0304']);
   });
 
-  test('P0 H-1: positive CAN/KWP payloads containing 7F <SID> xx never trigger false NRC or MikasSecurityAccessError', () => {
+  test('P0 H-1: positive CAN/KWP payloads containing 7F <SID> xx never trigger false NRC', () => {
     // CAN UDS 59 02 FF (DTC list) со статус-байтом 0x7F перед кодом 19 01 -> даёт байты 7F 19 01 внутри payload
     const dtcPositiveCan = '7E8 10 0B 59 02 FF 01 02 00\r\n7E8 21 7F 19 01 00 08 00 00';
     expect(_extractCanNegativeResponse(dtcPositiveCan, '19')).toBeNull();
@@ -1045,15 +962,6 @@ describe('Audit regressions: Critical & High fixes', () => {
     expect(_extractCanNegativeResponse(ioPositiveCan, '2F')).toBeNull();
     // А реальный отказ CAN 7F 2F 22 (в т.ч. после 7F 2F 78) по-прежнему распознаётся
     expect(_extractCanNegativeResponse('7E8 03 7F 2F 78\r\n7E8 03 7F 2F 22', '2F')?.nrc).toBe(0x22);
-
-    // Микас 61 07 (100+ байт телеметрии), внутри которой случайно оказались байты 7F 21 33
-    const mikasTelemetry = `6107${'00'.repeat(12)}7F2133${'00'.repeat(30)}`;
-    expect(detectKwpSecurityAccessDenied(mikasTelemetry)).toBeNull();
-    expect(_extractNegativeNrc(mikasTelemetry, '21')).toBeNull();
-    // Реальные 7F 21 33 и 7F 21 78 + 7F 21 33 по-прежнему распознаются
-    expect(detectKwpSecurityAccessDenied('7F 21 33')?.nrcHex).toBe('33');
-    expect(detectKwpSecurityAccessDenied('7F 21 78 7F 21 33')?.nrcHex).toBe('33');
-    expect(_extractNegativeNrc('7F 21 78 7F 21 22', '21')).toBe('22');
 
     // ВАЗ Legacy K-Line: положительный кадр с 7F 21 22 внутри игнорируется, а 7F 30 78 + 7F 30 22 возвращает '22'
     expect(
@@ -1285,17 +1193,7 @@ describe('Audit regressions: Critical & High fixes', () => {
     }
   });
 
-  test('P2 M-1..M-5: protocol safety guards, multi-ECU AT H0 framing, and VAG TP 2.0 seq/mask hardening', async () => {
-    // M-1: MikasKwpProtocol.resetWithInit блокируется при RPM > 0 и для Микас 11 (не только Микас 12)
-    const mikasElm = makeScriptedElm(() => 'OK');
-    const mikas = new MikasKwpProtocol(mikasElm, {
-      id: 'mikas_11',
-      name: 'Микас 11',
-      ecuFamily: 'mikas_11'
-    });
-    mikas.latestData.rpm = 850;
-    await expect(mikas.resetWithInit()).rejects.toThrow(/заблокирован/i);
-
+  test('P2 M-4..M-5: multi-ECU AT H0 framing and VAG TP 2.0 seq/mask hardening', async () => {
     // M-4: два ЭБУ при AT H0 с ELM_SEQ не смешиваются в одном ключе DEFAULT
     const multiEcuAtH0 = '00A\r0:490201313233\r1:343536373839\r00A\r0:490201414243\r1:444546474849';
     const parsedMulti = IsoTpParser.parse(multiEcuAtH0, 'CAN_11BIT', '09');
@@ -1342,7 +1240,7 @@ describe('Audit regressions: Critical & High fixes', () => {
       }
     };
     mem.set('carlab_bcm_config_backups_v1', JSON.stringify({ bcm_41: { savedAt: 1 } }));
-    const exported = exportSettingsBackup(storage, 'v70.2');
+    const exported = exportSettingsBackup(storage, 'v70.3');
     expect(exported.entries.carlab_bcm_config_backups_v1).toBeDefined();
 
     // Восстанавливаем старый бэкап без ключа ЦБКЭ — локальный снимок ЦБКЭ должен сохраниться

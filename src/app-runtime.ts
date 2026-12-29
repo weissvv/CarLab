@@ -14,7 +14,6 @@ import type { CustomPidDef, VehicleProfile } from './core/types';
 import { VehicleProfileManager } from './core/vehicle-profiles';
 import {
   evaluateAndStoreAdcHealth,
-  initEuro2Mode,
   resetAdcPending,
   resetAdcWindowState
 } from './features/adc/store';
@@ -289,7 +288,6 @@ export function createCarLabRuntime(): CarLabRuntime {
   }
 
   setPlatformContext(isNative, elm.transportType || (isNative ? 'ble' : 'web-ble'));
-  initEuro2Mode();
   session.applyProtocolCapabilities();
 
   logger.onStatsUpdate = (stats) => {

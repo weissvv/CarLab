@@ -25,7 +25,7 @@ import type {
   UnitPreferences,
   VehicleProfile
 } from '../../core/types';
-import { closeModal, isModalOpen, openModal, showToast } from '../../state/modals';
+import { isModalOpen, showToast } from '../../state/modals';
 import { getObdSource, type OscProtocolHint } from './osc-channels';
 
 export const ALL_SENSORS_UPDATE_ONLY_VISIBLE_KEY = 'carlab_all_sensors_update_only_visible_v1';
@@ -187,21 +187,6 @@ export function setWidgetGalleryTab(tab: WidgetGalleryTab): void {
   });
 }
 
-export function openAllSensorsModal(): void {
-  batch(() => {
-    allSensorsSearchQuery.value = '';
-    allSensorsVisibleIds.value = [];
-    widgetGalleryTab.value = 'sensors';
-  });
-  openModal('widgetGallery');
-}
-
-export function closeAllSensorsModal(): void {
-  closeModal('widgetGallery');
-  closeModal('allSensors');
-  allSensorsVisibleIds.value = [];
-}
-
 export function setAllSensorsUpdateOnlyVisible(enabled: boolean): void {
   const val = Boolean(enabled);
   allSensorsUpdateOnlyVisible.value = val;
@@ -267,9 +252,7 @@ export function resolveAllSensorsPollIds(params: {
 }
 
 export function getAllSensorsActivePollIds(): string[] | null | undefined {
-  const isSensorsViewOpen =
-    isModalOpen('allSensors') ||
-    (isModalOpen('widgetGallery') && widgetGalleryTab.value === 'sensors');
+  const isSensorsViewOpen = isModalOpen('widgetGallery') && widgetGalleryTab.value === 'sensors';
   return resolveAllSensorsPollIds({
     isOpen: isSensorsViewOpen,
     updateOnlyVisible: allSensorsUpdateOnlyVisible.value,
@@ -338,7 +321,7 @@ const OBD_DERIVED_SPECS: readonly DerivedSensorSpec[] = [
   {
     id: 'boostKpa',
     targetField: 'boostKpa',
-    title: 'Давление наддува',
+    title: 'Давление наддува / разрежение (Boost)',
     unit: 'кПа',
     decimals: 1,
     category: 'air',
@@ -347,7 +330,7 @@ const OBD_DERIVED_SPECS: readonly DerivedSensorSpec[] = [
   {
     id: 'maf',
     targetField: 'maf',
-    title: 'Расход воздуха (расчётный)',
+    title: 'Массовый расход воздуха (ДМРВ, расчётный)',
     unit: 'кг/ч',
     decimals: 1,
     category: 'air',
@@ -356,7 +339,7 @@ const OBD_DERIVED_SPECS: readonly DerivedSensorSpec[] = [
   {
     id: 'fuelRate',
     targetField: 'fuelRate',
-    title: 'Мгновенный расход топлива (расчётный)',
+    title: 'Часовой расход топлива (расчётный)',
     unit: 'л/ч',
     decimals: 2,
     category: 'fuel',
@@ -372,7 +355,7 @@ const OBD_DERIVED_SPECS: readonly DerivedSensorSpec[] = [
   {
     id: 'fuelInst100',
     targetField: 'fuelInst100',
-    title: 'Мгновенный расход на 100 км',
+    title: 'Мгновенный расход топлива (л/100км)',
     unit: 'л/100км',
     decimals: 1,
     category: 'fuel',
@@ -389,7 +372,7 @@ const OBD_DERIVED_SPECS: readonly DerivedSensorSpec[] = [
   {
     id: 'fuelAvg100',
     targetField: 'fuelAvg100',
-    title: 'Средний расход за поездку',
+    title: 'Средний расход топлива за поездку',
     unit: 'л/100км',
     decimals: 1,
     category: 'fuel',
@@ -406,7 +389,7 @@ const OBD_DERIVED_SPECS: readonly DerivedSensorSpec[] = [
   {
     id: 'cycleAir',
     targetField: 'cycleAir',
-    title: 'Цикловой воздух',
+    title: 'Цикловой расход воздуха (ЦРВ)',
     unit: 'мг/такт',
     decimals: 1,
     category: 'air',
@@ -590,7 +573,7 @@ export function buildAllSensorsRows(params: {
     return rows;
   }
 
-  // Не-OBD профили (ВАЗ М73 / K-Line / Микас / VAG TP 2.0)
+  // Не-OBD профили (ВАЗ М73 / K-Line / VAG TP 2.0)
   for (const def of SENSOR_DEFINITIONS) {
     const allowedByGroup = !def.groups || def.groups.includes(group);
     const allowedByExtra = extraSensorIds.has(def.id);

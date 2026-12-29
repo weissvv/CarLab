@@ -1,5 +1,5 @@
 /**
- * Агрегатор парсеров живых параметров кузовных и вспомогательных блоков ВАЗ / ГАЗ / УАЗ.
+ * Агрегатор парсеров живых параметров кузовных и вспомогательных блоков ВАЗ / LADA.
  */
 
 import { parseAmtZfCanFrames, parseJatcoAyk3CanFrames } from '../vaz-transmission-params';
@@ -22,7 +22,6 @@ import {
   parseCcsKalina,
   parseCcsPanasonic,
   parseCcsPriora,
-  parseCcsUaz,
   parseCcsVestaCan,
   parseCcsVisteonSuperluxCan
 } from './parsers-climate';
@@ -52,7 +51,6 @@ export const VazBodyFrameParsers = {
   parseCcsPriora,
   parseCcsPanasonic,
   parseCcsHalla,
-  parseCcsUaz,
   parseCcsVisteonSuperluxCan,
   parseCcsVestaCan,
   parseBcmPrioraMdvButtons,
@@ -163,8 +161,6 @@ export const VazBodyFrameParsers = {
         return this.parseCcsPanasonic(frames['2101'] || '');
       case 'ccs_halla':
         return this.parseCcsHalla(frames['2101'] || '');
-      case 'ccs_uaz':
-        return this.parseCcsUaz(frames['2101'] || '');
       case 'ccs_visteon_superlux_can':
         return this.parseCcsVisteonSuperluxCan(frames);
       case 'ccs_vesta_can':

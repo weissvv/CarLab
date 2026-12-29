@@ -45,7 +45,7 @@ export interface VibroTapHandlers {
 function findRegulatorButton(target: EventTarget | null): HTMLButtonElement | null {
   if (!target || typeof (target as Element).closest !== 'function') return null;
   const el = (target as Element).closest(
-    'button[data-reg-release], button[data-reg-apply], button[data-reg-adjust]'
+    'button[data-reg-release], button[data-reg-apply], button[data-reg-adjust], button[data-reg-read]'
   );
   return el as HTMLButtonElement | null;
 }

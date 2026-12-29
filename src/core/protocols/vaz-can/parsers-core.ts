@@ -4,7 +4,7 @@
 
 import type { Recorder2105Data, TelemetryData } from '../../types';
 import { BaseProtocol } from '../base';
-import { isUazMe17CanFamily, isVazMe17Family } from '../vaz-firmware-registry';
+import { isVazMe17Family } from '../vaz-firmware-registry';
 import { parseRecorder2105Bytes } from '../vaz-recorder';
 import type { VazCanParse220001Options } from './catalog';
 import { _extractUdsPayload, _round1, _round2, _round3, _s8, _s16be, _u16be } from './codec';
@@ -12,7 +12,6 @@ import { _extractUdsPayload, _round1, _round2, _round3, _s8, _s16be, _u16be } fr
 /**
  * Определяет наличие данных ДАД (MAP) в кадре `62 00 01`:
  * - М74 CAN MAP / М86: `p[62..63] / 16.0` кПа;
- * - УАЗ Bosch ME17.9.71 CAN (`wf.java`): `p[62..63] / 256.0` кПа;
  * - ВАЗ Bosch ME17.9.7(1) CAN (`se.java`, до `p[59]`): MAP отсутствует.
  */
 export function detectMapFrom220001(
@@ -23,13 +22,12 @@ export function detectMapFrom220001(
   const raw = _extractUdsPayload(rawOrBytes, '22', 0x62, 0x00, 0x01);
   if (!raw || raw.length < 65) return false;
   const p = raw.subarray(1);
-  const divisor = isUazMe17CanFamily(opts?.familyId) ? 256 : 16;
-  const mapKpa = _u16be(p[62], p[63]) / divisor;
+  const mapKpa = _u16be(p[62], p[63]) / 16;
   return mapKpa >= 10 && mapKpa <= 260;
 }
 
 /**
- * Разбирает основной кадр `22 00 01` -> `62 00 01 ...` (М74 CAN / М74 CAN MAP / М75 / М86 / ВАЗ и УАЗ ME17.9.7 CAN).
+ * Разбирает основной кадр `22 00 01` -> `62 00 01 ...` (М74 CAN / М74 CAN MAP / М75 / М86 / ВАЗ ME17.9.7 CAN).
  */
 export function parseFrame220001(
   rawOrBytes: string | Uint8Array,
@@ -44,209 +42,109 @@ export function parseFrame220001(
   const d = target || BaseProtocol.createEmptyData();
   if (!d.customSensors) d.customSensors = {};
 
-  // Только УАЗ ME17.9.71 CAN (`wf.java`) использует компактную раскладку со сдвигом -1;
-  // ВАЗ ME17.9.7(1) CAN (`se.java`) идёт в унифицированную ветку М74/М75/М86/B17.
-  const isUazMe1797Can = isUazMe17CanFamily(opts?.familyId);
+  // Унифицированная карта UDS `62 00 01` для М74 CAN / М74 CAN MAP / М75 CAN / М86 / ВАЗ ME17.9.7(1) CAN (`se`/`zl`/`kl`/`dn`/`un.java`)
+  d.dtcCount = p[2] || 0;
+  d.voltage = _round2(p[3] / 10);
+  d.temp = _round1(_u16be(p[4], p[5]) * 0.75 - 48);
+  d.rpm = Math.round(_u16be(p[6], p[7]) * 0.25);
+  d.speed = Math.round(p[8] * 1.25);
+  d.spark = _round1(_s8(p[9]) * 0.75);
+  d.injTime = _round2(_u16be(p[10], p[11]) * 0.00634);
+  d.throttle = _round1((_u16be(p[12], p[13]) * 100) / 4096);
+  d.customSensors.pedalPos = _round1((_u16be(p[14], p[15]) * 100) / 65536);
+  d.frlLoad = _round2((_u16be(p[16], p[17]) * 75) / 3200);
+  // OpenDiag `param_129` (`p[18..19] / 10`): массовый расход воздуха (кг/ч)
+  d.maf = _round1(_u16be(p[18], p[19]) / 10);
+  // OpenDiag `param_205` (`p[20] / 256 + 0.5`): заданное значение коэффициента лямбда
+  d.targetLambda = _round3(p[20] / 256 + 0.5);
+  d.o2Volt = _round3(p[21] / 200);
+  d.o2Period = _round2(p[22] / 100);
+  d.o2Volt2 = _round3(p[23] / 200);
+  // OpenDiag `param_209` (`p[24..25] / 32768`): текущий коэффициент коррекции впрыска (STFT)
+  d.lambdaCorr = _round3(_u16be(p[24], p[25]) / 32768);
+  d.stft = _round1((d.lambdaCorr - 1) * 100);
+  d.altitudeFactor = _round3(p[26] / 64);
+  d.addAdapt = _round3((_s16be(p[27], p[28]) * 4) / 10000);
+  // OpenDiag `param_211` (`p[29..30] / 32768`): мультипликативная адаптация смеси (LTFT)
+  d.multAdapt = _round3(_u16be(p[29], p[30]) / 32768);
+  d.ltft = _round1((d.multAdapt - 1) * 100);
+  // OpenDiag `param_212` (`p[31]` s8/4096): I-часть ДК; `param_213` (`p[32]` u8/256): старение нейтрализатора
+  d.customSensors.o2RegI = _round3(_s8(p[31]) / 4096);
+  d.customSensors.catAgingFactor = _round3(p[32] / 256);
+  d.fuelRate = _round2(_u16be(p[33], p[34]) * 0.00215);
+  if (p.length > 35) d.intakeTemp = _round1(p[35] * 0.75 - 48);
+  if (p.length > 37) d.purgeRate = _round1((_u16be(p[36], p[37]) * 100) / 65536);
+  // OpenDiag `param_217` (`p[38..39] / 16384`): концентрация топлива в адсорбере (0..2.0)
+  if (p.length > 39) d.customSensors.purgeFuelConc = _round3(_u16be(p[38], p[39]) / 16384);
+  if (p.length > 40) d.sparkRetard = _round1(_s8(p[40]) * 0.75);
+  if (p.length > 41) d.idleTarget = p[41] * 10;
+  if (p.length > 43) d.idleAdapt = _round2((_s16be(p[42], p[43]) * 100) / 32768);
+  // OpenDiag `param_220` (`p[44..45] / 10`): нормальная утечка воздуха через дроссель (кг/ч)
+  if (p.length > 45) d.customSensors.throttleAirLeak = _round1(_u16be(p[44], p[45]) / 10);
+  if (p.length > 47) d.idleTorqueI = _round2((_s16be(p[46], p[47]) * 100) / 32768);
+  if (p.length > 49) d.idleTorquePD = _round2((_s16be(p[48], p[49]) * 100) / 32768);
+  if (p.length > 50) d.tempAtStart = _round1(p[50] * 0.75 - 48);
 
-  if (isUazMe1797Can) {
-    // УАЗ Bosch ME17.9.71 CAN VS35/VS36 (`wf.java` I1): 1-байтная температура p[4], сдвиг -1
-    // Примечание: в `wf.java` `p[2]` не является счётчиком DTC.
-    d.voltage = _round2(p[3] / 10);
-    d.temp = _round1(p[4] * 0.75 - 48);
-    d.rpm = Math.round(_u16be(p[5], p[6]) * 0.25);
-    d.speed = Math.round(p[7] * 1.25);
-    d.spark = _round1(_s8(p[8]) * 0.75);
-    d.injTime = _round2(_u16be(p[9], p[10]) * 0.00634);
-    d.throttle = _round1((_u16be(p[11], p[12]) * 100) / 4096);
-    d.customSensors.pedalPos = _round1((_u16be(p[13], p[14]) * 100) / 65536);
-    d.frlLoad = _round2((_u16be(p[15], p[16]) * 75) / 3200);
-    // `wf.java` case 9 (`p[17..18] / 10`): массовый расход воздуха (кг/ч)
-    d.maf = _round1(_u16be(p[17], p[18]) / 10);
-    // `wf.java` case 10 (`p[19] / 256 + 0.5`): заданное значение коэффициента лямбда
-    d.targetLambda = _round3(p[19] / 256 + 0.5);
-    d.o2Volt = _round3((_u16be(p[20], p[21]) * 5) / 1000);
-    d.o2Period = _round2(p[22] / 100);
-    d.o2Volt2 = _round3((_u16be(p[23], p[24]) * 5) / 1000);
-    // `wf.java` case 14 (`p[25..26] / 32768`): текущий коэффициент коррекции впрыска (STFT)
-    d.lambdaCorr = _round3(_u16be(p[25], p[26]) / 32768);
-    d.stft = _round1((d.lambdaCorr - 1) * 100);
-    d.altitudeFactor = _round3(p[27] / 64);
-    d.addAdapt = _round3((_s16be(p[28], p[29]) * 4) / 10000);
-    // `wf.java` case 17 (`p[30..31] / 32768`): мультипликативная адаптация смеси (LTFT)
-    d.multAdapt = _round3(_u16be(p[30], p[31]) / 32768);
-    d.ltft = _round1((d.multAdapt - 1) * 100);
-    // `wf.java` case 18 (`p[32]` s8/4096): I-часть регулирования по ДК; case 19 (`p[33]` u8/256): старение катализатора
-    if (p.length > 32) d.customSensors.o2RegI = _round3(_s8(p[32]) / 4096);
-    if (p.length > 33) d.customSensors.catAgingFactor = _round3(p[33] / 256);
-    if (p.length > 35) d.fuelRate = _round2(_u16be(p[34], p[35]) * 0.00216);
-    if (p.length > 36) d.intakeTemp = _round1(p[36] * 0.75 - 48);
-    if (p.length > 38) d.airTargetIdle = _round2(_u16be(p[37], p[38]) / 640);
-    // `wf.java` case 23 (`p[39..40]` s16be/16384): концентрация топлива в адсорбере (0..2.0)
-    if (p.length > 40) d.customSensors.purgeFuelConc = _round3(_s16be(p[39], p[40]) / 16384);
-    if (p.length > 41) d.idleTarget = p[41] * 10;
-    if (p.length > 43) d.idleAdapt = _round2((_s16be(p[42], p[43]) * 100) / 32768);
-    // `wf.java` case 26 (`p[44..45] / 10`): нормальная утечка воздуха через дроссель (кг/ч)
-    if (p.length > 45) d.customSensors.throttleAirLeak = _round1(_u16be(p[44], p[45]) / 10);
-    if (p.length > 47) d.idleTorqueI = _round2((_s16be(p[46], p[47]) * 100) / 32768);
-    if (p.length > 49) d.idleTorquePD = _round2((_s16be(p[48], p[49]) * 100) / 32768);
-    if (p.length > 50) d.tempAtStart = _round1(p[50] * 0.75 - 48);
+  // Флаги готовности и состояния ЭБУ (`kl`/`se`/`zl`/`dn`/`un.java`: p[51], p[53], p[54], p[55])
+  if (p.length > 51 && d.readiness) {
+    const rd = p[51];
+    d.readiness.cat = (rd & 0x01) !== 0;
+    d.readiness.purge = (rd & 0x04) !== 0;
+    d.readiness.o2 = (rd & 0x20) !== 0;
+    d.readiness.o2Heater = (rd & 0x40) !== 0;
+  }
+  if (p.length > 53 && d.flags) {
+    const fRelays = p[53];
+    d.flags.fuelPump = (fRelays & 0x01) !== 0;
+    d.flags.acRequest = (fRelays & 0x08) !== 0;
+    d.flags.acAllowed = (fRelays & 0x10) !== 0;
+    d.flags.fan1 = (fRelays & 0x40) !== 0;
+    d.flags.fan2 = (fRelays & 0x80) !== 0;
+  }
+  if (p.length > 54 && d.flags) {
+    const fState = p[54];
+    d.flags.idle = (fState & 0x01) !== 0;
+    d.flags.fullLoad = (fState & 0x02) !== 0;
+    d.flags.purgeActive = (fState & 0x04) !== 0;
+    d.flags.o2Ready = (fState & 0x08) !== 0;
+    d.flags.lambda = (fState & 0x10) !== 0;
+    d.flags.o2_2_ready = (fState & 0x20) !== 0;
+    d.flags.o2_2_loop = (fState & 0x40) !== 0;
+    d.flags.baseAdapt = (fState & 0x80) !== 0;
+  }
+  if (p.length > 55 && d.flags) {
+    const fMon = p[55];
+    d.flags.fuelCut = (fMon & 0x01) !== 0;
+    d.flags.knock = (fMon & 0x02) !== 0;
+    d.flags.misfirePaused = (fMon & 0x08) !== 0;
+    d.flags.roughRoadFlag = (fMon & 0x10) !== 0;
+    d.flags.mil = (fMon & 0x80) !== 0;
+  }
+  if (p.length > 57) {
+    const w56 = _u16be(p[56], p[57]);
+    d.timeSinceReset = w56 * 6;
+    d.timeSinceResetHours = _round1(w56 / 10);
+  }
+  if (p.length > 59) {
+    d.ecuChecksum = _u16be(p[58], p[59]);
+  }
 
-    // Флаги готовности и состояния ЭБУ УАЗ ME17.9.71 CAN (`wf.java`: p[51], p[52], p[53], p[54])
-    if (p.length > 51 && d.readiness) {
-      const rd = p[51];
-      d.readiness.cat = (rd & 0x01) !== 0;
-      d.readiness.o2 = (rd & 0x20) !== 0;
-      d.readiness.o2Heater = (rd & 0x40) !== 0;
-    }
-    if (p.length > 52 && d.flags) {
-      const fRelays = p[52];
-      d.flags.fuelPump = (fRelays & 0x01) !== 0;
-      d.flags.acRequest = (fRelays & 0x08) !== 0;
-      d.flags.acAllowed = (fRelays & 0x10) !== 0;
-      d.flags.fan1 = (fRelays & 0x40) !== 0;
-      d.flags.fan2 = (fRelays & 0x80) !== 0;
-    }
-    if (p.length > 53 && d.flags) {
-      const fState = p[53];
-      d.flags.idle = (fState & 0x01) !== 0;
-      d.flags.purgeActive = (fState & 0x04) !== 0;
-      d.flags.o2Ready = (fState & 0x08) !== 0;
-      d.flags.lambda = (fState & 0x10) !== 0;
-      d.flags.o2_2_ready = (fState & 0x20) !== 0;
-      d.flags.o2_2_loop = (fState & 0x40) !== 0;
-      d.flags.baseAdapt = (fState & 0x80) !== 0;
-    }
-    if (p.length > 54 && d.flags) {
-      const fMon = p[54];
-      d.flags.fuelCut = (fMon & 0x01) !== 0;
-      d.flags.knock = (fMon & 0x02) !== 0;
-      d.flags.misfirePaused = (fMon & 0x08) !== 0;
-      d.flags.roughRoadFlag = (fMon & 0x10) !== 0;
-      d.flags.mil = (fMon & 0x80) !== 0;
-    }
-    if (p.length > 56) {
-      const w55 = _u16be(p[55], p[56]);
-      d.timeSinceReset = w55 * 6;
-      d.timeSinceResetHours = _round1(w55 / 10);
-    }
-    if (p.length > 58) {
-      d.ecuChecksum = _u16be(p[57], p[58]);
-    }
-    // `wf.java` case 66 (`p[62..63] / 256.0`): абсолютное давление во впускном коллекторе ДАД (кПа)
+  // ДАД (М74 CAN MAP / М86): p[62..63] — абсолютное давление (кПа), p[64..65] — барометрическое (кПа)
+  if (!isVazMe17Family(opts?.familyId)) {
     if (p.length > 63) {
-      const mapVal = _round1(_u16be(p[62], p[63]) / 256);
+      const mapVal = _round1(_u16be(p[62], p[63]) / 16);
       if (opts?.isMap || (mapVal >= 10 && mapVal <= 260)) {
         d.mapKpa = mapVal;
       }
-      if (d.mapKpa > 0) {
-        d.boostKpa = _round1(d.mapKpa - (d.baroKpa > 0 ? d.baroKpa : 101.3));
+    }
+    if (p.length > 65) {
+      const baroVal = _round1(_u16be(p[64], p[65]) / 16);
+      if (baroVal >= 50 && baroVal <= 120) {
+        d.baroKpa = baroVal;
       }
     }
-  } else {
-    // Унифицированная карта UDS `62 00 01` для М74 CAN / М74 CAN MAP / М75 CAN / М86 / ВАЗ ME17.9.7(1) CAN (`se`/`zl`/`kl`/`dn`/`un.java`)
-    d.dtcCount = p[2] || 0;
-    d.voltage = _round2(p[3] / 10);
-    d.temp = _round1(_u16be(p[4], p[5]) * 0.75 - 48);
-    d.rpm = Math.round(_u16be(p[6], p[7]) * 0.25);
-    d.speed = Math.round(p[8] * 1.25);
-    d.spark = _round1(_s8(p[9]) * 0.75);
-    d.injTime = _round2(_u16be(p[10], p[11]) * 0.00634);
-    d.throttle = _round1((_u16be(p[12], p[13]) * 100) / 4096);
-    d.customSensors.pedalPos = _round1((_u16be(p[14], p[15]) * 100) / 65536);
-    d.frlLoad = _round2((_u16be(p[16], p[17]) * 75) / 3200);
-    // OpenDiag `param_129` (`p[18..19] / 10`): массовый расход воздуха (кг/ч)
-    d.maf = _round1(_u16be(p[18], p[19]) / 10);
-    // OpenDiag `param_205` (`p[20] / 256 + 0.5`): заданное значение коэффициента лямбда
-    d.targetLambda = _round3(p[20] / 256 + 0.5);
-    d.o2Volt = _round3(p[21] / 200);
-    d.o2Period = _round2(p[22] / 100);
-    d.o2Volt2 = _round3(p[23] / 200);
-    // OpenDiag `param_209` (`p[24..25] / 32768`): текущий коэффициент коррекции впрыска (STFT)
-    d.lambdaCorr = _round3(_u16be(p[24], p[25]) / 32768);
-    d.stft = _round1((d.lambdaCorr - 1) * 100);
-    d.altitudeFactor = _round3(p[26] / 64);
-    d.addAdapt = _round3((_s16be(p[27], p[28]) * 4) / 10000);
-    // OpenDiag `param_211` (`p[29..30] / 32768`): мультипликативная адаптация смеси (LTFT)
-    d.multAdapt = _round3(_u16be(p[29], p[30]) / 32768);
-    d.ltft = _round1((d.multAdapt - 1) * 100);
-    // OpenDiag `param_212` (`p[31]` s8/4096): I-часть ДК; `param_213` (`p[32]` u8/256): старение нейтрализатора
-    d.customSensors.o2RegI = _round3(_s8(p[31]) / 4096);
-    d.customSensors.catAgingFactor = _round3(p[32] / 256);
-    d.fuelRate = _round2(_u16be(p[33], p[34]) * 0.00215);
-    if (p.length > 35) d.intakeTemp = _round1(p[35] * 0.75 - 48);
-    if (p.length > 37) d.purgeRate = _round1((_u16be(p[36], p[37]) * 100) / 65536);
-    // OpenDiag `param_217` (`p[38..39] / 16384`): концентрация топлива в адсорбере (0..2.0)
-    if (p.length > 39) d.customSensors.purgeFuelConc = _round3(_u16be(p[38], p[39]) / 16384);
-    if (p.length > 40) d.sparkRetard = _round1(_s8(p[40]) * 0.75);
-    if (p.length > 41) d.idleTarget = p[41] * 10;
-    if (p.length > 43) d.idleAdapt = _round2((_s16be(p[42], p[43]) * 100) / 32768);
-    // OpenDiag `param_220` (`p[44..45] / 10`): нормальная утечка воздуха через дроссель (кг/ч)
-    if (p.length > 45) d.customSensors.throttleAirLeak = _round1(_u16be(p[44], p[45]) / 10);
-    if (p.length > 47) d.idleTorqueI = _round2((_s16be(p[46], p[47]) * 100) / 32768);
-    if (p.length > 49) d.idleTorquePD = _round2((_s16be(p[48], p[49]) * 100) / 32768);
-    if (p.length > 50) d.tempAtStart = _round1(p[50] * 0.75 - 48);
-
-    // Флаги готовности и состояния ЭБУ (`kl`/`se`/`zl`/`dn`/`un.java`: p[51], p[53], p[54], p[55])
-    if (p.length > 51 && d.readiness) {
-      const rd = p[51];
-      d.readiness.cat = (rd & 0x01) !== 0;
-      d.readiness.purge = (rd & 0x04) !== 0;
-      d.readiness.o2 = (rd & 0x20) !== 0;
-      d.readiness.o2Heater = (rd & 0x40) !== 0;
-    }
-    if (p.length > 53 && d.flags) {
-      const fRelays = p[53];
-      d.flags.fuelPump = (fRelays & 0x01) !== 0;
-      d.flags.acRequest = (fRelays & 0x08) !== 0;
-      d.flags.acAllowed = (fRelays & 0x10) !== 0;
-      d.flags.fan1 = (fRelays & 0x40) !== 0;
-      d.flags.fan2 = (fRelays & 0x80) !== 0;
-    }
-    if (p.length > 54 && d.flags) {
-      const fState = p[54];
-      d.flags.idle = (fState & 0x01) !== 0;
-      d.flags.fullLoad = (fState & 0x02) !== 0;
-      d.flags.purgeActive = (fState & 0x04) !== 0;
-      d.flags.o2Ready = (fState & 0x08) !== 0;
-      d.flags.lambda = (fState & 0x10) !== 0;
-      d.flags.o2_2_ready = (fState & 0x20) !== 0;
-      d.flags.o2_2_loop = (fState & 0x40) !== 0;
-      d.flags.baseAdapt = (fState & 0x80) !== 0;
-    }
-    if (p.length > 55 && d.flags) {
-      const fMon = p[55];
-      d.flags.fuelCut = (fMon & 0x01) !== 0;
-      d.flags.knock = (fMon & 0x02) !== 0;
-      d.flags.misfirePaused = (fMon & 0x08) !== 0;
-      d.flags.roughRoadFlag = (fMon & 0x10) !== 0;
-      d.flags.mil = (fMon & 0x80) !== 0;
-    }
-    if (p.length > 57) {
-      const w56 = _u16be(p[56], p[57]);
-      d.timeSinceReset = w56 * 6;
-      d.timeSinceResetHours = _round1(w56 / 10);
-    }
-    if (p.length > 59) {
-      d.ecuChecksum = _u16be(p[58], p[59]);
-    }
-
-    // ДАД (М74 CAN MAP / М86): p[62..63] — абсолютное давление (кПа), p[64..65] — барометрическое (кПа)
-    if (!isVazMe17Family(opts?.familyId)) {
-      if (p.length > 63) {
-        const mapVal = _round1(_u16be(p[62], p[63]) / 16);
-        if (opts?.isMap || (mapVal >= 10 && mapVal <= 260)) {
-          d.mapKpa = mapVal;
-        }
-      }
-      if (p.length > 65) {
-        const baroVal = _round1(_u16be(p[64], p[65]) / 16);
-        if (baroVal >= 50 && baroVal <= 120) {
-          d.baroKpa = baroVal;
-        }
-      }
-      if (d.mapKpa > 0) {
-        d.boostKpa = _round1(d.mapKpa - (d.baroKpa > 0 ? d.baroKpa : 101.3));
-      }
+    if (d.mapKpa > 0) {
+      d.boostKpa = _round1(d.mapKpa - (d.baroKpa > 0 ? d.baroKpa : 101.3));
     }
   }
 
@@ -270,7 +168,7 @@ export function parseFrame220001(
 }
 
 /**
- * Разбирает кадр пропусков воспламенения `22 00 02` -> `62 00 02 ...` (UDS CAN: М74 / М75 / М86 / ВАЗ и УАЗ ME17.9.7).
+ * Разбирает кадр пропусков воспламенения `22 00 02` -> `62 00 02 ...` (UDS CAN: М74 / М75 / М86 / ВАЗ ME17.9.7).
  */
 export function parseFrame220002(
   rawOrBytes: string | Uint8Array,
@@ -278,43 +176,10 @@ export function parseFrame220002(
   opts?: { familyId?: string } | null
 ): TelemetryData | null {
   const raw = _extractUdsPayload(rawOrBytes, '22', 0x62, 0x00, 0x02);
-  const isUazMe1797Can = isUazMe17CanFamily(opts?.familyId);
-  if (!raw || raw.length < (isUazMe1797Can ? 38 : 45)) return null;
+  if (!raw || raw.length < 45) return null;
   const p = raw.subarray(1);
   const d = target || BaseProtocol.createEmptyData();
   if (!d.customSensors) d.customSensors = {};
-
-  if (isUazMe1797Can) {
-    // УАЗ ME17.9.71 CAN (`wf.java` J1): p[17..18] референсная неравномерность, p[19..26] цилиндры 1..4 (signed * 0.00710545)
-    d.customSensors.roughRef = _round3(_s16be(p[17], p[18]) * 5.8306887e-5 - 2.8125);
-    d.customSensors.roughCyl1 = _round3(_s16be(p[19], p[20]) * 0.00710545);
-    d.customSensors.roughCyl2 = _round3(_s16be(p[21], p[22]) * 0.00710545);
-    d.customSensors.roughCyl3 = _round3(_s16be(p[23], p[24]) * 0.00710545);
-    d.customSensors.roughCyl4 = _round3(_s16be(p[25], p[26]) * 0.00710545);
-
-    const cyl1 = _u16be(p[27], p[28]);
-    const cyl2 = _u16be(p[29], p[30]);
-    const cyl3 = _u16be(p[31], p[32]);
-    const cyl4 = _u16be(p[33], p[34]);
-    const total = _u16be(p[35], p[36]);
-    d.misfires.cyl1 = cyl1;
-    d.misfires.cyl2 = cyl2;
-    d.misfires.cyl3 = cyl3;
-    d.misfires.cyl4 = cyl4;
-    d.misfires.cylSum = cyl1 + cyl2 + cyl3 + cyl4;
-    d.misfires.total = total;
-
-    if (p.length > 45) {
-      const t1 = _u16be(p[38], p[39]);
-      const t2 = _u16be(p[40], p[41]);
-      const t3 = _u16be(p[42], p[43]);
-      const t4 = _u16be(p[44], p[45]);
-      d.misfires.cycle = t1 + t2 + t3 + t4;
-    }
-
-    d.timestamp = Date.now();
-    return d;
-  }
 
   // Неравномерность вращения по цилиндрам 1..4 (рад/с²):
   // в `se.java` (ВАЗ ME17.9.7 CAN) — signed `_s16be`; в `kl.java`/`dn.java`/`un.java` (М74/М75/М86) — unsigned `_u16be`.
@@ -353,7 +218,7 @@ export function parseFrame220002(
 }
 
 /**
- * Разбирает кадр АЦП CAN-блоков `22 00 03` -> `62 00 03 ...` (UDS CAN: М74 / М75 / М86 / ВАЗ и УАЗ ME17.9.7).
+ * Разбирает кадр АЦП CAN-блоков `22 00 03` -> `62 00 03 ...` (UDS CAN: М74 / М75 / М86 / ВАЗ ME17.9.7).
  */
 export function parseFrame220003(
   rawOrBytes: string | Uint8Array,
@@ -386,32 +251,13 @@ export function parseFrame220003(
   d.adc.roughRoadG = null;
   d.adc.valvePurge = null;
 
-  if (isUazMe17CanFamily(opts?.familyId)) {
-    // УАЗ ME17.9.71 CAN (`wf.java` K1): p[5..6] АЦП ДАД (* 5/1024 В), 2-байтные ДК1 p[15..16] и ДК2 p[19..20] (* 5/1000 В),
-    // сопротивления нагревателей p[17..18] и p[21..22] (* 2 Ом), ДД p[23..24] (* 5/8192 В), доп. канал p[25..26] (* 5/1024 В).
-    d.adc.maf = _round3((_u16be(p[5], p[6]) * 5) / 1024);
-    if (p.length > 16) d.adc.o2 = _round3((_u16be(p[15], p[16]) * 5) / 1000);
-    d.adc.o2Resist1 = p.length > 18 ? _u16be(p[17], p[18]) * 2 : null;
-    if (p.length > 20) d.adc.o2_2 = _round3((_u16be(p[19], p[20]) * 5) / 1000);
-    d.adc.o2Resist2 = p.length > 22 ? _u16be(p[21], p[22]) * 2 : null;
-    if (p.length > 24) {
-      d.customSensors.adcKnockBg = _round3((_u16be(p[23], p[24]) * 5) / 8192);
-    }
-    if (p.length > 26) {
-      d.customSensors.adcHumidityV = _round3((_u16be(p[25], p[26]) * 5) / 1024);
-    }
-    d.timestamp = Date.now();
-    return d;
-  }
-
   // Канал ДМРВ / ДАД (p[5..6]): для MAP/М86 — 10-бит АЦП (5/1023 В); для частотного ДМРВ (М74/М75/ВАЗ ME17.9.7 CAN) — период / 10.0 (мкс)
   const rawAirAdc = _u16be(p[5], p[6]);
   const useVoltsScale =
     Boolean(opts?.isMap) ||
     opts?.familyId === 'vaz_m74_can_map' ||
     opts?.familyId === 'vaz_m86' ||
-    opts?.familyId === 'vaz_m86_cng' ||
-    opts?.familyId === 'uaz_m86';
+    opts?.familyId === 'vaz_m86_cng';
   d.adc.maf = useVoltsScale ? _round3((rawAirAdc * 5) / 1023) : _round3(rawAirAdc / 10);
 
   // OpenDiag `param_282..286`: ДК1 (p[15]*0.025 В), R ДК1 (p[16..17]*2 Ом), ДК2 (p[18]*0.025 В), R ДК2 (p[19..20]*2 Ом), ДД (p[21..22]/13107 В)
@@ -481,34 +327,24 @@ export function parseFrame220005(rawOrBytes: string | Uint8Array): Recorder2105D
 }
 
 /**
- * Разбирает кадр детонации `22 00 07` -> `62 00 07 ...` (UDS CAN: М74 / М74.8 / М74.9 / М75 / М86 / ВАЗ и УАЗ ME17.9.7):
- *  - ВАЗ (`se.java`/`kl.java`/`un.java`): уровни ДД `p[18..25]` (u16be / 13107), отскоки `p[26..31]` (u8 * 0.75 °ПКВ);
- *  - УАЗ ME17.9.71 CAN (`wf.java` N1): уровни ДД `p[17..24]` (u16be * 5 / 8192 В), отскоки `p[25..30]` (u8 * 0.75 °ПКВ), флаги `p[31]`.
+ * Разбирает кадр детонации `22 00 07` -> `62 00 07 ...` (UDS CAN: М74 / М74.8 / М74.9 / М75 / М86 / ВАЗ ME17.9.7):
+ *  - уровни ДД `p[18..25]` (u16be / 13107), отскоки `p[26..31]` (u8 * 0.75 °ПКВ).
  */
 export function parseFrame220007(
   rawOrBytes: string | Uint8Array,
   target?: TelemetryData | null,
-  opts?: { familyId?: string } | null
+  _opts?: { familyId?: string } | null
 ): TelemetryData | null {
   const raw = _extractUdsPayload(rawOrBytes, '22', 0x62, 0x00, 0x07);
-  const isUazMe1797Can = isUazMe17CanFamily(opts?.familyId);
-  if (!raw || raw.length < (isUazMe1797Can ? 26 : 27)) return null;
+  if (!raw || raw.length < 27) return null;
   const p = raw.subarray(1);
   const d = target || BaseProtocol.createEmptyData();
   if (!d.customSensors) d.customSensors = {};
 
-  const k1 = isUazMe1797Can
-    ? _round3((_u16be(p[17], p[18]) * 5) / 8192)
-    : _round3(_u16be(p[18], p[19]) / 13107);
-  const k2 = isUazMe1797Can
-    ? _round3((_u16be(p[19], p[20]) * 5) / 8192)
-    : _round3(_u16be(p[20], p[21]) / 13107);
-  const k3 = isUazMe1797Can
-    ? _round3((_u16be(p[21], p[22]) * 5) / 8192)
-    : _round3(_u16be(p[22], p[23]) / 13107);
-  const k4 = isUazMe1797Can
-    ? _round3((_u16be(p[23], p[24]) * 5) / 8192)
-    : _round3(_u16be(p[24], p[25]) / 13107);
+  const k1 = _round3(_u16be(p[18], p[19]) / 13107);
+  const k2 = _round3(_u16be(p[20], p[21]) / 13107);
+  const k3 = _round3(_u16be(p[22], p[23]) / 13107);
+  const k4 = _round3(_u16be(p[24], p[25]) / 13107);
   const knockAvg = _round3((k1 + k2 + k3 + k4) / 4);
 
   // Обратная совместимость + явные ключи фонового шума / АЦП детонации по цилиндрам
@@ -526,7 +362,7 @@ export function parseFrame220007(
     d.knockVolt = knockAvg;
   }
 
-  const rOff = isUazMe1797Can ? 25 : 26;
+  const rOff = 26;
   if (p.length > rOff + 3) {
     const r1 = _round2(p[rOff] * 0.75);
     const r2 = _round2(p[rOff + 1] * 0.75);

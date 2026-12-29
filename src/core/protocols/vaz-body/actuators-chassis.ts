@@ -124,7 +124,7 @@ export const ABS_B90_ACTUATORS: readonly VazBodyActuatorAction[] = Object.freeze
 
 /**
  * ИМ АБС Bosch 9.0 / 9.1 CAN (`7E3`/`7EB`)
- * (UDS RoutineControl `31 01 F0 04` для Bosch 9.0 CAN; для части 9.1 CAN УАЗ используется `31 01 02 04`).
+ * (UDS RoutineControl `31 01 F0 04`).
  */
 function _makeAbs90CanActuator(
   idHex: string,

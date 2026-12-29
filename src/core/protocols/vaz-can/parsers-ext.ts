@@ -1,11 +1,10 @@
 /**
- * Чистые парсеры расширенных CAN UDS кадров (CNG, Bosch ME17.9.7, M86 DID, UDS DTC 59 02).
+ * Чистые парсеры расширенных CAN UDS кадров (CNG, M86 DID, UDS DTC 59 02).
  */
 
 import { formatDtcWithSymptom, lookupFtbSymptom, normalizeFtbHex } from '../../dtc-catalog/index';
 import type { CatalystWearInfo, DtcCode, TelemetryData } from '../../types';
 import { BaseProtocol } from '../base';
-import { isUazMe17CanFamily, isUazMe17Vs35Family } from '../vaz-firmware-registry';
 import {
   _extractUdsPayload,
   _formatDtc2Bytes,
@@ -18,45 +17,18 @@ import {
 
 /**
  * Разбирает кадр `22 00 0B` -> `62 00 0B ...`:
- *  - М86 / М86 CNG: 9 коэффициентов осцилляции (`p[2..19] / 65535`) и индекс износа катализатора (`p[20..21] / 100`);
- *  - Bosch ME17.9.7 / ME17.9.71 CAN: флаги `p[2..3]`, счётчик `p[4]` и параметр `p[5..6] * 7.629e-4 - 25`.
+ *  - М86 / М86 CNG: 9 коэффициентов осцилляции (`p[2..19] / 65535`) и индекс износа катализатора (`p[20..21] / 100`).
  */
 export function parseFrame22000B(
   rawOrBytes: string | Uint8Array,
   target?: TelemetryData | null,
-  opts?: { familyId?: string } | null
+  _opts?: { familyId?: string } | null
 ): CatalystWearInfo | null {
   const raw = _extractUdsPayload(rawOrBytes, '22', 0x62, 0x00, 0x0b);
   if (!raw || raw.length < 6) return null;
   const p = raw.subarray(1);
   const d = target || null;
   if (d && !d.customSensors) d.customSensors = {};
-
-  const isMe17 = isUazMe17CanFamily(opts?.familyId) && p.length < 22;
-
-  if (isMe17) {
-    const me17StatusFlags = p[2];
-    const me17CruiseState = p.length > 3 ? p[3] & 0x03 : null;
-    const me17CruiseMode = p.length > 3 ? (p[3] >> 2) & 0x03 : null;
-    const me17CruiseFlag = p.length > 3 ? (p[3] & 0x10) !== 0 : null;
-    const me17Counter = p.length > 4 ? p[4] : null;
-    const me17CatDelta = p.length > 6 ? _round3(_u16be(p[5], p[6]) * 7.629e-4 - 25) : null;
-    if (d?.customSensors) {
-      d.customSensors.me17StatusFlags = me17StatusFlags;
-      if (me17CruiseState !== null) d.customSensors.me17CruiseState = me17CruiseState;
-      if (me17CruiseMode !== null) d.customSensors.me17CruiseMode = me17CruiseMode;
-      if (me17Counter !== null) d.customSensors.me17CatCounter = me17Counter;
-      if (me17CatDelta !== null) d.customSensors.me17CatDelta = me17CatDelta;
-    }
-    return {
-      me17StatusFlags,
-      me17CruiseState,
-      me17CruiseMode,
-      me17CruiseFlag,
-      me17Counter,
-      me17CatDelta
-    };
-  }
 
   const oscRatios: number[] = [];
   for (let i = 0; i < 9; i++) {
@@ -76,7 +48,7 @@ export function parseFrame22000B(
 }
 
 /**
- * Разбирает кадр АЦП газовой системы М86 CNG / УАЗ М86 `22 00 04` -> `62 00 04 ...`.
+ * Разбирает кадр АЦП газовой системы М86 CNG `22 00 04` -> `62 00 04 ...`.
  */
 export function parseFrame220004Cng(
   rawOrBytes: string | Uint8Array,
@@ -103,7 +75,7 @@ export function parseFrame220004Cng(
 }
 
 /**
- * Разбирает кадр параметров М86 CNG / УАЗ М86 ГБО `22 00 0C` -> `62 00 0C ...`:
+ * Разбирает кадр параметров М86 CNG `22 00 0C` -> `62 00 0C ...`:
  * высокое/низкое давление газа, температуры газа и редуктора, время газовпрыска,
  * состав смеси, клапаны, а также коррекции и поцилиндровый дисбаланс на газе (при расширенном кадре).
  */
@@ -156,65 +128,6 @@ export function parseFrame22000CCng(
 }
 
 /**
- * Разбирает доп. кадр УАЗ Bosch ME17.9.71 CAN `22 00 06` -> `62 00 06 ...` (`wf.java` M1).
- * Для VS35 (`uaz_me17971_can_vs35`, ID 39, `wf.java:2914`) байты `p[6..10]` (АКБ, воздух ХХ, генератор) исключены.
- */
-export function parseFrame220006Me17(
-  rawOrBytes: string | Uint8Array,
-  target?: TelemetryData | null,
-  opts?: { familyId?: string } | null
-): TelemetryData | null {
-  const raw = _extractUdsPayload(rawOrBytes, '22', 0x62, 0x00, 0x06);
-  if (!raw || raw.length < 7) return null;
-  const p = raw.subarray(1);
-  const d = target || BaseProtocol.createEmptyData();
-  if (!d.customSensors) d.customSensors = {};
-
-  const f06 = p[2];
-  d.customSensors.me17Flags06 = f06;
-  d.customSensors.me17TransferCaseMode = (f06 >> 4) & 0x07;
-  d.customSensors.me17FuelRate06 = _round2(_u16be(p[3], p[4]) * 0.00214577);
-  d.customSensors.me17Gear = p[5];
-  if (!isUazMe17Vs35Family(opts?.familyId)) {
-    if (p.length > 6) d.customSensors.me17BatteryChargePct = _round1(p[6] / 2.55);
-    if (p.length > 8) d.customSensors.me17AirTargetIdle = _round2(_u16be(p[7], p[8]) / 640);
-    if (p.length > 10) d.customSensors.me17AltLoad = _round2((_u16be(p[9], p[10]) * 10) / 8192);
-  }
-  d.timestamp = Date.now();
-  return d;
-}
-
-/**
- * Разбирает сервисный / регистраторный кадр УАЗ Bosch ME17.9.71 CAN `22 00 04` -> `62 00 04 ...` (`wf.java` L1).
- * Поля: `p[2..5]` (`u32be`), `p[6..7] * 6`, `p[8]`, 12 слов `p[9..32]` (`u16be`), `p[33]` (`u8`).
- */
-export function parseFrame220004Me17(
-  rawOrBytes: string | Uint8Array,
-  target?: TelemetryData | null
-): TelemetryData | null {
-  const raw = _extractUdsPayload(rawOrBytes, '22', 0x62, 0x00, 0x04);
-  if (!raw || raw.length < 10) return null;
-  const p = raw.subarray(1);
-  const d = target || BaseProtocol.createEmptyData();
-  if (!d.customSensors) d.customSensors = {};
-
-  if (p.length > 5) {
-    d.customSensors.me17Frame04Total = p[2] * 0x1000000 + ((p[3] << 16) | (p[4] << 8) | p[5]);
-  }
-  if (p.length > 7) d.customSensors.me17Frame04Time = _u16be(p[6], p[7]) * 6;
-  if (p.length > 8) d.customSensors.me17Frame04Flag = p[8];
-  for (let idx = 0; idx < 12; idx++) {
-    const off = 9 + idx * 2;
-    if (p.length > off + 1) {
-      d.customSensors[`me17Counter${idx + 1}`] = _u16be(p[off], p[off + 1]);
-    }
-  }
-  if (p.length > 33) d.customSensors.me17Frame04Tail = p[33];
-  d.timestamp = Date.now();
-  return d;
-}
-
-/**
  * Разбирает вспомогательный кадр М86 `22 20 0D` -> `62 20 0D ...`.
  */
 export function parseFrame22200D(
@@ -259,28 +172,40 @@ export function parseM86ExtraDid(
     null;
   switch (didNum) {
     case 0x2035:
-      parsed = { label: 'DID 2035 (статус/режим)', value: p[2], numericValue: p[2] };
+      parsed = {
+        label: 'Установленная скорость круиз-контроля (км/ч)',
+        value: p[2],
+        numericValue: p[2]
+      };
       break;
     case 0x2039:
       if (p.length > 3) {
         const v = _round3(_u16be(p[2], p[3]) / 1000);
-        parsed = { label: 'DID 2039 (напряжение/канал, В)', value: v, numericValue: v };
+        parsed = { label: 'Напряжение кнопок на руле (В)', value: v, numericValue: v };
       }
       break;
     case 0x203a: {
       const flag = (p[2] & 1) !== 0;
-      parsed = { label: 'DID 203A (флаг 1)', value: flag, numericValue: flag ? 1 : 0 };
+      parsed = {
+        label: 'Круиз-контроль сконфигурирован',
+        value: flag,
+        numericValue: flag ? 1 : 0
+      };
       break;
     }
     case 0x203b: {
       const flag = (p[2] & 1) !== 0;
-      parsed = { label: 'DID 203B (флаг 2)', value: flag, numericValue: flag ? 1 : 0 };
+      parsed = {
+        label: 'Кнопки Вкл./Выкл. круиз-контроля сконфигурированы',
+        value: flag,
+        numericValue: flag ? 1 : 0
+      };
       break;
     }
     case 0x203c: {
       const flag = (p[2] & 1) !== 0;
       parsed = {
-        label: 'DID 203C (концевик/состояние)',
+        label: 'Кнопка круиз-контроля',
         value: flag,
         numericValue: flag ? 1 : 0
       };
@@ -288,49 +213,81 @@ export function parseM86ExtraDid(
     }
     case 0x203e: {
       const flag = (p[2] & 1) !== 0;
-      parsed = { label: 'DID 203E (флаг 3)', value: flag, numericValue: flag ? 1 : 0 };
+      parsed = {
+        label: 'Кнопки Вкл./Выкл. ограничителя скорости сконфигурированы',
+        value: flag,
+        numericValue: flag ? 1 : 0
+      };
       break;
     }
     case 0x2041: {
       const flag = (p[2] & 1) !== 0;
-      parsed = { label: 'DID 2041 (флаг 4)', value: flag, numericValue: flag ? 1 : 0 };
+      parsed = {
+        label: 'Кнопки круиз-контроля и ограничителя на руле сконфигурированы',
+        value: flag,
+        numericValue: flag ? 1 : 0
+      };
       break;
     }
     case 0x2042: {
       const flag = (p[2] & 1) !== 0;
-      parsed = { label: 'DID 2042 (флаг 5)', value: flag, numericValue: flag ? 1 : 0 };
+      parsed = {
+        label: 'Контроллер кондиционера сконфигурирован',
+        value: flag,
+        numericValue: flag ? 1 : 0
+      };
       break;
     }
     case 0x2043: {
       const flag = (p[2] & 1) !== 0;
-      parsed = { label: 'DID 2043 (флаг 6)', value: flag, numericValue: flag ? 1 : 0 };
+      parsed = {
+        label: 'Датчик давления фреона сконфигурирован',
+        value: flag,
+        numericValue: flag ? 1 : 0
+      };
       break;
     }
     case 0x2093: {
       const mode = p[2] & 3;
       const map = ['NO', '-', 'OK', 'OK/NO'];
-      parsed = { label: 'DID 2093 (статус обучения)', value: map[mode], numericValue: mode };
+      parsed = {
+        label: 'Результат теста датчика давления фреона',
+        value: map[mode],
+        numericValue: mode
+      };
       break;
     }
     case 0x222a:
       if (p.length > 3) {
         const v = _round1(_u16be(p[2], p[3]) / 10);
-        parsed = { label: 'DID 222A (параметр, ×0.1)', value: v, numericValue: v };
+        parsed = { label: 'Относительное давление в кондиционере', value: v, numericValue: v };
       }
       break;
     case 0x222f: {
       const flag = (p[2] & 1) !== 0;
-      parsed = { label: 'DID 222F (флаг 7)', value: flag, numericValue: flag ? 1 : 0 };
+      parsed = {
+        label: 'Разрешение определения подключения КК и ограничителя',
+        value: flag,
+        numericValue: flag ? 1 : 0
+      };
       break;
     }
     case 0x2a00: {
       const flag = (p[2] & 1) !== 0;
-      parsed = { label: 'DID 2A00 (флаг 8)', value: flag, numericValue: flag ? 1 : 0 };
+      parsed = {
+        label: 'Завершение первоначального обучения ЭБУ',
+        value: flag,
+        numericValue: flag ? 1 : 0
+      };
       break;
     }
     case 0x2a01: {
       const flag = (p[2] & 1) !== 0;
-      parsed = { label: 'DID 2A01 (флаг 9)', value: flag, numericValue: flag ? 1 : 0 };
+      parsed = {
+        label: 'Завершение обучения задающего диска (демпфера)',
+        value: flag,
+        numericValue: flag ? 1 : 0
+      };
       break;
     }
     default:
@@ -352,7 +309,7 @@ export function parseM86ExtraDid(
 export function parseUdsDtcs5902(
   rawOrBytes: string | Uint8Array,
   ecuLabel = 'ВАЗ CAN ЭБУ',
-  brand: 'vaz' | 'gaz' | 'uaz' | 'zaz' = 'vaz'
+  brand: 'vaz' = 'vaz'
 ): DtcCode[] {
   const bytes = _extractUdsPayload(rawOrBytes, '19', 0x59, 0x02);
   if (!bytes || bytes.length < 7) return [];

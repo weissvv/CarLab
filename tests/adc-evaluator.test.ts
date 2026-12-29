@@ -245,22 +245,6 @@ describe('evaluateAdcHealth', () => {
     expect(stuck?.channels.o2.badgeText).toBe('Залипание сигнала');
   });
 
-  test('excludes O2_2 and O2_2 heater from missing count in Euro-2 mode', () => {
-    const res = evaluateAdcHealth({
-      adc: healthyRunningAdc({ o2_2: undefined, o2Resist2: undefined }),
-      latestData: { rpm: 850, temp: 90, flags: { o2Ready: true } },
-      lastFrame2101At: 1000,
-      isEuro2Mode: true,
-      options: { nowMs: 1200 }
-    });
-    expect(res?.channels.o2_2.status).toBe('neutral');
-    expect(res?.channels.o2_2.badgeText).toBe('Откл. (Евро-2)');
-    expect(res?.channels.o2Resist2.status).toBe('neutral');
-    expect(res?.channels.o2Resist2.badgeText).toBe('Откл. (Евро-2)');
-    expect(res?.summary.countMissing).toBe(0);
-    expect(res?.summary.text).toBe('Все проверенные цепи датчиков в норме');
-  });
-
   test('evaluates heater resistance, rough road sensor, and purge valve', () => {
     expect(evaluateAdcHealth({ adc: { o2Resist1: 12 } })?.channels.o2Resist1.badgeText).toBe(
       'Норма'

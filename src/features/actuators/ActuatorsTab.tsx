@@ -5,18 +5,17 @@
  * - сброс с инициализацией (11 01).
  */
 
-import { useEffect, useMemo } from 'preact/hooks';
+import { useEffect, useMemo, useState } from 'preact/hooks';
 import { activeProfile, connectionState } from '../../state/session';
 import { RegulatorIcon, RelayIcon } from './ActuatorIcons';
 import {
   formatDeltaRpm,
   formatRcoValue,
-  formatRegulatorValue,
   getActuatorCatalogForFamily,
   type InjectorActuatorTestId,
+  type RegulatorDef,
   type RegulatorKey
 } from './catalog';
-import { MikasServicePanel } from './MikasServicePanel';
 import {
   type ActuatorsHost,
   activeRegulatorKey,
@@ -27,7 +26,6 @@ import {
   clearCylinderBalanceResultsAction,
   cylinderBalanceMode,
   cylinderBalanceResults,
-  mikasV8Enabled,
   rcoActive,
   rcoSaving,
   rcoValue,
@@ -40,13 +38,14 @@ import {
   resetWithInitAction,
   runningActuatorTest,
   saveRcoToEcuAction,
+  setRcoValueAction,
+  setRegulatorValueAction,
   supportsActuators,
   supportsAnyActuatorFeature,
   supportsRegulators,
   supportsResetWithInit,
   testActuatorAction,
-  toggleCylinderBalanceModeAction,
-  toggleMikasV8ModeAction
+  toggleCylinderBalanceModeAction
 } from './store';
 import { createVibroTapController } from './vibroTap';
 
@@ -69,9 +68,8 @@ export function ActuatorsTab({ host }: ActuatorsTabProps) {
   const balanceMode = cylinderBalanceMode.value;
   const balanceMap = cylinderBalanceResults.value;
   const hasBalanceResults = Object.keys(balanceMap).length > 0;
-  const v8Toggle = mikasV8Enabled.value;
   const profile = activeProfile.value;
-  // Подписка на connectionState гарантирует обновление каталога после автоопределения ЭБУ (vaz_auto / mikas_auto)
+  // Подписка на connectionState гарантирует обновление каталога после автоопределения ЭБУ (vaz_auto)
   void connectionState.value;
   const activeProto = host.getActiveProtocol();
   const canReadSetpoint = typeof activeProto?.readActuatorSetpoint === 'function';
@@ -83,31 +81,43 @@ export function ActuatorsTab({ host }: ActuatorsTabProps) {
     : profile.protocolCode === '6'
       ? 'CAN'
       : 'KLINE';
-  const isBifuel = Boolean(
-    activeFamily === 'mikas_12_cng' || profile.bifuel || activeProto?.isBifuelActive?.()
-  );
-  const effectiveCylinders: 4 | 8 =
-    activeFamily === 'mikas_12_3_v8' ||
-    profile.cylinderCount === 8 ||
-    activeProto?.getCylinderCount?.() === 8 ||
-    v8Toggle
-      ? 8
-      : 4;
   const catalog = useMemo(
     () =>
       getActuatorCatalogForFamily(activeFamily, {
-        bus: activeBus,
-        bifuel: isBifuel,
-        cylinders: effectiveCylinders
+        bus: activeBus
       }),
-    [activeFamily, activeBus, isBifuel, effectiveCylinders]
+    [activeFamily, activeBus]
   );
+
+  const [regDrafts, setRegDrafts] = useState<Partial<Record<RegulatorKey, string>>>({});
+  const [rcoDraft, setRcoDraft] = useState<string | null>(null);
+
+  const clearRegDraft = (key: RegulatorKey) => {
+    setRegDrafts((prev) => {
+      if (prev[key] === undefined) return prev;
+      const next = { ...prev };
+      delete next[key];
+      return next;
+    });
+  };
+
+  const parseNumericInput = (raw: string): number =>
+    Number(raw.trim().replace(/−/g, '-').replace(',', '.'));
+
+  const commitRegDraft = (reg: RegulatorDef, raw: string) => {
+    const parsed = parseNumericInput(raw);
+    if (Number.isFinite(parsed)) {
+      setRegulatorValueAction(host, reg.key, parsed);
+    }
+    clearRegDraft(reg.key);
+  };
 
   const vibroTap = useMemo(
     () =>
       createVibroTapController((btn) => {
         const adj = btn.getAttribute('data-reg-adjust') as RegulatorKey | null;
         if (adj) {
+          clearRegDraft(adj);
           adjustRegulatorAction(host, adj, Number(btn.getAttribute('data-reg-delta')));
           return;
         }
@@ -123,6 +133,7 @@ export function ActuatorsTab({ host }: ActuatorsTabProps) {
         }
         const readKey = btn.getAttribute('data-reg-read') as RegulatorKey | null;
         if (readKey) {
+          clearRegDraft(readKey);
           void readRegulatorSetpointAction(host, readKey);
         }
       }),
@@ -139,8 +150,7 @@ export function ActuatorsTab({ host }: ActuatorsTabProps) {
         <h2 class="panel-heading">Тесты механизмов недоступны для этого авто</h2>
         <p class="panel-sub">
           Ручное управление вентиляторами, форсунками, регуляторами и сбросами работает на
-          поддерживаемых автомобилях ВАЗ / LADA, ГАЗ, УАЗ и ЗАЗ и отключено для остальных авто в
-          целях безопасности.
+          поддерживаемых автомобилях ВАЗ / LADA и отключено для остальных авто в целях безопасности.
         </p>
         <div class="obd-notice-actions">
           <button
@@ -225,7 +235,47 @@ export function ActuatorsTab({ host }: ActuatorsTabProps) {
                         {reg.decLabel}
                       </button>
                       <div class="reg-value-display" id={reg.valId}>
-                        {formatRegulatorValue(reg, regVals[reg.key])}
+                        <input
+                          type="text"
+                          inputMode="numeric"
+                          class="reg-value-input"
+                          aria-label={`${reg.title} (${reg.min}–${reg.max} ${reg.unit})`}
+                          title={`Введите значение от ${reg.min} до ${reg.max}`}
+                          value={regDrafts[reg.key] ?? String(regVals[reg.key])}
+                          onFocus={(e) => {
+                            const strVal = String(regVals[reg.key]);
+                            setRegDrafts((prev) => ({ ...prev, [reg.key]: strVal }));
+                            e.currentTarget.select();
+                          }}
+                          onInput={(e) => {
+                            const raw = e.currentTarget.value;
+                            setRegDrafts((prev) => ({ ...prev, [reg.key]: raw }));
+                            const parsed = parseNumericInput(raw);
+                            if (
+                              raw.trim() !== '' &&
+                              Number.isFinite(parsed) &&
+                              parsed >= reg.min &&
+                              parsed <= reg.max
+                            ) {
+                              setRegulatorValueAction(host, reg.key, parsed);
+                            }
+                          }}
+                          onBlur={(e) => {
+                            commitRegDraft(reg, e.currentTarget.value);
+                          }}
+                          onKeyDown={(e) => {
+                            if (e.key === 'Enter') {
+                              e.preventDefault();
+                              commitRegDraft(reg, e.currentTarget.value);
+                              e.currentTarget.blur();
+                            } else if (e.key === 'Escape') {
+                              e.preventDefault();
+                              clearRegDraft(reg.key);
+                              e.currentTarget.blur();
+                            }
+                          }}
+                        />
+                        <span class="reg-value-unit">{reg.unit}</span>
                       </div>
                       <button
                         class="glass-btn reg-step-btn"
@@ -320,7 +370,57 @@ export function ActuatorsTab({ host }: ActuatorsTabProps) {
                             −0.004
                           </button>
                           <div class="reg-value-display" id="regValRco">
-                            {formatRcoValue(curRco)}
+                            <input
+                              type="text"
+                              inputMode="decimal"
+                              class="reg-value-input reg-value-input-rco"
+                              aria-label={`${rco.title} (${rco.min}..+${rco.max})`}
+                              title={`Введите значение от ${rco.min} до +${rco.max}`}
+                              disabled={isRcoSaving}
+                              value={rcoDraft ?? formatRcoValue(curRco)}
+                              onFocus={(e) => {
+                                const strVal = curRco.toFixed(3);
+                                setRcoDraft(strVal);
+                                e.currentTarget.select();
+                              }}
+                              onInput={(e) => {
+                                const raw = e.currentTarget.value;
+                                setRcoDraft(raw);
+                                const parsed = parseNumericInput(raw);
+                                if (
+                                  raw.trim() !== '' &&
+                                  Number.isFinite(parsed) &&
+                                  parsed >= rco.min &&
+                                  parsed <= rco.max
+                                ) {
+                                  setRcoValueAction(parsed);
+                                }
+                              }}
+                              onBlur={(e) => {
+                                const parsed = parseNumericInput(e.currentTarget.value);
+                                if (Number.isFinite(parsed)) {
+                                  const clamped = Math.max(rco.min, Math.min(rco.max, parsed));
+                                  setRcoValueAction(clamped);
+                                }
+                                setRcoDraft(null);
+                              }}
+                              onKeyDown={(e) => {
+                                if (e.key === 'Enter') {
+                                  e.preventDefault();
+                                  const parsed = parseNumericInput(e.currentTarget.value);
+                                  if (Number.isFinite(parsed)) {
+                                    const clamped = Math.max(rco.min, Math.min(rco.max, parsed));
+                                    setRcoValueAction(clamped);
+                                  }
+                                  setRcoDraft(null);
+                                  e.currentTarget.blur();
+                                } else if (e.key === 'Escape') {
+                                  e.preventDefault();
+                                  setRcoDraft(null);
+                                  e.currentTarget.blur();
+                                }
+                              }}
+                            />
                           </div>
                           <button
                             class="glass-btn reg-step-btn"
@@ -445,132 +545,7 @@ export function ActuatorsTab({ host }: ActuatorsTabProps) {
         </div>
       ) : null}
 
-      {/* БЛОК 2Б: ГАЗОВЫЕ ИМ (ТОЛЬКО ПРИ АКТИВНОМ ПРОФИЛЕ МИКАС 12 CNG / БИТОПЛИВО) */}
-      {canTestActuators &&
-      catalog.isBifuel &&
-      ((catalog.gasRelays && catalog.gasRelays.length > 0) ||
-        (catalog.gasInjectors && catalog.gasInjectors.length > 0)) ? (
-        <div class="glass-card mb-3" id="mikas12GasActuatorsCard">
-          <div class="panel-header">
-            <div>
-              <h2 class="panel-heading">Газовая система ГБО (Микас 12)</h2>
-              <p class="panel-sub">
-                Газовые форсунки 1–4, запорные клапаны 1–3, клапан редуктора и переключение
-                Газ/Бензин (только на стоянке при заглушенном двигателе)
-              </p>
-            </div>
-          </div>
-
-          {catalog.gasRelays && catalog.gasRelays.length > 0 ? (
-            <div class="actuator-list" style={{ marginBottom: '12px' }}>
-              {catalog.gasRelays.map((item) => {
-                const isRunning = runningTest === item.id;
-                return (
-                  <div
-                    key={item.id}
-                    class={
-                      isRunning
-                        ? 'actuator-item-glass actuator-item-running'
-                        : 'actuator-item-glass'
-                    }
-                  >
-                    <div class="act-item-left">
-                      <div class={`act-icon-box ${item.iconClass}`} title={item.iconTitle}>
-                        <RelayIcon id={item.id} />
-                      </div>
-                      <div class="act-details">
-                        <strong>{item.title}</strong>
-                        <span>{item.subtitle}</span>
-                      </div>
-                    </div>
-                    <button
-                      class={
-                        isRunning
-                          ? 'glass-btn btn-glass-secondary actuator-btn-running'
-                          : 'glass-btn btn-glass-secondary'
-                      }
-                      type="button"
-                      data-actuator-test={item.id}
-                      disabled={isRunning}
-                      onClick={() => {
-                        void testActuatorAction(host, item.id);
-                      }}
-                    >
-                      {isRunning ? (
-                        <>
-                          <span class="act-spinner" />
-                          Активно...
-                        </>
-                      ) : (
-                        'Тест'
-                      )}
-                    </button>
-                  </div>
-                );
-              })}
-            </div>
-          ) : null}
-
-          {catalog.gasInjectors && catalog.gasInjectors.length > 0 ? (
-            <div class="actuator-grid-2col">
-              <div class="actuator-group-label">
-                <span class="act-group-icon act-icon-inj" aria-hidden="true">
-                  <svg
-                    width="13"
-                    height="13"
-                    viewBox="0 0 24 24"
-                    fill="none"
-                    stroke="currentColor"
-                    strokeWidth="2"
-                    strokeLinecap="round"
-                    strokeLinejoin="round"
-                    aria-hidden="true"
-                  >
-                    <path d="M9 3h6v4l-1.5 2v5h-3V9L9 7V3z" />
-                    <path d="M12 14v3M9 18l-2 3M12 18v3M15 18l2 3" />
-                  </svg>
-                </span>
-                <span>Газовые форсунки 1–4</span>
-              </div>
-              {catalog.gasInjectors.map((item) => {
-                const isRunning = runningTest === item.id;
-                return (
-                  <div
-                    key={item.id}
-                    class={
-                      isRunning
-                        ? 'actuator-card-compact actuator-item-running'
-                        : 'actuator-card-compact'
-                    }
-                  >
-                    <div class="act-compact-info">
-                      <strong>{item.title}</strong>
-                      <span>{item.subtitle}</span>
-                    </div>
-                    <button
-                      class={
-                        isRunning
-                          ? 'glass-btn btn-glass-secondary btn-sm actuator-btn-running'
-                          : 'glass-btn btn-glass-secondary btn-sm'
-                      }
-                      type="button"
-                      data-actuator-test={item.id}
-                      disabled={isRunning}
-                      onClick={() => {
-                        void testActuatorAction(host, item.id);
-                      }}
-                    >
-                      {isRunning ? <span class="act-spinner" style={{ margin: 0 }} /> : 'Тест'}
-                    </button>
-                  </div>
-                );
-              })}
-            </div>
-          ) : null}
-        </div>
-      ) : null}
-
-      {/* БЛОК 3: ФОРСУНКИ И КАТУШКИ ЗАЖИГАНИЯ (4 ИЛИ 8 ЦИЛИНДРОВ ДЛЯ V8) */}
+      {/* БЛОК 3: ФОРСУНКИ И КАТУШКИ ЗАЖИГАНИЯ */}
       {canTestActuators && (catalog.injectors.length > 0 || catalog.coils.length > 0) ? (
         <div class="glass-card mb-3">
           <div class="panel-header">
@@ -583,26 +558,6 @@ export function ActuatorsTab({ host }: ActuatorsTabProps) {
               </p>
             </div>
           </div>
-
-          {catalog.supportsV8Option ? (
-            <div class="cyl-balance-box" style={{ marginBottom: '8px' }}>
-              <label class="auto-rec-label cyl-balance-toggle" htmlFor="chkMikasV8Mode">
-                <input
-                  id="chkMikasV8Mode"
-                  type="checkbox"
-                  checked={effectiveCylinders === 8}
-                  disabled={Boolean(runningTest)}
-                  onChange={(e) => {
-                    toggleMikasV8ModeAction(host, (e.currentTarget as HTMLInputElement).checked);
-                  }}
-                />
-                <span class="switch-slider" />
-                <span class="cyl-balance-label-text">
-                  Конфигурация V8 (8 форсунок и 8 каналов зажигания)
-                </span>
-              </label>
-            </div>
-          ) : null}
 
           <div class={balanceMode ? 'cyl-balance-box cyl-balance-box-active' : 'cyl-balance-box'}>
             <label class="auto-rec-label cyl-balance-toggle" htmlFor="chkCylinderBalanceMode">
@@ -779,18 +734,6 @@ export function ActuatorsTab({ host }: ActuatorsTabProps) {
             })}
           </div>
         </div>
-      ) : null}
-
-      {/* БЛОК 3Б: КАЛИБРОВКИ И СЕРВИСНЫЕ ПРОЦЕДУРЫ МИКАС */}
-      {(catalog.mikasCalibrations && catalog.mikasCalibrations.length > 0) ||
-      (catalog.mikasServiceProcedures && catalog.mikasServiceProcedures.length > 0) ? (
-        <MikasServicePanel
-          host={host}
-          familyId={catalog.familyId}
-          familyLabel={catalog.familyLabel}
-          calibrations={catalog.mikasCalibrations || []}
-          procedures={catalog.mikasServiceProcedures || []}
-        />
       ) : null}
 
       {/* БЛОК 4: СЕРВИСНЫЕ СБРОСЫ ЭБУ */}

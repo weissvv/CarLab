@@ -4,12 +4,7 @@
  */
 
 import { STANDARD_MODE01_PIDS } from '../../core/protocols/obd2-pid-catalog';
-import {
-  obdHasFuelPer100,
-  obdHasFuelRate,
-  obdHasMafOrSd,
-  SENSOR_DEFINITIONS
-} from '../../core/sensors';
+import { obdHasFuelRate, obdHasMafOrSd, SENSOR_DEFINITIONS } from '../../core/sensors';
 import type {
   ObdPidPredicate,
   PidValueMap,
@@ -82,15 +77,15 @@ export const STANDARD_WIDGETS_CATALOG: readonly DashboardWidgetMeta[] = Object.f
   },
   {
     id: 'maf',
-    title: 'Расход воздуха',
+    title: 'Массовый расход воздуха (ДМРВ)',
     category: 'air',
-    desc: 'Количество воздуха, поступающего в двигатель (кг/ч)',
+    desc: 'Массовый расход воздуха, поступающего в двигатель (кг/ч)',
     groups: ['m73', 'vaz_kline', 'vag', 'obd2'],
     obdCheck: obdHasMafOrSd
   },
   {
     id: 'cycle-air',
-    title: 'Цикловой воздух',
+    title: 'Цикловой расход воздуха (ЦРВ)',
     category: 'air',
     desc: 'Наполнение цилиндра воздухом за один такт (мг/такт)',
     groups: ['m73', 'vaz_kline', 'obd2'],
@@ -98,9 +93,9 @@ export const STANDARD_WIDGETS_CATALOG: readonly DashboardWidgetMeta[] = Object.f
   },
   {
     id: 'inj-time',
-    title: 'Время впрыска',
+    title: 'Время впрыска форсунок',
     category: 'fuel',
-    desc: 'Время открытия форсунок (мс)',
+    desc: 'Длительность открытия топливных форсунок (мс)',
     groups: ['m73', 'vaz_kline', 'vag']
   },
   {
@@ -112,47 +107,47 @@ export const STANDARD_WIDGETS_CATALOG: readonly DashboardWidgetMeta[] = Object.f
   },
   {
     id: 'mult-adapt',
-    title: 'Коррекция (под нагрузкой)',
+    title: 'Мультипликативная коррекция (FRA)',
     category: 'fuel',
-    desc: 'Долговременная коррекция смеси в движении',
+    desc: 'Долговременная адаптация смеси под нагрузкой (множитель)',
     groups: ['m73']
   },
   {
     id: 'add-adapt',
-    title: 'Коррекция (на холостых)',
+    title: 'Аддитивная коррекция на ХХ (TRA)',
     category: 'fuel',
-    desc: 'Смещение подачи топлива на холостом ходу (%)',
+    desc: 'Долговременная адаптация подачи топлива на холостом ходу (%)',
     groups: ['m73']
   },
   {
     id: 'spark',
-    title: 'Зажигание и детонация',
+    title: 'УОЗ и отскок при детонации',
     category: 'ignition',
-    desc: 'Угол опережения зажигания и коррекция при детонации',
+    desc: 'Угол опережения зажигания и отскок при обнаружении детонации',
     groups: ['m73', 'vaz_kline', 'vag', 'obd2'],
     obdCheck: (hasPid) => hasPid('0E')
   },
   {
     id: 'throttle',
-    title: 'Дроссельная заслонка',
+    title: 'Дроссельная заслонка (ДПДЗ)',
     category: 'main',
-    desc: 'Степень открытия дроссельной заслонки (%)',
+    desc: 'Угол открытия дроссельной заслонки (%)',
     groups: ['m73', 'vaz_kline', 'vag', 'obd2'],
     obdCheck: (hasPid) => hasPid('11')
   },
   {
     id: 'temp',
-    title: 'Температура ОЖ',
+    title: 'Температура ОЖ (ДТОЖ)',
     category: 'ignition',
-    desc: 'Температура охлаждающей жидкости со шкалой',
+    desc: 'Температура охлаждающей жидкости двигателя со шкалой',
     groups: ['m73', 'vaz_kline', 'vag', 'obd2'],
     obdCheck: (hasPid) => hasPid('05')
   },
   {
     id: 'intake-temp',
-    title: 'Температура воздуха',
+    title: 'Температура воздуха на впуске (ДТВ)',
     category: 'air',
-    desc: 'Температура воздуха на впуске',
+    desc: 'Температура воздуха во впускном тракте (°C)',
     groups: ['m73', 'vaz_kline', 'vag', 'obd2'],
     obdCheck: (hasPid) => hasPid('0F')
   },
@@ -165,39 +160,39 @@ export const STANDARD_WIDGETS_CATALOG: readonly DashboardWidgetMeta[] = Object.f
   },
   {
     id: 'rough-road',
-    title: 'Неровная дорога',
+    title: 'Датчик неровной дороги (ДНД)',
     category: 'main',
-    desc: 'Датчик тряски кузова (ускорение в g)',
+    desc: 'Вертикальное ускорение кузова для отсечки ложных пропусков (g)',
     groups: ['m73']
   },
   {
     id: 'fuel-rate',
-    title: 'Текущий расход',
+    title: 'Часовой расход топлива',
     category: 'fuel',
-    desc: 'Мгновенный расход топлива в л/ч',
+    desc: 'Текущий расход топлива в литрах в час (л/ч)',
     groups: ['m73', 'vaz_kline', 'vag', 'obd2'],
     obdCheck: obdHasFuelRate
   },
   {
     id: 'iac',
-    title: 'Регулятор холостого хода',
+    title: 'Положение регулятора ХХ (РХХ)',
     category: 'air',
-    desc: 'Положение клапана холостого хода (шаги)',
+    desc: 'Текущее положение шагового регулятора холостого хода (шаги)',
     groups: ['m73', 'vaz_kline']
   },
   {
     id: 'frl-load',
-    title: 'Нагрузка двигателя',
+    title: 'Абсолютная нагрузка двигателя',
     category: 'air',
-    desc: 'Текущая нагрузка на двигатель (%)',
+    desc: 'Абсолютное наполнение цилиндров воздухом (%)',
     groups: ['m73', 'obd2'],
     obdCheck: (hasPid) => hasPid('43')
   },
   {
     id: 'calc-load',
-    title: 'Расчётная нагрузка',
+    title: 'Расчётная нагрузка двигателя',
     category: 'air',
-    desc: 'Относительное наполнение воздухом (%)',
+    desc: 'Расчётная нагрузка двигателя по наполнению воздухом (%)',
     groups: ['m73', 'vag', 'obd2'],
     obdCheck: (hasPid) => hasPid('04')
   },
@@ -210,40 +205,40 @@ export const STANDARD_WIDGETS_CATALOG: readonly DashboardWidgetMeta[] = Object.f
   },
   {
     id: 'o2-volt2',
-    title: 'Датчик кислорода 2',
+    title: 'Датчик кислорода 2 (ДК2)',
     category: 'fuel',
-    desc: 'Датчик после катализатора (В)',
+    desc: 'Диагностический датчик после катализатора (В)',
     groups: ['m73', 'obd2'],
     obdCheck: (hasPid) => hasPid('15')
   },
   {
     id: 'lambda-corr',
-    title: 'Коррекция смеси',
+    title: 'Коррекция впрыска (FR)',
     category: 'fuel',
-    desc: 'Текущий коэффициент регулирования топлива',
+    desc: 'Текущий коэффициент коррекции длительности впрыска по ДК1',
     groups: ['m73', 'vaz_kline']
   },
   {
     id: 'target-lambda',
-    title: 'Целевой состав смеси',
+    title: 'Целевой состав смеси (Лямбда)',
     category: 'fuel',
-    desc: 'Заданный блоком состав топливной смеси',
+    desc: 'Заданный блоком управления коэффициент избытка воздуха (λ)',
     groups: ['m73', 'obd2'],
     obdCheck: (hasPid) => hasPid('44')
   },
   {
     id: 'purge-rate',
-    title: 'Продувка адсорбера',
+    title: 'Продувка адсорбера (КПА)',
     category: 'fuel',
-    desc: 'Степень открытия клапана вентиляции бака (%)',
+    desc: 'Степень открытия клапана вентиляции топливного бака (%)',
     groups: ['m73', 'obd2'],
     obdCheck: (hasPid) => hasPid('2E')
   },
   {
     id: 'altitude',
-    title: 'Поправка по высоте',
+    title: 'Высотная коррекция',
     category: 'air',
-    desc: 'Коррекция топлива по атмосферному давлению',
+    desc: 'Поправка подачи топлива по атмосферному давлению (барокоррекция)',
     groups: ['m73']
   },
   {
@@ -267,12 +262,13 @@ export const STANDARD_WIDGETS_CATALOG: readonly DashboardWidgetMeta[] = Object.f
 
 const EXTRA_SENSOR_TITLE_OVERRIDES: Readonly<Record<string, string>> = {
   'extra-fuel-inst': 'Мгновенный расход',
-  'extra-map': 'Давление впуска',
-  'extra-boost': 'Наддув',
-  'extra-stft': 'Быстрая коррекция',
-  'extra-ltft': 'Долгая коррекция',
-  'extra-cat-temp': 'Катализатор',
-  'extra-baro': 'Атмосферное давление'
+  'extra-map': 'Давление впуска (ДАД)',
+  'extra-boost': 'Наддув / разрежение',
+  'extra-stft': 'Краткосрочная (STFT)',
+  'extra-ltft': 'Долгосрочная (LTFT)',
+  'extra-cat-temp': 'Темп. катализатора',
+  'extra-baro': 'Атмосферное давление',
+  'extra-ambient-temp': 'Наружный воздух'
 };
 
 function buildExtraSensorsCatalog(defs: readonly SensorDefinition[]): DashboardWidgetMeta[] {
@@ -334,4 +330,4 @@ export {
   FLAGS_CATALOG,
   type FlagLayoutEntry
 } from './layout-presets';
-export { obdHasFuelPer100, obdHasFuelRate, obdHasMafOrSd };
+export { obdHasFuelRate, obdHasMafOrSd };

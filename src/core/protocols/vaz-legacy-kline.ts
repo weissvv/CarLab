@@ -58,15 +58,12 @@ import {
   isLegacyVazFamily,
   J5_ACTUATOR_MAP,
   J72_ACTUATOR_MAP,
-  LEGACY_VAZ_FAMILY_IDS,
-  type LegacyParseOptions,
   type LegacyVazBusConfig,
   type LegacyVazFamilyId,
   type LegacyVazVariant,
   MP70_ACTUATOR_MAP,
   MP70_ADC_MEM_CMDS,
   MP70_RAM_CHANNELS,
-  type Mp70RamChannelDef,
   VAZ_LEGACY_J72_2104_CUSTOM_PIDS,
   VAZ_LEGACY_MP70_RAM_CUSTOM_PIDS,
   VAZ_LEGACY_R83_CUSTOM_PIDS,
@@ -86,10 +83,6 @@ import {
   _stripLeadingPending78,
   decodeRcoByte,
   encodeRcoByte,
-  RCO_MAX,
-  RCO_MIN,
-  RCO_STEP,
-  type RcoValidationResult,
   validateRcoValue
 } from './vaz-legacy/codec';
 import {
@@ -104,15 +97,7 @@ import {
 } from './vaz-legacy/parsers';
 import { readKlineRecorder2105 } from './vaz-recorder';
 
-export type {
-  LegacyParseOptions,
-  LegacyVazBusConfig,
-  LegacyVazFamilyId,
-  LegacyVazVariant,
-  Mp70RamChannelDef,
-  RcoValidationResult,
-  VazLegacyProtocolOptions
-};
+export type { LegacyVazBusConfig, LegacyVazFamilyId, LegacyVazVariant, VazLegacyProtocolOptions };
 export {
   decodeRcoByte,
   encodeRcoByte,
@@ -123,7 +108,6 @@ export {
   isLegacyVazFamily,
   J5_ACTUATOR_MAP,
   J72_ACTUATOR_MAP,
-  LEGACY_VAZ_FAMILY_IDS,
   MP70_RAM_CHANNELS,
   parseJ72Frame2104,
   parseJanvar5Frame2101,
@@ -132,9 +116,6 @@ export {
   parseMp70Frame2103,
   parseMp70ReadMemoryAdcByte,
   parseMp70ReadMemoryChannel,
-  RCO_MAX,
-  RCO_MIN,
-  RCO_STEP,
   VAZ_LEGACY_J72_2104_CUSTOM_PIDS,
   VAZ_LEGACY_MP70_RAM_CUSTOM_PIDS,
   VAZ_LEGACY_R83_CUSTOM_PIDS,

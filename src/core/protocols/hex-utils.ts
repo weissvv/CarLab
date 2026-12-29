@@ -55,10 +55,6 @@ export function s16leBytes(lo: number, hi: number): number {
   return v > 32767 ? v - 65536 : v;
 }
 
-export function u32leBytes(b0: number, b1: number, b2: number, b3: number): number {
-  return (((b3 & 0xff) << 24) | ((b2 & 0xff) << 16) | ((b1 & 0xff) << 8) | (b0 & 0xff)) >>> 0;
-}
-
 export function u16beAt(b: Uint8Array, offset = 0): number {
   return u16beBytes(b[offset], b[offset + 1]);
 }
@@ -69,10 +65,6 @@ export function s16beAt(b: Uint8Array, offset = 0): number {
 
 export function u32beAt(b: Uint8Array, offset = 0): number {
   return ((b[offset] << 24) | (b[offset + 1] << 16) | (b[offset + 2] << 8) | b[offset + 3]) >>> 0;
-}
-
-export function u16leAt(b: Uint8Array, offset: number): number {
-  return u16leBytes(b[offset], b[offset + 1]);
 }
 
 export function s16leAt(b: Uint8Array, offset: number): number {

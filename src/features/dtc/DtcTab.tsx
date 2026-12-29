@@ -4,8 +4,7 @@
 
 import { useEffect } from 'preact/hooks';
 import { ensureDtcCatalogLoaded, lookupFtbSymptom, splitDtcCode } from '../../core/dtc-catalog';
-import { isMikasFamilyId } from '../../core/protocols/mikas-service';
-import { activeProfile, activeTab, capabilities, isConnected } from '../../state/session';
+import { activeTab, capabilities, isConnected } from '../../state/session';
 import { BodyModulesPanel } from './BodyModulesPanel';
 import {
   clearDtcAction,
@@ -33,9 +32,6 @@ export function DtcTab({ host }: DtcTabProps) {
   const connected = isConnected.value;
   const isTabOpen = activeTab.value === 'tab-dtc';
   const canScanBody = Boolean(capabilities.value.vazBodyScan);
-  const profile = activeProfile.value;
-  const isMikasProfile =
-    profile.protocolType === 'mikas_kwp' || isMikasFamilyId(profile.ecuFamily || profile.id);
 
   useEffect(() => {
     if (isTabOpen) {
@@ -238,35 +234,6 @@ export function DtcTab({ host }: DtcTabProps) {
           )}
         </div>
       </div>
-
-      {isMikasProfile ? (
-        <div class="glass-card" id="dtcMikasServiceShortcut">
-          <div class="panel-header">
-            <div class="panel-header-text">
-              <h2 class="panel-heading">Сервисные процедуры и калибровки Микас</h2>
-              <p class="panel-sub">
-                Калибровка электронного дросселя, проверка катализатора и датчиков кислорода, сброс
-                адаптаций, моточасов и коррекция смеси доступны во вкладке «Тесты».
-              </p>
-            </div>
-            <div class="panel-btns">
-              <button
-                type="button"
-                class="glass-btn btn-glass-secondary"
-                onClick={() => {
-                  if (host.switchTab) {
-                    host.switchTab('tab-actuators');
-                  } else {
-                    activeTab.value = 'tab-actuators';
-                  }
-                }}
-              >
-                Открыть сервис
-              </button>
-            </div>
-          </div>
-        </div>
-      ) : null}
 
       {canScanBody ? <BodyModulesPanel host={host} /> : null}
     </div>

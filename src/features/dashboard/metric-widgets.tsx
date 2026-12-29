@@ -8,7 +8,6 @@ import {
   dutyCycle,
   intakeTemp,
   isEngineRunning,
-  isEuro2Mode,
   isFuelCutActive,
   maf,
   multAdapt,
@@ -59,7 +58,7 @@ export function MafWidget() {
   const unit = UnitConverter.getDisplayUnit('кг/ч', prefs);
   return (
     <div class="glass-card metric-tile">
-      <span class="tile-label">Расход воздуха</span>
+      <span class="tile-label">Расход воздуха (ДМРВ)</span>
       <div class="tile-val-wrap">
         <span class="tile-num" id="valMaf">
           {Number.isFinite(val) ? val.toFixed(dec) : '0.0'}
@@ -88,7 +87,7 @@ export function IntakeTempWidget() {
           : 'var(--text-primary)';
   return (
     <div class="glass-card metric-tile">
-      <span class="tile-label">Температура воздуха</span>
+      <span class="tile-label">Темп. воздуха (впуск)</span>
       <div class="tile-val-wrap">
         <span class="tile-num" id="valIntakeTemp" style={{ color: col }}>
           {Number.isFinite(val) ? val.toFixed(dec) : '0.0'}
@@ -144,10 +143,10 @@ export function MultAdaptWidget() {
         : 'var(--apple-rose)';
   return (
     <SimpleTile
-      label="Коррекция (нагрузка)"
+      label="Мультипл. корр. (FRA)"
       id="valMultAdapt"
       value={v.toFixed(3)}
-      unit="множитель"
+      unit="нагрузка"
       color={col}
     />
   );
@@ -161,10 +160,10 @@ export function AddAdaptWidget() {
     absV <= 3.0 ? 'var(--apple-green)' : absV <= 7.0 ? 'var(--apple-amber)' : 'var(--apple-rose)';
   return (
     <SimpleTile
-      label="Коррекция (холостые)"
+      label="Аддитивн. корр. (TRA)"
       id="valAddAdapt"
       value={`${sign}${v.toFixed(2)}%`}
-      unit="смещение"
+      unit="холостой ход"
       color={col}
     />
   );
@@ -176,10 +175,10 @@ export function RoughRoadWidget() {
   const col = Math.abs(gVal) >= 0.5 ? 'var(--apple-amber)' : 'var(--text-primary)';
   return (
     <SimpleTile
-      label="Неровная дорога"
+      label="Датчик неровной дороги"
       id="valRoughRoad"
-      value={`${sign}${gVal.toFixed(2)}g`}
-      unit="тряска"
+      value={`${sign}${gVal.toFixed(2)}`}
+      unit="g"
       color={col}
     />
   );
@@ -190,7 +189,7 @@ export function O2Volt2Widget() {
   const isStopped = !isEngineRunning.value;
   const isFuelCutLow = Boolean(isFuelCutActive.value && v < 0.05);
   const col =
-    isEuro2Mode.value || isStopped || isFuelCutLow
+    isStopped || isFuelCutLow
       ? 'var(--text-tertiary)'
       : v < 0.05 || v > 0.95
         ? 'var(--apple-rose)'
@@ -201,7 +200,7 @@ export function O2Volt2Widget() {
             : 'var(--text-primary)';
   return (
     <SimpleTile
-      label="Датчик кислорода 2"
+      label="Датчик кислорода 2 (ДК2)"
       id="valO2Volt2"
       value={v.toFixed(3)}
       unit="В"

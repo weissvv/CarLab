@@ -298,7 +298,7 @@ export function parseEpsMando(raw21C2: string): VazBodyParamItem[] {
     },
     {
       id: 'eps_target_current',
-      label: 'Желаемый ток мотора',
+      label: 'Желаемый ток электродвигателя',
       value: `${targetCurrent.toFixed(1)} А`,
       numericValue: targetCurrent,
       unit: 'А'

@@ -289,13 +289,21 @@ test('TripStorage QuotaExceededError progressively prunes down to 1 trip when <=
 test('Block A: Oscilloscope & TripLogger dynamically include OBD-II + custom PIDs, and SpeedTest interpolates 0-60/0-100/60-100/80-120/402m/100-0', async () => {
   const { ctx, app } = makeTestApp();
 
-  // Импортируем профиль с кастомным PID и переключаемся на него
-  const prof = app.profileManager.importTorqueCsv(
-    'Name,ShortName,ModeAndPID,Equation,Min,Max,Units,Header\nТемп. АКПП,ATF,221001,A-40,-40,160,°C,7E1',
-    'AT Test'
-  );
-  await app.selectVehicleProfile(prof.id);
-  const customPidId = prof.customPids[0].id;
+  // Добавляем расширенный PID в OBD-II профиль и переключаемся на него
+  const customPidId = 'atf_temp_test';
+  app.profileManager.addCustomPidToProfile('obd2_auto', {
+    id: customPidId,
+    title: 'Темп. АКПП',
+    shortTitle: 'ATF',
+    cmd: '221001',
+    header: '7E1',
+    formula: 'A-40',
+    unit: '°C',
+    decimals: 1,
+    priority: 3,
+    supported: true
+  });
+  await app.selectVehicleProfile('obd2_auto');
 
   // Осциллограф должен содержать расширенные OBD-II каналы и импортированный custom PID
   assert.ok(app.oscEngine.oscChannels.mapKpa && app.oscEngine.oscChannels.boostKpa && app.oscEngine.oscChannels.oilTemp, 'Oscilloscope must include extended OBD-II channels');

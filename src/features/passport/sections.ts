@@ -18,17 +18,13 @@ import type {
 } from '../../core/types';
 
 const BRAND_LABELS: Record<EcuDetectedMeta['brand'], string> = {
-  vaz: 'ВАЗ / LADA',
-  gaz: 'ГАЗ',
-  uaz: 'УАЗ',
-  zaz: 'ЗАЗ'
+  vaz: 'ВАЗ / LADA'
 };
 
 const BUS_TYPE_LABELS: Record<EcuDetectedMeta['bus'], string> = {
   KLINE: 'K-Line',
   CAN: 'CAN (высокоскоростная)',
-  CAN_OR_KLINE: 'CAN / K-Line',
-  KLINE_9600_RAW: 'K-Line (Микас)'
+  CAN_OR_KLINE: 'CAN / K-Line'
 };
 
 const CONFIDENCE_LABELS: Record<EcuDetectedMeta['confidence'], string> = {
@@ -276,33 +272,8 @@ export function buildEcuInfoSections(info: EcuInfo): PassportSection[] {
     }
   }
 
-  if (info.me17Service04) {
-    const s04 = info.me17Service04;
-    const rows04: PassportRow[] = [
-      ['Общий счётчик пробега/циклов', s04.total],
-      ['Наработка (рег.)', s04.sourceCmd === '220004' ? formatRecorderSeconds(s04.time) : s04.time],
-      ['Флаг регистратора', s04.flag]
-    ];
-    s04.counters.forEach((val, idx) => {
-      rows04.push([`Счётчик #${idx + 1}`, val]);
-    });
-    if (s04.tail !== undefined) {
-      rows04.push(['Служебный байт', s04.tail]);
-    }
-    sections.push({
-      title: `Сервисный регистратор УАЗ ME17 (${s04.sourceCmd === '2104' ? '21 04' : '22 00 04'})`,
-      rows: rows04
-    });
-  }
-
   if (info.catalystWear) {
     const cw = info.catalystWear;
-    const isUazMe17Cruise =
-      cw.wearIndex === undefined &&
-      !cw.oscRatios?.length &&
-      (cw.me17CruiseState !== undefined ||
-        cw.me17CruiseMode !== undefined ||
-        cw.me17CatDelta !== undefined);
     const rows: PassportRow[] = [];
     if (cw.wearIndex !== undefined && cw.wearIndex !== null) {
       rows.push(['Индекс износа катализатора', cw.wearIndex.toFixed(2)]);
@@ -312,47 +283,15 @@ export function buildEcuInfoSections(info: EcuInfo): PassportSection[] {
         rows.push([`Коэффициент датчика кислорода #${idx + 1}`, v.toFixed(3)]);
       });
     }
-    if (cw.me17CruiseState !== undefined && cw.me17CruiseState !== null) {
-      const stateLabels = [
-        'Не активирована',
-        'Активирована',
-        'Невозможно активировать',
-        'Неизвестно'
-      ];
-      rows.push([
-        'Статус активации КК/ОС',
-        stateLabels[cw.me17CruiseState] || String(cw.me17CruiseState)
-      ]);
-    }
-    if (cw.me17CruiseMode !== undefined && cw.me17CruiseMode !== null) {
-      const modeLabels = [
-        'Не выбрана',
-        'Круиз-контроль включён',
-        'Ограничитель скорости включён',
-        'Не обнаружены'
-      ];
-      rows.push([
-        'Режим КК / ограничителя',
-        modeLabels[cw.me17CruiseMode] || String(cw.me17CruiseMode)
-      ]);
-    }
     if (cw.me17CatDelta !== undefined && cw.me17CatDelta !== null) {
-      rows.push([
-        isUazMe17Cruise ? 'Параметр КК/ОС (22 00 0B)' : 'Эффективность катализатора',
-        cw.me17CatDelta.toFixed(3)
-      ]);
+      rows.push(['Эффективность катализатора', cw.me17CatDelta.toFixed(3)]);
     }
     if (cw.me17Counter !== undefined && cw.me17Counter !== null) {
-      rows.push([
-        isUazMe17Cruise ? 'Счётчик КК/ОС' : 'Количество проверок катализатора',
-        cw.me17Counter
-      ]);
+      rows.push(['Количество проверок катализатора', cw.me17Counter]);
     }
     if (rows.length > 0) {
       sections.push({
-        title: isUazMe17Cruise
-          ? 'Круиз-контроль / Ограничитель скорости (ME17)'
-          : 'Состояние катализатора',
+        title: 'Состояние катализатора',
         rows
       });
     }

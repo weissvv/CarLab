@@ -5,8 +5,6 @@ import {
   VAZ_M74_KLINE_2107_CUSTOM_PIDS,
   VAZ_M74_KLINE_EXTRA_FLAG_KEYS,
   VAZ_M74_KLINE_EXTRA_SENSOR_IDS,
-  VAZ_ME1797_KLINE_EXTRA_FLAG_KEYS,
-  VAZ_ME1797_KLINE_EXTRA_SENSOR_IDS,
   VazExtendedProtocol,
   VazFrameParsers
 } from '../src/core/protocols/vaz';
@@ -15,7 +13,6 @@ import {
   VAZ_CAN_22000C_CNG_CUSTOM_PIDS,
   VAZ_CAN_220001_CUSTOM_PIDS,
   VAZ_CAN_220002_CUSTOM_PIDS,
-  VAZ_CAN_220006_ME17_CUSTOM_PIDS,
   VAZ_CAN_220007_CUSTOM_PIDS,
   VAZ_CAN_NATIVE_EXTRA_SENSOR_IDS,
   VazCanFrameParsers,
@@ -202,7 +199,7 @@ describe('M86 extra DIDs (22 2035..2A01) and rare polling', () => {
   });
 });
 
-describe('Factory CNG (vaz_m86_cng / uaz_m86)', () => {
+describe('Factory CNG (vaz_m86_cng)', () => {
   it('registers vaz_m86_cng in firmware registry and parses 22 00 0C + 22 00 04 with gas corrections and imbalance', () => {
     expect(VAZ_ECU_FAMILIES.vaz_m86_cng).toBeDefined();
     expect(VAZ_ECU_FAMILIES.vaz_m86_cng.bus).toBe('CAN');
@@ -276,7 +273,7 @@ describe('Factory CNG (vaz_m86_cng / uaz_m86)', () => {
     expect(adc?.customSensors.cngAdcRefuelSwitch).toBeCloseTo(4.883, 3);
   });
 
-  it('probes CNG frames on uaz_m86 and auto-disables them on NRC for gasoline-only ECU', async () => {
+  it('probes CNG frames on vaz_m86_cng and auto-disables them on NRC for gasoline-only ECU', async () => {
     const sent: string[] = [];
     const elm = makeFakeElm((cmd) => {
       const up = cmd.replace(/\s+/g, '').toUpperCase();
@@ -296,20 +293,20 @@ describe('Factory CNG (vaz_m86_cng / uaz_m86)', () => {
       return 'OK';
     });
 
-    const uaz = new VazCanUdsProtocol(elm, { id: 'uaz_m86', ecuFamily: 'uaz_m86' });
-    uaz.delay = async () => {};
-    await uaz.initEcu();
-    expect(uaz.isCngCandidate).toBe(true);
+    const m86cng = new VazCanUdsProtocol(elm, { id: 'vaz_m86_cng', ecuFamily: 'vaz_m86_cng' });
+    m86cng.delay = async () => {};
+    await m86cng.initEcu();
+    expect(m86cng.isCngCandidate).toBe(true);
 
     // Tick 3 probes 22000C once, receives NRC 31 -> tick 6 skips 22000C
     for (let i = 0; i < 6; i++) {
-      await uaz.pollCycle();
+      await m86cng.pollCycle();
     }
     expect(sent.filter((c) => c === '22000C')).toHaveLength(1);
 
     // First ADC cycle probes 220004 once -> NRC disables it for subsequent ADC cycles
-    await uaz.pollAdcCycle();
-    await uaz.pollAdcCycle();
+    await m86cng.pollAdcCycle();
+    await m86cng.pollAdcCycle();
     expect(sent.filter((c) => c === '220004')).toHaveLength(1);
   });
 });
@@ -534,8 +531,8 @@ describe('VazCanUdsProtocol & VazExtendedProtocol: extra standard sensors and dy
     expect(m74AfterNrcIds).not.toContain('knockLevelCyl1');
     expect(m74AfterNrcIds).not.toContain('sparkRetardCyl1');
 
-    // 2) M86 CNG / UAZ M86: exposes 22000C CNG PIDs with valueMaps and drops them on NRC
-    const cng = new VazCanUdsProtocol(elm, { id: 'uaz_m86', ecuFamily: 'uaz_m86' });
+    // 2) M86 CNG: exposes 22000C CNG PIDs with valueMaps and drops them on NRC
+    const cng = new VazCanUdsProtocol(elm, { id: 'vaz_m86_cng', ecuFamily: 'vaz_m86_cng' });
     cng.delay = async () => {};
     await cng.initEcu();
     const cngIds = cng.customPids.map((p) => p.id);
@@ -549,20 +546,7 @@ describe('VazCanUdsProtocol & VazExtendedProtocol: extra standard sensors and dy
     }
     expect(cng.customPids.map((p) => p.id)).not.toContain('cngActiveFuelMode');
 
-    // 3) УАЗ ME17.9.71 CAN: exposes 220006 ME17 PIDs and drops them on NRC; ВАЗ ME17.9.7 CAN does not expose 220006
-    const uazMe17 = new VazCanUdsProtocol(elm, { id: 'uaz_me1797', ecuFamily: 'uaz_me1797' });
-    uazMe17.delay = async () => {};
-    await uazMe17.initEcu();
-    const uazMe17Ids = uazMe17.customPids.map((p) => p.id);
-    for (const def of VAZ_CAN_220006_ME17_CUSTOM_PIDS) {
-      expect(uazMe17Ids).toContain(def.id);
-    }
-    expect(uazMe17Ids).toContain('roughRef');
-    for (let i = 0; i < 8; i++) {
-      await uazMe17.pollCycle();
-    }
-    expect(uazMe17.customPids.map((p) => p.id)).not.toContain('me17Gear');
-
+    // 3) ВАЗ ME17.9.7 CAN: does not expose non-VAZ PIDs
     const vazMe17 = new VazCanUdsProtocol(elm, { id: 'vaz_me1797', ecuFamily: 'vaz_me1797' });
     vazMe17.delay = async () => {};
     await vazMe17.initEcu();
@@ -613,65 +597,6 @@ describe('VazCanUdsProtocol & VazExtendedProtocol: extra standard sensors and dy
       await vaz.pollCycle();
     }
     expect(vaz.customPids.map((p) => p.id)).not.toContain('cngActiveFuelMode');
-  });
-});
-
-describe('UAZ Bosch ME17.9.71 CAN actuators (diff lock ID 60 & throttle ID 55)', () => {
-  it('exposes diff_lock_on and throttleOpen for uaz_me1797 CAN and enforces safety checks', async () => {
-    const uazCat = getActuatorCatalogForFamily('uaz_me1797', { bus: 'CAN' });
-    expect(uazCat.relays.some((r) => r.id === 'diff_lock_on')).toBe(true);
-    expect(uazCat.relays.some((r) => r.id === 'adapt_throttle')).toBe(true);
-    expect(uazCat.regulators.some((r) => r.key === 'throttleOpen' && r.idHex === '55')).toBe(true);
-
-    const vazCat = getActuatorCatalogForFamily('vaz_me1797', { bus: 'CAN' });
-    expect(vazCat.relays.some((r) => r.id === 'diff_lock_on')).toBe(false);
-    expect(vazCat.relays.some((r) => r.id === 'adapt_throttle')).toBe(false);
-    expect(vazCat.relays.some((r) => r.id === 'starter_on')).toBe(true);
-    expect(vazCat.regulators.some((r) => r.key === 'throttleOpen')).toBe(false);
-
-    let rpm = 850;
-    const sent: string[] = [];
-    const buildUazMe17620001 = (r: number, spd: number): Uint8Array => {
-      const b = new Uint8Array(64);
-      b[0] = 0x62;
-      b[1] = 0x00;
-      b[2] = 0x01;
-      const p = b.subarray(1);
-      p[3] = 140;
-      p[4] = 184; // 90 C (1-byte temp in wf.java)
-      const rawRpm = Math.round(r * 4);
-      p[5] = (rawRpm >> 8) & 0xff;
-      p[6] = rawRpm & 0xff;
-      p[7] = Math.round(spd / 1.25);
-      return b;
-    };
-    const elm = makeFakeElm((cmd) => {
-      const up = cmd.replace(/\s+/g, '').toUpperCase();
-      sent.push(up);
-      if (up === '220001') return encodeCan11IsoTp(buildUazMe17620001(rpm, 0));
-      if (up.startsWith('2F00')) return `7E8 04 6F 00 ${up.slice(4, 6)} ${up.slice(6, 8)}`;
-      return 'OK';
-    });
-
-    const proto = new VazCanUdsProtocol(elm, { id: 'uaz_me1797', ecuFamily: 'uaz_me1797' });
-    proto.delay = async () => {};
-    await proto.initEcu();
-
-    // Blocked when engine is running
-    await expect(proto.runActuatorTest('diff_lock_on', { durationMs: 80 })).rejects.toThrow(
-      /заглушенном ДВС/
-    );
-    await expect(proto.setActuatorSetpoint('55', 30)).rejects.toThrow(/0 об\/мин/);
-
-    // Allowed when parked & engine off
-    rpm = 0;
-    expect(await proto.runActuatorTest('diff_lock_on', { durationMs: 80 })).toBe(true);
-    expect(sent).toContain('2F006006FF');
-    expect(sent).toContain('2F00600600');
-    expect(sent).toContain('2F006000');
-
-    expect(await proto.setActuatorSetpoint('55', 25)).toBe(true);
-    expect(sent).toContain('2F00550719');
   });
 });
 
@@ -786,7 +711,7 @@ describe('RCO (Janvar 5.1 / 7.2 R83): range validation, encoding, save to ECU & 
       expect(cat.rco?.max).toBe(0.5);
       expect(cat.rco?.idHex).toBe('61');
     }
-    for (const fam of ['vaz_mp70', 'vaz_m73', 'vaz_m86', 'uaz_me1797', 'mikas_11']) {
+    for (const fam of ['vaz_mp70', 'vaz_m73', 'vaz_m86', 'vaz_me1797']) {
       const cat = getActuatorCatalogForFamily(fam);
       expect(cat.rco).toBeUndefined();
     }
@@ -938,38 +863,6 @@ describe('VAZ K-Line M74/M75/ME17.9.7 extra sensors, flags, customPids & readine
       expect(proto.customPids.map((p) => p.id)).not.toContain('knockLevelCyl1');
       expect(proto.customPids.map((p) => p.id)).not.toContain('sparkRetardCyl1');
     }
-
-    // 2) УАЗ Bosch ME17.9.7 K-Line: extra sensors, o2Ready flag, pedalPos + встроенные каналы детонации из 21 01
-    const uazMe17 = new VazExtendedProtocol(elm, {
-      id: 'uaz_me1797_et',
-      ecuFamily: 'uaz_me1797_et'
-    });
-    uazMe17.detectedBus = 'KLINE';
-    uazMe17.detectedFamily = VAZ_ECU_FAMILIES.uaz_me1797_et;
-    uazMe17.isInitialized = true;
-    expect(uazMe17.getExtraSupportedSensorIds()).toEqual([...VAZ_ME1797_KLINE_EXTRA_SENSOR_IDS]);
-    expect(uazMe17.getExtraSupportedFlagKeys()).toEqual([...VAZ_ME1797_KLINE_EXTRA_FLAG_KEYS]);
-    expect(uazMe17.customPids.map((p) => p.id)).toEqual([
-      'pedalPos',
-      'knockLevelCyl1',
-      'knockLevelCyl2',
-      'knockLevelCyl3',
-      'knockLevelCyl4',
-      'knockNoiseAvg',
-      'sparkRetardCyl1',
-      'sparkRetardCyl2',
-      'sparkRetardCyl3',
-      'sparkRetardCyl4'
-    ]);
-    // УАЗ ME17.9.7 MT (механический дроссель): без pedalPos
-    const uazMe17Mt = new VazExtendedProtocol(elm, {
-      id: 'uaz_me1797_mt',
-      ecuFamily: 'uaz_me1797_mt'
-    });
-    uazMe17Mt.detectedBus = 'KLINE';
-    uazMe17Mt.detectedFamily = VAZ_ECU_FAMILIES.uaz_me1797_mt;
-    uazMe17Mt.isInitialized = true;
-    expect(uazMe17Mt.customPids.map((p) => p.id)).not.toContain('pedalPos');
   });
 
   it('implements K-Line readReadinessMonitors() for M74/M75 K-Line and forwards M73/B797 via _m73Delegate', async () => {
@@ -1030,10 +923,10 @@ describe('VAZ K-Line M74/M75/ME17.9.7 extra sensors, flags, customPids & readine
     expect(rdB797.dtcCount).toBe(0);
     expect(rdB797.monitors.every((m) => m.ready)).toBe(true);
 
-    // УАЗ ME17.9.7 K-Line does not support K-Line readiness; ВАЗ ME17.9.7 K-Line (`kl.java`) supports readiness
-    const uazMe17 = new VazExtendedProtocol(elmM74, { id: 'uaz_me1797', ecuFamily: 'uaz_me1797' });
-    expect(uazMe17.capabilities.readiness).toBe(false);
-    await expect(uazMe17.readReadinessMonitors()).rejects.toThrow(/Мониторы готовности/);
+    // ВАЗ ME17.9.7 K-Line (`kl.java`) supports readiness; Январь 5.1 (legacy) does not
+    const j5 = new VazExtendedProtocol(elmM74, { id: 'vaz_j5', ecuFamily: 'vaz_j5' });
+    expect(j5.capabilities.readiness).toBe(false);
+    await expect(j5.readReadinessMonitors()).rejects.toThrow(/Мониторы готовности/);
 
     const vazMe17 = new VazExtendedProtocol(elmM74, { id: 'vaz_me1797', ecuFamily: 'vaz_me1797' });
     vazMe17.delay = async () => {};

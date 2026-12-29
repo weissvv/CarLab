@@ -424,14 +424,14 @@ describe('Settings JSON backup & restore', () => {
       carlab_active_profile_id_v1: 'vaz_m86',
       carlab_elm_options_v1: JSON.stringify({ atstMode: '64', manualCanFlowControl: true }),
       carlab_unit_prefs_v1: JSON.stringify({ pressure: 'bar', maf: 'g/s', temp: 'C' }),
-      m73_euro2_mode: 'true',
+      m73_autorecord: 'true',
       unrelated_key: 'should_not_export'
     });
 
-    const backup = exportSettingsBackup(srcStorage, '70.2.0');
+    const backup = exportSettingsBackup(srcStorage, '70.3.0');
     expect(backup.format).toBe(SETTINGS_BACKUP_FORMAT);
     expect(backup.entries.carlab_active_profile_id_v1).toBe('vaz_m86');
-    expect(backup.entries.m73_euro2_mode).toBe('true');
+    expect(backup.entries.m73_autorecord).toBe('true');
     expect(backup.entries.unrelated_key).toBeUndefined();
 
     const jsonText = serializeSettingsBackup(backup);
@@ -442,7 +442,7 @@ describe('Settings JSON backup & restore', () => {
     const restored = restoreSettingsBackup(parsed, dstStorage);
     expect(restored.restoredKeys.length).toBe(4);
     expect(dstStorage.getItem('carlab_active_profile_id_v1')).toBe('vaz_m86');
-    expect(dstStorage.getItem('m73_euro2_mode')).toBe('true');
+    expect(dstStorage.getItem('m73_autorecord')).toBe('true');
 
     // Reject foreign format & corrupted JSON
     expect(() => parseSettingsBackup('{"format":"other","schemaVersion":1,"entries":{}}')).toThrow(

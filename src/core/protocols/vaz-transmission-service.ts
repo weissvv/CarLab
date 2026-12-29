@@ -11,7 +11,7 @@ import { getActiveElmOptions, getSpacesAtCommand } from '../elm-options';
 import type { ElmTransportLike } from '../types';
 import { bytesToHex, s16beAt as s16be, u16beAt as u16be, u32beAt as u32be } from './hex-utils';
 import { IsoTpParser } from './obd2';
-import { computeAmtKissPointIndex, parseAmtKissPointReply } from './vaz-transmission-params';
+import { parseAmtKissPointReply } from './vaz-transmission-params';
 
 export type TransmissionServiceProcedureId = 'amt_kiss_point_adaptation' | 'jatco_oil_aging_reset';
 
@@ -1500,4 +1500,4 @@ export async function runJatcoOilAgingReset(
   }
 }
 
-export { computeAmtKissPointIndex, parseAmtKissPointReply };
+export { parseAmtKissPointReply };

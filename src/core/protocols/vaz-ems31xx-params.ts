@@ -604,16 +604,16 @@ export const EMS3132_CUSTOM_SENSOR_DEFS: readonly CustomPidDef[] = Object.freeze
   },
   {
     id: 'ems3132_stft_raw',
-    title: 'Краткосрочная коррекция (код)',
-    shortTitle: 'Корр. кратк.',
+    title: 'Краткосрочная коррекция STFT (ед. ЭБУ)',
+    shortTitle: 'STFT (код)',
     cmd: '21AA',
     unit: '',
     decimals: 0
   },
   {
     id: 'ems3132_ltft_raw',
-    title: 'Долгосрочная коррекция (код)',
-    shortTitle: 'Корр. долг.',
+    title: 'Долгосрочная коррекция LTFT (ед. ЭБУ)',
+    shortTitle: 'LTFT (код)',
     cmd: '21AA',
     unit: '',
     decimals: 0
@@ -916,8 +916,8 @@ const EMS312X_DID_LIST: readonly Ems312xDidDef[] = [
   {
     did: '2001',
     byteLength: 2,
-    title: 'Температура двигателя',
-    shortTitle: 'Температура',
+    title: 'Температура ОЖ (ДТОЖ)',
+    shortTitle: 'Темп. ОЖ',
     unit: '°C',
     decimals: 1,
     group: 'core',
@@ -1050,8 +1050,8 @@ const EMS312X_DID_LIST: readonly Ems312xDidDef[] = [
   {
     did: '2807',
     byteLength: 1,
-    title: 'Угол опережения зажигания',
-    shortTitle: 'Зажигание',
+    title: 'Угол опережения зажигания (УОЗ)',
+    shortTitle: 'УОЗ',
     unit: '°',
     decimals: 1,
     group: 'core',
@@ -1245,8 +1245,8 @@ const EMS312X_DID_LIST: readonly Ems312xDidDef[] = [
   makeSimpleDid({
     did: '2822',
     byteLength: 2,
-    title: 'Клапан продувки бака',
-    shortTitle: 'Продувка',
+    title: 'Клапан продувки адсорбера (КПА)',
+    shortTitle: 'Продувка адс.',
     unit: '%',
     decimals: 1,
     group: 'fuel_o2',

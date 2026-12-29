@@ -155,7 +155,7 @@ export function SparkWidget() {
       class={isKnock ? 'glass-card metric-tile alert-knock' : 'glass-card metric-tile'}
       id="cardSpark"
     >
-      <span class="tile-label">Зажигание / Детонация</span>
+      <span class="tile-label">УОЗ / Отскок (детонация)</span>
       <div class="spark-split-grid">
         <div class="spark-split-col">
           <span class="spark-sub-label">УОЗ</span>

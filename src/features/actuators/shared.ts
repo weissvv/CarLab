@@ -4,12 +4,6 @@
  */
 
 import { signal } from '@preact/signals';
-import type {
-  MikasCalibrationKey,
-  MikasServiceProcedureId,
-  MikasServiceRunResult,
-  MikasThrottleWizardSnapshot
-} from '../../core/protocols/mikas-service';
 import type { ElmTransportLike, ProtocolCapabilities } from '../../core/types';
 import type { AlertOptions, ConfirmOptions } from '../../state/modals';
 import type { CylinderBalanceSafetySample, InjectorActuatorTestId, RegulatorKey } from './catalog';
@@ -18,13 +12,11 @@ export interface RegulatorValues {
   idleRpm: number;
   rxx: number;
   purge: number;
-  throttleOpen: number;
-  gasReducerValve: number;
 }
 
 export interface ActiveRegulatorState {
   key: RegulatorKey;
-  idHex: '41' | '42' | '43' | '55' | '82';
+  idHex: '41' | '42' | '43';
   rawByte: number;
 }
 
@@ -63,24 +55,6 @@ export interface ActuatorsProtocolLike {
   setRcoTemporary?(value: number): Promise<number>;
   saveRcoToEcu?(value: number, options?: { skipSafetyRead?: boolean } | null): Promise<number>;
   releaseRcoControl?(): Promise<boolean>;
-  isBifuelActive?(): boolean;
-  getCylinderCount?(): 4 | 8;
-  setCylinderCount?(count: 4 | 8): void;
-  readMikasCalibration?(key: MikasCalibrationKey): Promise<number | null>;
-  writeMikasCalibration?(
-    key: MikasCalibrationKey,
-    value: number,
-    options?: { skipSafetyCheck?: boolean } | null
-  ): Promise<number>;
-  releaseMikasCalibration?(key: MikasCalibrationKey): Promise<boolean>;
-  checkThrottleCalibrationPreconditions?(options?: {
-    readFresh?: boolean;
-  }): Promise<MikasThrottleWizardSnapshot>;
-  startThrottleCalibrationStep1?(): Promise<MikasThrottleWizardSnapshot>;
-  finishThrottleCalibrationStep2?(): Promise<MikasThrottleWizardSnapshot>;
-  runMikasServiceProcedure?(
-    procedureId: Exclude<MikasServiceProcedureId, 'throttle_calibration'>
-  ): Promise<MikasServiceRunResult>;
 }
 
 export interface ActuatorsHost {
@@ -139,13 +113,6 @@ export function resolveActuatorProto(
     | 'setRcoTemporary'
     | 'saveRcoToEcu'
     | 'releaseRcoControl'
-    | 'readMikasCalibration'
-    | 'writeMikasCalibration'
-    | 'releaseMikasCalibration'
-    | 'checkThrottleCalibrationPreconditions'
-    | 'startThrottleCalibrationStep1'
-    | 'finishThrottleCalibrationStep2'
-    | 'runMikasServiceProcedure'
 ): ActuatorsProtocolLike | null | undefined {
   const active = host.getActiveProtocol();
   if (active) {

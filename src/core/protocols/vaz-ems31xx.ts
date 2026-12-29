@@ -89,14 +89,10 @@ import {
   EMS312X_POLL_PRESETS,
   EMS3132_CUSTOM_SENSOR_DEFS,
   EMS3132_KWP_BLOCKS,
-  type Ems312xDidDef,
-  type Ems312xMultiDidParseResult,
   type Ems312xPollGroupId,
   type Ems312xPollPreset,
   type Ems3132BlockHex,
-  type Ems3132ConfigFlagEntry,
   type Ems3132ConfigFlags,
-  type Ems3132KwpBlockDef,
   formatEms3132ConfigFlags,
   getEms312xCustomSensorDefs,
   getEms312xPollPreset,
@@ -113,14 +109,10 @@ export {
   EMS312X_POLL_PRESETS,
   EMS3132_CUSTOM_SENSOR_DEFS,
   EMS3132_KWP_BLOCKS,
-  type Ems312xDidDef,
-  type Ems312xMultiDidParseResult,
   type Ems312xPollGroupId,
   type Ems312xPollPreset,
   type Ems3132BlockHex,
-  type Ems3132ConfigFlagEntry,
   type Ems3132ConfigFlags,
-  type Ems3132KwpBlockDef,
   formatEms3132ConfigFlags,
   getEms312xCustomSensorDefs,
   getEms312xPollPreset,
@@ -748,7 +740,6 @@ export interface Ems3132KlineProbeResult {
  */
 export class VazEms31xxProtocol extends BaseProtocol {
   static Parsers = Ems31xxFrameParsers;
-  static classifyVariant = classifyEms31xxVariant;
   static EMS3132_ACTUATOR_MAP = EMS3132_ACTUATOR_MAP;
   static EMS3120_ACTUATOR_MAP = EMS3120_ACTUATOR_MAP;
 

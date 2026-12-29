@@ -1,18 +1,11 @@
 /**
- * Каталог регуляторов (ХХ/РХХ/КПА/дроссель E-Gas/клапан редуктора ГБО),
- * калибровок, сервисных процедур и тестов исполнительных механизмов
- * для ЭБУ ВАЗ и ГАЗ/УАЗ/ЗАЗ (Микас 7.6 / 10.3 / 11 / 12 / 12 CNG / 12.3 / 12.48).
+ * Каталог регуляторов (ХХ/РХХ/КПА) и тестов исполнительных механизмов
+ * для ЭБУ ВАЗ / LADA.
  */
 
-import {
-  getMikasCalibrationsForFamily,
-  getMikasServiceProceduresForFamily,
-  type MikasCalibrationSpec,
-  type MikasServiceProcedureDef
-} from '../../core/protocols/mikas-service';
-import { isUazMe17Family, isVazMe17Family } from '../../core/protocols/vaz-firmware-registry';
+import { isVazMe17Family } from '../../core/protocols/vaz-firmware-registry';
 
-export type RegulatorKey = 'idleRpm' | 'rxx' | 'purge' | 'throttleOpen' | 'gasReducerValve';
+export type RegulatorKey = 'idleRpm' | 'rxx' | 'purge';
 
 export type RelayActuatorTestId =
   | 'fan1_on'
@@ -23,49 +16,21 @@ export type RelayActuatorTestId =
   | 'starter_on'
   | 'intake_valve_on'
   | 'lever_lock_on'
-  | 'adapt_throttle'
-  | 'diff_lock_on'
   | 'purge_valve_on'
   | 'o2_heater1_on'
   | 'o2_heater2_on'
   | 'iac_valve_on'
-  | 'overheat_lamp_on'
-  | 'gas_valve1_on'
-  | 'gas_valve2_on'
-  | 'gas_valve3_on'
-  | 'gas_reducer_valve_on'
-  | 'gas_switch_gas'
-  | 'gas_switch_petrol';
+  | 'overheat_lamp_on';
 
-export type InjectorActuatorTestId =
-  | 'inj1_test'
-  | 'inj2_test'
-  | 'inj3_test'
-  | 'inj4_test'
-  | 'inj5_test'
-  | 'inj6_test'
-  | 'inj7_test'
-  | 'inj8_test'
-  | 'gas_inj1_test'
-  | 'gas_inj2_test'
-  | 'gas_inj3_test'
-  | 'gas_inj4_test';
+export type InjectorActuatorTestId = 'inj1_test' | 'inj2_test' | 'inj3_test' | 'inj4_test';
 
-export type CoilActuatorTestId =
-  | 'coil1_test'
-  | 'coil2_test'
-  | 'coil3_test'
-  | 'coil4_test'
-  | 'coil5_test'
-  | 'coil6_test'
-  | 'coil7_test'
-  | 'coil8_test';
+export type CoilActuatorTestId = 'coil1_test' | 'coil2_test' | 'coil3_test' | 'coil4_test';
 
 export type ActuatorTestId = RelayActuatorTestId | InjectorActuatorTestId | CoilActuatorTestId;
 
 export interface RegulatorDef {
   key: RegulatorKey;
-  idHex: '41' | '42' | '43' | '55' | '82';
+  idHex: '41' | '42' | '43';
   min: number;
   max: number;
   step: number;
@@ -105,17 +70,10 @@ export interface FamilyActuatorCatalog {
   isCanUds: boolean;
   hasSeparateControllerReset: boolean;
   hasConfigReset?: boolean;
-  isBifuel?: boolean;
-  cylinderCount?: 4 | 8;
-  supportsV8Option?: boolean;
   rco?: RcoControlDef | null;
-  mikasCalibrations?: readonly MikasCalibrationSpec[];
-  mikasServiceProcedures?: readonly MikasServiceProcedureDef[];
   regulators: readonly RegulatorDef[];
   relays: readonly RelayActuatorDef[];
-  gasRelays?: readonly RelayActuatorDef[];
   injectors: readonly CompactActuatorDef[];
-  gasInjectors?: readonly CompactActuatorDef[];
   coils: readonly CompactActuatorDef[];
 }
 
@@ -196,58 +154,16 @@ export const REGULATOR_DEFS: readonly RegulatorDef[] = Object.freeze([
   }
 ]);
 
-export const THROTTLE_REGULATOR_DEF: Readonly<RegulatorDef> = Object.freeze({
-  key: 'throttleOpen',
-  idHex: '55',
-  min: 0,
-  max: 100,
-  step: 5,
-  defaultValue: 10,
-  unit: '%',
-  toRaw: (v: number) => Math.round(v),
-  cardId: 'regCardThrottleOpen',
-  statusId: 'regStatusThrottleOpen',
-  valId: 'regValThrottleOpen',
-  title: 'Электронный дроссель',
-  subtitle: 'Проводить на заглушенном двигателе (0 об/мин)',
-  iconClass: 'act-icon-rxx',
-  iconTitle: 'Электронный дроссель',
-  decLabel: '−5%',
-  incLabel: '+5%'
-});
-
 export const PURGE_M7489_REGULATOR_DEF: Readonly<RegulatorDef> = Object.freeze({
   ...REGULATOR_DEFS[2],
   toRaw: (v: number) => Math.round((Math.max(0, Math.min(100, v)) * 255) / 100),
   subtitle: 'Процент открытия клапана продувки адсорбера'
 });
 
-export const GAS_REDUCER_REGULATOR_DEF: Readonly<RegulatorDef> = Object.freeze({
-  key: 'gasReducerValve',
-  idHex: '82',
-  min: 0,
-  max: 100,
-  step: 5,
-  defaultValue: 0,
-  unit: '%',
-  toRaw: (v: number) => Math.round(Math.max(0, Math.min(100, v))),
-  cardId: 'regCardGasReducerValve',
-  statusId: 'regStatusGasReducerValve',
-  valId: 'regValGasReducerValve',
-  title: 'Клапан газового редуктора (ГБО)',
-  subtitle: 'Степень открытия клапана редуктора (только при заглушенном двигателе)',
-  iconClass: 'act-icon-purge',
-  iconTitle: 'Клапан редуктора ГБО',
-  decLabel: '−5%',
-  incLabel: '+5%'
-});
-
 export const REGULATOR_DEF_MAP: Readonly<Record<RegulatorKey, RegulatorDef>> = Object.freeze({
   idleRpm: REGULATOR_DEFS[0],
   rxx: REGULATOR_DEFS[1],
-  purge: REGULATOR_DEFS[2],
-  throttleOpen: THROTTLE_REGULATOR_DEF,
-  gasReducerValve: GAS_REDUCER_REGULATOR_DEF
+  purge: REGULATOR_DEFS[2]
 });
 
 export const RELAY_ACTUATOR_TESTS: readonly RelayActuatorDef[] = Object.freeze([
@@ -311,22 +227,6 @@ export const M7489_EXTRA_RELAY_TESTS: readonly RelayActuatorDef[] = Object.freez
     iconTitle: 'Блокировка рычага'
   }
 ]);
-
-export const ME17_ADAPT_THROTTLE_TEST: Readonly<RelayActuatorDef> = Object.freeze({
-  id: 'adapt_throttle',
-  title: 'Адаптация дроссельной заслонки',
-  subtitle: 'Обучение электронного дросселя (стоянка, заглушенный двигатель)',
-  iconClass: 'act-icon-rxx',
-  iconTitle: 'Адаптация дросселя'
-});
-
-export const UAZ_ME17_DIFF_LOCK_TEST: Readonly<RelayActuatorDef> = Object.freeze({
-  id: 'diff_lock_on',
-  title: 'Блокировка дифференциала',
-  subtitle: 'Привод блокировки заднего моста УАЗ (стоянка, заглушенный двигатель)',
-  iconClass: 'act-icon-starter',
-  iconTitle: 'Блокировка дифференциала'
-});
 
 const LEGACY_PURGE_VALVE_TEST: Readonly<RelayActuatorDef> = Object.freeze({
   id: 'purge_valve_on',
@@ -521,14 +421,6 @@ export const INJECTOR_ACTUATOR_TESTS: readonly CompactActuatorDef[] = Object.fre
   { id: 'inj4_test', title: 'Форсунка 4', subtitle: 'Проверка (2.5\u00A0сек)' }
 ]);
 
-export const INJECTOR_V8_ACTUATOR_TESTS: readonly CompactActuatorDef[] = Object.freeze([
-  ...INJECTOR_ACTUATOR_TESTS,
-  { id: 'inj5_test', title: 'Форсунка 5', subtitle: 'V8 проверка (2.5\u00A0сек)' },
-  { id: 'inj6_test', title: 'Форсунка 6', subtitle: 'V8 проверка (2.5\u00A0сек)' },
-  { id: 'inj7_test', title: 'Форсунка 7', subtitle: 'V8 проверка (2.5\u00A0сек)' },
-  { id: 'inj8_test', title: 'Форсунка 8', subtitle: 'V8 проверка (2.5\u00A0сек)' }
-]);
-
 export const COIL_ACTUATOR_TESTS: readonly CompactActuatorDef[] = Object.freeze([
   { id: 'coil1_test', title: 'Катушка 1', subtitle: 'Проверка (2.5\u00A0сек)' },
   { id: 'coil2_test', title: 'Катушка 2', subtitle: 'Проверка (2.5\u00A0сек)' },
@@ -544,81 +436,16 @@ export const M73_COIL_ACTUATOR_TESTS: readonly CompactActuatorDef[] = Object.fre
   { id: 'coil4_test', title: 'Катушка 4', subtitle: 'Проверка (2.5\u00A0сек)' }
 ]);
 
-export const COIL_V8_ACTUATOR_TESTS: readonly CompactActuatorDef[] = Object.freeze([
-  ...COIL_ACTUATOR_TESTS,
-  { id: 'coil5_test', title: 'Катушка 5', subtitle: 'V8 проверка (2.5\u00A0сек)' },
-  { id: 'coil6_test', title: 'Катушка 6', subtitle: 'V8 проверка (2.5\u00A0сек)' },
-  { id: 'coil7_test', title: 'Катушка 7', subtitle: 'V8 проверка (2.5\u00A0сек)' },
-  { id: 'coil8_test', title: 'Катушка 8', subtitle: 'V8 проверка (2.5\u00A0сек)' }
-]);
-
-/** Газовые исполнительные механизмы Микас 12 CNG / LPG (показываются только при битопливном профиле). */
-export const MIKAS12_GAS_RELAY_TESTS: readonly RelayActuatorDef[] = Object.freeze([
-  {
-    id: 'gas_valve1_on',
-    title: 'Запорный газовый клапан 1',
-    subtitle: 'Магистральный / баллонный клапан 1 (3\u00A0сек, заглушенный двигатель)',
-    iconClass: 'act-icon-purge',
-    iconTitle: 'Газовый клапан 1'
-  },
-  {
-    id: 'gas_valve2_on',
-    title: 'Запорный газовый клапан 2',
-    subtitle: 'Баллонный газовый клапан 2 (3\u00A0сек, заглушенный двигатель)',
-    iconClass: 'act-icon-purge',
-    iconTitle: 'Газовый клапан 2'
-  },
-  {
-    id: 'gas_valve3_on',
-    title: 'Запорный газовый клапан 3',
-    subtitle: 'Баллонный газовый клапан 3 (3\u00A0сек, заглушенный двигатель)',
-    iconClass: 'act-icon-purge',
-    iconTitle: 'Газовый клапан 3'
-  },
-  {
-    id: 'gas_reducer_valve_on',
-    title: 'Клапан газового редуктора',
-    subtitle: 'Проверка клапана редуктора ГБО (3\u00A0сек, заглушенный двигатель)',
-    iconClass: 'act-icon-pump',
-    iconTitle: 'Клапан редуктора'
-  },
-  {
-    id: 'gas_switch_gas',
-    title: 'Переключение на ГАЗ',
-    subtitle: 'Команда перехода на газовое топливо (только на стоянке)',
-    iconClass: 'act-icon-pump',
-    iconTitle: 'Переключение на газ'
-  },
-  {
-    id: 'gas_switch_petrol',
-    title: 'Переключение на БЕНЗИН',
-    subtitle: 'Команда перехода на бензин (только на стоянке)',
-    iconClass: 'act-icon-pump',
-    iconTitle: 'Переключение на бензин'
-  }
-]);
-
-export const MIKAS12_GAS_INJECTOR_TESTS: readonly CompactActuatorDef[] = Object.freeze([
-  { id: 'gas_inj1_test', title: 'Газовая форсунка 1', subtitle: 'Проверка ГБО (2.5\u00A0сек)' },
-  { id: 'gas_inj2_test', title: 'Газовая форсунка 2', subtitle: 'Проверка ГБО (2.5\u00A0сек)' },
-  { id: 'gas_inj3_test', title: 'Газовая форсунка 3', subtitle: 'Проверка ГБО (2.5\u00A0сек)' },
-  { id: 'gas_inj4_test', title: 'Газовая форсунка 4', subtitle: 'Проверка ГБО (2.5\u00A0сек)' }
-]);
-
 export const ALL_ACTUATOR_TEST_IDS: readonly ActuatorTestId[] = Object.freeze([
   ...RELAY_ACTUATOR_TESTS.map((t) => t.id),
   ...M7489_EXTRA_RELAY_TESTS.map((t) => t.id),
-  ME17_ADAPT_THROTTLE_TEST.id,
-  UAZ_ME17_DIFF_LOCK_TEST.id,
   'purge_valve_on',
   'o2_heater1_on',
   'o2_heater2_on',
   'iac_valve_on',
   'overheat_lamp_on',
-  ...MIKAS12_GAS_RELAY_TESTS.map((t) => t.id),
-  ...INJECTOR_V8_ACTUATOR_TESTS.map((t) => t.id),
-  ...MIKAS12_GAS_INJECTOR_TESTS.map((t) => t.id),
-  ...COIL_V8_ACTUATOR_TESTS.map((t) => t.id)
+  ...INJECTOR_ACTUATOR_TESTS.map((t) => t.id),
+  ...COIL_ACTUATOR_TESTS.map((t) => t.id)
 ]);
 
 /** Безопасные на заведённом двигателе (строго на стоянке, 0 км/ч) */
@@ -632,15 +459,7 @@ export const INJECTOR_TEST_IDS: ReadonlySet<ActuatorTestId> = new Set<ActuatorTe
   'inj1_test',
   'inj2_test',
   'inj3_test',
-  'inj4_test',
-  'inj5_test',
-  'inj6_test',
-  'inj7_test',
-  'inj8_test',
-  'gas_inj1_test',
-  'gas_inj2_test',
-  'gas_inj3_test',
-  'gas_inj4_test'
+  'inj4_test'
 ]);
 
 export const CYLINDER_BALANCE_MIN_RPM = 500;
@@ -751,8 +570,6 @@ export type ActuatorBusKind = 'CAN' | 'KLINE';
 export interface ActuatorCatalogOptions {
   bus?: ActuatorBusKind | null;
   isCanUds?: boolean;
-  bifuel?: boolean;
-  cylinders?: 4 | 8;
 }
 
 export function getActuatorCatalogForFamily(
@@ -819,42 +636,6 @@ export function getActuatorCatalogForFamily(
     };
   }
 
-  if (isUazMe17Family(fam)) {
-    const isCanUds =
-      fam === 'uaz_me17971_can_vs35' ||
-      fam === 'uaz_me17971_can_vs36' ||
-      (fam === 'uaz_me1797' &&
-        (typeof options?.isCanUds === 'boolean' ? options.isCanUds : options?.bus === 'CAN'));
-    const uazLabelMap: Record<string, string> = {
-      uaz_me1797_mt: 'Bosch ME17.9.7 MT (ГАЗ / УАЗ)',
-      uaz_me1797_et: 'Bosch ME17.9.7 ET (УАЗ)',
-      uaz_me1797_map: 'Bosch ME17.9.7 MAP (УАЗ)',
-      uaz_me17971_map: 'Bosch ME17.9.71 MAP (УАЗ, K-Line)',
-      uaz_me17971_can_vs35: 'Bosch ME17.9.71 CAN VS35 (УАЗ)',
-      uaz_me17971_can_vs36: 'Bosch ME17.9.71 CAN VS36 (УАЗ)',
-      uaz_me1797: isCanUds
-        ? 'Bosch ME17.9.7 / ME17.9.71 (УАЗ) CAN'
-        : 'Bosch ME17.9.7 / ME17.9.71 (УАЗ) (K-Line)'
-    };
-    const baseRelays = RELAY_ACTUATOR_TESTS.filter((r) => r.id !== 'starter_on');
-    // УАЗ CAN (`b18c_im_menu.xml`): порядок 1-3-4-2, без `0E`, с адаптацией `50`, дифференциалом `60` и дросселем `55`.
-    // УАЗ K-Line (`b18_im_menu.xml`): порядок 1-2-3-4, без `0E`, без `50`/`55`/`60`.
-    return {
-      familyId: fam,
-      familyLabel: uazLabelMap[fam] || 'Bosch ME17.9.7 / ME17.9.71 (УАЗ)',
-      isCanUds,
-      hasSeparateControllerReset: true,
-      regulators: isCanUds
-        ? [REGULATOR_DEF_MAP.idleRpm, REGULATOR_DEF_MAP.purge, THROTTLE_REGULATOR_DEF]
-        : [REGULATOR_DEF_MAP.idleRpm, REGULATOR_DEF_MAP.purge],
-      relays: isCanUds
-        ? [...baseRelays, ME17_ADAPT_THROTTLE_TEST, UAZ_ME17_DIFF_LOCK_TEST]
-        : baseRelays,
-      injectors: INJECTOR_ACTUATOR_TESTS,
-      coils: COIL_ACTUATOR_TESTS
-    };
-  }
-
   if (
     fam === 'vaz_m74_can' ||
     fam === 'vaz_m74_can_map' ||
@@ -863,8 +644,7 @@ export function getActuatorCatalogForFamily(
     fam === 'vaz_m74_9' ||
     fam === 'vaz_m75' ||
     fam === 'vaz_m86' ||
-    fam === 'vaz_m86_cng' ||
-    fam === 'uaz_m86'
+    fam === 'vaz_m86_cng'
   ) {
     const isCanUds =
       fam === 'vaz_m75'
@@ -873,7 +653,7 @@ export function getActuatorCatalogForFamily(
           : options?.bus !== 'KLINE'
         : true;
     const isM7489 = fam === 'vaz_m74_8' || fam === 'vaz_m74_9';
-    const isM86Family = fam === 'vaz_m86' || fam === 'vaz_m86_cng' || fam === 'uaz_m86';
+    const isM86Family = fam === 'vaz_m86' || fam === 'vaz_m86_cng';
     const labelMap: Record<string, string> = {
       vaz_m74_can: 'Итэлма М74 CAN / М74.5',
       vaz_m74_can_map: 'Итэлма М74 CAN (MAP)',
@@ -882,8 +662,7 @@ export function getActuatorCatalogForFamily(
       vaz_m74_9: 'Итэлма М74.9 (CAN)',
       vaz_m75: isCanUds ? 'Итэлма М75 CAN' : 'Итэлма М75 (K-Line)',
       vaz_m86: 'Итэлма М86 CAN',
-      vaz_m86_cng: 'Итэлма М86 CNG (CAN)',
-      uaz_m86: 'Итэлма М86 (УАЗ, CAN)'
+      vaz_m86_cng: 'Итэлма М86 CNG (CAN)'
     };
     return {
       familyId: fam,
@@ -960,118 +739,6 @@ export function getActuatorCatalogForFamily(
         ...c,
         title: idx === 0 ? 'Катушка 1–4' : 'Катушка 2–3'
       }))
-    };
-  }
-
-  if (fam === 'zaz_mikas76' || fam === 'mikas_10_3') {
-    return {
-      familyId: fam,
-      familyLabel: fam === 'zaz_mikas76' ? 'Микас 7.6 (ЗАЗ)' : 'Микас 10.3 / 11.3 / 11.4+',
-      isCanUds: false,
-      hasSeparateControllerReset: false,
-      mikasCalibrations: getMikasCalibrationsForFamily(fam),
-      mikasServiceProcedures: getMikasServiceProceduresForFamily(fam),
-      regulators: [REGULATOR_DEF_MAP.idleRpm, REGULATOR_DEF_MAP.rxx, REGULATOR_DEF_MAP.purge],
-      relays: RELAY_ACTUATOR_TESTS.filter((r) => r.id !== 'fan2_on' && r.id !== 'starter_on'),
-      injectors: INJECTOR_ACTUATOR_TESTS,
-      coils: COIL_ACTUATOR_TESTS.slice(0, 2).map((c, idx) => ({
-        ...c,
-        title: idx === 0 ? 'Катушка 1–4' : 'Катушка 2–3'
-      }))
-    };
-  }
-
-  if (
-    fam === 'mikas_11' ||
-    fam === 'mikas_11_e2' ||
-    fam === 'mikas_11_cr' ||
-    fam === 'mikas_11_mt' ||
-    fam === 'mikas_11_et'
-  ) {
-    const labelMap: Record<string, string> = {
-      mikas_11: 'Микас 11',
-      mikas_11_e2: 'Микас 11 / VS8 (Евро-2)',
-      mikas_11_cr: 'Микас 11CR (Евро-3)',
-      mikas_11_mt: 'Микас 11MT (Евро-3)',
-      mikas_11_et: 'Микас 11ET (Евро-3, е-газ)'
-    };
-    const regs =
-      fam === 'mikas_11_et'
-        ? [
-            REGULATOR_DEF_MAP.idleRpm,
-            REGULATOR_DEF_MAP.rxx,
-            REGULATOR_DEF_MAP.purge,
-            THROTTLE_REGULATOR_DEF
-          ]
-        : [REGULATOR_DEF_MAP.idleRpm, REGULATOR_DEF_MAP.rxx, REGULATOR_DEF_MAP.purge];
-    return {
-      familyId: fam,
-      familyLabel: labelMap[fam] || 'Микас 11',
-      isCanUds: false,
-      hasSeparateControllerReset: false,
-      mikasCalibrations: getMikasCalibrationsForFamily(fam),
-      mikasServiceProcedures: getMikasServiceProceduresForFamily(fam),
-      regulators: regs,
-      relays: RELAY_ACTUATOR_TESTS.filter((r) => r.id !== 'fan2_on' && r.id !== 'starter_on'),
-      injectors: INJECTOR_ACTUATOR_TESTS,
-      coils: COIL_ACTUATOR_TESTS
-    };
-  }
-
-  if (
-    fam === 'mikas_12' ||
-    fam === 'mikas_12_cng' ||
-    fam === 'mikas_12_3' ||
-    fam === 'mikas_12_3_v8' ||
-    fam === 'mikas_12_48'
-  ) {
-    if (fam === 'mikas_12_3' || fam === 'mikas_12_3_v8') {
-      const isV8 = fam === 'mikas_12_3_v8' || options?.cylinders === 8;
-      return {
-        familyId: isV8 ? 'mikas_12_3_v8' : 'mikas_12_3',
-        familyLabel: isV8
-          ? 'Микас 12.3 V8 (ГАЗ / ПАЗ, 8 цилиндров)'
-          : 'Микас 12.3 (ГАЗ, УМЗ-42164)',
-        isCanUds: false,
-        hasSeparateControllerReset: false,
-        cylinderCount: isV8 ? 8 : 4,
-        supportsV8Option: true,
-        mikasCalibrations: getMikasCalibrationsForFamily(isV8 ? 'mikas_12_3_v8' : 'mikas_12_3'),
-        mikasServiceProcedures: getMikasServiceProceduresForFamily(
-          isV8 ? 'mikas_12_3_v8' : 'mikas_12_3'
-        ),
-        regulators: [REGULATOR_DEF_MAP.idleRpm, REGULATOR_DEF_MAP.rxx, REGULATOR_DEF_MAP.purge],
-        relays: RELAY_ACTUATOR_TESTS.filter((r) => r.id !== 'fan2_on'),
-        injectors: isV8 ? INJECTOR_V8_ACTUATOR_TESTS : INJECTOR_ACTUATOR_TESTS,
-        coils: isV8 ? COIL_V8_ACTUATOR_TESTS : COIL_ACTUATOR_TESTS
-      };
-    }
-    const isM1248 = fam === 'mikas_12_48';
-    const isBifuel = fam === 'mikas_12_cng' || Boolean(options?.bifuel);
-    const effectiveFam = isBifuel && !isM1248 ? 'mikas_12_cng' : fam;
-    const baseRegs = [REGULATOR_DEF_MAP.idleRpm, REGULATOR_DEF_MAP.purge, THROTTLE_REGULATOR_DEF];
-    return {
-      familyId: effectiveFam,
-      familyLabel: isM1248
-        ? isBifuel
-          ? 'Микас 12.48 CNG/LPG (ГАЗ, битопливо)'
-          : 'Микас 12.48 (ГАЗ, е-газ)'
-        : isBifuel
-          ? 'Микас 12 CNG / LPG (ГАЗ, битопливо)'
-          : 'Микас 12 (ГАЗ, е-газ)',
-      isCanUds: false,
-      hasSeparateControllerReset: false,
-      isBifuel,
-      mikasCalibrations: getMikasCalibrationsForFamily(effectiveFam),
-      mikasServiceProcedures: getMikasServiceProceduresForFamily(effectiveFam),
-      regulators: isBifuel ? [...baseRegs, GAS_REDUCER_REGULATOR_DEF] : baseRegs,
-      relays: isM1248
-        ? RELAY_ACTUATOR_TESTS
-        : [...RELAY_ACTUATOR_TESTS, M7489_EXTRA_RELAY_TESTS[0]],
-      gasRelays: isBifuel ? MIKAS12_GAS_RELAY_TESTS : [],
-      injectors: INJECTOR_ACTUATOR_TESTS,
-      gasInjectors: isBifuel ? MIKAS12_GAS_INJECTOR_TESTS : [],
-      coils: COIL_ACTUATOR_TESTS
     };
   }
 

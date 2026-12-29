@@ -194,7 +194,7 @@ export function DashboardWidgetContent({ widgetId, loggerHost }: DashboardWidget
     case 'cycle-air':
       return (
         <SimpleTile
-          label="Цикловой воздух"
+          label="Цикловой воздух (ЦРВ)"
           id="valCycleAir"
           value={cycleAir.value.toFixed(1)}
           unit="мг/такт"
@@ -238,7 +238,7 @@ export function DashboardWidgetContent({ widgetId, loggerHost }: DashboardWidget
     case 'fuel-rate':
       return (
         <SimpleTile
-          label="Текущий расход"
+          label="Часовой расход"
           id="valFuelRate"
           value={fuelRate.value.toFixed(2)}
           unit="л/ч"
@@ -246,12 +246,12 @@ export function DashboardWidgetContent({ widgetId, loggerHost }: DashboardWidget
       );
     case 'iac':
       return (
-        <SimpleTile label="Регулятор ХХ" id="valIac" value={String(iacSteps.value)} unit="шагов" />
+        <SimpleTile label="Положение РХХ" id="valIac" value={String(iacSteps.value)} unit="шагов" />
       );
     case 'frl-load':
       return (
         <SimpleTile
-          label="Нагрузка двигателя"
+          label="Абсолютная нагрузка"
           id="valFrlLoad"
           value={frlLoad.value.toFixed(1)}
           unit="%"
@@ -273,7 +273,7 @@ export function DashboardWidgetContent({ widgetId, loggerHost }: DashboardWidget
     case 'lambda-corr':
       return (
         <SimpleTile
-          label="Коррекция смеси"
+          label="Коррекция впрыска (FR)"
           id="valLambdaCorr"
           value={lambdaCorr.value.toFixed(3)}
           unit="множитель"
@@ -282,10 +282,10 @@ export function DashboardWidgetContent({ widgetId, loggerHost }: DashboardWidget
     case 'target-lambda':
       return (
         <SimpleTile
-          label="Целевой состав смеси"
+          label="Целевая смесь (λ)"
           id="valTargetLambda"
           value={targetLambda.value.toFixed(3)}
-          unit="состав"
+          unit="λ"
         />
       );
     case 'purge-rate':
@@ -300,7 +300,7 @@ export function DashboardWidgetContent({ widgetId, loggerHost }: DashboardWidget
     case 'altitude':
       return (
         <SimpleTile
-          label="Поправка по высоте"
+          label="Высотная коррекция"
           id="valAltitude"
           value={altitudeFactor.value.toFixed(3)}
           unit="множитель"

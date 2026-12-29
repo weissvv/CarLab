@@ -2,14 +2,14 @@
  * Базовые доменные типы протокольного слоя CarLab (0 зависимостей от DOM, UI и Capacitor).
  */
 
-import type { FuelCalcMethod, FuelCalcSchemeSetting, FuelType } from './fuel-calculator';
+import type { FuelCalcMethod } from './fuel-calculator';
 
-export type { FuelCalcMethod, FuelCalcSchemeSetting, FuelType };
+export type { FuelCalcMethod };
 export type ObdOnUdsMode = 'auto' | 'prefer' | 'disable';
 
-export type ProtocolType = 'm73' | 'vaz_ext' | 'mikas_kwp' | 'obd2' | 'vag_tp20';
-export type ProfileCategory = 'vaz' | 'gaz' | 'foreign' | 'vag';
-export type ProfileUiTab = 'domestic' | 'foreign' | 'custom';
+export type ProtocolType = 'm73' | 'vaz_ext' | 'obd2' | 'vag_tp20';
+export type ProfileCategory = 'vaz' | 'foreign' | 'vag';
+export type ProfileUiTab = 'domestic' | 'foreign';
 export type ProfileGroup = 'm73' | 'vaz_kline' | 'vag' | 'obd2';
 export type BusFormat = 'CAN_11BIT' | 'CAN_29BIT' | 'KWP' | 'ISO9141' | 'J1850' | 'UNKNOWN';
 export type SensorCategory = 'main' | 'air' | 'fuel' | 'ignition' | 'dynamics' | 'obd2' | 'custom';
@@ -400,8 +400,7 @@ export interface VehicleProfile {
   vagMeasuringGroups?: VagTp20MeasuringGroupSpec[];
   engineDisplacementL?: number;
   volumetricEfficiency?: number;
-  bifuel?: boolean;
-  cylinderCount?: 4 | 8;
+  cylinderCount?: number;
   builtin?: boolean;
 }
 
@@ -465,9 +464,9 @@ export interface DiscoveredEcu {
 
 export interface EcuDetectedMeta {
   familyId: string;
-  brand: 'vaz' | 'gaz' | 'uaz' | 'zaz';
+  brand: 'vaz';
   name: string;
-  bus: 'KLINE' | 'CAN' | 'CAN_OR_KLINE' | 'KLINE_9600_RAW';
+  bus: 'KLINE' | 'CAN' | 'CAN_OR_KLINE';
   euroClass: string;
   throttleType: 'mechanical' | 'electronic';
   confidence: 'high' | 'medium' | 'low';
@@ -480,12 +479,6 @@ export interface CatalystWearInfo {
   me17CatDelta?: number | null;
   me17Counter?: number | null;
   me17StatusFlags?: number | null;
-  /** УАЗ ME17.9.71 CAN `22 00 0B` (`wf.java` `p[3] & 0x03`): состояние активации КК/ОС. */
-  me17CruiseState?: number | null;
-  /** УАЗ ME17.9.71 CAN `22 00 0B` (`wf.java` `(p[3] >> 2) & 0x03`): режим КК/ОС. */
-  me17CruiseMode?: number | null;
-  /** УАЗ ME17.9.71 CAN `22 00 0B` (`wf.java` `(p[3] & 0x10) !== 0`). */
-  me17CruiseFlag?: boolean | null;
 }
 
 export interface Kwp1A80Passport {
@@ -511,15 +504,6 @@ export interface EcuInfo {
   programDate?: string;
   passport1A80?: Kwp1A80Passport;
   recorder?: Recorder2105Data;
-  /** Сервисные счётчики УАЗ Bosch ME17.9.7/17.9.71 (`21 04` K-Line / `22 00 04` CAN). */
-  me17Service04?: {
-    sourceCmd: '2104' | '220004';
-    total: number;
-    time: number;
-    flag: number;
-    counters: number[];
-    tail?: number;
-  };
   catalystWear?: CatalystWearInfo;
   m86ExtraDids?: Record<string, string | number | boolean>;
   emsConfigFlags?: Array<{ label: string; value: string }>;

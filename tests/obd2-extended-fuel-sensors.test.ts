@@ -20,10 +20,8 @@ import {
 } from '../src/core/protocols/obd2-pid-catalog';
 import {
   buildAllSensorsRows,
-  closeAllSensorsModal,
   filterAllSensorRows,
   formatAllSensorsSnapshotText,
-  openAllSensorsModal,
   resetAllSensorsState,
   resolveAllSensorsPollIds,
   setAllSensorsFilteredIds,
@@ -665,8 +663,8 @@ describe('All Sensors modal & UpdateOnlyVisible polling queue filtering', () => 
     );
     closeWidgetGallery();
 
-    // Открываем сразу вкладку «Все датчики» через openAllSensorsModal() — UpdateOnlyVisible=true
-    openAllSensorsModal();
+    // Открываем сразу вкладку «Все датчики» через openWidgetGallery('sensors') — UpdateOnlyVisible=true
+    openWidgetGallery('sensors');
     assert.strictEqual(widgetGalleryTab.value, 'sensors');
     setAllSensorsUpdateOnlyVisible(true);
     setAllSensorsFilteredIds(allIds);
@@ -699,7 +697,7 @@ describe('All Sensors modal & UpdateOnlyVisible polling queue filtering', () => 
       'Poll-all mode must include all supported PIDs'
     );
 
-    closeAllSensorsModal();
+    closeWidgetGallery();
   });
 
   test('resolveAllSensorsPollIds handles empty search results, filtering, and snapshot export text', () => {

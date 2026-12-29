@@ -31,7 +31,6 @@ import {
   writeBcmConfigAction
 } from './bcm-config-store';
 import {
-  BODY_LIVE_POLL_INTERVAL_MS,
   bodyActiveModuleId,
   bodyBusManuallyChosen,
   bodyLiveData,
@@ -47,7 +46,6 @@ import {
   bodySelectedModuleId,
   clearBodyModuleDtcAction,
   connectSingleBodyModuleAction,
-  detectActiveEngineBus,
   filterBodyModules,
   invalidateBodyLiveRequests,
   readBodyModuleParamsAction,
@@ -88,7 +86,6 @@ export type { DtcHost, DtcProtocolLike, DtcViewMode };
 export {
   abortTransmissionServiceAction,
   amtCheckResult,
-  BODY_LIVE_POLL_INTERVAL_MS,
   bcmConfigBackup,
   bcmConfigBusy,
   bcmConfigCurrentValues,
@@ -117,7 +114,6 @@ export {
   checkAmtKissPointPreconditionsAction,
   clearBodyModuleDtcAction,
   connectSingleBodyModuleAction,
-  detectActiveEngineBus,
   filterBodyModules,
   jatcoOilBefore,
   readBcmConfigAction,

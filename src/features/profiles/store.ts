@@ -1,5 +1,5 @@
 /**
- * Реактивный стор профилей автомобиля, импорта OBDb/Torque,
+ * Реактивный стор профилей автомобиля,
  * единиц измерения (`carlab_units_v1`) и параметров ДВС (`carlab_engine_params_v1`).
  */
 
@@ -89,15 +89,9 @@ export function loadEngineParams(): EngineParams {
 
 export function getProfileCategory(prof?: Partial<VehicleProfile> | null): ProfileCategory {
   if (!prof) return 'vaz';
-  if (
-    prof.category === 'vaz' ||
-    prof.category === 'gaz' ||
-    prof.category === 'foreign' ||
-    prof.category === 'vag'
-  ) {
+  if (prof.category === 'vaz' || prof.category === 'foreign' || prof.category === 'vag') {
     return prof.category;
   }
-  if (prof.protocolType === 'mikas_kwp') return 'gaz';
   if (prof.protocolType === 'm73' || prof.protocolType === 'vaz_ext') return 'vaz';
   if (prof.protocolType === 'vag_tp20') return 'vag';
   return 'foreign';
@@ -105,9 +99,8 @@ export function getProfileCategory(prof?: Partial<VehicleProfile> | null): Profi
 
 export function getProfileUiTab(prof?: Partial<VehicleProfile> | null): ProfileUiTab {
   if (!prof) return 'domestic';
-  if (prof.builtin === false) return 'custom';
   const cat = getProfileCategory(prof);
-  if (cat === 'vaz' || cat === 'gaz') return 'domestic';
+  if (cat === 'vaz') return 'domestic';
   return 'foreign';
 }
 
@@ -118,8 +111,6 @@ export const loadingCatalogProfileId = signal<string | null>(null);
 export const profilesVersion = signal<number>(0);
 export const unitPreferences = signal<UnitPreferences>(UnitConverter.getPreferences());
 export const engineParamsSignal = signal<EngineParams>(loadEngineParams());
-export const profileImportName = signal<string>('');
-export const profileImportText = signal<string>('');
 
 export function openVehicleProfileModal(): void {
   batch(() => {
@@ -167,54 +158,6 @@ export async function selectVehicleProfileAction(
   } finally {
     loadingCatalogProfileId.value = null;
   }
-}
-
-export async function deleteCustomProfileAction(
-  host: ProfilesHost,
-  profileId: string
-): Promise<void> {
-  const mgr = host.getProfileManager();
-  if (!mgr) return;
-  mgr.deleteCustomProfile(profileId);
-  profilesVersion.value += 1;
-  if (activeProfile.value.id === profileId) {
-    await host.selectProfile('vaz_m73');
-  }
-  host.showToast('Профиль удалён');
-}
-
-export function importVehicleProfileAction(
-  host: ProfilesHost,
-  rawText: string,
-  customName = ''
-): void {
-  const mgr = host.getProfileManager();
-  if (!mgr) return;
-  const trimmed = String(rawText || '').trim();
-  if (!trimmed) {
-    host.showToast('Вставьте данные файла OBDb или Torque для импорта');
-    return;
-  }
-  try {
-    const imported =
-      trimmed.startsWith('{') || trimmed.startsWith('[')
-        ? mgr.importObdbJson(trimmed, customName)
-        : mgr.importTorqueCsv(trimmed, customName);
-    batch(() => {
-      profileImportInputReset();
-      selectedProfileTab.value = 'custom';
-      profilesVersion.value += 1;
-    });
-    host.showToast(`Импортирован профиль: ${imported.name}`);
-  } catch (err) {
-    const msg = err instanceof Error ? err.message : String(err);
-    host.showAlert(msg, { title: 'Ошибка импорта профиля' });
-  }
-}
-
-function profileImportInputReset(): void {
-  profileImportName.value = '';
-  profileImportText.value = '';
 }
 
 export function setUnitPreferencesAction(
@@ -314,7 +257,7 @@ export async function importSettingsBackupAction(
   const dateLabel = backup.exportedAt ? backup.exportedAt.replace('T', ' ').slice(0, 16) : '—';
   if (typeof host.showConfirm === 'function') {
     const ok = await host.showConfirm(
-      `Найдено разделов настроек: ${keyCount}\nДата копии: ${dateLabel}\n\nТекущие настройки, раскладки панели и загруженные профили будут заменены данными из файла. Продолжить?`,
+      `Найдено разделов настроек: ${keyCount}\nДата копии: ${dateLabel}\n\nТекущие настройки и раскладки панели будут заменены данными из файла. Продолжить?`,
       {
         title: 'Восстановление настроек',
         confirmText: 'Восстановить',
@@ -352,7 +295,5 @@ export function resetProfilesFeatureState(): void {
     profilesVersion.value = 0;
     unitPreferences.value = UnitConverter.getPreferences();
     engineParamsSignal.value = loadEngineParams();
-    profileImportName.value = '';
-    profileImportText.value = '';
   });
 }

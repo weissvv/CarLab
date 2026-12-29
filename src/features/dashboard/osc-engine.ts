@@ -26,7 +26,7 @@ import {
 } from './osc-channels';
 import { OscCanvasRenderer } from './osc-renderer';
 
-export type { OscHudValues, OscProtocolHint } from './osc-channels';
+export type { OscProtocolHint } from './osc-channels';
 
 export class OscilloscopeEngine {
   oscChannels: Record<string, OscChannelDefinition> = { ...OSC_CHANNELS };

@@ -2048,9 +2048,6 @@ export class Obd2Protocol extends BaseProtocol {
     const id = String(this.profile.id || '').toLowerCase();
     const name = String(this.profile.name || '').toLowerCase();
     if (id.startsWith('vaz_') || /ваз|lada|итэлма|м74|м75|м86/i.test(name)) return 'vaz';
-    if (id.startsWith('gaz_') || /газ|микас/i.test(name)) return 'gaz';
-    if (id.startsWith('uaz_') || /уаз/i.test(name)) return 'uaz';
-    if (id.startsWith('zaz_') || /заз/i.test(name)) return 'zaz';
     return 'generic';
   }
 
