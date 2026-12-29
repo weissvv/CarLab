@@ -15,6 +15,16 @@
       "category": "utilities",
       "versions": [
         {
+          "version": "70.5",
+          "buildVersion": "18",
+          "date": "2026-12-29T17:15:05.124Z",
+          "localizedDescription": "Выпуск v70.5 (сборка 18) для iOS SideStore",
+          "downloadURL": "https://github.com/weissvv/CarLab/releases/download/v70.5/CarLab-v70.5-unsigned.ipa",
+          "size": 4119534,
+          "sha256": "4cf5d3ae0d41bdbdf85eef40aebab09b56448b1e68455c54bc509ef8a1a1180c",
+          "minOSVersion": "15.0"
+        },
+        {
           "version": "70.4",
           "buildVersion": "17",
           "date": "2026-12-29T08:54:00.520Z",
@@ -103,16 +113,6 @@
           "size": 3931303,
           "sha256": "35d103845515abd4fd3a474f3acabddfc45245b60ff4594fa7a7c235b31f4a73",
           "minOSVersion": "15.0"
-        },
-        {
-          "version": "61.5",
-          "buildVersion": "7",
-          "date": "2026-12-21T09:17:32.913Z",
-          "localizedDescription": "Выпуск v61.5 (сборка 7) для iOS SideStore",
-          "downloadURL": "https://github.com/weissvv/CarLab/releases/download/v61.5/CarLab-v61.5-unsigned.ipa",
-          "size": 3856137,
-          "sha256": "91a405eff9f4a8e68252ecb0b7329130e499896cb84343cea521f7fcad12f66f",
-          "minOSVersion": "14.0"
         }
       ],
       "appPermissions": {
