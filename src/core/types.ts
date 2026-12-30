@@ -160,6 +160,16 @@ export interface EcuFlags {
   roughRoadFlag: boolean;
   o2_2_loop: boolean;
   o2_2_ready: boolean;
+  immoLearned: boolean;
+  immoBlocked: boolean;
+  immoCommError: boolean;
+  brakePedal: boolean;
+  clutchPedal: boolean;
+  acHighPressure: boolean;
+  damperLearned1: boolean;
+  damperLearned2: boolean;
+  damperLearned3: boolean;
+  damperLearned4: boolean;
 }
 
 export type EcuFlagKey = keyof EcuFlags | 'ac';
@@ -259,6 +269,9 @@ export interface DtcCode {
   statusByte: number;
   statusFormat?: DtcStatusFormat;
   isActive: boolean;
+  isStored?: boolean;
+  isMil?: boolean;
+  kwpSymptom?: number;
   statusText: string;
   ecu?: string;
   vagCode?: string;
@@ -450,6 +463,9 @@ export interface Recorder2105Data {
   fullLoadTimeMin: number | null;
   criticalOverheatMin: number | null;
   criticalMisfireMin: number | null;
+  /** Байт 81 (OpenDiag param_895): признак изменения сервисных записей. */
+  serviceRecordsModified?: boolean | null;
+  /** @deprecated Используйте `serviceRecordsModified` (байт 81). */
   recorderActive: boolean | null;
   /** CAN `22 00 05` (`se/zl/jl/dn/un.java`, байты 82..83 BE): езда на стартере до 5 км, сек. */
   starterDriveBefore5KmSec?: number | null;
@@ -485,12 +501,27 @@ export interface CatalystWearInfo {
   me17StatusFlags?: number | null;
 }
 
+export interface KlineReinitConfig {
+  iiaCmd: string;
+  initHeader: string;
+  protocolCode?: '4' | '5';
+  initCmd?: 'AT SI' | 'AT FI';
+  postInitCmd?: string;
+  radr?: string;
+}
+
 export interface Kwp1A80Passport {
   vehicleModel?: string;
   hardwareId?: string;
+  hardwareVersion?: string;
   supplierCode?: string;
   softwareCode?: string;
   softwareVersion?: string;
+  dataVersion?: string;
+  romChecksum?: string;
+  bootSoftwareId?: string;
+  vdiag?: string;
+  testerCode?: string;
   engineType?: string;
   sparePartCode?: string;
   programDate?: string;

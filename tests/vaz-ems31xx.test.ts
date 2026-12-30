@@ -706,7 +706,11 @@ describe('VazEms31xxProtocol — K-Line EMS3132 (0x7A, блоки 21 A2..AE и �
     assert.strictEqual(proto.ems3132ConfigFlags?.immoVersion, 'Версия 3');
     assert.deepStrictEqual(proto.getKlineReinitConfig(), {
       iiaCmd: 'AT IIA 7A',
-      initHeader: 'AT SH 81 7A F1'
+      initHeader: 'AT SH 81 7A F1',
+      protocolCode: '4',
+      initCmd: 'AT SI',
+      postInitCmd: '10C0',
+      radr: '7A'
     });
     assert.ok(sentCmds(fakeElm).includes('AT SP 4'));
     assert.ok(sentCmds(fakeElm).includes('AT IIA 7A'));
@@ -1333,7 +1337,11 @@ describe('Интеграция EMS31xx с VazExtendedProtocol, UI виджета
     assert.ok(vaz.customPids.some((cp) => cp.id === 'ems3132_throttle_state'));
     assert.deepStrictEqual(vaz.getKlineReinitConfig(), {
       iiaCmd: 'AT IIA 7A',
-      initHeader: 'AT SH 81 7A F1'
+      initHeader: 'AT SH 81 7A F1',
+      protocolCode: '4',
+      initCmd: 'AT SI',
+      postInitCmd: '10C0',
+      radr: '7A'
     });
 
     const profile = BUILTIN_PROFILES.find((p) => p.id === 'vaz_ems3132');

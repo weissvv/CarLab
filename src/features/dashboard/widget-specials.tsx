@@ -132,7 +132,7 @@ export function MisfiresWidget() {
         </div>
       </div>
       <div class="misfire-cycle-summary">
-        <span>Влияет на катализатор:</span>
+        <span>Сумм. счётчик пропусков:</span>
         <span
           class="mono-badge"
           id="misCycle"
@@ -155,7 +155,7 @@ export function SparkWidget() {
       class={isKnock ? 'glass-card metric-tile alert-knock' : 'glass-card metric-tile'}
       id="cardSpark"
     >
-      <span class="tile-label">УОЗ / Отскок (детонация)</span>
+      <span class="tile-label">УОЗ / Детонация</span>
       <div class="spark-split-grid">
         <div class="spark-split-col">
           <span class="spark-sub-label">УОЗ</span>
@@ -165,7 +165,7 @@ export function SparkWidget() {
         </div>
         <div class="spark-split-divider" />
         <div class="spark-split-col">
-          <span class="spark-sub-label">Отскок</span>
+          <span class="spark-sub-label">Детонация</span>
           <span class={isKnock ? 'tile-num-split active-knock' : 'tile-num-split'} id="valRetard">
             {isKnock ? `-${Math.abs(ret).toFixed(1)}°` : '0.0°'}
           </span>

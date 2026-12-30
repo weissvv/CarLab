@@ -379,7 +379,7 @@ export async function handlePollLoopError(
           'info',
           `Попытка автовосстановления ${protoLabel} (#${state.recoveryAttempts + 1})...`
         );
-        await ctx.protocol.initEcu();
+        await (activeProto || ctx.protocol).initEcu();
         protoOk = true;
       } catch {
         protoOk = false;

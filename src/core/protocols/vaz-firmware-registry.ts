@@ -268,11 +268,7 @@ export const VAZ_ECU_FAMILIES: Record<string, VazEcuFamily> = {
     txHeader: '7E0',
     rxHeader: '7E8',
     protocolCode: '6',
-    fwPatterns: [
-      /\bI(?:8(?:1[25]|3[256]|6[25]|7[256]|85)|9(?:25|35|65|75))\w*/i,
-      /\b(?:0800[78]|1901\d|15700\d)_\d+\b/i,
-      /M74\.9/i
-    ]
+    fwPatterns: [/\bI(?:8(?:1[25]|3[256]|6[25]|7[256]|85)|9(?:25|35|65|75))\w*/i, /M74\.9/i]
   },
   vaz_m75: {
     id: 'vaz_m75',
@@ -638,11 +634,7 @@ export const FIRMWARE_IDENT_RULES: FirmwareRule[] = [
     bus: 'CAN',
     euroClass: 'E5',
     throttleType: 'electronic',
-    patterns: [
-      /\bI(?:8(?:1[25]|3[256]|6[25]|7[256]|85)|9(?:25|35|65|75))\w*/i,
-      /\b(?:0800[78]|1901\d|15700\d)_\d+\b/i,
-      /M74\.9/i
-    ]
+    patterns: [/\bI(?:8(?:1[25]|3[256]|6[25]|7[256]|85)|9(?:25|35|65|75))\w*/i, /M74\.9/i]
   },
 
   // --- Итэлма М75 (K-Line / CAN) ---
@@ -1242,6 +1234,13 @@ function _matchHardware(
   return null;
 }
 
+const NON_VAZ_EXCLUDED_FIRMWARE_RE =
+  /\b(?:VM3[12567]B\w*|VS3[567]B\w*|0800[78]_\d+|1901[5-9]_\d+|15700\d_\d+|259\.3765\.00[45](?:-\d+)?)\b/i;
+
+function _isExcludedNonVazIdent(...texts: string[]): boolean {
+  return texts.some((t) => Boolean(t) && NON_VAZ_EXCLUDED_FIRMWARE_RE.test(t));
+}
+
 /**
  * Многоуровневое определение ЭБУ ВАЗ / LADA:
  * 1) по серии/маске ПО (`softwareId`, а при отсутствии совпадения — `softwareNum`) — confidence: 'high';
@@ -1253,6 +1252,12 @@ export function identifyEcuFirmware(input: IdentifyFirmwareInput): FirmwareIdent
   const numText = _normalizeIdentText(input.softwareNum);
   const hwText = _normalizeIdentText(input.hardwareId);
   const busHint = input.busHint ?? null;
+
+  // Отсекаем прошивки ГАЗ M86/M74.9 (ECU=92) и УАЗ ME17.9.7/ME17.9.71 (VM3*/VS3*),
+  // чтобы они не перехватывались как ВАЗ через fallback на softwareNum (1037*/10SW*)
+  if (_isExcludedNonVazIdent(swText, numText, hwText)) {
+    return null;
+  }
 
   // Уровень 1: Серия / маска ПО (softwareId -> fallback на softwareNum)
   const swMatch = _matchFirmwareText(swText, busHint) || _matchFirmwareText(numText, busHint);

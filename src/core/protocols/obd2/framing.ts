@@ -201,8 +201,15 @@ export const IsoTpParser = {
         if (left.length === 1) {
           seqNum = Number.parseInt(left, 16);
           if (seqNum === 0 && perEcu.has(currentDefaultEcuId)) {
-            defaultSeqBucket += 1;
-            currentDefaultEcuId = `DEFAULT_${defaultSeqBucket}`;
+            const existingFrames = perEcu.get(currentDefaultEcuId) || [];
+            const receivedLen = existingFrames.reduce((acc, f) => acc + f.bytes.length, 0);
+            const declaredLen = elmDeclaredLenByEcu.get(currentDefaultEcuId) ?? 0;
+            const isWrapAroundContinuation =
+              declaredLen > 0 && pendingElmLen === 0 && receivedLen < declaredLen;
+            if (!isWrapAroundContinuation) {
+              defaultSeqBucket += 1;
+              currentDefaultEcuId = `DEFAULT_${defaultSeqBucket}`;
+            }
           }
           ecuId = currentDefaultEcuId;
         } else if (left.length === 4) {
@@ -385,7 +392,11 @@ export const IsoTpParser = {
             pos += take;
           }
         } else if (singleFrames.length > 0) {
-          assembled = singleFrames[singleFrames.length - 1];
+          const nonNrcFrames = singleFrames.filter((sf) => sf[0] !== 0x7f);
+          assembled =
+            nonNrcFrames.length > 0
+              ? nonNrcFrames[nonNrcFrames.length - 1]
+              : singleFrames[singleFrames.length - 1];
         }
 
         if (assembled && assembled.length > 0) {

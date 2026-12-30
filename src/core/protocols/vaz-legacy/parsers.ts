@@ -162,23 +162,41 @@ export function parseMp70Frame2101(
   d.idleAdapt = b[23] - 128;
   d.idleTarget = b[24] * 10;
 
-  if (isE3 && b.length >= 43 && (b[41] > 0 || b[42] > 0)) {
-    d.maf = _round1(b[41] * 25.6 + b[42] * 0.1);
-  } else {
-    d.maf = _round1(b[25] * 0.25);
-  }
-  d.airTargetIdle = _round1(b[26] * 0.25);
+  // OpenDiag yn.java: b[25] = желаемый расход воздуха на ХХ, b[26] = фактический ДМРВ (кг/ч)
+  d.airTargetIdle = _round1(b[25] * 0.25);
+  d.maf = _round1(b[26] * 0.25);
   d.o2Volt = _round3(b[27] * 0.00443);
   d.purgeRate = _round1((b[31] * 100.0) / 256.0);
+
+  if (!d.customSensors) d.customSensors = {};
+
+  // OpenDiag yn.java:456-512:
+  //  - b[28] (+ b[38] на E3) = выход лямбда-регулирования (lambdaCorr)
+  //  - b[29] (+ b[39] на E3) = аддитивная адаптация (addAdapt)
+  //  - b[30] (+ b[40] на E3) = мультипликативная адаптация (multAdapt)
+  if (isE3 && b.length >= 39) {
+    d.lambdaCorr = _round3(b[28] / 128.0 + b[38] / 32768.0);
+  } else if (!isE3) {
+    d.lambdaCorr = b[28];
+  }
+  if (isE3 && b.length >= 40) {
+    d.addAdapt = _round3((b[29] - 255) * 6.25e-5 * 256.0 + (b[39] - 255) * 6.25e-5);
+  } else if (!isE3) {
+    d.addAdapt = b[29];
+  }
+  if (isE3 && b.length >= 41) {
+    d.multAdapt = _round3(b[30] / 128.0 + b[40] / 32768.0);
+  } else if (!isE3) {
+    d.multAdapt = b[30];
+  }
 
   if (b.length >= 36) {
     d.o2Volt2 = _round3(b[35] * 0.00443);
   }
-  if (b.length >= 37) {
-    d.knockVolt = _round3(b[36] * 0.0039);
-  }
-  if (isE3 && b.length >= 41) {
-    d.multAdapt = _round3(b[28] / 128.0 + b[38] / 32768.0);
+  // b[36] — фактор старения катализатора (OpenDiag param_213), НЕ knockVolt
+  // b[41..42] — время работы системы после сброса (часы, OpenDiag param_308), НЕ MAF
+  if (isE3 && b.length >= 43) {
+    d.timeSinceResetHours = _round1(b[41] * 25.6 + b[42] * 0.1);
   }
   if (b.length >= 46) {
     d.intakeTemp = _round1(b[45] * 0.75 - 48.0);
@@ -186,31 +204,35 @@ export function parseMp70Frame2101(
   if (b.length >= 47) {
     d.tempAtStart = _round1(b[46] * 0.75 - 48.0);
   }
-  if (b.length >= 50) {
-    d.lambdaCorr = _round3(b[49] / 128.0);
+  // b[49] — фактор высотной адаптации (OpenDiag param_313: raw / 128.0)
+  if (isE3 && b.length >= 50) {
+    d.altitudeFactor = _round3(b[49] / 128.0);
   }
-  if (b.length >= 67) {
-    d.altitudeFactor = _round3(b[66] / 64.0);
-  }
+  // b[66] — фактор прогрева (OpenDiag param_327: raw / 64.0), НЕ altitudeFactor
 
   // Оценка часового расхода топлива по MAF (стехиометрия 14.7, плотность бензина 0.745 кг/л)
   d.fuelRate = d.maf > 0 ? _round2(d.maf / (14.7 * 0.745)) : 0;
   d.cycleAir = d.rpm > 100 && d.maf > 0 ? _round1((d.maf * 8333.33) / d.rpm) : 0;
   _computeDerivedEngineMetrics(d);
 
+  // Битовые флаги строго по OpenDiag yn.java:890-1385 (раздельно E3 и E2)
   if (d.flags) {
     const f32 = b[32] || 0;
     const f33 = b[33] || 0;
+    const f34 = b.length > 34 ? b[34] : 0;
+    const f37 = b.length > 37 ? b[37] : 0;
+    const f84 = b.length > 84 ? b[84] : 0;
+    d.flags.fullLoad = (f32 & 0x01) !== 0;
     d.flags.idle = (f32 & 0x02) !== 0;
-    d.flags.fullLoad = (f32 & 0x04) !== 0;
-    d.flags.fuelCut = (f32 & 0x08) !== 0;
-    d.flags.o2Ready = (f32 & 0x20) !== 0;
-    d.flags.lambda = (f32 & 0x40) !== 0;
-    d.flags.fuelPump = (f33 & 0x01) !== 0;
-    d.flags.fan1 = (f33 & 0x02) !== 0;
-    d.flags.fan2 = (f33 & 0x04) !== 0;
-    d.flags.mil = (f33 & 0x08) !== 0;
-    d.flags.acAllowed = (f33 & 0x10) !== 0;
+    d.flags.fuelPump = (f32 & 0x04) !== 0;
+    d.flags.acRequest = (f32 & 0x20) !== 0;
+    d.flags.fan1 = isE3 ? (f32 & 0x40) !== 0 : (f32 & 0x80) !== 0;
+    d.flags.mil = (f33 & 0x01) !== 0;
+    d.flags.knock = (f33 & 0x02) !== 0;
+    d.flags.acAllowed = (f33 & 0x40) !== 0;
+    d.flags.lambda = isE3 ? (f34 & 0x20) !== 0 : (f34 & 0x40) !== 0;
+    d.flags.o2Ready = isE3 ? (f84 & 0x10) !== 0 : (f37 & 0x20) !== 0;
+    d.flags.fuelCut = isE3 ? (f84 & 0x02) !== 0 : false;
   }
 
   d.timestamp = Date.now();
@@ -221,6 +243,7 @@ export function parseMp70Frame2101(
  * Парсер АЦП Bosch MP7.0:
  *  - поддерживает стандартный KWP-кадр `61 03` (если прошивка/адаптер отвечает на `21 03`),
  *  - а также сборку из нативных ответов ReadMemoryByAddress `23 40 00 xx 01` -> `63 <val>`.
+ * Порядок каналов синхронен с `MP70_RAM_CHANNELS` (OpenDiag yn.java): volt, temp, maf, tps, o2, o2_2, knock, roughRoad.
  */
 export function parseMp70Frame2103(
   rawResp: string,
@@ -230,16 +253,19 @@ export function parseMp70Frame2103(
   if (!b || b.length < 7 || b[1] !== 0x03) return null;
 
   const d = options?.target || BaseProtocol.createEmptyData();
-  d.adc.maf = _round3((b[2] * 5.0) / 256);
+  d.adc.volt = _round2(b[2] * 0.0943);
   d.adc.temp = _round3((b[3] * 5.0) / 256);
-  d.adc.tps = _round3((b[4] * 5.0) / 256);
-  d.adc.volt = _round2(b[5] * 0.0943);
+  d.adc.maf = _round3((b[4] * 5.0) / 256);
+  d.adc.tps = _round3((b[5] * 5.0) / 256);
   d.adc.o2 = _round3((b[6] * 5.0) / 256);
   d.adc.o2_2 = b.length >= 8 ? _round3((b[7] * 5.0) / 256) : null;
+  if (b.length >= 9) {
+    d.knockVolt = _round3((b[8] * 5.0) / 256);
+  }
   d.adc.airTemp = null;
   d.adc.o2Resist1 = null;
   d.adc.o2Resist2 = null;
-  d.adc.roughRoad = b.length >= 9 ? _round3((b[8] * 5.0) / 256) : null;
+  d.adc.roughRoad = b.length >= 10 ? _round3((b[9] * 5.0) / 256) : null;
   d.adc.roughRoadG = null;
   d.adc.valvePurge = null;
   d.timestamp = Date.now();

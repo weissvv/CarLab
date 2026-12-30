@@ -93,11 +93,20 @@ export function parseFrame220001(
     d.readiness.o2 = (rd & 0x20) !== 0;
     d.readiness.o2Heater = (rd & 0x40) !== 0;
   }
+  if (p.length > 52 && d.flags) {
+    const fImmo = p[52];
+    d.flags.immoLearned = (fImmo & 0x01) !== 0;
+    d.flags.immoBlocked = (fImmo & 0x02) !== 0;
+    d.flags.immoCommError = (fImmo & 0x10) !== 0;
+  }
   if (p.length > 53 && d.flags) {
     const fRelays = p[53];
     d.flags.fuelPump = (fRelays & 0x01) !== 0;
+    d.flags.brakePedal = (fRelays & 0x02) !== 0;
+    d.flags.clutchPedal = (fRelays & 0x04) !== 0;
     d.flags.acRequest = (fRelays & 0x08) !== 0;
     d.flags.acAllowed = (fRelays & 0x10) !== 0;
+    d.flags.acHighPressure = (fRelays & 0x20) !== 0;
     d.flags.fan1 = (fRelays & 0x40) !== 0;
     d.flags.fan2 = (fRelays & 0x80) !== 0;
   }
@@ -173,7 +182,7 @@ export function parseFrame220001(
 export function parseFrame220002(
   rawOrBytes: string | Uint8Array,
   target?: TelemetryData | null,
-  opts?: { familyId?: string } | null
+  _opts?: { familyId?: string } | null
 ): TelemetryData | null {
   const raw = _extractUdsPayload(rawOrBytes, '22', 0x62, 0x00, 0x02);
   if (!raw || raw.length < 45) return null;
@@ -182,13 +191,12 @@ export function parseFrame220002(
   if (!d.customSensors) d.customSensors = {};
 
   // Неравномерность вращения по цилиндрам 1..4 (рад/с²):
-  // в `se.java` (ВАЗ ME17.9.7 CAN) — signed `_s16be`; в `kl.java`/`dn.java`/`un.java` (М74/М75/М86) — unsigned `_u16be`.
+  // формула `raw * 5.625 / 65536 - 2.8125` рассчитана на unsigned `_u16be` (0x8000 -> 0.000, как в nm.java / kl.java / dn.java / un.java; в se.java стоит ошибочный signed).
   if (p.length > 31) {
-    const readRough = isVazMe17Family(opts?.familyId) ? _s16be : _u16be;
-    d.customSensors.roughCyl1 = _round3(readRough(p[18], p[19]) * 8.583069e-5 - 2.8125);
-    d.customSensors.roughCyl2 = _round3(readRough(p[22], p[23]) * 8.583069e-5 - 2.8125);
-    d.customSensors.roughCyl3 = _round3(readRough(p[26], p[27]) * 8.583069e-5 - 2.8125);
-    d.customSensors.roughCyl4 = _round3(readRough(p[30], p[31]) * 8.583069e-5 - 2.8125);
+    d.customSensors.roughCyl1 = _round3(_u16be(p[18], p[19]) * 8.583069e-5 - 2.8125);
+    d.customSensors.roughCyl2 = _round3(_u16be(p[22], p[23]) * 8.583069e-5 - 2.8125);
+    d.customSensors.roughCyl3 = _round3(_u16be(p[26], p[27]) * 8.583069e-5 - 2.8125);
+    d.customSensors.roughCyl4 = _round3(_u16be(p[30], p[31]) * 8.583069e-5 - 2.8125);
   }
 
   // Счётчики пропусков воспламенения (u16BE: cyl1..cyl4, total)
@@ -203,6 +211,15 @@ export function parseFrame220002(
   d.misfires.cyl4 = cyl4;
   d.misfires.cylSum = cyl1 + cyl2 + cyl3 + cyl4;
   d.misfires.total = total;
+
+  // OpenDiag `se.java:2092..2129` / `dn.java:1806..1843`: флаги завершения обучения демпфера в диапазонах 1..4
+  if (p.length > 45 && d.flags) {
+    const fDamper = p[45];
+    d.flags.damperLearned1 = (fDamper & 0x01) !== 0;
+    d.flags.damperLearned2 = (fDamper & 0x02) !== 0;
+    d.flags.damperLearned3 = (fDamper & 0x04) !== 0;
+    d.flags.damperLearned4 = (fDamper & 0x08) !== 0;
+  }
 
   // Счётчики пропусков за текущую поездку (u16BE: cyl1..cyl4)
   if (p.length > 53) {

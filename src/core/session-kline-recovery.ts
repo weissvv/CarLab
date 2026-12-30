@@ -61,8 +61,15 @@ export async function tryFastKlineReinit(
   const usesM73Pipe = ctx.usesM73Pipeline ? ctx.usesM73Pipeline() : !ctx.isObd2Mode();
   const reinitCfg = activeProto?.getKlineReinitConfig?.() ?? {
     iiaCmd: 'AT IIA 10',
-    initHeader: 'AT SH 81 10 F1'
+    initHeader: 'AT SH 81 10 F1',
+    protocolCode: '5' as const,
+    initCmd: 'AT FI' as const,
+    radr: '10'
   };
+  const protoCode = reinitCfg.protocolCode || '5';
+  const isSlowInit = reinitCfg.initCmd === 'AT SI' || protoCode === '4';
+  const initLabel = isSlowInit ? 'AT SI' : 'AT FI';
+  const radr = reinitCfg.radr || '10';
 
   if (activeM73) {
     activeM73._regulatorBusActive = false;
@@ -70,10 +77,18 @@ export async function tryFastKlineReinit(
   }
 
   try {
-    ctx.elm.log('info', `Попытка автовосстановления сессии K-Line (AT FI, ${attemptLabel})...`);
+    ctx.elm.log(
+      'info',
+      `Попытка автовосстановления сессии K-Line (${initLabel}, ${attemptLabel})...`
+    );
     try {
       await ctx.elm.send('AT AT 0', 500);
       await ctx.elm.send('AT ST 40', 500);
+      if (isSlowInit) {
+        await ctx.elm.send('AT SW 00', 500);
+        await ctx.elm.send(`AT SP ${protoCode}`, 500);
+        await ctx.elm.send(reinitCfg.iiaCmd, 500);
+      }
     } catch {
       if (ctx.getVisibilityState() === 'hidden') {
         abortedByBg = true;
@@ -121,7 +136,9 @@ export async function tryFastKlineReinit(
         abortedByBg = ctx.getVisibilityState() === 'hidden';
         return { fastOk: false, fiResp, data: null, bleDead: false };
       }
-      if (elmOpts.bypassKlineInit) {
+      if (isSlowInit) {
+        fiResp = await ctx.elm.send('AT SI', 3200);
+      } else if (elmOpts.bypassKlineInit) {
         await ctx.elm.send('AT BI', 1000).catch(() => '');
         fiResp = await ctx.elm.send('81', 2000);
       } else if (skipAtFi) {
@@ -131,8 +148,9 @@ export async function tryFastKlineReinit(
       }
       if (hasStoppedToken(fiResp) && !shouldAbort()) {
         await ctx.delay(200);
-        fiResp =
-          elmOpts.bypassKlineInit || skipAtFi
+        fiResp = isSlowInit
+          ? await ctx.elm.send('AT SI', 3200)
+          : elmOpts.bypassKlineInit || skipAtFi
             ? await ctx.elm.send('81', 2000)
             : await ctx.elm.send('ATFI', 2000);
       }
@@ -140,16 +158,16 @@ export async function tryFastKlineReinit(
         abortedByBg = ctx.getVisibilityState() === 'hidden';
         return { fastOk: false, fiResp, data: null, bleDead: false };
       }
-      if (ctx.m73.isFastInitResponseOk(fiResp)) {
+      if (ctx.m73.isFastInitResponseOk(fiResp, radr)) {
         fiOk = true;
         break;
       }
       if (fiTry < maxFastFiAttempts) {
         ctx.elm.log(
           'warn',
-          `AT FI (${attemptLabel}) попытка ${fiTry} не ответила (${fiResp || 'нет ответа'}), восстановление AT SP 5 / ${reinitCfg.iiaCmd} и повтор через 300мс...`
+          `${initLabel} (${attemptLabel}) попытка ${fiTry} не ответила (${fiResp || 'нет ответа'}), восстановление AT SP ${protoCode} / ${reinitCfg.iiaCmd} и повтор через 300мс...`
         );
-        await ctx.elm.send('AT SP 5', 500).catch(() => {});
+        await ctx.elm.send(`AT SP ${protoCode}`, 500).catch(() => {});
         await ctx.elm.send(reinitCfg.iiaCmd, 500).catch(() => {});
         await ctx.elm.send(reinitCfg.initHeader, 500).catch(() => {});
         await ctx.delay(300);
@@ -157,6 +175,9 @@ export async function tryFastKlineReinit(
     }
 
     if (fiOk) {
+      if (reinitCfg.postInitCmd) {
+        await ctx.elm.send(reinitCfg.postInitCmd, 2200).catch(() => '');
+      }
       if (usesM73Pipe) {
         const coreCmds = getCoreBusRestoreCmds(ctx);
         for (const cmd of coreCmds) {
@@ -191,7 +212,12 @@ export async function tryFastKlineReinit(
           data = verifyData;
         }
       } else {
-        if (typeof activeProto?.restoreBusConfig === 'function') {
+        // Для протоколов с postInitCmd (например EMS3132 `10C0` после `AT SI`) не переотправляем `AT SP` через restoreBusConfig(),
+        // чтобы не сбросить только что открытую диагностическую сессию; восстанавливаем только polling-тайминги.
+        if (reinitCfg.postInitCmd) {
+          await ctx.elm.send('AT AT 1', 500).catch(() => {});
+          await ctx.elm.send('AT ST 32', 500).catch(() => {});
+        } else if (typeof activeProto?.restoreBusConfig === 'function') {
           await activeProto.restoreBusConfig().catch(() => {});
         }
         if (shouldAbort()) {

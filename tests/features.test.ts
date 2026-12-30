@@ -561,19 +561,40 @@ describe('src/features/dashboard (protocol hints & flags)', () => {
     resetFlagsLayout();
   });
 
-  test('FLAGS_CATALOG includes 5 extended EcuFlags hidden by default and getSupportedFlagsCatalog honors getExtraSupportedFlagKeys()', () => {
-    const extraKeys = ['chassis', 'startChar', 'baseAdapt', 'misfirePaused', 'o2_2_ready'] as const;
+  test('FLAGS_CATALOG includes extended EcuFlags hidden by default and getSupportedFlagsCatalog honors getExtraSupportedFlagKeys()', () => {
+    const extraKeys = [
+      'chassis',
+      'startChar',
+      'baseAdapt',
+      'misfirePaused',
+      'o2_2_ready',
+      'immoLearned',
+      'immoBlocked',
+      'immoCommError',
+      'brakePedal',
+      'clutchPedal',
+      'acHighPressure',
+      'damperLearned1',
+      'damperLearned2',
+      'damperLearned3',
+      'damperLearned4'
+    ] as const;
     for (const key of extraKeys) {
       const meta = FLAGS_CATALOG.find((f) => f.flagKey === key);
       expect(meta, `FLAGS_CATALOG must define flagKey ${key}`).toBeDefined();
       expect(meta?.defaultHidden).toBe(true);
     }
 
-    // По умолчанию 14 базовых флагов включены, 5 новых скрыты
+    // По умолчанию 14 базовых флагов включены, 15 расширенных скрыты
     const enabledByDefault = flagsLayout.value.filter((f) => f.enabled);
     const disabledByDefault = flagsLayout.value.filter((f) => !f.enabled);
     expect(enabledByDefault).toHaveLength(14);
-    expect(disabledByDefault).toHaveLength(5);
+    expect(disabledByDefault).toHaveLength(15);
+
+    // Для m73 без протокольных хинтов новые флаги ИММО/демпфера недоступны
+    const baseM73Keys = getSupportedFlagsCatalog('m73', null).map((f) => f.flagKey);
+    expect(baseM73Keys).not.toContain('immoBlocked');
+    expect(baseM73Keys).not.toContain('damperLearned1');
 
     // Для vaz_kline без хинтов o2_2_ready и ac недоступны
     const baseKlineKeys = getSupportedFlagsCatalog('vaz_kline', null).map((f) => f.flagKey);

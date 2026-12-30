@@ -51,26 +51,32 @@ function getAirSensorSection(adcProfile: AdcProfileKind): AdcRefSection {
   }
   if (adcProfile === 'vaz_can_freq_maf') {
     return {
-      title: 'ДМРВ — частотный датчик (М74 / М75 / М74М)',
+      title: 'ДМРВ — частотный датчик (М74 / М75 / М74М / ME17.9.7)',
       hintPrefix: 'Измеряется период выходного импульса в микросекундах (',
       hintBold: 'мкс',
       hintSuffix: '):',
       rows: [
         {
           badgeClass: 'badge-health-ok',
-          range: '700–1050\u00A0мкс',
+          range: '500–1050\u00A0мкс',
           label: 'Заглушен:',
-          desc: ' Нулевой расход воздуха (~1 кГц)'
+          desc: ' Нулевой расход воздуха (~500–530 мкс Bosch HFM7 ME17.9.7; ~700–1050 мкс М74/М75)'
         },
         {
           badgeClass: 'badge-health-ok',
           range: '350–650\u00A0мкс',
           label: 'Холостой ход:',
-          desc: ' Рабочий период при 8–12 кг/ч'
+          desc: ' Рабочий период при 8–12 кг/ч (общий рабочий диапазон ~200–1200 мкс)'
+        },
+        {
+          badgeClass: 'badge-health-warn',
+          range: '>2500\u00A0мкс',
+          label: 'Завышен период:',
+          desc: ' Проверьте питание, массу и разъём частотного ДМРВ'
         },
         {
           badgeClass: 'badge-health-danger',
-          range: '0 / >1500\u00A0мкс',
+          range: '0\u00A0мкс',
           label: 'Нет сигнала:',
           desc: ' Обрыв цепи, питание или отказ элемента ДМРВ'
         }
@@ -79,7 +85,7 @@ function getAirSensorSection(adcProfile: AdcProfileKind): AdcRefSection {
   }
   if (adcProfile === 'vaz_can_uds') {
     return {
-      title: 'ДМРВ — аналоговый датчик (ME17.9.7 / CAN)',
+      title: 'ДМРВ — аналоговый датчик (CAN UDS)',
       hintPrefix: 'Проверяется при включённом зажигании на ',
       hintBold: 'заглушенном двигателе',
       hintSuffix: ':',

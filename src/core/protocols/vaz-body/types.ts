@@ -2,6 +2,7 @@
  * Типы и группы диагностики кузовных, шасси и трансмиссионных блоков ВАЗ / LADA.
  */
 
+import type { DtcSubSystem } from '../../dtc-catalog';
 import type { DtcCode } from '../../types';
 import type { TransmissionParamGroup } from '../vaz-transmission-params';
 import type { TransmissionServiceProcedureId } from '../vaz-transmission-service';
@@ -44,6 +45,10 @@ export type VazBodyParserKind =
   | 'abs_b90'
   | 'abs_b90_can'
   | 'abs_esp_vesta_can'
+  | 'srs_acu3'
+  | 'srs_largus'
+  | 'srs_takata_can'
+  | 'srs_xray_largus2_can'
   | 'srs_none'
   | 'trans_none'
   | 'amt_zf_can'
@@ -59,6 +64,7 @@ export type VazBodyParserKind =
   | 'ccs_priora'
   | 'ccs_panasonic'
   | 'ccs_halla'
+  | 'ccs_visteon_lux_can'
   | 'ccs_visteon_lux_none'
   | 'ccs_visteon_superlux_can'
   | 'ccs_vesta_can'
@@ -171,9 +177,13 @@ export interface VazBodyModule {
   sds: string | null;
   /** Резервные команды StartDiagnosticSession (например 10 C0 для XRay/Largus 2 поверх 10 03 на 752/772) */
   sdsFallbacks?: readonly string[];
+  /** Не прерывать перебор sdsFallbacks при NO DATA на первом SDS даже в режиме fastScan (для общих адресов 752/772) */
+  alwaysTrySdsFallbacks?: boolean;
   tp: string;
   /** Протокол чтения/разбора ошибок: KWP 18/58, UDS 19/59 (+ FTB) или Renault 17/57 */
   dtcProtocol?: VazBodyDtcProtocol;
+  /** Уточнённый словарь DTC подварианта блока (разделение коллизий SRS/EPS/BCM по OpenDiag) */
+  dtcSubSystem?: DtcSubSystem;
   identCmd: string;
   /** Дополнительные команды идентификации (проверяются по порядку до первого непустого ответа или все при collectAllIdents) */
   identCmds?: readonly string[];
@@ -182,6 +192,8 @@ export interface VazBodyModule {
   /** Короткий ELM327 таймаут AT ST (hex, в шагах по 4 мс) для быстрого автосканирования отсутствующих CAN-блоков */
   fastScanAtSt?: string;
   dtcCmds: string[];
+  /** Команды чтения DTC, ответы которых нужно объединять и дедуплицировать (например 17FF00 + 17FFFF в ABS 8.0 / Largus) */
+  dtcBankCmds?: readonly string[];
   clearCmds: string[];
   paramCmds: string[];
   /** Подгруппы оптимизированного опроса / фильтрации живых параметров (например для АМТ ZF и АКПП Jatco) */

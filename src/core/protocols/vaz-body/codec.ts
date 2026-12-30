@@ -4,6 +4,7 @@
  */
 
 import {
+  type DtcSubSystem,
   type DtcSystem,
   formatDtcWithSymptom,
   lookupFtbSymptom,
@@ -95,6 +96,7 @@ export function _parseKwpDtcs(
 
   const payloadLen = bytes.length - 2;
   const is53 = Boolean(bytes53);
+  const is57 = Boolean(bytes57);
   // Ответ 0x53 (OpenDiag r6/j3) и 0x58 Калина НОРМА (o6) часто передают коды по 2 байта без байта статуса.
   const preferTwoByte =
     (is53 && (payloadLen === count * 2 || payloadLen < count * 3)) ||
@@ -108,14 +110,25 @@ export function _parseKwpDtcs(
       const st = bytes[i + 2];
       if (b1 === 0 && b2 === 0) continue;
       const code = _formatDtc2Bytes(b1, b2);
-      const isActive = (st & 0x60) !== 0 || (st & 0x01) !== 0;
+      const isActive = (st & 0x40) !== 0;
+      const isStored = (st & 0x20) !== 0;
+      const isMil = (st & 0x80) !== 0;
+      const kwpSymptom = is57 ? st & 0x1f : undefined;
+      let statusText = 'Сохранённая (KWP)';
+      if (isActive && isMil) statusText = 'Активная, MIL (KWP)';
+      else if (isActive) statusText = 'Текущая (KWP)';
+      else if (isMil) statusText = 'Сохранённая, MIL (KWP)';
       dtcs.push({
         code,
         desc: lookupFn(code),
         ecu: ecuName,
         statusByte: st,
+        statusFormat: 'kwp',
         isActive,
-        statusText: isActive ? 'Текущая (KWP)' : 'Сохранённая (KWP)'
+        isStored,
+        isMil,
+        ...(kwpSymptom !== undefined ? { kwpSymptom } : {}),
+        statusText
       });
     }
   }
@@ -129,8 +142,11 @@ export function _parseKwpDtcs(
         code,
         desc: lookupFn(code),
         ecu: ecuName,
-        statusByte: 0x00,
+        statusByte: 0x20,
+        statusFormat: 'kwp',
         isActive: false,
+        isStored: true,
+        isMil: false,
         statusText: 'Сохранённая (KWP)'
       });
     }
@@ -367,7 +383,8 @@ export function _parseUdsDtcs(
   rawResp: string | null | undefined,
   ecuName: string,
   system?: DtcSystem,
-  preferredRxId?: string
+  preferredRxId?: string,
+  subSystem?: DtcSubSystem
 ): DtcCode[] | null {
   const bytes = _extractCanPayload(rawResp, '19', 0x59, 0x02, undefined, preferredRxId);
   if (!bytes || bytes.length < 3) return null;
@@ -403,7 +420,7 @@ export function _parseUdsDtcs(
 
     dtcs.push({
       code: fullCode,
-      desc: formatDtcWithSymptom(baseCode, ftbHex, { system, brand: 'vaz' }),
+      desc: formatDtcWithSymptom(baseCode, ftbHex, { system, subSystem, brand: 'vaz' }),
       ecu: ecuName,
       statusByte: status,
       statusFormat: 'uds',
@@ -433,7 +450,8 @@ export function _parseKwpCanDtcs(
 
   const count = bytes[1];
   if (count === 0) return [];
-  const labelSuffix = sidUpper === '17' ? 'KWP/Renault' : 'KWP-CAN';
+  const is57 = sidUpper === '17';
+  const labelSuffix = is57 ? 'KWP/Renault' : 'KWP-CAN';
   const dtcs: DtcCode[] = [];
   for (let i = 2; i + 2 < bytes.length && dtcs.length < count; i += 3) {
     const b1 = bytes[i];
@@ -441,14 +459,25 @@ export function _parseKwpCanDtcs(
     const st = bytes[i + 2];
     if (b1 === 0 && b2 === 0) continue;
     const code = _formatDtc2Bytes(b1, b2);
-    const isActive = (st & 0x60) !== 0 || (st & 0x01) !== 0;
+    const isActive = (st & 0x40) !== 0;
+    const isStored = (st & 0x20) !== 0;
+    const isMil = (st & 0x80) !== 0;
+    const kwpSymptom = is57 ? st & 0x1f : undefined;
+    let statusText = `Сохранённая (${labelSuffix})`;
+    if (isActive && isMil) statusText = `Активная, MIL (${labelSuffix})`;
+    else if (isActive) statusText = `Текущая (${labelSuffix})`;
+    else if (isMil) statusText = `Сохранённая, MIL (${labelSuffix})`;
     dtcs.push({
       code,
       desc: lookupFn(code),
       ecu: ecuName,
       statusByte: st,
+      statusFormat: 'kwp',
       isActive,
-      statusText: isActive ? `Текущая (${labelSuffix})` : `Сохранённая (${labelSuffix})`
+      isStored,
+      isMil,
+      ...(kwpSymptom !== undefined ? { kwpSymptom } : {}),
+      statusText
     });
   }
   if (dtcs.length === 0 && count > 0 && bytes.length >= 2 + count * 2) {
@@ -461,8 +490,11 @@ export function _parseKwpCanDtcs(
         code,
         desc: lookupFn(code),
         ecu: ecuName,
-        statusByte: 0x40,
-        isActive: true,
+        statusByte: 0x20,
+        statusFormat: 'kwp',
+        isActive: false,
+        isStored: true,
+        isMil: false,
         statusText: `Сохранённая (${labelSuffix})`
       });
     }

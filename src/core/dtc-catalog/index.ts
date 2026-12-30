@@ -12,16 +12,24 @@ import {
   VAZ_AMT_DTC_DICT,
   VAZ_BCM_CAN_DTC_DICT,
   VAZ_BCM_DTC_DICT,
+  VAZ_BCM_KALINA_NORMA_DTC_DICT,
   VAZ_BODY_DTC_DICT,
   VAZ_CLIMATE_DTC_DICT,
   VAZ_CLUSTER_DTC_DICT,
+  VAZ_EPS_AVIAAGR_DTC_DICT,
   VAZ_EPS_DTC_DICT,
+  VAZ_EPS_MANDO_DTC_DICT,
+  VAZ_EPS_VESTA_DTC_DICT,
   VAZ_GATEWAY_DTC_DICT,
   VAZ_GLONASS_DTC_DICT,
   VAZ_IPDM_DTC_DICT,
   VAZ_MULTIMEDIA_DTC_DICT,
   VAZ_PARKTRONIC_DTC_DICT,
-  VAZ_SRS_DTC_DICT
+  VAZ_SRS_AUTOLIV_DTC_DICT,
+  VAZ_SRS_DTC_DICT,
+  VAZ_SRS_LARGUS_DTC_DICT,
+  VAZ_SRS_TAKATA_DTC_DICT,
+  VAZ_SRS_XRAY_DTC_DICT
 } from './vaz-body-chassis';
 import {
   M73_DTC_DICTIONARY,
@@ -44,10 +52,21 @@ export type DtcSystem =
   | 'glonass'
   | 'multimedia'
   | 'parktronic';
+export type DtcSubSystem =
+  | 'srs_autoliv'
+  | 'srs_largus'
+  | 'srs_takata'
+  | 'srs_xray'
+  | 'eps_mando'
+  | 'eps_vesta'
+  | 'eps_aviaagr'
+  | 'bcm_kalina_norma';
+
 export type DtcBrand = 'vaz' | 'generic';
 
 export interface DtcLookupContext {
   system?: DtcSystem;
+  subSystem?: DtcSubSystem;
   brand?: DtcBrand;
 }
 
@@ -83,6 +102,28 @@ const SYSTEM_DICTS: Record<Exclude<DtcSystem, 'engine'>, Readonly<Record<string,
   glonass: VAZ_GLONASS_DTC_DICT,
   multimedia: VAZ_MULTIMEDIA_DTC_DICT,
   parktronic: VAZ_PARKTRONIC_DTC_DICT
+};
+
+const SUBSYSTEM_DICTS: Record<DtcSubSystem, Readonly<Record<string, string>>> = {
+  srs_autoliv: VAZ_SRS_AUTOLIV_DTC_DICT,
+  srs_largus: VAZ_SRS_LARGUS_DTC_DICT,
+  srs_takata: VAZ_SRS_TAKATA_DTC_DICT,
+  srs_xray: VAZ_SRS_XRAY_DTC_DICT,
+  eps_mando: VAZ_EPS_MANDO_DTC_DICT,
+  eps_vesta: VAZ_EPS_VESTA_DTC_DICT,
+  eps_aviaagr: VAZ_EPS_AVIAAGR_DTC_DICT,
+  bcm_kalina_norma: VAZ_BCM_KALINA_NORMA_DTC_DICT
+};
+
+const SUBSYSTEM_PARENT_SYSTEM: Record<DtcSubSystem, Exclude<DtcSystem, 'engine'>> = {
+  srs_autoliv: 'srs',
+  srs_largus: 'srs',
+  srs_takata: 'srs',
+  srs_xray: 'srs',
+  eps_mando: 'eps',
+  eps_vesta: 'eps',
+  eps_aviaagr: 'eps',
+  bcm_kalina_norma: 'bcm'
 };
 
 let saeP0Dict: Readonly<Record<string, string>> | null = null;
@@ -171,12 +212,19 @@ function _resolveBaseDtc(
   baseCode: string,
   context?: DtcLookupContext
 ): { description: string; found: boolean; source: DtcLookupDetail['source'] } {
-  const sys = context?.system;
+  const subSys = context?.subSystem;
+  const sys = context?.system ?? (subSys ? SUBSYSTEM_PARENT_SYSTEM[subSys] : undefined);
   const brand = context?.brand;
 
-  // 1. Точный системный контекст (АБС, ЭУР, SRS, ЦБКЭ, ЦБКЭ CAN, Климат, АМТ):
-  // исключает подмешивание заводских C1xxx/B1xxx из других блоков
+  // 1. Точный системный контекст (подвариант блока -> общий словарь системы -> OBD-II / SAE):
+  // исключает подмешивание заводских C1xxx/B1xxx из других блоков и разделяет коллизии подвариантов ВАЗ.
   if (sys && sys !== 'engine') {
+    if (subSys) {
+      const subDict = SUBSYSTEM_DICTS[subSys];
+      if (subDict[baseCode]) {
+        return { description: subDict[baseCode], found: true, source: 'system' };
+      }
+    }
     const sysDict = SYSTEM_DICTS[sys];
     if (sysDict[baseCode]) {
       return { description: sysDict[baseCode], found: true, source: 'system' };
@@ -192,7 +240,7 @@ function _resolveBaseDtc(
       return { description: extDesc, found: true, source: 'sae_extended' };
     }
     return {
-      description: _fallbackDescription(baseCode, context),
+      description: _fallbackDescription(baseCode, { ...context, system: sys }),
       found: false,
       source: 'fallback'
     };
@@ -335,16 +383,24 @@ export {
   VAZ_AMT_DTC_DICT,
   VAZ_BCM_CAN_DTC_DICT,
   VAZ_BCM_DTC_DICT,
+  VAZ_BCM_KALINA_NORMA_DTC_DICT,
   VAZ_BODY_DTC_DICT,
   VAZ_CLIMATE_DTC_DICT,
   VAZ_CLUSTER_DTC_DICT,
   VAZ_ENGINE_EXTRA_DTC_DICT,
+  VAZ_EPS_AVIAAGR_DTC_DICT,
   VAZ_EPS_DTC_DICT,
+  VAZ_EPS_MANDO_DTC_DICT,
+  VAZ_EPS_VESTA_DTC_DICT,
   VAZ_GATEWAY_DTC_DICT,
   VAZ_GLONASS_DTC_DICT,
   VAZ_IPDM_DTC_DICT,
   VAZ_MULTIMEDIA_DTC_DICT,
   VAZ_PARKTRONIC_DTC_DICT,
   VAZ_POWERTRAIN_DTC_DICT,
-  VAZ_SRS_DTC_DICT
+  VAZ_SRS_AUTOLIV_DTC_DICT,
+  VAZ_SRS_DTC_DICT,
+  VAZ_SRS_LARGUS_DTC_DICT,
+  VAZ_SRS_TAKATA_DTC_DICT,
+  VAZ_SRS_XRAY_DTC_DICT
 };

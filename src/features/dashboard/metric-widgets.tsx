@@ -163,7 +163,7 @@ export function AddAdaptWidget() {
       label="Аддитивн. корр. (TRA)"
       id="valAddAdapt"
       value={`${sign}${v.toFixed(2)}%`}
-      unit="холостой ход"
+      unit="ХХ"
       color={col}
     />
   );

@@ -1200,7 +1200,7 @@ test('Stage 4: VazCanUdsProtocol multi-frame ISO-TP 62 00 01/02/03/05/07, ADC ev
   const elmCan = makeFakeElm((cmd) => {
     sent.push(cmd);
     const up = cmd.replace(/\s+/g, '').toUpperCase();
-    if (up === '220091') return encodeCan11IsoTp(new Uint8Array([0x62, 0x00, 0x91, ...Buffer.from('I445GBK2')]));
+    if (up === '220091') return encodeCan11IsoTp(new Uint8Array([0x62, 0x00, 0x91, ...Buffer.from('11186-1411020-22')]));
     if (up === '220001') {
       if (mode01State === 'stopped') return frame01Stopped;
       if (mode01State === 'moving') return frame01Moving;
@@ -1409,7 +1409,11 @@ test('Stage 6: K-Line body modules registry, ABS/EPS/Climate/BCM live param pars
   const byGroup = VazBodyScanner.getModulesByGroup();
   assert.ok(byGroup['АБС'].length >= 6, 'Must include K-Line (8.0/5.3/8.1/9.0) and CAN (9.0/9.1, Vesta) ABS');
   assert.strictEqual(byGroup['ЭУР'].length, 8, 'Must include 6 K-Line + 2 CAN (Vesta/XRay) EPS modules');
-  assert.strictEqual(byGroup['SRS'].length, 4, 'Must include K-Line (ACU3, Largus) and CAN (Takata, Vesta/XRay) SRS');
+  assert.strictEqual(
+    byGroup['SRS'].length,
+    5,
+    'Must include K-Line (ACU3, Largus) and CAN (Takata, Vesta, XRay/Largus2) SRS'
+  );
   assert.strictEqual(byGroup['КПП / Трансмиссия'].length, 2, 'Must include AMT ZF and Jatco AY-K3 CAN');
   assert.strictEqual(byGroup['Климат / САУО'].length, 7, 'Must include 4 K-Line + 3 CAN (Visteon Lux/SuperLux, Vesta) climate modules');
   assert.strictEqual(byGroup['Электропакет / ЦБКЭ'].length, 3, 'Must include Priora, Kalina Norma (K-Line) and Granta/Priora 2 CAN BCM');

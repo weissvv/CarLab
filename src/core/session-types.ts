@@ -17,7 +17,7 @@ import type {
 } from './types';
 import type { VehicleProfileManager } from './vehicle-profiles';
 
-export const APP_VERSION = 'v70.5';
+export const APP_VERSION = 'v70.6';
 
 export type SessionTabId =
   'tab-dashboard' | 'tab-dtc' | 'tab-adc' | 'tab-actuators' | 'tab-terminal';
@@ -170,7 +170,7 @@ export interface SessionProtocolLike {
   isNativeKline?(): boolean;
   getKeepAliveCommand?(): string;
   getDisplayName?(): string;
-  getKlineReinitConfig?(): { iiaCmd: string; initHeader: string } | null;
+  getKlineReinitConfig?(): import('./types').KlineReinitConfig | null;
   restoreBusConfig?(): Promise<unknown>;
   restoreRegulatorBusConfig?(): Promise<unknown>;
   resetPollScheduler?(): void;

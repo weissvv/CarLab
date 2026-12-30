@@ -73,12 +73,12 @@ export interface Mp70RamChannelDef {
   customSensorKey?: string;
 }
 
-/** Каналы ReadMemoryByAddress Bosch MP7.0 (сервис `23`, OpenDiag yn.java:53 — 00, 02..07, 0D). */
+/** Каналы ReadMemoryByAddress Bosch MP7.0 (сервис `23`, OpenDiag yn.java:43-50, 203-220 — 00, 02..07, 0D). */
 export const MP70_RAM_CHANNELS: readonly Mp70RamChannelDef[] = Object.freeze([
-  { key: 'maf', cmd: '2340000001', label: 'Сигнал расхода воздуха', scale: 'adc5v' },
+  { key: 'volt', cmd: '2340000001', label: 'Напряжение сети', scale: 'volt' },
   { key: 'temp', cmd: '2340000201', label: 'Сигнал температуры двигателя', scale: 'adc5v' },
-  { key: 'tps', cmd: '2340000301', label: 'Сигнал положения дросселя', scale: 'adc5v' },
-  { key: 'volt', cmd: '2340000401', label: 'Напряжение сети', scale: 'volt' },
+  { key: 'maf', cmd: '2340000301', label: 'Сигнал расхода воздуха', scale: 'adc5v' },
+  { key: 'tps', cmd: '2340000401', label: 'Сигнал положения дросселя', scale: 'adc5v' },
   { key: 'o2', cmd: '2340000501', label: 'Сигнал датчика кислорода 1', scale: 'adc5v' },
   {
     key: 'o2_2',
@@ -88,17 +88,17 @@ export const MP70_RAM_CHANNELS: readonly Mp70RamChannelDef[] = Object.freeze([
     e3Only: true
   },
   {
-    key: 'roughRoad',
+    key: 'knock',
     cmd: '2340000701',
-    label: 'Сигнал датчика неровной дороги',
-    scale: 'adc5v',
-    e3Only: true
+    label: 'Сигнал датчика детонации',
+    scale: 'adc5v'
   },
   {
-    key: 'knock',
+    key: 'roughRoad',
     cmd: '2340000D01',
-    label: 'Сигнал датчика детонации',
+    label: 'Сигнал датчика неровной дороги',
     scale: 'adc5v',
+    e3Only: true,
     customSensorKey: 'mp70Ram0D'
   }
 ]);
@@ -333,12 +333,12 @@ export const VAZ_LEGACY_R83_CUSTOM_PIDS: readonly CustomPidDef[] = Object.freeze
   }
 ]);
 
-/** Дополнительные каналы АЦП RAM (сервис `23`) для Bosch MP7.0 (OpenDiag yn.java:53). */
+/** Дополнительные каналы АЦП RAM (сервис `23`) для Bosch MP7.0 (OpenDiag yn.java:43-50, 203-220). */
 export const VAZ_LEGACY_MP70_RAM_CUSTOM_PIDS: readonly CustomPidDef[] = Object.freeze([
   {
     id: 'mp70Ram0D',
-    title: 'Сигнал датчика детонации',
-    shortTitle: 'Детонация',
+    title: 'Сигнал датчика неровной дороги',
+    shortTitle: 'Неровн. дорога',
     cmd: '2340000D01',
     unit: 'В',
     decimals: 3
@@ -363,10 +363,12 @@ const VAZ_MP70_EXTRA_SENSORS: readonly string[] = Object.freeze([
   'knockVolt',
   'purgeRate',
   'multAdapt',
+  'addAdapt',
   'idleAdapt',
   'airTargetIdle',
   'altitudeFactor',
-  'tempAtStart'
+  'tempAtStart',
+  'timeSinceResetHours'
 ]);
 
 const VAZ_MP70_EXTRA_FLAGS: readonly EcuFlagKey[] = Object.freeze(['ac', 'o2Ready']);

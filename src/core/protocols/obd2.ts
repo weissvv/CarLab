@@ -189,7 +189,7 @@ export class Obd2Protocol extends BaseProtocol {
     });
 
     this.formulaEngine = new FormulaEngine();
-    this.optimizer = new PollBatchScheduler();
+    this.optimizer = new PollBatchScheduler(this.profile.id);
     this.skipScheduler = new PollSkipScheduler();
     this.engineDisplacementL =
       Number(this.profile.engineDisplacementL) > 0 ? Number(this.profile.engineDisplacementL) : 1.6;

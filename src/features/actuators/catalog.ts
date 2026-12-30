@@ -157,6 +157,7 @@ export const REGULATOR_DEFS: readonly RegulatorDef[] = Object.freeze([
 export const PURGE_M7489_REGULATOR_DEF: Readonly<RegulatorDef> = Object.freeze({
   ...REGULATOR_DEFS[2],
   toRaw: (v: number) => Math.round((Math.max(0, Math.min(100, v)) * 255) / 100),
+  fromRaw: (raw: number) => Math.round((Math.max(0, Math.min(255, raw)) * 100) / 255),
   subtitle: 'Процент открытия клапана продувки адсорбера'
 });
 
@@ -691,7 +692,7 @@ export function getActuatorCatalogForFamily(
       familyId: 'vaz_mp70',
       familyLabel: 'Bosch MP7.0 (K-Line 0x11)',
       isCanUds: false,
-      hasSeparateControllerReset: false,
+      hasSeparateControllerReset: true,
       regulators: [REGULATOR_DEF_MAP.idleRpm, REGULATOR_DEF_MAP.rxx],
       relays: RELAY_ACTUATOR_TESTS.filter((r) => r.id !== 'mil_test' && r.id !== 'starter_on'),
       injectors: INJECTOR_ACTUATOR_TESTS,
@@ -729,6 +730,7 @@ export function getActuatorCatalogForFamily(
       vaz_m154: 'Bosch M1.5.4'
     };
     const isR83 = options?.ecuVariant === 'r83';
+    const isE2 = options?.ecuVariant === 'e2';
     // OpenDiag j51e3_im_menu.xml (R83): одновременный впрыск (1 общая команда форсунок `01`) и нет КПА `0D`
     const j5Relays = isR83
       ? RELAY_ACTUATOR_TESTS.filter((r) => r.id !== 'fan2_on' && r.id !== 'starter_on')
@@ -751,8 +753,8 @@ export function getActuatorCatalogForFamily(
         ? `${labelMap[fam] || 'Ранний ВАЗ K-Line'} (R83)`
         : labelMap[fam] || 'Ранний ВАЗ K-Line',
       isCanUds: false,
-      hasSeparateControllerReset: false,
-      rco: createRcoControlDef(fam),
+      hasSeparateControllerReset: true,
+      rco: isE2 ? undefined : createRcoControlDef(fam),
       regulators: [REGULATOR_DEF_MAP.idleRpm, REGULATOR_DEF_MAP.rxx],
       relays: j5Relays,
       injectors: j5Injectors,

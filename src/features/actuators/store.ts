@@ -15,9 +15,11 @@ import {
   evaluateCylinderBalanceSafety,
   formatDeltaRpm,
   formatRegulatorValue,
+  getActuatorCatalogForFamily,
   type InjectorActuatorTestId,
   isInjectorTestId,
   REGULATOR_DEF_MAP,
+  type RegulatorDef,
   type RegulatorKey
 } from './catalog';
 import {
@@ -26,6 +28,7 @@ import {
   rcoActive,
   rcoSaving,
   rcoValue,
+  readRcoValueAction,
   releaseRcoAction,
   releaseRcoIfActiveAction,
   resetConfigurationAction,
@@ -61,6 +64,7 @@ export {
   rcoActive,
   rcoSaving,
   rcoValue,
+  readRcoValueAction,
   releaseRcoAction,
   resetConfigurationAction,
   resetControllerAction,
@@ -75,12 +79,20 @@ const DEFAULT_REGULATOR_VALUES: Readonly<RegulatorValues> = Object.freeze({
   purge: 20
 });
 
-function resolveRegulatorRawByte(host: ActuatorsHost, key: RegulatorKey, value: number): number {
-  const cfg = REGULATOR_DEF_MAP[key];
-  const fam = (host.getActiveEcuFamily?.() || '').toLowerCase();
-  if (key === 'purge' && (fam === 'vaz_m74_8' || fam === 'vaz_m74_9')) {
-    return Math.round((Math.max(0, Math.min(100, value)) * 255) / 100);
+function resolveRegulatorDef(host: ActuatorsHost, key: RegulatorKey): RegulatorDef | undefined {
+  const fam = host.getActiveEcuFamily?.() || '';
+  if (fam) {
+    const cat = getActuatorCatalogForFamily(fam, {
+      bus: host.isCanActuatorBus?.() ? 'CAN' : 'KLINE'
+    });
+    const found = cat.regulators.find((r) => r.key === key);
+    if (found) return found;
   }
+  return REGULATOR_DEF_MAP[key];
+}
+
+function resolveRegulatorRawByte(host: ActuatorsHost, key: RegulatorKey, value: number): number {
+  const cfg = resolveRegulatorDef(host, key) || REGULATOR_DEF_MAP[key];
   return cfg.toRaw(value);
 }
 
@@ -178,7 +190,7 @@ export async function readRegulatorSetpointAction(
   host: ActuatorsHost,
   key: RegulatorKey
 ): Promise<number | null> {
-  const cfg = REGULATOR_DEF_MAP[key];
+  const cfg = resolveRegulatorDef(host, key);
   if (!cfg) return null;
 
   const elm = host.getElm();

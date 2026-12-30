@@ -58,7 +58,7 @@ describe('VAZ CAN 11-bit body / chassis / transmission modules', () => {
     expect(absVesta?.actuators.length).toBe(0);
 
     const srsModules = VAZ_BODY_MODULES.filter((m) => m.group === 'SRS');
-    expect(srsModules.length).toBe(4);
+    expect(srsModules.length).toBe(5);
     for (const srs of srsModules) {
       expect(srs.actuators).toHaveLength(0);
     }
@@ -373,7 +373,7 @@ describe('VAZ CAN 11-bit body / chassis / transmission modules', () => {
 
   test('Registry contains CAN EPS (Vesta/XRay), Climate (Visteon Lux/SuperLux, Vesta), BCM CAN and 6 Vesta/NG/XRay CAN modules with 15 unique CAN scan addresses', () => {
     const canModules = VAZ_BODY_MODULES.filter((m) => m.bus === 'CAN');
-    expect(canModules.length).toBe(18);
+    expect(canModules.length).toBe(19);
     const canScanReps = canModules.filter((m) => m.scanRepresentative);
     expect(canScanReps.map((m) => `${m.txId}/${m.rxId}`)).toEqual([
       '742/762',
@@ -440,7 +440,7 @@ describe('VAZ CAN 11-bit body / chassis / transmission modules', () => {
       txId: '744',
       rxId: '764',
       sds: '10C0',
-      identCmd: '2280',
+      identCmd: '2180',
       tp: '3E01'
     });
     expect(ccsVesta?.actuators.length).toBe(7);
@@ -585,13 +585,13 @@ describe('VAZ CAN 11-bit body / chassis / transmission modules', () => {
       'ATPC'
     ]);
 
-    // Climate Vesta CAN (744/764, 10 C0, 22 80, 3E 01)
+    // Climate Vesta CAN (744/764, 10 C0, 21 80, 3E 01)
     const elmVesta = createMockElm({
       profile: 'obd2',
       state: new ElmBusTracker(),
       handler: (_cmd, norm) => {
         if (norm === '10C0') return '764 02 50 C0';
-        if (norm === '2280') return `764 07 62 80 ${asciiToHex('CCSVE')}`;
+        if (norm === '2180') return `764 07 61 80 ${asciiToHex('CCSVE')}`;
         if (norm === '1902FF') return '764 07 59 02 FF 91 60 11 08'; // B1160-11
         if (norm === '14FFFFFF') return '764 01 54';
         if (norm === '2104') return '764 03 61 04 09'; // 900 / 1000 Вт

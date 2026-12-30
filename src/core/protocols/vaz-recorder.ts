@@ -7,20 +7,21 @@
  */
 
 import type { ElmTransportLike, Recorder2105Data } from '../types';
-import { cleanElmHex as _cleanHex, round1 as _round1, round2 as _round2 } from './hex-utils';
+import {
+  cleanElmHex as _cleanHex,
+  round1 as _round1,
+  round2 as _round2,
+  decodeMacCyrillicByte
+} from './hex-utils';
 import { looksLikeKwpHeaderedFrame, parseKwpFrame, stripDataErrorTail } from './kwp-frame';
 
 function _decodeAsciiField(bytes: Uint8Array, start: number, length: number): string {
   let out = '';
   const end = Math.min(bytes.length, start + length);
   for (let i = start; i < end; i++) {
-    const b = bytes[i];
-    if (b === 0x00 || b === 0xff) continue;
-    if (b >= 0x20 && b <= 0x7e) {
-      out += String.fromCharCode(b);
-    }
+    out += decodeMacCyrillicByte(bytes[i]);
   }
-  return out.trim();
+  return out.replace(/\s+/g, ' ').trim();
 }
 
 function _readU32LE(bytes: Uint8Array, offset: number, maxLen = bytes.length): number | null {
@@ -123,7 +124,7 @@ export function parseRecorder2105Bytes(
     // Байты 55-56 (u16 LE): время работы двигателя с перегревом хранится в СЕКУНДАХ
     overheatTimeSec: len >= 57 ? _readU16LE(bytes, 55, len) : null,
     knockTimeMin: len >= 59 ? _readU16LE(bytes, 57, len) : null,
-    overRevCount: startAttemptsCount,
+    overRevCount: null,
     startAttemptsCount,
     engineStartsCount,
     overRevTimeMin,
@@ -140,6 +141,7 @@ export function parseRecorder2105Bytes(
     fullLoadTimeMin: null,
     criticalOverheatMin: null,
     criticalMisfireMin: null,
+    serviceRecordsModified: len >= 82 ? bytes[81] !== 0 : null,
     recorderActive: len >= 82 ? bytes[81] !== 0 : null,
     starterDriveBefore5KmSec,
     starterDriveAfter5KmSec,

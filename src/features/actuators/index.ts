@@ -31,6 +31,7 @@ export {
   cylinderBalanceMode,
   cylinderBalanceResults,
   rcoValue,
+  readRcoValueAction,
   readRegulatorSetpointAction,
   regulatorValues,
   releaseRegulatorAction,

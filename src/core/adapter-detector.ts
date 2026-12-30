@@ -30,7 +30,7 @@ export const DEFAULT_WIFI_ENDPOINTS: readonly WifiEndpoint[] = Object.freeze([
 ]);
 
 const OBD_ADAPTER_REGEX =
-  /\bOBD(?:II|2|-?II)?\b|ELM\s*327|V-?LINK(?:ER)?|VGATE|VIECAR|KONNWEI|VEEPEAK|OBDLINK|CARISTA|CARLY|ANCEL|ICAR(?:SOFT)?|FIXD|BT05|MLT-BT05|JDY-|AT-09|STN\d{3,4}|K-?LINE|\bM73\b|\bDIAG\b/i;
+  /\bOBD(?:II|2|-?II)?(?![A-Z])|ELM\s*327|V-?LINK(?:ER)?|VGATE|VIECAR|KONNWEI|VEEPEAK|OBDLINK|CARISTA|CARLY|ANCEL|ICAR(?:SOFT)?|FIXD|BT05|MLT-BT05|JDY-|AT-09|STN\d{3,4}|ELS27|SCANMATIK|BAFX|TONWON|KINGBOLEN|NEXAS|MUCAR|K-?LINE|\bM73\b|\bDIAG\b/i;
 
 const CONSUMER_AUDIO_OR_HEADUNIT_REGEX =
   /AIRPODS|EARBUDS|GALAXY\s*BUDS|HEADSET|HEADPHONE|HANDSFREE|SPEAKER|\bJBL\b|MARSHALL|APPLE\s*WATCH|GALAXY\s*WATCH|MI\s*BAND|AMAZFIT|GARMIN|FITBIT|PIONEER|KENWOOD|ALPINE|TEYES|MEKEKE|MULTIMEDIA|MEDIA-?NAV|UCONNECT|CARPLAY|ANDROID\s*AUTO|\bSYNC\b|BLUE&ME|\bR-LINK\b|\bMBUX\b/i;
@@ -279,9 +279,7 @@ export async function runAdapterAutoDetect(probes: AutoDetectProbes): Promise<Au
   });
 
   const autoSelect =
-    sorted.length === 1 ||
-    sorted[0].transport === 'wifi' ||
-    (probes.lastSavedId && sorted[0].id === probes.lastSavedId)
+    sorted.length === 1 || (probes.lastSavedId && sorted[0].id === probes.lastSavedId)
       ? sorted[0]
       : null;
 

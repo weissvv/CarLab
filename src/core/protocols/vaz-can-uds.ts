@@ -29,6 +29,7 @@ import type {
   DiscoveredEcu,
   DtcCode,
   EcuDetectedMeta,
+  EcuFlagKey,
   EcuInfo,
   ElmTransportLike,
   FreezeFrameResult,
@@ -49,8 +50,11 @@ import {
   M7489_ACTUATOR_MAP,
   VAZ_CAN_22000C_CNG_CUSTOM_PIDS,
   VAZ_CAN_220001_CUSTOM_PIDS,
+  VAZ_CAN_220001_EXTRA_FLAG_KEYS,
   VAZ_CAN_220002_CUSTOM_PIDS,
+  VAZ_CAN_220002_EXTRA_FLAG_KEYS,
   VAZ_CAN_220007_CUSTOM_PIDS,
+  VAZ_CAN_MAF_EXTRA_SENSOR_IDS,
   VAZ_CAN_NATIVE_EXTRA_SENSOR_IDS,
   type VazCanActuatorRunOptions,
   type VazCanIoControlPrefix,
@@ -79,8 +83,11 @@ export {
   M86_EXTRA_DIDS,
   VAZ_CAN_22000C_CNG_CUSTOM_PIDS,
   VAZ_CAN_220001_CUSTOM_PIDS,
+  VAZ_CAN_220001_EXTRA_FLAG_KEYS,
   VAZ_CAN_220002_CUSTOM_PIDS,
+  VAZ_CAN_220002_EXTRA_FLAG_KEYS,
   VAZ_CAN_220007_CUSTOM_PIDS,
+  VAZ_CAN_MAF_EXTRA_SENSOR_IDS,
   VAZ_CAN_NATIVE_EXTRA_SENSOR_IDS,
   VazCanFrameParsers
 };
@@ -165,9 +172,18 @@ export class VazCanUdsProtocol extends BaseProtocol {
 
   override getExtraSupportedSensorIds(): readonly string[] {
     if (this.nativeUdsActive) {
-      return VAZ_CAN_NATIVE_EXTRA_SENSOR_IDS;
+      return this.isMapVariant ? VAZ_CAN_NATIVE_EXTRA_SENSOR_IDS : VAZ_CAN_MAF_EXTRA_SENSOR_IDS;
     }
     return this._obdFallback ? this._obdFallback.getExtraSupportedSensorIds() : [];
+  }
+
+  override getExtraSupportedFlagKeys(): readonly EcuFlagKey[] {
+    if (this.nativeUdsActive) {
+      return this._supports220002 !== false
+        ? [...VAZ_CAN_220001_EXTRA_FLAG_KEYS, ...VAZ_CAN_220002_EXTRA_FLAG_KEYS]
+        : VAZ_CAN_220001_EXTRA_FLAG_KEYS;
+    }
+    return this._obdFallback ? this._obdFallback.getExtraSupportedFlagKeys() : [];
   }
 
   get customPids(): CustomPidDef[] {
@@ -439,8 +455,11 @@ export class VazCanUdsProtocol extends BaseProtocol {
     if (probeParsed) {
       this.nativeUdsActive = true;
       this._lastFrame2101At = Date.now();
+      // Не переклассифицируем ДМРВ-блок в MAP по эвристике 220001, если семейство уже точно определено по прошивке (confidence: 'high')
+      const hasHighConfidenceFamily = this.detectedMatch?.confidence === 'high';
       if (
         !this.isMapVariant &&
+        !hasHighConfidenceFamily &&
         VazCanFrameParsers.detectMapFrom220001(probeRaw, { familyId: this.ecuFamily })
       ) {
         this.isMapVariant = true;
@@ -884,7 +903,8 @@ export class VazCanUdsProtocol extends BaseProtocol {
     }
 
     let vin = recorder?.vin || '';
-    let calibrationId = recorder?.firmwareId || this.detectedFirmware || '';
+    // OpenDiag s8.java/u8.java: recorder.firmwareId (param_877) — это код запчастей, а не калибровка ПО
+    let calibrationId = this.detectedFirmware || '';
     let hardwareId = this.detectedHardwareId || '';
 
     const readAsciiDid = async (didHex: string): Promise<string> => {
@@ -896,6 +916,19 @@ export class VazCanUdsProtocol extends BaseProtocol {
       const bytes = _extractUdsPayload(raw, '22', 0x62, hi, lo);
       if (!bytes || bytes.length <= 3) return '';
       return _decodeAscii(bytes, 3, bytes.length - 3);
+    };
+
+    const readRawHexDid = async (didHex: string): Promise<string> => {
+      const cmdKey = `22${didHex.toUpperCase()}`;
+      const raw =
+        this._cachedIdentDids[cmdKey] ?? (await this.elm.send(cmdKey, 1200).catch(() => ''));
+      const hi = Number.parseInt(didHex.slice(0, 2), 16);
+      const lo = Number.parseInt(didHex.slice(2, 4), 16);
+      const bytes = _extractUdsPayload(raw, '22', 0x62, hi, lo);
+      if (!bytes || bytes.length <= 3) return '';
+      return Array.from(bytes.subarray(3))
+        .map((v) => v.toString(16).toUpperCase().padStart(2, '0'))
+        .join('');
     };
 
     if (!vin || vin.length < 10) {
@@ -928,18 +961,23 @@ export class VazCanUdsProtocol extends BaseProtocol {
       }
     }
 
-    // Доп. паспортные поля OpenDiag s8.java / u8.java (версии данных/ПО, двигатель, дата, запчасть)
+    // Доп. паспортные поля OpenDiag s8.java / u8.java:
+    //  220096 -> номер утверждения (approvalNumber)
+    //  220098 -> код тестера / СТО (testerCode)
+    //  22009C -> версия данных (dataVersion)
+    //  22009D -> версия ПО (softwareVersion)
     const canPassport: Record<string, string | undefined> = {};
     let hasCanPassport = false;
     const extraPassportSpecs: ReadonlyArray<{ did: string; key: string }> = [
       { did: '0092', key: 'supplierCode' },
       { did: '0094', key: 'softwareCode' },
+      { did: '0096', key: 'approvalNumber' },
       { did: '0097', key: 'engineType' },
-      { did: '0098', key: 'sparePartCode' },
+      { did: '0098', key: 'testerCode' },
       { did: '0099', key: 'programDate' },
       { did: '009A', key: 'diagDataId' },
-      { did: '009C', key: 'softwareVersion' },
-      { did: '009D', key: 'approvalNumber' },
+      { did: '009C', key: 'dataVersion' },
+      { did: '009D', key: 'softwareVersion' },
       { did: '00A1', key: 'bodySerial' },
       { did: '00A2', key: 'engineSerial' },
       { did: '00A3', key: 'manufactureDate' }
@@ -950,6 +988,17 @@ export class VazCanUdsProtocol extends BaseProtocol {
         canPassport[spec.key] = val;
         hasCanPassport = true;
       }
+    }
+    // OpenDiag u8.java:14 (`info_6`: «Запись иммобилайзера», raw hex, DID 22 00 A0)
+    const immoA0 = await readRawHexDid('00A0');
+    if (immoA0) {
+      canPassport.immoRecord = immoA0;
+      hasCanPassport = true;
+    }
+    const recSparePart = recorder?.sparePartCode || recorder?.firmwareId || '';
+    if (recSparePart) {
+      canPassport.sparePartCode = recSparePart;
+      hasCanPassport = true;
     }
     if (hardwareId) {
       canPassport.hardwareId = hardwareId;
@@ -1223,15 +1272,13 @@ export class VazCanUdsProtocol extends BaseProtocol {
     this._regulatorBusActive = false;
     this._busConfigDirty = true;
 
-    const useM7489Mode = this.ioControlPrefix === '2FA8';
-    const onTail = useM7489Mode ? '03FF' : '06FF';
-    const offTail = useM7489Mode ? '0300' : '0600';
+    const isM7489Mode = (): boolean => this.ioControlPrefix === '2FA8';
 
     try {
       await this.elm.send('AT AT 0', 500).catch(() => '');
       await this.elm.send('AT ST 40', 500).catch(() => '');
 
-      if (useM7489Mode) {
+      if (isM7489Mode()) {
         // M74.8/M74.9: чтение состояния `22 A8 <ID>` перед `2F A8 <ID> 03 FF`
         await this.elm.send(`22A8${target.id.toUpperCase().padStart(2, '0')}`, 900).catch(() => '');
         controlAcquired = true;
@@ -1242,6 +1289,8 @@ export class VazCanUdsProtocol extends BaseProtocol {
       }
       if (this._abortActuatorTest) return false;
 
+      // Динамически перечитываем ioControlPrefix после initRes (на случай авто-fallback 2F00 -> 2FA8)
+      const onTail = isM7489Mode() ? '03FF' : '06FF';
       activationAttempted = true;
       const onRes = await this._sendIoControl(target.id, onTail, 1800);
       try {
@@ -1287,7 +1336,7 @@ export class VazCanUdsProtocol extends BaseProtocol {
               }
             }
           }
-          if (useM7489Mode) {
+          if (isM7489Mode()) {
             await this.elm
               .send(`22A8${target.id.toUpperCase().padStart(2, '0')}`, 800)
               .catch(() => '');
@@ -1303,6 +1352,7 @@ export class VazCanUdsProtocol extends BaseProtocol {
     } finally {
       this._abortActuatorTest = false;
       const needOff = activationAttempted && !activationRejected;
+      const offTail = isM7489Mode() ? '0300' : '0600';
       if (this.elm?.isConnected) {
         if (needOff) {
           for (let attempt = 0; attempt < 2 && this.elm.isConnected; attempt++) {
@@ -1322,6 +1372,52 @@ export class VazCanUdsProtocol extends BaseProtocol {
       } else {
         this._busConfigDirty = false;
       }
+    }
+  }
+
+  /**
+   * Чтение текущей уставки регулятора по CAN UDS (`2F 00 <ID> 01` -> байт 4 ответа `6F 00 <ID> 01 <val>`,
+   * `22 A8 <ID>` для M74.8/M74.9 -> байт 3 ответа `62 A8 <ID> <val>`, или `30 <ID> 01` -> байт 3 ответа `70 <ID> 01 <val>`).
+   */
+  async readActuatorSetpoint(idHex: string): Promise<number | null> {
+    if (!this.nativeUdsActive || !this.elm?.isConnected) return null;
+    const idUp = String(idHex || '')
+      .replace(/[^0-9A-Fa-f]/g, '')
+      .toUpperCase()
+      .padStart(2, '0');
+    if (idUp.length !== 2) return null;
+    const idByte = Number.parseInt(idUp, 16);
+
+    this._busConfigDirty = true;
+    await this.elm.send('AT AT 0', 500).catch(() => '');
+    await this.elm.send('AT ST 40', 500).catch(() => '');
+    try {
+      if (this.ioControlPrefix === '2FA8') {
+        const raw = await this.elm.send(`22A8${idUp}`, 1200);
+        const b = _extractUdsPayload(raw, '22', 0x62, 0xa8);
+        if (!b || b.length < 4 || b[2] !== idByte) return null;
+        return b[3];
+      }
+      const res = await this._sendIoControl(idUp, '01', 1200);
+      if (!res.ok) return null;
+      if (res.usedPrefix === '2FA8') {
+        const b = _extractUdsPayload(res.raw, '22', 0x62, 0xa8);
+        if (!b || b.length < 4 || b[2] !== idByte) return null;
+        return b[3];
+      }
+      if (res.usedPrefix === '2F00') {
+        // OpenDiag se.java:953 (`b1(str.substring(2))`) + m74_im_menu.xml (byte 3 of `00 <ID> 01 <val>` = b[4])
+        const b = _extractUdsPayload(res.raw, '2F', 0x6f, 0x00);
+        if (!b || b.length < 5 || b[2] !== idByte) return null;
+        return b[4];
+      }
+      const b = _extractUdsPayload(res.raw, '30', 0x70);
+      if (!b || b.length < 4 || b[1] !== idByte) return null;
+      return b[3];
+    } catch {
+      return null;
+    } finally {
+      await this.restoreBusConfig().catch(() => {});
     }
   }
 

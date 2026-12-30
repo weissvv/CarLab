@@ -190,10 +190,24 @@ export class PollBatchScheduler {
   disabledSuffixCmds = new Set<string>();
   mode22DataLengths = new Map<string, number>();
   suffixSupported: boolean | null = null;
+  profileId = 'default';
 
-  constructor() {
+  constructor(profileId?: string | null) {
+    this.profileId = this._normalizeProfileId(profileId);
     this.reset();
     this._loadDidLengths();
+  }
+
+  private _normalizeProfileId(profileId?: string | null): string {
+    const raw = String(profileId || 'default')
+      .trim()
+      .replace(/[|\s]+/g, '_')
+      .toUpperCase();
+    return raw || 'DEFAULT';
+  }
+
+  setProfileId(profileId?: string | null): void {
+    this.profileId = this._normalizeProfileId(profileId);
   }
 
   reset(clearLearnedMode22 = false): void {
@@ -213,13 +227,14 @@ export class PollBatchScheduler {
   }
 
   private _mode22Key(headerKey: string | null | undefined, cmd: string): string {
+    const prof = this._normalizeProfileId(this.profileId);
     const hdr = String(headerKey || 'DEFAULT')
       .replace(/\s+/g, '')
       .toUpperCase();
     const normCmd = String(cmd || '')
       .replace(/[^0-9A-Fa-f]/g, '')
       .toUpperCase();
-    return `${hdr}|${normCmd}`;
+    return `${prof}|${hdr}|${normCmd}`;
   }
 
   private _loadDidLengths(): void {
@@ -233,7 +248,17 @@ export class PollBatchScheduler {
       if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return;
       for (const [k, v] of Object.entries(parsed)) {
         const len = Number(v);
-        if (k.includes('|22') && Number.isInteger(len) && len >= 1 && len <= 64) {
+        const parts = k.split('|');
+        // Принимаем только ключи нового формата `${profileId}|${hdr}|22xxxx`, безопасно игнорируя старые глобальные записи
+        if (
+          parts.length === 3 &&
+          parts[0].length > 0 &&
+          parts[1].length > 0 &&
+          /^22[0-9A-F]{4}$/.test(parts[2]) &&
+          Number.isInteger(len) &&
+          len >= 1 &&
+          len <= 64
+        ) {
           this.mode22DataLengths.set(k, len);
         }
       }

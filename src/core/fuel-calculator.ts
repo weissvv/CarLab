@@ -22,6 +22,8 @@ export interface FuelProperties {
   stoichAfr: number;
   densityKgL: number;
   isDiesel: boolean;
+  rateUnit: 'л/ч' | 'м³/ч';
+  consumptionUnit: 'л/100 км' | 'м³/100 км';
 }
 
 export interface FuelCalcConfig {
@@ -92,6 +94,8 @@ export interface FuelCalcResult {
   estimatedMafKgh: number | null;
   effectiveAfr: number;
   effectiveVePct: number;
+  rateUnit: 'л/ч' | 'м³/ч';
+  consumptionUnit: 'л/100 км' | 'м³/100 км';
 }
 
 export const VE_RPM_NODES: readonly number[] = Object.freeze([
@@ -104,7 +108,7 @@ export const FUEL_TYPE_LABELS: Readonly<Record<FuelType, string>> = Object.freez
   gasoline: 'Бензин (АИ-92/95/98)',
   diesel: 'Дизель',
   lpg: 'Газ (пропан-бутан)',
-  cng: 'Газ (метан)',
+  cng: 'Газ (метан, м³/ч)',
   e85: 'Этанол (E85)',
   auto: 'Авто (по данным авто)'
 });
@@ -292,26 +296,78 @@ export function getFuelProperties(
   const effective = fuelType === 'auto' ? resolveFuelTypeFromObdCode(obdFuelTypeCode) : fuelType;
   switch (effective) {
     case 'diesel':
-      return { stoichAfr: 14.5, densityKgL: 0.835, isDiesel: true };
+      return {
+        stoichAfr: 14.5,
+        densityKgL: 0.835,
+        isDiesel: true,
+        rateUnit: 'л/ч',
+        consumptionUnit: 'л/100 км'
+      };
     case 'lpg':
-      return { stoichAfr: 15.5, densityKgL: 0.54, isDiesel: false };
+      return {
+        stoichAfr: 15.5,
+        densityKgL: 0.54,
+        isDiesel: false,
+        rateUnit: 'л/ч',
+        consumptionUnit: 'л/100 км'
+      };
     case 'cng':
-      return { stoichAfr: 17.2, densityKgL: 0.656, isDiesel: false };
+      // Плотность метана ~0.656 кг/м³ (н.у.) → объёмный расход выражается в м³/ч и м³/100 км
+      return {
+        stoichAfr: 17.2,
+        densityKgL: 0.656,
+        isDiesel: false,
+        rateUnit: 'м³/ч',
+        consumptionUnit: 'м³/100 км'
+      };
     case 'e85':
-      return { stoichAfr: 9.8, densityKgL: 0.785, isDiesel: false };
+      return {
+        stoichAfr: 9.8,
+        densityKgL: 0.785,
+        isDiesel: false,
+        rateUnit: 'л/ч',
+        consumptionUnit: 'л/100 км'
+      };
     default:
-      return { stoichAfr: 14.7, densityKgL: 0.745, isDiesel: false };
+      return {
+        stoichAfr: 14.7,
+        densityKgL: 0.745,
+        isDiesel: false,
+        rateUnit: 'л/ч',
+        consumptionUnit: 'л/100 км'
+      };
+  }
+}
+
+export function isFuelCalcMethodAvailable(
+  method: Exclude<FuelCalcMethod, 'none'>,
+  availability: FuelCalcAvailability
+): boolean {
+  switch (method) {
+    case 'fuel_rate_5e':
+      return Boolean(availability.hasFuelRate5E || availability.hasFuelRate9D);
+    case 'cycle_fuel':
+      return Boolean(availability.hasCycleFuel && availability.hasRpm);
+    case 'maf_lambda':
+      return Boolean(availability.hasHardwareMaf);
+    case 'map_sd':
+      return Boolean(availability.hasMap && availability.hasRpm);
+    case 'load_abs':
+      return Boolean(availability.hasLoadAbs && availability.hasRpm);
+    case 'injector':
+      return Boolean(availability.hasInjector && availability.hasRpm);
   }
 }
 
 /**
  * Определяет активный уровень расчёта расхода топлива по доступным датчикам (1..6).
+ * Если вручную выбранный метод недоступен по датчикам, автоматически откатывается на лучший доступный.
  */
 export function selectFuelCalcMethod(
   availability: FuelCalcAvailability,
   scheme: FuelCalcSchemeSetting = 'auto'
 ): FuelCalcMethod {
-  if (scheme !== 'auto') {
+  if (scheme !== 'auto' && isFuelCalcMethodAvailable(scheme, availability)) {
     return scheme;
   }
   if (availability.hasFuelRate5E || availability.hasFuelRate9D) {
@@ -460,7 +516,9 @@ export function calculateInstantFuelRate(
       fuelCutActive: false,
       estimatedMafKgh: rpm <= 100 ? 0 : estimatedMafKgh,
       effectiveAfr,
-      effectiveVePct
+      effectiveVePct,
+      rateUnit: props.rateUnit,
+      consumptionUnit: props.consumptionUnit
     };
   }
 
@@ -610,6 +668,8 @@ export function calculateInstantFuelRate(
     fuelCutActive,
     estimatedMafKgh,
     effectiveAfr: round2(effectiveAfr),
-    effectiveVePct: round1(effectiveVePct)
+    effectiveVePct: round1(effectiveVePct),
+    rateUnit: props.rateUnit,
+    consumptionUnit: props.consumptionUnit
   };
 }

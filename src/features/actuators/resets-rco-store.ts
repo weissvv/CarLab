@@ -343,10 +343,77 @@ export function setRcoValueAction(value: number): number {
   return rounded;
 }
 
+/**
+ * Считывает текущее значение коррекции СО (RCO) из ЭБУ командой `30 61 01`
+ * и синхронизирует слайдер/поле ввода в UI.
+ */
+export async function readRcoValueAction(
+  host: ActuatorsHost,
+  options?: { silent?: boolean }
+): Promise<number | null> {
+  const silent = Boolean(options?.silent);
+  const fam = (host.getActiveEcuFamily?.() || '').toLowerCase();
+  if (!RCO_COMPATIBLE_FAMILIES.has(fam)) {
+    if (!silent) {
+      host.showToast('Коррекция смеси (СО) доступна только на Январь 5.1 / 7.2 / VS5.1 / M1.5.4');
+    }
+    return null;
+  }
+  const activeProto = host.getActiveProtocol();
+  if (typeof activeProto?.supportsRcoControl === 'function' && !activeProto.supportsRcoControl()) {
+    if (!silent) host.showToast('Коррекция СО не поддерживается прошивкой Евро-2 данного блока');
+    return null;
+  }
+  const elm = host.getElm();
+  if (!elm?.isConnected) {
+    if (!silent) host.showToast('Адаптер не подключен к автомобилю');
+    return null;
+  }
+  if (!host.isEcuChannelReady() || host.isActuatorBusy()) {
+    if (!silent) host.showToast('Блок управления занят другой операцией, подождите');
+    return null;
+  }
+  const proto = resolveActuatorProto(host, 'readRcoValue');
+  if (!proto?.readRcoValue) {
+    if (!silent) host.showToast('Чтение коррекции СО не поддерживается этим блоком');
+    return null;
+  }
+
+  const startTab = host.getCurrentTab();
+  host.beginBusyOperation(false);
+  const prevPolling = host.isPollingOrShouldBeConnected();
+  await host.stopPolling();
+  try {
+    const val = await proto.readRcoValue();
+    if (host.isOperationAborted(startTab)) return null;
+    if (val === null || !Number.isFinite(val)) {
+      if (!silent) host.showToast('Блок не вернул текущее значение коррекции СО');
+      return null;
+    }
+    const clamped = Math.max(RCO_MIN, Math.min(RCO_MAX, Math.round(val * 1000) / 1000));
+    rcoValue.value = clamped;
+    if (!silent) host.showToast(`Текущая коррекция СО: ${formatRcoValue(clamped)}`);
+    return clamped;
+  } catch (err) {
+    if (!silent) {
+      const message = err instanceof Error ? err.message : String(err);
+      host.showToast(`Ошибка чтения коррекции СО: ${message}`);
+    }
+    return null;
+  } finally {
+    await host.finishBusy(prevPolling);
+  }
+}
+
 export async function applyRcoTemporaryAction(host: ActuatorsHost): Promise<boolean> {
   const fam = (host.getActiveEcuFamily?.() || '').toLowerCase();
   if (!RCO_COMPATIBLE_FAMILIES.has(fam)) {
     host.showToast('Коррекция смеси (СО) доступна только на Январь 5.1 / 7.2 / VS5.1 / M1.5.4');
+    return false;
+  }
+  const activeProto = host.getActiveProtocol();
+  if (typeof activeProto?.supportsRcoControl === 'function' && !activeProto.supportsRcoControl()) {
+    host.showToast('Коррекция СО не поддерживается прошивкой Евро-2 данного блока');
     return false;
   }
   const elm = host.getElm();
@@ -464,6 +531,11 @@ export async function saveRcoToEcuAction(host: ActuatorsHost): Promise<boolean> 
     host.showToast(
       'Сохранение коррекции СО доступно только на совместимых блоках (Январь 5.1 / 7.2)'
     );
+    return false;
+  }
+  const activeProto = host.getActiveProtocol();
+  if (typeof activeProto?.supportsRcoControl === 'function' && !activeProto.supportsRcoControl()) {
+    host.showToast('Коррекция СО не поддерживается прошивкой Евро-2 данного блока');
     return false;
   }
   const elm = host.getElm();

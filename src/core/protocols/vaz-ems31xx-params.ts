@@ -430,7 +430,13 @@ export function parseEms3132KwpBlock(
       if (temp < -45 || temp > 160) return null;
 
       d.mapKpa = round1(b[5] * 0.37 + 10.3);
-      d.throttle = round1((b[6] * 100) / 255);
+      // OpenDiag gj.java: b[6] — сырой угол ДЗ, b[12] — обученный упор ХХ (вычитаем, чтобы на ХХ было ~0%, а не 12–18%)
+      const rawTps = b[6];
+      const learnedIdleTps = b[12];
+      const hasValidIdleBase = learnedIdleTps > 0 && learnedIdleTps < 80;
+      const effectiveSpan = hasValidIdleBase ? 255 - learnedIdleTps : 255;
+      const adjTps = hasValidIdleBase ? Math.max(0, rawTps - learnedIdleTps) : rawTps;
+      d.throttle = round1((adjTps * 100) / effectiveSpan);
       d.temp = temp;
       d.speed = b[11];
       const baro = round1(b[13] * -0.37 + 104.65);

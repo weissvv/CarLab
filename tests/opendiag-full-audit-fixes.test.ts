@@ -96,7 +96,7 @@ describe('OpenDiag 2.17.27 full audit regression fixes (P0 + P1 + P2)', () => {
     const p90 = VazBodyFrameParsers.parseAbsB90({ '21BF': '61BFAA' });
     expect(p90.find((p) => p.id === 'hydro_fill')?.numericValue).toBe(0xaa);
     const abs90c = VazBodyScanner.getModuleById('abs_b90_can');
-    expect(abs90c?.paramCmds).toEqual(['22FD00', '22FD01']);
+    expect(abs90c?.paramCmds).toEqual(['22FD00', '22FD01', '22FD02', '22FD03', '22FD04']);
 
     // P1-6: EPS 0x30 must NOT be remapped to eps_04 (0x04)
     const elmEps = makeScriptedElm((_cmd, norm) => {
@@ -272,7 +272,8 @@ describe('OpenDiag 2.17.27 full audit regression fixes (P0 + P1 + P2)', () => {
     ems3132.delay = async () => {};
     await ems3132.initEcu();
     const bmDtcs = await ems3132.readDtcCodes();
-    expect(bmDtcs.map((d) => d.code)).toEqual(['P0001']);
+    expect(bmDtcs.map((d) => d.code)).toEqual(['EMS0001']);
+    expect(bmDtcs[0]?.desc).toBe('Сброс питания');
     expect(await ems3132.runActuatorTest('pump_on', { durationMs: 0, skipSafetyRead: true })).toBe(
       true
     );
@@ -329,9 +330,10 @@ describe('OpenDiag 2.17.27 full audit regression fixes (P0 + P1 + P2)', () => {
     expect(identifyEcuFirmware({ softwareId: 'I674DC02', busHint: 'CAN' })?.familyId).toBe(
       'vaz_m75_can'
     );
-    expect(identifyEcuFirmware({ softwareId: '08007_12', busHint: 'CAN' })?.familyId).toBe(
+    expect(identifyEcuFirmware({ softwareId: 'I835GC02', busHint: 'CAN' })?.familyId).toBe(
       'vaz_m74_9'
     );
+    expect(identifyEcuFirmware({ softwareId: '08007_10', busHint: 'CAN' })).toBeNull();
 
     // P2: 22 20 0D rejects truncated 1-byte response
     expect(VazCanFrameParsers.parseFrame22200D('7E8 04 62 20 0D 55')).toBeNull();

@@ -1025,23 +1025,24 @@ test('VAZ K-Line UI exposes per-family extra sensors, ECU flags, customPids, and
   assert.ok(j5E2Gallery.includes('target-lambda'), 'J5 E2 gallery must include target-lambda');
   assert.ok(!j5E2Gallery.includes('custom:coCorrection'), 'J5 E2 gallery must hide custom:coCorrection');
 
-  // 4) Bosch MP7.0: 7 extra sensors, флаги ac/o2Ready, custom:mp70Ram01 + custom:mp70Ram0D и АЦП
+  // 4) Bosch MP7.0: extra sensors, флаги ac/o2Ready, custom:mp70Ram0D и АЦП (порядок yn.java)
   const elmMp70 = makeFakeElm((cmd) => {
     const up = cmd.replace(/\s+/g, '').toUpperCase();
-    if (up === '2340000001') return '6333';
-    if (up === '2340000101') return '6340';
-    if (up === '2340000201') return '6328';
-    if (up === '2340000301') return '6318';
-    if (up === '2340000401') return '6394';
-    if (up === '2340000501') return '6319';
-    if (up === '2340000D01') return '6350';
+    if (up === '2340000001') return '6394'; // volt
+    if (up === '2340000201') return '6328'; // temp
+    if (up === '2340000301') return '6333'; // maf
+    if (up === '2340000401') return '6318'; // tps
+    if (up === '2340000501') return '6319'; // o2
+    if (up === '2340000601') return '631A'; // o2_2 (E3)
+    if (up === '2340000701') return '6350'; // knock (E2 + E3)
+    if (up === '2340000D01') return '6340'; // roughRoad (E3)
     return 'OK';
   });
   const mp70Profile = { id: 'vaz_mp70', name: 'Bosch MP7.0', protocolType: 'vaz_ext', ecuFamily: 'vaz_mp70' };
   const mp70Delegate = new VazLegacyKlineProtocol(elmMp70, {
     id: 'vaz_mp70',
     ecuFamily: 'vaz_mp70',
-    variant: 'e2'
+    variant: 'e3'
   });
   mp70Delegate.delay = async () => {};
   const mp70Wrap = new VazExtendedProtocol(elmMp70, mp70Profile);

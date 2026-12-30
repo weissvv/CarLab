@@ -92,9 +92,10 @@ export function parseFrame22000CCng(
   d.customSensors.cngVoltage = _round1(p[2] / 10);
   d.customSensors.cngRpm = Math.round(_u16be(p[3], p[4]) * 0.25);
   d.customSensors.cngCoolantTemp = _round1(_u16be(p[5], p[6]) * 0.75 - 48);
-  d.customSensors.cngGasTemp = _round1(p[7] * 0.75 - 48);
+  // OpenDiag un.java: p[7] (param_124) = температура впускного воздуха, p[10] (param_1141) = температура газа
+  d.customSensors.cngIntakeTemp = _round1(p[7] * 0.75 - 48);
   d.customSensors.cngLowPressMbar = Math.round(_u16be(p[8], p[9]) * 0.25);
-  d.customSensors.cngIntakeTemp = _round1(p[10] * 0.75 - 48);
+  d.customSensors.cngGasTemp = _round1(p[10] * 0.75 - 48);
   d.customSensors.cngTankPressBar = _round1(_u16be(p[11], p[12]) / 256);
   d.customSensors.cngGasLevelPct = _round1(p[13] * 0.5);
   d.customSensors.cngPetrolLevelPct = _round1(p[14] * 0.5);

@@ -3,7 +3,11 @@
  * ВАЗ / LADA по K-Line (ISO 14230) и CAN 11-bit 500 кбод (ISO-TP / UDS).
  */
 
-import { type DtcSystem, lookupDtc as lookupCatalogDtc } from '../../dtc-catalog';
+import {
+  type DtcSubSystem,
+  type DtcSystem,
+  lookupDtc as lookupCatalogDtc
+} from '../../dtc-catalog';
 import { getActiveElmOptions, getSpacesAtCommand } from '../../elm-options';
 import type { DtcCode, ElmTransportLike } from '../../types';
 import { isBusInitErrorResponse, isLegacyElmV13 } from '../kline-helpers';
@@ -45,7 +49,7 @@ export const VAZ_BODY_MODULES: VazBodyModule[] = [
 function _resolveBodyModuleSubtype(
   mod: VazBodyModule,
   ident: string,
-  options?: { fastScan?: boolean; matchedBy2183?: boolean }
+  options?: { fastScan?: boolean; matchedBy2183?: boolean; matchedIdentCmd?: string }
 ): VazBodyModule {
   const allowRefine = Boolean(options?.fastScan || mod.scanRepresentative);
   const byId = (id: string): VazBodyModule => VAZ_BODY_MODULES.find((m) => m.id === id) || mod;
@@ -54,6 +58,16 @@ function _resolveBodyModuleSubtype(
   if (mod.bus === 'CAN') {
     if (!allowRefine) return mod;
     const tx = (mod.txId || mod.radr).toUpperCase();
+    // SRS CAN 752/772: Takata Vesta (22E305) vs XRay / Largus 2 (10C0 + 2180/21C1)
+    if (tx === '752' && mod.group === 'SRS') {
+      const idCmd = (options?.matchedIdentCmd || '').toUpperCase();
+      if (idCmd === '2180' || idCmd === '21C1' || /XRAY|LARGUS/.test(up)) {
+        return byId('srs_xray_largus2_can');
+      }
+      if (idCmd === '22E305') {
+        return byId('srs_takata_vesta_can');
+      }
+    }
     // КПП CAN 7E1/7E9: OpenDiag Main.a2() — АМТ ZF ("31959"/"00044") vs АКПП Jatco ("3NX1A" / ответ на 2183)
     if (tx === '7E1' && mod.group === 'КПП / Трансмиссия') {
       if (options?.matchedBy2183 || /3NX1A|\bJATCO\b/.test(up)) {
@@ -168,8 +182,8 @@ export const VazBodyScanner = {
     return `K-Line 0x${mod.radr}${mod.tadr !== 'F1' ? `/0x${mod.tadr}` : '/F1'}`;
   },
 
-  lookupDtc(code: string, system?: DtcSystem): string {
-    return lookupCatalogDtc(code, { system, brand: 'vaz' });
+  lookupDtc(code: string, system?: DtcSystem, subSystem?: DtcSubSystem): string {
+    return lookupCatalogDtc(code, { system, subSystem, brand: 'vaz' });
   },
 
   async _setKlineHeaderForCmd(
@@ -348,8 +362,9 @@ export const VazBodyScanner = {
         continue;
       }
       // В режиме быстрого сканирования отсутствие любого ответа (NO DATA) на первый физический SDS
-      // означает, что блок не установлен на автомобиле — не тратим повторный таймаут на fallback.
-      if (fastScan && !ecuRepliedWithNegative) {
+      // означает, что блок не установлен на автомобиле — не тратим повторный таймаут на fallback,
+      // за исключением общих адресов с двумя несовместимыми SDS (например 752/772: 1003 Takata vs 10C0 XRay/Largus 2).
+      if (fastScan && !ecuRepliedWithNegative && !mod.alwaysTrySdsFallbacks) {
         break;
       }
     }
@@ -413,6 +428,7 @@ export const VazBodyScanner = {
 
     try {
       let ident = '';
+      let matchedIdentCmd = '';
       const identDetails: Record<string, string> = {};
       const identList = mod.identCmds?.length ? mod.identCmds : mod.identCmd ? [mod.identCmd] : [];
       for (const idCmd of identList) {
@@ -427,7 +443,10 @@ export const VazBodyScanner = {
           const payload = _extractKwpPayload(rawId, posSid, expectedSub);
           if (payload && payload.length > 2) {
             ident = _decodeKlineBodyIdent(mod.radr, idCmd, payload);
-            if (ident) break;
+            if (ident) {
+              matchedIdentCmd = idCmd;
+              break;
+            }
           }
         } else {
           const reqSid = idCmd.slice(0, 2).toUpperCase();
@@ -450,8 +469,10 @@ export const VazBodyScanner = {
             if (decoded) {
               if (mod.collectAllIdents) {
                 identDetails[idCmd.toUpperCase()] = decoded;
+                if (!matchedIdentCmd) matchedIdentCmd = idCmd;
               } else {
                 ident = decoded;
+                matchedIdentCmd = idCmd;
                 break;
               }
             }
@@ -508,13 +529,32 @@ export const VazBodyScanner = {
 
       const resolvedMod = _resolveBodyModuleSubtype(mod, ident, {
         ...options,
-        matchedBy2183
+        matchedBy2183,
+        matchedIdentCmd
       });
       const dtcSystem = _bodyGroupToDtcSystem(resolvedMod.group, resolvedMod.id);
+      const bankSet = resolvedMod.dtcBankCmds?.length
+        ? new Set(resolvedMod.dtcBankCmds.map((c) => c.toUpperCase()))
+        : null;
+      const mergedDtcs: DtcCode[] = [];
+      const seenDtcCodes = new Set<string>();
+      const appendUniqueDtcs = (list: DtcCode[]): void => {
+        for (const item of list) {
+          if (!seenDtcCodes.has(item.code)) {
+            seenDtcCodes.add(item.code);
+            mergedDtcs.push(item);
+          }
+        }
+      };
       let dtcs: DtcCode[] = [];
       let dtcReadOk = false;
       let lastNegHex = '';
       for (const cmd of resolvedMod.dtcCmds) {
+        const isBankCmd = Boolean(bankSet?.has(cmd.toUpperCase()));
+        // Если хотя бы один банк из dtcBankCmds успешно прочитан, не уходим в резервные фолбэки (например 1800FF00)
+        if (bankSet && !isBankCmd && dtcReadOk) {
+          break;
+        }
         const cmdSid = cmd.slice(0, 2).toUpperCase();
         if (mod.bus === 'KLINE') {
           const hdrOk = await this._setKlineHeaderForCmd(elm, mod, cmd);
@@ -527,12 +567,16 @@ export const VazBodyScanner = {
             continue;
           }
           const parsed = _parseKwpDtcs(rawDtc, resolvedMod.name, (c) =>
-            this.lookupDtc(c, dtcSystem)
+            this.lookupDtc(c, dtcSystem, resolvedMod.dtcSubSystem)
           );
           if (parsed !== null) {
-            dtcs = parsed;
             dtcReadOk = true;
-            break;
+            if (isBankCmd) {
+              appendUniqueDtcs(parsed);
+            } else {
+              dtcs = parsed;
+              break;
+            }
           }
         } else {
           const rawDtc = await elm.send(cmd, 2200).catch(() => '');
@@ -546,22 +590,35 @@ export const VazBodyScanner = {
           }
           let parsed: DtcCode[] | null = null;
           if (cmdSid === '19') {
-            parsed = _parseUdsDtcs(rawDtc, resolvedMod.name, dtcSystem, mod.rxId);
+            parsed = _parseUdsDtcs(
+              rawDtc,
+              resolvedMod.name,
+              dtcSystem,
+              mod.rxId,
+              resolvedMod.dtcSubSystem
+            );
           } else if (cmdSid === '18' || cmdSid === '17') {
             parsed = _parseKwpCanDtcs(
               rawDtc,
               cmdSid,
               resolvedMod.name,
-              (c) => this.lookupDtc(c, dtcSystem),
+              (c) => this.lookupDtc(c, dtcSystem, resolvedMod.dtcSubSystem),
               mod.rxId
             );
           }
           if (parsed !== null) {
-            dtcs = parsed;
             dtcReadOk = true;
-            break;
+            if (isBankCmd) {
+              appendUniqueDtcs(parsed);
+            } else {
+              dtcs = parsed;
+              break;
+            }
           }
         }
+      }
+      if (bankSet && dtcReadOk && dtcs.length === 0) {
+        dtcs = mergedDtcs;
       }
 
       return {
@@ -598,6 +655,18 @@ export const VazBodyScanner = {
     const mod = VAZ_BODY_MODULES.find((m) => m.id === moduleId);
     if (!mod || !elm?.isConnected) return;
     await this._closeTarget(elm, mod, { sessionOpened: true });
+  },
+
+  /** Отправляет TesterPresent (`3E` / `3E00` / `3E01`) в активной сессии для удержания S3-таймаута. */
+  async sendTesterPresentInSession(elm: ElmTransportLike, moduleId: string): Promise<boolean> {
+    const mod = VAZ_BODY_MODULES.find((m) => m.id === moduleId);
+    if (!mod?.tp || !elm?.isConnected) return false;
+    if (mod.bus === 'KLINE') {
+      const hdrOk = await this._setKlineHeaderForCmd(elm, mod, mod.tp);
+      if (!hdrOk) return false;
+    }
+    const raw = await elm.send(mod.tp, 800).catch(() => '');
+    return !_isBodyLiveResponseError(String(raw || ''));
   },
 
   /** Читает один срез живых параметров внутри уже открытой сессии кузовного/CAN блока. */

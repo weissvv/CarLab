@@ -5,6 +5,7 @@
 import type { TelemetryData } from '../../types';
 import {
   bytesToAscii as _bytesToAscii,
+  bytesToMacCyrillic as _bytesToMacCyrillic,
   cleanElmHex as _cleanHex,
   formatDtc2Bytes as _formatDtc2Bytes,
   hexToBytes as _hexToBytes,
@@ -21,6 +22,7 @@ import { looksLikeKwpHeaderedFrame, parseKwpFrame, stripDataErrorTail } from '..
 
 export {
   _bytesToAscii,
+  _bytesToMacCyrillic,
   _cleanHex,
   _formatDtc2Bytes,
   _hexToBytes,
@@ -33,6 +35,28 @@ export {
   _u16be,
   _u16le
 };
+
+function _findPositiveSidAtStart(clean: string, sidHex: string): number {
+  if (!clean || clean.length < 2 || clean.startsWith('7F')) return -1;
+  // Защита от рассинхрона: если ответ явно начинается с телеметрии 6101/6103, а мы ждём другой SID (70/51/54/58/5A),
+  // не ищем случайное совпадение байта внутри чужого кадра.
+  if (sidHex !== '61' && (clean.startsWith('6101') || clean.startsWith('6103'))) {
+    return -1;
+  }
+  if (clean.startsWith(sidHex)) return 0;
+  // Допускаем короткий KWP-заголовок ответа (до 8 байт = 16 hex-символов) на чётной границе,
+  // но не произвольное совпадение в середине полезной нагрузки.
+  const maxOffset = Math.min(clean.length - 2, 16);
+  for (let pos = 2; pos <= maxOffset; pos += 2) {
+    if (sidHex !== '61' && (clean.startsWith('6101', pos) || clean.startsWith('6103', pos))) {
+      return -1;
+    }
+    if (clean[pos] === sidHex[0] && clean[pos + 1] === sidHex[1]) {
+      return pos;
+    }
+  }
+  return -1;
+}
 
 export function _extractPayload(
   rawResp: string | null | undefined,
@@ -54,6 +78,12 @@ export function _extractPayload(
     if (parsed.payloadBytes[0] !== positiveSidByte) return null;
     return parsed.payloadBytes;
   }
+  if (looksLikeKwpHeaderedFrame(stripped)) {
+    const parsed = parseKwpFrame(stripped);
+    if (parsed.ok && parsed.payloadBytes.length >= minLen) {
+      return parsed.payloadBytes[0] === positiveSidByte ? parsed.payloadBytes : null;
+    }
+  }
 
   let clean = _cleanHex(stripped);
   if (positiveSidByte >= 0x40) {
@@ -62,12 +92,10 @@ export function _extractPayload(
   }
   if (!clean || clean.length < minLen * 2 || clean.startsWith('7F')) return null;
   const sidHex = positiveSidByte.toString(16).toUpperCase().padStart(2, '0');
-  for (let pos = 0; pos + 1 < clean.length; pos += 2) {
-    if (clean[pos] === sidHex[0] && clean[pos + 1] === sidHex[1]) {
-      return _hexToBytes(clean.slice(pos));
-    }
-  }
-  return null;
+  const pos = _findPositiveSidAtStart(clean, sidHex);
+  if (pos === -1) return null;
+  const payload = _hexToBytes(clean.slice(pos));
+  return payload.length >= minLen ? payload : null;
 }
 
 export function _hasPositiveSid(
@@ -93,14 +121,8 @@ export function _hasPositiveSid(
     }
   }
   const clean = _stripLeadingPending78(_cleanHex(stripped), reqSidHex);
-  if (!clean || clean.length < 2 || clean.startsWith('7F')) return false;
   const target = positiveSidHex.toUpperCase().padStart(2, '0');
-  for (let pos = 0; pos + 1 < clean.length; pos += 2) {
-    if (clean[pos] === target[0] && clean[pos + 1] === target[1]) {
-      return true;
-    }
-  }
-  return false;
+  return _findPositiveSidAtStart(clean, target) !== -1;
 }
 
 export function _checkNegativeResponse(

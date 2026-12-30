@@ -924,10 +924,11 @@ test('ItelmaM73Protocol parseFrame2105 and readRecorder2105 decode M73 black-box
   assert.strictEqual(rec.overheatTimeSec, 12);
   assert.strictEqual(rec.knockTimeMin, 35);
   assert.strictEqual(rec.startAttemptsCount, 4);
-  assert.strictEqual(rec.overRevCount, 4);
+  assert.strictEqual(rec.overRevCount, null);
   assert.strictEqual(rec.overRevTimeMin, 7);
   assert.strictEqual(rec.engineStartsCount, 5120);
   assert.strictEqual(rec.milTimeMin, null, '0xFFFF counter must decode to null');
+  assert.strictEqual(rec.serviceRecordsModified, true);
   assert.strictEqual(rec.recorderActive, true);
   assert.strictEqual(m73._busConfigDirty, false, 'readRecorder2105 must restore bus config in finally');
 });

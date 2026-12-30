@@ -141,24 +141,7 @@ function getErrorMessage(err: unknown): string {
   return String(err ?? '');
 }
 
-// Таблица MacCyrillic (байты 0x80..0xFE) — соответствует m8.F0(..., "MacCyrillic") в OpenDiag.
-// Байты 0x00 и 0xFF отбрасываются как заполнители ПЗУ ЭБУ ВАЗ.
-const MAC_CYRILLIC_HIGH =
-  'АБВГДЕЖЗИЙКЛМНОП' +
-  'РСТУФХЦЧШЩЪЫЬЭЮЯ' +
-  '\u2020\u00B0\u00A2\u00A3\u00A7\u2022\u00B6\u0406\u00AE\u00A9\u2122\u0402\u0452\u2260\u0403\u0453' +
-  '\u221E\u00B1\u2264\u2265\u0456\u00B5\u2202\u0408\u0404\u0454\u0407\u0457\u0409\u0459\u040A\u045A' +
-  '\u0458\u0405\u00AC\u221A\u0192\u2248\u2206\u00AB\u00BB\u2026 \u040B\u045B\u040C\u045C\u0455' +
-  '\u2013\u2014\u201C\u201D\u2018\u2019\u00F7\u201E\u040E\u045E\u040F\u045F\u2116\u0401\u0451\u044F' +
-  'абвгдежзийклмноп' +
-  'рстуфхцчшщъыьэю';
-
-function decodeMacCyrillicByte(b: number): string {
-  if (b === 0x00 || b === 0xff) return '';
-  if (b >= 0x20 && b <= 0x7e) return String.fromCharCode(b);
-  if (b >= 0x80 && b <= 0xfe) return MAC_CYRILLIC_HIGH[b - 0x80] || '';
-  return '';
-}
+import { decodeMacCyrillicByte } from './hex-utils';
 
 function decodeHexAsciiSlice(hex: string, startHex: number, endHex: number): string {
   const safeEnd = Math.min(hex.length, endHex);
@@ -840,15 +823,20 @@ export class ItelmaM73Protocol extends BaseProtocol {
   /**
    * Валидация ответа адаптера на команду Fast Init (AT FI)
    */
-  isFastInitResponseOk(resp: string | null | undefined): boolean {
+  isFastInitResponseOk(resp: string | null | undefined, radr = '10'): boolean {
     const clean = (resp || '').replace(/\s+/g, '').toUpperCase();
     if (!clean) return false;
     const hasError = /ERROR|NODATA|UNABLE|\?|CANBUS|BUSBUSY|FBERROR|DATAERROR/.test(clean);
+    const radrUp = String(radr || '10')
+      .replace(/[^0-9A-F]/gi, '')
+      .toUpperCase()
+      .padStart(2, '0');
     return (
       !hasError &&
       (clean.includes('C1') ||
+        clean.includes(`81${radrUp}F1`) ||
         clean.includes('8110F1') ||
-        clean.includes('BUSINIT:OK') ||
+        /BUSINIT:?\.*OK/.test(clean) ||
         clean.includes('OK'))
     );
   }
@@ -1418,10 +1406,11 @@ export class ItelmaM73Protocol extends BaseProtocol {
     const idx = this._findFrameHeaderIndex(hex, '6103');
     if (idx === -1) return null;
 
-    // Срез байтов, начиная с заголовка 61 03 (байт 0 = 0x61, байт 1 = 0x03)
+    // Срез байтов, начиная с заголовка 61 03 (байт 0 = 0x61, байт 1 = 0x03).
+    // Для ранних прошивок Bosch M7.9.7 E2 (без ДК2/ДНД) кадр может быть короче (12..16 байт).
     const bytes = this._frame2103Bytes;
     const byteLen = this._hexToBytes(hex, idx, bytes);
-    if (byteLen < 17) return null;
+    if (byteLen < 12) return null;
 
     // Карта каналов АЦП ЭБУ М73 (кадр 61 03):
     // Байты 2-3 (u16BE): Напряжение бортовой сети (В)
@@ -1444,14 +1433,14 @@ export class ItelmaM73Protocol extends BaseProtocol {
     adc.airTemp = _round3((bytes[11] * 10.0) / 512.0);
 
     // Байты 12-13 (u16BE): ДК2 — Диагностический зонд после нейтрализатора (В) -> (raw * 1.25) / 256.0
-    adc.o2_2 = _round3((((bytes[12] << 8) | bytes[13]) * 1.25) / 256.0);
+    adc.o2_2 = byteLen >= 14 ? _round3((((bytes[12] << 8) | bytes[13]) * 1.25) / 256.0) : null;
 
     // Байты 14-15 (u16BE): Сопротивление нагревателя ДК1 (Ом) -> raw * 2
     adc.o2Resist1 = byteLen >= 16 ? ((bytes[14] << 8) | bytes[15]) * 2 : null;
 
     // Байт 16 (u8): Сигнал датчика неровной дороги ДНД
-    adc.roughRoad = _round3((bytes[16] * 10.0) / 512.0);
-    adc.roughRoadG = _round3((bytes[16] * 6.25) / 128.0 - 6.25);
+    adc.roughRoad = byteLen >= 17 ? _round3((bytes[16] * 10.0) / 512.0) : null;
+    adc.roughRoadG = byteLen >= 17 ? _round3((bytes[16] * 6.25) / 128.0 - 6.25) : null;
 
     // Байты 17-18 (u16BE): Напряжение клапана продувки адсорбера (В) -> (raw * 1.25) / 256.0
     adc.valvePurge =

@@ -89,6 +89,51 @@ function getEffectiveChannelTitle(meta: AdcChannelMeta, adcProfile: AdcProfileKi
   return meta.title;
 }
 
+function getEffectiveIdleValue(meta: AdcChannelMeta, adcProfile: AdcProfileKind): string {
+  if (meta.key === 'maf' && adcProfile === 'vaz_can_freq_maf') {
+    return '0.0 мкс';
+  }
+  return meta.idleValue;
+}
+
+function getEffectiveIdleDesc(
+  meta: AdcChannelMeta,
+  adcProfile: AdcProfileKind,
+  awaitingFrame: boolean
+): string {
+  if (meta.key === 'maf') {
+    if (adcProfile === 'vaz_can_freq_maf') {
+      return awaitingFrame
+        ? 'Частотный ДМРВ: рабочий диапазон ~200–1200\u00A0мкс'
+        : 'Период частотного ДМРВ: покой ~500–1050\u00A0мкс, ХХ ~350–650\u00A0мкс';
+    }
+    if (adcProfile === 'vaz_can_map') {
+      return awaitingFrame
+        ? 'Рабочий диапазон ДАД: 0.25–4.75\u00A0В'
+        : 'Атмосферное давление (покой): 3.20–4.60\u00A0В';
+    }
+    if (adcProfile === 'vaz_can_uds') {
+      return awaitingFrame
+        ? 'Ожидание показаний датчика воздуха'
+        : 'Рабочий диапазон сигнала датчика воздуха: 0.25–4.90\u00A0В';
+    }
+  } else if (
+    meta.key === 'tps' &&
+    (adcProfile === 'vaz_can_map' ||
+      adcProfile === 'vaz_can_freq_maf' ||
+      adcProfile === 'vaz_can_uds')
+  ) {
+    return awaitingFrame
+      ? 'Электронный дроссель (e-gas): 0.25–4.75\u00A0В'
+      : 'Датчик электронного дросселя (рабочий диапазон: 0.25–4.75\u00A0В)';
+  } else if (meta.key === 'o2' && adcProfile === 'vaz_r83') {
+    return awaitingFrame
+      ? 'Рабочий диапазон потенциометра СО: 0.50–4.50\u00A0В'
+      : 'Потенциометр СО R83 (0.50–4.50\u00A0В)';
+  }
+  return awaitingFrame ? meta.pendingDesc : meta.idleDesc;
+}
+
 function formatAdcValueForProfile(
   meta: AdcChannelMeta,
   value: number | null,
@@ -115,12 +160,12 @@ function AdcChannelRow({ meta, adcProfile, hasFrame, awaitingFrame }: AdcChannel
   } else if (awaitingFrame) {
     displayValue = '—';
   } else {
-    displayValue = meta.idleValue;
+    displayValue = getEffectiveIdleValue(meta, adcProfile);
   }
 
   let badgeStatus = 'neutral';
   let badgeText = 'Ожидание';
-  let descText = awaitingFrame ? meta.pendingDesc : meta.idleDesc;
+  let descText = getEffectiveIdleDesc(meta, adcProfile, awaitingFrame);
   let barRatio = 0;
   let barFillClass = 'fill-info';
   let valueColor: string | undefined;

@@ -10,7 +10,7 @@ export const RESPONSE_PENDING_TIMEOUT_MS = 5000;
 export const RESPONSE_PENDING_STATUS_TEXT = 'ЭБУ принял запрос и выполняет...';
 export const MAX_PENDING78_EXTENSIONS = 4;
 
-const NOISE_LINE_RE = /^(?:SEARCHING\.*|BUS\s*INIT:?\.*OK)$/i;
+const NOISE_LINE_RE = /^(?:SEARCHING\.*|BUS\s*INIT\s*:?\s*\.*OK)$/i;
 const PLAIN_PENDING78_RE = /^(?:7F[0-9A-F]{2}78)+$/;
 const KWP_SHORT_PENDING78_RE = /^83[0-9A-F]{4}7F[0-9A-F]{2}78[0-9A-F]{2}$/;
 const KWP_EXT_PENDING78_RE = /^80[0-9A-F]{4}037F[0-9A-F]{2}78[0-9A-F]{2}$/;

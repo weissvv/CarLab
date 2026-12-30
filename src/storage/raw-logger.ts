@@ -348,7 +348,7 @@ export class RawCommandLogger {
     this.capacity = capacity;
     this.storage = new RawLogStorage();
     const win = getWindowBridge();
-    this.appVersion = win?.M73_APP_VERSION ? win.M73_APP_VERSION : 'v70.5';
+    this.appVersion = win?.M73_APP_VERSION ? win.M73_APP_VERSION : 'v70.6';
     this._resetRing();
   }
 
@@ -593,7 +593,7 @@ export class RawCommandLogger {
     lines.push('================================================================================');
     lines.push('CARLAB — RAW DIAGNOSTIC FLIGHT LOG');
     lines.push('================================================================================');
-    lines.push(`App Version:    ${snapshot.appVersion || win?.M73_APP_VERSION || 'v70.5'}`);
+    lines.push(`App Version:    ${snapshot.appVersion || win?.M73_APP_VERSION || 'v70.6'}`);
     lines.push(`Session ID:     ${snapshot.id}`);
     lines.push(
       `Started At:     ${RawCommandLogger.formatDateTimeMs(snapshot.startedAt || snapshot.id)} (${new Date(snapshot.startedAt || snapshot.id).toISOString()})`

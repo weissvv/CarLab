@@ -28,6 +28,7 @@ import {
   lookupFtbSymptom,
   normalizeFtbHex
 } from '../dtc-catalog/index';
+import { VAZ_EMS3132_DTC_DICT } from '../dtc-catalog/vaz-ems3132';
 import { logElmCloneWarningIfNeeded } from '../elm-bus-tracker';
 import {
   type ElmConnectionOptions,
@@ -45,6 +46,7 @@ import type {
   EcuInfo,
   ElmTransportLike,
   FreezeFrameResult,
+  KlineReinitConfig,
   Mode06TestResult,
   ReadinessResult,
   TelemetryData,
@@ -633,12 +635,18 @@ export const Ems31xxFrameParsers = {
     bus: Ems31xxTransportMode = 'KLINE',
     requireHeadered = false
   ): DtcCode[] | null {
-    const bytes =
+    const bytes57 =
       bus === 'CAN'
-        ? _extractCanPayload(rawOrBytes, '17', 0x57) || _extractCanPayload(rawOrBytes, '18', 0x58)
-        : _extractKlinePayload(rawOrBytes, 0x57, requireHeadered) ||
-          _extractKlinePayload(rawOrBytes, 0x58, requireHeadered);
+        ? _extractCanPayload(rawOrBytes, '17', 0x57)
+        : _extractKlinePayload(rawOrBytes, 0x57, requireHeadered);
+    const bytes58 = bytes57
+      ? null
+      : bus === 'CAN'
+        ? _extractCanPayload(rawOrBytes, '18', 0x58)
+        : _extractKlinePayload(rawOrBytes, 0x58, requireHeadered);
+    const bytes = bytes57 || bytes58;
     if (!bytes || bytes.length < 2) return null;
+    const is57 = Boolean(bytes57);
     const count = bytes[1];
     if (count === 0) return [];
 
@@ -654,18 +662,25 @@ export const Ems31xxFrameParsers = {
       if (seen.has(code)) continue;
       seen.add(code);
 
-      const isActive = (st & 0x60) !== 0 || (st & 0x01) !== 0;
+      const isActive = (st & 0x40) !== 0;
+      const isStored = (st & 0x20) !== 0;
       const isMil = (st & 0x80) !== 0;
+      const kwpSymptom = is57 ? st & 0x1f : undefined;
       let statusText = 'Сохранённая (KWP)';
       if (isActive && isMil) statusText = 'Активная, MIL (KWP)';
       else if (isActive) statusText = 'Текущая (KWP)';
+      else if (isMil) statusText = 'Сохранённая, MIL (KWP)';
 
       out.push({
         code,
         desc: lookupCatalogDtc(code, { system: 'engine', brand: 'vaz' }),
         ecu: ecuLabel,
         statusByte: st,
+        statusFormat: 'kwp',
         isActive,
+        isStored,
+        isMil,
+        ...(kwpSymptom !== undefined ? { kwpSymptom } : {}),
         statusText
       });
     }
@@ -691,6 +706,8 @@ export const Ems31xxFrameParsers = {
       const ftb = bytes[i + 2];
       const status = bytes[i + 3];
       if (b1 === 0 && b2 === 0) continue;
+      // Фильтр OpenDiag b3.java: статус 0x50 (только флаги «тест не завершён», (status & 0xAF) === 0) не является активной/сохранённой ошибкой
+      if ((status & 0xaf) === 0) continue;
 
       const baseCode = _formatDtc2Bytes(b1, b2);
       const ftbHex = ftb ? (normalizeFtbHex(ftb) ?? undefined) : undefined;
@@ -932,9 +949,17 @@ export class VazEms31xxProtocol extends BaseProtocol {
     return this.detectedMatch?.name || VARIANT_DISPLAY_NAMES[this.variant] || this.protocolName;
   }
 
-  override getKlineReinitConfig(): { iiaCmd: string; initHeader: string } | null {
+  override getKlineReinitConfig(): KlineReinitConfig | null {
     if (this.detectedBus !== 'KLINE') return null;
-    return { iiaCmd: 'AT IIA 7A', initHeader: 'AT SH 81 7A F1' };
+    const isSlow = this._klineProtocolCode === '4';
+    return {
+      iiaCmd: 'AT IIA 7A',
+      initHeader: 'AT SH 81 7A F1',
+      protocolCode: this._klineProtocolCode,
+      initCmd: isSlow ? 'AT SI' : 'AT FI',
+      postInitCmd: '10C0',
+      radr: '7A'
+    };
   }
 
   /**
@@ -962,6 +987,7 @@ export class VazEms31xxProtocol extends BaseProtocol {
         spacesCmd,
         'AT H0',
         'AT AL',
+        'AT SW 00',
         'AT AT 0',
         'AT ST 40',
         `AT SP ${spCode}`,
@@ -1126,6 +1152,7 @@ export class VazEms31xxProtocol extends BaseProtocol {
       spacesCmd,
       hdrCmd,
       'AT AL',
+      'AT SW 00',
       `AT SP ${spCode}`,
       'AT IIA 7A',
       'AT SH 81 7A F1',
@@ -1156,6 +1183,7 @@ export class VazEms31xxProtocol extends BaseProtocol {
       'AT H1',
       'AT AL',
       'AT D0',
+      'AT SW 00',
       'AT SP 6',
       'AT SH 7E0',
       'AT FCSH 7E0',
@@ -1196,6 +1224,7 @@ export class VazEms31xxProtocol extends BaseProtocol {
     ok: boolean;
     ident2180: Ems31xxIdent2180Parsed | null;
     rawIdent: string;
+    vin?: string;
     busInitErrorCount: number;
   }> {
     const elmOpts = this._getElmOptions();
@@ -1204,7 +1233,12 @@ export class VazEms31xxProtocol extends BaseProtocol {
 
     const tryInitWithSp = async (
       spCode: '4' | '5'
-    ): Promise<{ ok: boolean; ident2180: Ems31xxIdent2180Parsed | null; rawIdent: string }> => {
+    ): Promise<{
+      ok: boolean;
+      ident2180: Ems31xxIdent2180Parsed | null;
+      rawIdent: string;
+      vin?: string;
+    }> => {
       if (!initOpts?.skipBusInit) {
         for (const cmd of [
           'AT E0',
@@ -1212,6 +1246,7 @@ export class VazEms31xxProtocol extends BaseProtocol {
           spacesCmd,
           this._headersFallbackActive ? 'AT H1' : 'AT H0',
           'AT AL',
+          'AT SW 00',
           'AT AT 0',
           'AT ST 40',
           `AT SP ${spCode}`,
@@ -1280,8 +1315,17 @@ export class VazEms31xxProtocol extends BaseProtocol {
         return { ok: false, ident2180: null, rawIdent: '' };
       }
 
+      // OpenDiag c9.java: чтение VIN на K-Line EMS3132 запросом `21 81` (`61 81 <17 ASCII VIN>`)
+      let vin: string | undefined;
+      const rawVin = await this._sendWithPending78Retry('2181', '21', 1400, 1).catch(() => '');
+      const vinBytes = _extractKlinePayload(rawVin, 0x61, this._headersFallbackActive);
+      if (vinBytes && vinBytes.length >= 19 && vinBytes[1] === 0x81) {
+        const cand = _decodeAscii(vinBytes, 2, 19).replace(/[^A-HJ-NPR-Z0-9]/gi, '');
+        if (cand.length >= 10) vin = cand;
+      }
+
       this._klineProtocolCode = spCode;
-      return { ok: true, ident2180, rawIdent: idRaw || sdsRaw };
+      return { ok: true, ident2180, rawIdent: idRaw || sdsRaw, vin };
     };
 
     const slowRes = await tryInitWithSp('4');
@@ -1518,6 +1562,7 @@ export class VazEms31xxProtocol extends BaseProtocol {
           softwareVersion: id2180?.softwareVersion || undefined,
           calibrationId: id2180?.calibrationId || sw || undefined,
           vdiag: id2180?.vdiag || undefined,
+          vin: kl.vin || undefined,
           rawIdent: kl.rawIdent || undefined
         };
         this.variant = 'ems3132';
@@ -2139,16 +2184,16 @@ export class VazEms31xxProtocol extends BaseProtocol {
             idx++;
             if ((val & bitMask) !== 0) {
               const hexId = idx.toString(16).toUpperCase().padStart(4, '0');
-              const code = `P${hexId}`;
+              // OpenDiag e3.java: проприетарный словарь EMS0001..EMS00ED, изолированный от SAE P0001
+              const code = `EMS${hexId}`;
               if (!seen.has(code)) {
                 seen.add(code);
                 dtcs.push({
                   code,
-                  desc:
-                    lookupCatalogDtc(code, { system: 'engine', brand: 'vaz' }) ||
-                    `Ошибка EMS3132 (EMS${hexId})`,
+                  desc: VAZ_EMS3132_DTC_DICT[code] || `Неисправность EMS3132 (${code})`,
                   ecu: ecuLabel,
                   statusByte: 0x40,
+                  statusFormat: 'kwp',
                   isActive: true,
                   statusText: 'Активная (EMS3132)'
                 });
@@ -2207,8 +2252,8 @@ export class VazEms31xxProtocol extends BaseProtocol {
         return await this._getObdAuxHelper().readDtcCodes();
       }
 
-      // CAN EMS3120 / EMS3125: UDS 19 02 FF -> 19 02 AF (OpenDiag b3.java) -> 19 02 09 -> Renault 17 FF 00
-      for (const cmd of ['1902FF', '1902AF', '190209']) {
+      // CAN EMS3120 / EMS3125: UDS 19 02 AF (OpenDiag b3.java) -> 19 02 FF -> 19 02 09 -> Renault 17 FF 00
+      for (const cmd of ['1902AF', '1902FF', '190209']) {
         const raw = await this._sendWithPending78Retry(cmd, '19', 2400, 2).catch(() => '');
         if (_isFatalBusError(raw)) {
           throw new Error(`Ошибка шины CAN при чтении DTC (${String(raw).trim().slice(0, 40)})`);
@@ -2315,6 +2360,25 @@ export class VazEms31xxProtocol extends BaseProtocol {
         }))
       : undefined;
 
+    const ident = this.identInfo;
+    const passport1A80 =
+      ident?.supplierCode ||
+      ident?.softwareNumber ||
+      ident?.softwareVersion ||
+      ident?.vdiag ||
+      ident?.bootSoftwareId ||
+      ident?.partNumber
+        ? {
+            hardwareId: hardwareId || undefined,
+            supplierCode: ident?.supplierCode || undefined,
+            softwareCode: ident?.softwareNumber || undefined,
+            softwareVersion: ident?.softwareVersion || undefined,
+            sparePartCode: ident?.partNumber || undefined,
+            vdiag: ident?.vdiag || undefined,
+            bootSoftwareId: ident?.bootSoftwareId || undefined
+          }
+        : undefined;
+
     return {
       protocol: protocolLabel,
       bus: busLabel,
@@ -2324,6 +2388,7 @@ export class VazEms31xxProtocol extends BaseProtocol {
       hardwareId: hardwareId || undefined,
       ecuName: this.getDisplayName(),
       ecuMeta: this.detectedMatch || undefined,
+      passport1A80,
       emsConfigFlags,
       supportedPidCount: this._obdFallback?.supportedMode01Pids?.size,
       multiPidActive:

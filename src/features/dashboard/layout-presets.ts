@@ -122,7 +122,7 @@ export const FLAGS_CATALOG: readonly EcuFlagMeta[] = Object.freeze([
   {
     id: 'flagLambda',
     flagKey: 'lambda',
-    label: 'ОС по ДК1 (лямбда)',
+    label: 'Коррекция по ДК1',
     groups: ['m73', 'vaz_kline']
   },
   { id: 'flagKnock', flagKey: 'knock', label: 'Контроль детонации', groups: ['m73', 'vaz_kline'] },
@@ -147,7 +147,7 @@ export const FLAGS_CATALOG: readonly EcuFlagMeta[] = Object.freeze([
   },
   { id: 'flagPurgeActive', flagKey: 'purgeActive', label: 'Продувка адсорбера', groups: ['m73'] },
   { id: 'flagRoughRoad', flagKey: 'roughRoadFlag', label: 'Неровная дорога', groups: ['m73'] },
-  { id: 'flagO2Loop2', flagKey: 'o2_2_loop', label: 'ОС по ДК2', groups: ['m73'] },
+  { id: 'flagO2Loop2', flagKey: 'o2_2_loop', label: 'Коррекция по ДК2', groups: ['m73'] },
   {
     id: 'flagO2Ready2',
     flagKey: 'o2_2_ready',
@@ -172,15 +172,88 @@ export const FLAGS_CATALOG: readonly EcuFlagMeta[] = Object.freeze([
   {
     id: 'flagBaseAdapt',
     flagKey: 'baseAdapt',
-    label: 'Базовая адаптация',
+    label: 'Адаптация ЭБУ',
     groups: ['m73', 'vaz_kline'],
     defaultHidden: true
   },
   {
     id: 'flagMisfirePaused',
     flagKey: 'misfirePaused',
-    label: 'Запрет контроля пропусков',
+    label: 'Пауза контроля пропусков',
     groups: ['m73'],
+    defaultHidden: true
+  },
+  {
+    id: 'flagImmoLearned',
+    flagKey: 'immoLearned',
+    label: 'ИММО: контроллер обучен',
+    groups: [],
+    defaultHidden: true
+  },
+  {
+    id: 'flagImmoBlocked',
+    flagKey: 'immoBlocked',
+    label: 'ИММО: заблокирован',
+    alert: true,
+    groups: [],
+    defaultHidden: true
+  },
+  {
+    id: 'flagImmoCommError',
+    flagKey: 'immoCommError',
+    label: 'ИММО: ошибка связи',
+    alert: true,
+    groups: [],
+    defaultHidden: true
+  },
+  {
+    id: 'flagBrakePedal',
+    flagKey: 'brakePedal',
+    label: 'Педаль тормоза',
+    groups: [],
+    defaultHidden: true
+  },
+  {
+    id: 'flagClutchPedal',
+    flagKey: 'clutchPedal',
+    label: 'Педаль сцепления',
+    groups: [],
+    defaultHidden: true
+  },
+  {
+    id: 'flagAcHighPressure',
+    flagKey: 'acHighPressure',
+    label: 'Высокое давление конд.',
+    alert: true,
+    groups: [],
+    defaultHidden: true
+  },
+  {
+    id: 'flagDamperLearned1',
+    flagKey: 'damperLearned1',
+    label: 'Обучение демпфера (диап. 1)',
+    groups: [],
+    defaultHidden: true
+  },
+  {
+    id: 'flagDamperLearned2',
+    flagKey: 'damperLearned2',
+    label: 'Обучение демпфера (диап. 2)',
+    groups: [],
+    defaultHidden: true
+  },
+  {
+    id: 'flagDamperLearned3',
+    flagKey: 'damperLearned3',
+    label: 'Обучение демпфера (диап. 3)',
+    groups: [],
+    defaultHidden: true
+  },
+  {
+    id: 'flagDamperLearned4',
+    flagKey: 'damperLearned4',
+    label: 'Обучение демпфера (диап. 4)',
+    groups: [],
     defaultHidden: true
   }
 ]);

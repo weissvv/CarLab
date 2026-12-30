@@ -6,6 +6,7 @@ import type {
   ActuatorDef,
   CustomPidDef,
   EcuDetectedMeta,
+  EcuFlagKey,
   TelemetryData,
   UdsEcuTarget
 } from '../../types';
@@ -13,13 +14,34 @@ import type {
 export type VazCanResetResult = 'ok' | 'uncertain' | 'failed';
 export type VazCanIoControlPrefix = '2F00' | '2FA8' | '30';
 
-/** Стандартные поля из `22 00 01`, скрытые в базовой группе `m73`. */
+/** Стандартные поля из `22 00 01`, скрытые в базовой группе `m73` (блоки с ДАД / MAP). */
 export const VAZ_CAN_NATIVE_EXTRA_SENSOR_IDS: readonly string[] = Object.freeze([
   'mapKpa',
   'baroKpa',
   'boostKpa',
   'stft',
   'ltft'
+]);
+
+/** Стандартные поля из `22 00 01` для ДМРВ-блоков без ДАД (М74 / М75 / М74М / ВАЗ ME17.9.7 CAN). */
+export const VAZ_CAN_MAF_EXTRA_SENSOR_IDS: readonly string[] = Object.freeze(['stft', 'ltft']);
+
+/** Дополнительные флаги состояния из CAN `22 00 01` (ИММО, педали, высокое давление конд.). */
+export const VAZ_CAN_220001_EXTRA_FLAG_KEYS: readonly EcuFlagKey[] = Object.freeze([
+  'immoLearned',
+  'immoBlocked',
+  'immoCommError',
+  'brakePedal',
+  'clutchPedal',
+  'acHighPressure'
+]);
+
+/** Дополнительные флаги обучения демпфера коленвала из CAN `22 00 02` (диапазоны 1–4). */
+export const VAZ_CAN_220002_EXTRA_FLAG_KEYS: readonly EcuFlagKey[] = Object.freeze([
+  'damperLearned1',
+  'damperLearned2',
+  'damperLearned3',
+  'damperLearned4'
 ]);
 
 const CNG_FUEL_MODE_VALUE_MAP = Object.freeze({

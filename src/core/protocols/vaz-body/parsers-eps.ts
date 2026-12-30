@@ -315,11 +315,145 @@ export function parseEpsMando(raw21C2: string): VazBodyParamItem[] {
 }
 
 /**
- * ЭУР Vesta CAN (`742`/`762`):
- * статусные DID UDS (`22 01 19`, `22 01 1A`, `22 01 BE`, `22 05 01`, `22 01 66`).
+ * ЭУР Vesta CAN (`742`/`762`, OpenDiag `oj.java`):
+ * живые датчики (`22 01 00`, `01 01`, `01 04`, `01 12`, `01 13`, `01 2C`, `01 2D`, `01 2E`, `01 2F`, `02 04`)
+ * и статусные DID UDS (`22 01 19`, `22 01 1A`, `22 01 BE`, `22 05 01`, `22 01 66`).
  */
 export function parseEpsVestaCan(frames: Record<string, string>): VazBodyParamItem[] {
   const out: VazBodyParamItem[] = [];
+
+  const pAngle = _extractCanPayload(frames['220100'], '22', 0x62, 0x01, 0x00, '762');
+  if (pAngle && pAngle.length >= 5) {
+    const angle = _round1(_u16be(pAngle, 3) / 10 - 3276.7);
+    out.push({
+      id: 'eps_steering_angle',
+      label: 'Угол поворота руля',
+      value: `${angle.toFixed(1)} °`,
+      numericValue: angle,
+      unit: '°',
+      category: 'Датчики'
+    });
+  }
+
+  const pRate = _extractCanPayload(frames['220101'], '22', 0x62, 0x01, 0x01, '762');
+  if (pRate && pRate.length >= 5) {
+    const rate = _round1(_u16be(pRate, 3) / 10 - 3276.7);
+    out.push({
+      id: 'eps_steering_rate',
+      label: 'Скорость поворота руля',
+      value: `${rate.toFixed(1)} °/с`,
+      numericValue: rate,
+      unit: '°/с',
+      category: 'Датчики'
+    });
+  }
+
+  const pAbsAngle = _extractCanPayload(frames['220104'], '22', 0x62, 0x01, 0x04, '762');
+  if (pAbsAngle && pAbsAngle.length >= 5) {
+    const absAngle = _round1(_u16be(pAbsAngle, 3) / 10 - 3276.7);
+    out.push({
+      id: 'eps_abs_angle',
+      label: 'Абсолютный угол поворота руля',
+      value: `${absAngle.toFixed(1)} °`,
+      numericValue: absAngle,
+      unit: '°',
+      category: 'Датчики'
+    });
+  }
+
+  const pTorque = _extractCanPayload(frames['220112'], '22', 0x62, 0x01, 0x12, '762');
+  if (pTorque && pTorque.length >= 5) {
+    const torque = _round1(_u16be(pTorque, 3) / 10 - 20.0);
+    out.push({
+      id: 'eps_input_torque',
+      label: 'Входной крутящий момент',
+      value: `${torque.toFixed(1)} Н·м`,
+      numericValue: torque,
+      unit: 'Н·м',
+      category: 'Датчики'
+    });
+  }
+
+  const pTargetCurr = _extractCanPayload(frames['220113'], '22', 0x62, 0x01, 0x13, '762');
+  if (pTargetCurr && pTargetCurr.length >= 4) {
+    const curr = pTargetCurr[3] - 127;
+    out.push({
+      id: 'eps_target_current',
+      label: 'Желаемый ток мотора',
+      value: `${curr} А`,
+      numericValue: curr,
+      unit: 'А',
+      category: 'Электропривод'
+    });
+  }
+
+  const pMeasCurr = _extractCanPayload(frames['22012C'], '22', 0x62, 0x01, 0x2c, '762');
+  if (pMeasCurr && pMeasCurr.length >= 4) {
+    const curr = pMeasCurr[3] - 127;
+    out.push({
+      id: 'eps_motor_current',
+      label: 'Измеренный ток мотора',
+      value: `${curr} А`,
+      numericValue: curr,
+      unit: 'А',
+      category: 'Электропривод'
+    });
+  }
+
+  const pMotorTemp = _extractCanPayload(frames['22012D'], '22', 0x62, 0x01, 0x2d, '762');
+  if (pMotorTemp && pMotorTemp.length >= 4) {
+    const temp = pMotorTemp[3] * 2 - 50;
+    out.push({
+      id: 'eps_motor_temp',
+      label: 'Температура электромотора',
+      value: `${temp} °C`,
+      numericValue: temp,
+      unit: '°C',
+      status: temp >= 110 ? 'warn' : 'ok',
+      category: 'Электропривод'
+    });
+  }
+
+  const pEcuTemp = _extractCanPayload(frames['22012E'], '22', 0x62, 0x01, 0x2e, '762');
+  if (pEcuTemp && pEcuTemp.length >= 4) {
+    const temp = pEcuTemp[3] * 2 - 50;
+    out.push({
+      id: 'eps_ecu_temp',
+      label: 'Температура ЭБУ',
+      value: `${temp} °C`,
+      numericValue: temp,
+      unit: '°C',
+      status: temp >= 100 ? 'warn' : 'ok',
+      category: 'Электропривод'
+    });
+  }
+
+  const pVolt = _extractCanPayload(frames['22012F'], '22', 0x62, 0x01, 0x2f, '762');
+  if (pVolt && pVolt.length >= 5) {
+    const volt = _round1(_u16be(pVolt, 3) / 256);
+    out.push({
+      id: 'voltage',
+      label: 'Напряжение бортсети',
+      value: `${volt.toFixed(1)} В`,
+      numericValue: volt,
+      unit: 'В',
+      status: volt >= 11.5 && volt <= 15.2 ? 'ok' : 'warn',
+      category: 'Электропривод'
+    });
+  }
+
+  const pSpeed = _extractCanPayload(frames['220204'], '22', 0x62, 0x02, 0x04, '762');
+  if (pSpeed && pSpeed.length >= 5) {
+    const speed = _round1(_u16be(pSpeed, 3) / 100);
+    out.push({
+      id: 'veh_speed',
+      label: 'Скорость автомобиля',
+      value: `${speed.toFixed(1)} км/ч`,
+      numericValue: speed,
+      unit: 'км/ч',
+      category: 'Датчики'
+    });
+  }
 
   const pMode = _extractCanPayload(frames['220119'], '22', 0x62, 0x01, 0x19, '762');
   if (pMode && pMode.length >= 4) {

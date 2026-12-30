@@ -111,6 +111,34 @@ export function bytesToHex(bytes: Uint8Array, start = 0, end = bytes.length): st
   return out;
 }
 
+// Таблица MacCyrillic (байты 0x80..0xFE) — соответствует m8.F0(..., "MacCyrillic") в OpenDiag.
+// Байты 0x00 и 0xFF отбрасываются как заполнители ПЗУ ЭБУ ВАЗ.
+const MAC_CYRILLIC_HIGH =
+  'АБВГДЕЖЗИЙКЛМНОП' +
+  'РСТУФХЦЧШЩЪЫЬЭЮЯ' +
+  '\u2020\u00B0\u00A2\u00A3\u00A7\u2022\u00B6\u0406\u00AE\u00A9\u2122\u0402\u0452\u2260\u0403\u0453' +
+  '\u221E\u00B1\u2264\u2265\u0456\u00B5\u2202\u0408\u0404\u0454\u0407\u0457\u0409\u0459\u040A\u045A' +
+  '\u0458\u0405\u00AC\u221A\u0192\u2248\u2206\u00AB\u00BB\u2026 \u040B\u045B\u040C\u045C\u0455' +
+  '\u2013\u2014\u201C\u201D\u2018\u2019\u00F7\u201E\u040E\u045E\u040F\u045F\u2116\u0401\u0451\u044F' +
+  'абвгдежзийклмноп' +
+  'рстуфхцчшщъыьэю';
+
+export function decodeMacCyrillicByte(b: number): string {
+  if (b === 0x00 || b === 0xff) return '';
+  if (b >= 0x20 && b <= 0x7e) return String.fromCharCode(b);
+  if (b >= 0x80 && b <= 0xfe) return MAC_CYRILLIC_HIGH[b - 0x80] || '';
+  return '';
+}
+
+export function bytesToMacCyrillic(bytes: Uint8Array, start = 0, end = bytes.length): string {
+  let out = '';
+  const limit = Math.min(bytes.length, end);
+  for (let i = start; i < limit; i++) {
+    out += decodeMacCyrillicByte(bytes[i]);
+  }
+  return out.replace(/\s+/g, ' ').trim();
+}
+
 export function bytesToAscii(bytes: Uint8Array, start = 0, end = bytes.length): string {
   let out = '';
   const limit = Math.min(bytes.length, end);

@@ -9,6 +9,7 @@ import type {
   EcuFlagKey,
   EcuInfo,
   ElmTransportLike,
+  KlineReinitConfig,
   ProtocolCapabilities,
   TelemetryData
 } from '../types';
@@ -168,7 +169,17 @@ export class BaseProtocol {
         misfirePaused: false,
         roughRoadFlag: false,
         o2_2_loop: false,
-        o2_2_ready: false
+        o2_2_ready: false,
+        immoLearned: false,
+        immoBlocked: false,
+        immoCommError: false,
+        brakePedal: false,
+        clutchPedal: false,
+        acHighPressure: false,
+        damperLearned1: false,
+        damperLearned2: false,
+        damperLearned3: false,
+        damperLearned4: false
       }
     };
   }
@@ -202,7 +213,7 @@ export class BaseProtocol {
     return this.protocolName;
   }
 
-  getKlineReinitConfig(): { iiaCmd: string; initHeader: string } | null {
+  getKlineReinitConfig(): KlineReinitConfig | null {
     return null;
   }
 

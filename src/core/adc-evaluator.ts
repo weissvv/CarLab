@@ -301,8 +301,8 @@ export function evaluateAdcHealth(input: AdcEvaluationInput): AdcEvaluationResul
       );
     }
   } else if (adcProfile === 'vaz_can_freq_maf') {
-    // Частотный ДМРВ (`22 00 03` / `21 03`: период сигнала в мкс, OpenDiag `param_277`, типовой диапазон 50..2000 мкс)
-    const freqRatio = Math.min(1, Math.max(0, mafV / 1500));
+    // Частотный ДМРВ (`22 00 03` / `21 03`: период сигнала в мкс, OpenDiag `param_277`, рабочий диапазон ~200..1200 мкс, warn > 2500 мкс)
+    const freqRatio = Math.min(1, Math.max(0, mafV / 2500));
     if (mafV <= 0) {
       maf = buildChannel(
         mafV,
@@ -326,7 +326,7 @@ export function evaluateAdcHealth(input: AdcEvaluationInput): AdcEvaluationResul
         mafV,
         'ok',
         isRunning ? 'Активен' : 'Цепь исправна',
-        'Период сигнала частотного ДМРВ в рабочем диапазоне (мкс)',
+        'Период сигнала частотного ДМРВ в рабочем диапазоне (~200–1200\u00A0мкс)',
         freqRatio,
         'var(--apple-green)'
       );

@@ -31,7 +31,9 @@ export interface CylinderBalanceResult {
 
 export interface ActuatorsProtocolLike {
   capabilities?: Partial<ProtocolCapabilities> | null;
+  variant?: string;
   _abortActuatorTest?: boolean;
+  supportsRcoControl?(): boolean;
   readActuatorSetpoint?(idHex: string): Promise<number | null>;
   setActuatorSetpoint?(
     idHex: string,

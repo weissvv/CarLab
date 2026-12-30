@@ -109,11 +109,9 @@ export const VAZ_COMFORT_BODY_MODULES: VazBodyModule[] = [
     identCmds: ['220002', '220003'],
     dtcCmds: ['1902FF', '1902AF', '190209'],
     clearCmds: ['14FFFFFF'],
-    // Реализованы идентификация (`22 00 02`), чтение/сброс DTC и безопасные ИМ (заслонка подмешивания и A/C).
-    paramCmds: [],
-    parserKind: 'ccs_visteon_lux_none',
-    paramsNote:
-      'Для климат-контроля Visteon Lux доступны паспорт блока, чтение и сброс ошибок, а также проверка заслонки температуры и кондиционера.',
+    // Кадр UDS `22 00 01` (OpenDiag mi.java): 8 живых параметров (температуры, скорость, ОЖ, заслонка смешения, компрессор A/C).
+    paramCmds: ['220001'],
+    parserKind: 'ccs_visteon_lux_can',
     scanRepresentative: true,
     actuators: CCS_VISTEON_LUX_ACTUATORS
   },
@@ -154,12 +152,12 @@ export const VAZ_COMFORT_BODY_MODULES: VazBodyModule[] = [
     sds: '10C0',
     tp: '3E01',
     dtcProtocol: 'uds19',
-    identCmd: '2280',
-    identCmds: ['2280', '2180', '2181', '22F187', '22F18E'],
+    identCmd: '2180',
+    identCmds: ['2180', '2181', '22F187', '22F18E'],
     dtcCmds: ['1902FF', '1902AF', '17FF00'],
     clearCmds: ['14FFFFFF', '14FF00'],
-    // Статусные и конфигурационные кадры климат-контроля Vesta CAN (21 04, 21 06, 21 07, 21 7D)
-    paramCmds: ['2104', '2106', '2107', '217D'],
+    // Живые датчики (`21 21`, `21 43`) + статусные/конфигурационные кадры климат-контроля Vesta CAN (`21 04`, `21 06`, `21 07`, `21 7D`) по OpenDiag li.java
+    paramCmds: ['2121', '2143', '2104', '2106', '2107', '217D'],
     parserKind: 'ccs_vesta_can',
     scanRepresentative: true,
     actuators: CCS_VESTA_ACTUATORS
@@ -196,6 +194,7 @@ export const VAZ_COMFORT_BODY_MODULES: VazBodyModule[] = [
     tadr: 'F1',
     sds: null,
     tp: '3E01',
+    dtcSubSystem: 'bcm_kalina_norma',
     identCmd: '1A80',
     dtcCmds: ['1800', '1800FF00', '1802FF00'],
     clearCmds: ['14', '14FF00'],

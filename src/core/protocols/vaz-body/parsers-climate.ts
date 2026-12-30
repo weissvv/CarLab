@@ -8,7 +8,9 @@ import {
   _extractKwpPayload,
   _onOff,
   _round1,
-  _s16le
+  _round2,
+  _s16le,
+  _u16be
 } from './codec';
 import type { VazBodyParamItem } from './types';
 
@@ -256,14 +258,108 @@ export function parseCcsHalla(raw2101: string): VazBodyParamItem[] {
 }
 
 /**
- * Климат Visteon SuperLux CAN (`7E4`/`7EC`, кадр UDS `22 00 01` -> `62 00 01 ...`):
- * декодируются направление обдува (`p[8]`), забор/рециркуляция (`p[9]`),
- * заданный режим вентилятора (`p[10]`) и фактическая скорость (`p[15]`).
+ * Климат Visteon Lux CAN (`7E4`/`7EC`, кадр UDS `22 00 01` -> `62 00 01 ...`, OpenDiag `mi.java`):
+ * 8 параметров: температуры салона/улицы/испарителя/ОЖ, задатчик температуры,
+ * скорость авто, напряжение заслонки смешения, муфта компрессора A/C.
+ */
+export function parseCcsVisteonLuxCan(frames: Record<string, string>): VazBodyParamItem[] {
+  const p = _extractCanPayload(frames['220001'], '22', 0x62, 0x00, 0x01, '7EC');
+  if (!p || p.length < 14) return [];
+
+  const cabinTemp = _round1(p[3] / 2 - 40);
+  const outsideTemp = _round1(p[4] / 2 - 40);
+  const evapTemp = _round1(p[5] / 2 - 40);
+  const tempSwitch = p[7];
+  const vehSpeed = p[11];
+  const coolantTemp = _round1(p[12] - 40);
+  const mixFlapVolt = _round2(p[13] * 0.019607844);
+
+  const out: VazBodyParamItem[] = [
+    {
+      id: 'cabin_temp',
+      label: 'Температура в салоне',
+      value: `${cabinTemp.toFixed(1)} °C`,
+      numericValue: cabinTemp,
+      unit: '°C',
+      category: 'Температуры'
+    },
+    {
+      id: 'outside_temp',
+      label: 'Температура наружного воздуха',
+      value: `${outsideTemp.toFixed(1)} °C`,
+      numericValue: outsideTemp,
+      unit: '°C',
+      category: 'Температуры'
+    },
+    {
+      id: 'evap_temp',
+      label: 'Температура испарителя',
+      value: `${evapTemp.toFixed(1)} °C`,
+      numericValue: evapTemp,
+      unit: '°C',
+      category: 'Температуры'
+    },
+    {
+      id: 'ccs_coolant_temp',
+      label: 'Температура ОЖ (CAN)',
+      value: `${coolantTemp.toFixed(1)} °C`,
+      numericValue: coolantTemp,
+      unit: '°C',
+      category: 'Температуры'
+    },
+    {
+      id: 'ccs_temp_switch',
+      label: 'Переключатель температуры',
+      value: `${tempSwitch}`,
+      numericValue: tempSwitch,
+      category: 'Управление'
+    },
+    {
+      id: 'ccs_veh_speed',
+      label: 'Скорость автомобиля (CAN)',
+      value: `${vehSpeed} км/ч`,
+      numericValue: vehSpeed,
+      unit: 'км/ч',
+      category: 'Датчики'
+    },
+    {
+      id: 'ccs_mix_flap_volt',
+      label: 'Положение заслонки смешения',
+      value: `${mixFlapVolt.toFixed(2)} В`,
+      numericValue: mixFlapVolt,
+      unit: 'В',
+      category: 'Заслонки'
+    }
+  ];
+
+  if (p.length >= 17) {
+    const acClutch = (p[16] & 0x01) !== 0;
+    out.push({
+      id: 'ac_clutch',
+      label: 'Компрессор кондиционера',
+      value: _onOff(acClutch),
+      numericValue: acClutch ? 1 : 0,
+      status: acClutch ? 'info' : 'neutral',
+      category: 'Управление'
+    });
+  }
+
+  return out;
+}
+
+/**
+ * Климат Visteon SuperLux CAN (`7E4`/`7EC`, кадр UDS `22 00 01` -> `62 00 01 ...`, OpenDiag `ti.java`):
+ * все 14 параметров (4 температуры, фотодатчик, 2 заслонки, скорость, режимы обдува/рециркуляции/вентилятора, муфта A/C).
  */
 export function parseCcsVisteonSuperluxCan(frames: Record<string, string>): VazBodyParamItem[] {
   const p = _extractCanPayload(frames['220001'], '22', 0x62, 0x00, 0x01, '7EC');
   if (!p || p.length < 16) return [];
 
+  const cabinTemp = _round1(p[3] / 2 - 40);
+  const outsideTemp = _round1(p[4] / 2 - 40);
+  const evapTemp = _round1(p[5] / 2 - 40);
+  const sunSensorVolt = _round2(p[6] * 0.019607844);
+  const tempSwitch = p[7];
   const distVal = p[8];
   const distMap: Record<number, string> = {
     0: 'В лицо',
@@ -285,6 +381,11 @@ export function parseCcsVisteonSuperluxCan(frames: Record<string, string>): VazB
     5: 'Скорость 4'
   };
 
+  const vehSpeed = p[11];
+  const coolantTemp = _round1(p[12] - 40);
+  const mixFlapVolt = _round2(p[13] * 0.019607844);
+  const distFlapVolt = _round2(p[14] * 0.019607844);
+
   const blowerAct = p[15];
   const blowerActMap: Record<number, string> = {
     0: 'Выкл',
@@ -295,41 +396,189 @@ export function parseCcsVisteonSuperluxCan(frames: Record<string, string>): VazB
     5: 'Скорость 4'
   };
 
-  return [
+  const out: VazBodyParamItem[] = [
+    {
+      id: 'cabin_temp',
+      label: 'Температура в салоне',
+      value: `${cabinTemp.toFixed(1)} °C`,
+      numericValue: cabinTemp,
+      unit: '°C',
+      category: 'Температуры'
+    },
+    {
+      id: 'outside_temp',
+      label: 'Температура наружного воздуха',
+      value: `${outsideTemp.toFixed(1)} °C`,
+      numericValue: outsideTemp,
+      unit: '°C',
+      category: 'Температуры'
+    },
+    {
+      id: 'evap_temp',
+      label: 'Температура испарителя',
+      value: `${evapTemp.toFixed(1)} °C`,
+      numericValue: evapTemp,
+      unit: '°C',
+      category: 'Температуры'
+    },
+    {
+      id: 'ccs_coolant_temp',
+      label: 'Температура ОЖ (CAN)',
+      value: `${coolantTemp.toFixed(1)} °C`,
+      numericValue: coolantTemp,
+      unit: '°C',
+      category: 'Температуры'
+    },
+    {
+      id: 'ccs_sun_sensor',
+      label: 'Фотодатчик',
+      value: `${sunSensorVolt.toFixed(2)} В`,
+      numericValue: sunSensorVolt,
+      unit: 'В',
+      category: 'Датчики'
+    },
+    {
+      id: 'ccs_temp_switch',
+      label: 'Переключатель температуры',
+      value: `${tempSwitch}`,
+      numericValue: tempSwitch,
+      category: 'Управление'
+    },
     {
       id: 'ccs_air_dist',
       label: 'Направление обдува',
       value: distMap[distVal] || `Режим ${distVal}`,
-      numericValue: distVal
+      numericValue: distVal,
+      category: 'Управление'
     },
     {
       id: 'ccs_recirc',
       label: 'Забор воздуха',
       value: recircOn ? 'Из салона (рециркуляция)' : 'С улицы',
       numericValue: recircOn ? 1 : 0,
-      status: recircOn ? 'info' : 'ok'
+      status: recircOn ? 'info' : 'ok',
+      category: 'Управление'
     },
     {
       id: 'ccs_blower_req',
       label: 'Режим вентилятора (задано)',
       value: blowerReqMap[blowerReq] || `Код ${blowerReq}`,
-      numericValue: blowerReq
+      numericValue: blowerReq,
+      category: 'Управление'
     },
     {
       id: 'ccs_blower_act',
       label: 'Скорость вентилятора (факт)',
       value: blowerActMap[blowerAct] || `Код ${blowerAct}`,
-      numericValue: blowerAct
+      numericValue: blowerAct,
+      category: 'Управление'
+    },
+    {
+      id: 'ccs_veh_speed',
+      label: 'Скорость автомобиля (CAN)',
+      value: `${vehSpeed} км/ч`,
+      numericValue: vehSpeed,
+      unit: 'км/ч',
+      category: 'Датчики'
+    },
+    {
+      id: 'ccs_mix_flap_volt',
+      label: 'Положение заслонки смешения',
+      value: `${mixFlapVolt.toFixed(2)} В`,
+      numericValue: mixFlapVolt,
+      unit: 'В',
+      category: 'Заслонки'
+    },
+    {
+      id: 'ccs_dist_flap_volt',
+      label: 'Положение заслонки распределения',
+      value: `${distFlapVolt.toFixed(2)} В`,
+      numericValue: distFlapVolt,
+      unit: 'В',
+      category: 'Заслонки'
     }
   ];
+
+  if (p.length >= 17) {
+    const acClutch = (p[16] & 0x01) !== 0;
+    out.push({
+      id: 'ac_clutch',
+      label: 'Компрессор кондиционера',
+      value: _onOff(acClutch),
+      numericValue: acClutch ? 1 : 0,
+      status: acClutch ? 'info' : 'neutral',
+      category: 'Управление'
+    });
+  }
+
+  return out;
 }
 
 /**
- * Климат-контроль Vesta CAN (`744`/`764`):
- * статусные и конфигурационные кадры `21 04`, `21 06`, `21 07`, `21 7D`.
+ * Климат-контроль Vesta CAN (`744`/`764`, OpenDiag `li.java`):
+ * живые датчики (`21 21`, `21 43`) + статусные/конфигурационные кадры (`21 04`, `21 06`, `21 07`, `21 7D`).
  */
 export function parseCcsVestaCan(frames: Record<string, string>): VazBodyParamItem[] {
   const out: VazBodyParamItem[] = [];
+
+  const p21 = _extractCanPayload(frames['2121'], '21', 0x61, 0x21, undefined, '764');
+  if (p21 && p21.length >= 4) {
+    const evapTemp = _round1(((_u16be(p21, 2) & 0xffc0) >> 6) / 10 - 40);
+    out.push({
+      id: 'evap_temp',
+      label: 'Температура испарителя',
+      value: `${evapTemp.toFixed(1)} °C`,
+      numericValue: evapTemp,
+      unit: '°C',
+      category: 'Датчики'
+    });
+    if (p21.length >= 5) {
+      const cabinTemp = _round1(((_u16be(p21, 3) & 0x3ff0) >> 4) / 10 - 40);
+      out.push({
+        id: 'cabin_temp',
+        label: 'Температура в салоне',
+        value: `${cabinTemp.toFixed(1)} °C`,
+        numericValue: cabinTemp,
+        unit: '°C',
+        category: 'Датчики'
+      });
+    }
+    if (p21.length >= 6) {
+      const humidity = _round1(((_u16be(p21, 4) & 0x0ff0) >> 4) / 2);
+      out.push({
+        id: 'ccs_humidity',
+        label: 'Влажность в салоне',
+        value: `${humidity.toFixed(1)} %`,
+        numericValue: humidity,
+        unit: '%',
+        category: 'Датчики'
+      });
+    }
+  }
+
+  const p43 = _extractCanPayload(frames['2143'], '21', 0x61, 0x43, undefined, '764');
+  if (p43 && p43.length >= 15) {
+    const outsideTemp = _round1(((_u16be(p43, 13) & 0x03fc) >> 2) - 40);
+    out.push({
+      id: 'outside_temp',
+      label: 'Температура наружного воздуха',
+      value: `${outsideTemp.toFixed(1)} °C`,
+      numericValue: outsideTemp,
+      unit: '°C',
+      category: 'Датчики'
+    });
+    if (p43.length >= 18) {
+      const pressureBar = _round1(((_u16be(p43, 16) & 0x03fe) >> 1) / 10);
+      out.push({
+        id: 'ccs_ac_pressure',
+        label: 'Давление хладагента',
+        value: `${pressureBar.toFixed(1)} бар`,
+        numericValue: pressureBar,
+        unit: 'бар',
+        category: 'Датчики'
+      });
+    }
+  }
 
   const p04 = _extractCanPayload(frames['2104'], '21', 0x61, 0x04, undefined, '764');
   if (p04 && p04.length >= 3) {

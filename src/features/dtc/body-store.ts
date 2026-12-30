@@ -39,6 +39,7 @@ export const bodyActiveModuleId = signal<string | null>(null);
 export const bodyParamGroupId = signal<string | null>(null);
 export const bodyLiveData = signal<VazBodyLiveData | null>(null);
 export const BODY_LIVE_POLL_INTERVAL_MS = 400;
+export const BODY_TESTER_PRESENT_INTERVAL_MS = 1500;
 
 export const bodyLiveError = signal<string>('');
 export const bodyLivePollingActive = signal<boolean>(false);
@@ -46,6 +47,8 @@ export const bodyLivePollingPaused = signal<boolean>(false);
 export const bodyRunningActuatorId = signal<string | null>(null);
 
 let _bodyLivePollTimer: ReturnType<typeof setTimeout> | null = null;
+let _bodyTesterPresentTimer: ReturnType<typeof setTimeout> | null = null;
+let _bodyTesterPresentInFlight: Promise<void> | null = null;
 let _bodyLivePollToken = 0;
 let _bodyLivePollHost: DtcHost | null = null;
 let _bodyLivePollModuleId: string | null = null;
@@ -75,6 +78,64 @@ function clearBodyLivePollTimer(): void {
   }
 }
 
+function clearBodyTesterPresentTimer(): void {
+  if (_bodyTesterPresentTimer !== null) {
+    clearTimeout(_bodyTesterPresentTimer);
+    _bodyTesterPresentTimer = null;
+  }
+}
+
+function needsBodyTesterPresent(moduleId: string | null): boolean {
+  if (!moduleId) return false;
+  const mod = VazBodyScanner.getModuleById(moduleId);
+  return Boolean(mod?.sds && mod?.tp);
+}
+
+function scheduleBodyTesterPresent(host: DtcHost, moduleId: string, token: number): void {
+  clearBodyTesterPresentTimer();
+  if (!_bodyLiveSessionOpen || _bodyLiveSessionModuleId !== moduleId) return;
+  if (!needsBodyTesterPresent(moduleId)) return;
+
+  _bodyTesterPresentTimer = setTimeout(() => {
+    _bodyTesterPresentTimer = null;
+    if (!_bodyLiveSessionOpen || _bodyLiveSessionModuleId !== moduleId) return;
+    if (!bodyLivePollingActive.value || bodyActiveModuleId.value !== moduleId) return;
+    const isPaused = bodyLivePollingPaused.value;
+    const isLongPollWait =
+      !isPaused &&
+      token === _bodyLivePollToken &&
+      _bodyLivePollIntervalMs > BODY_TESTER_PRESENT_INTERVAL_MS;
+    if (!isPaused && !isLongPollWait) return;
+
+    const elm = host.getElm();
+    if (!elm?.isConnected || host.isDisconnectingOrReconnecting?.()) return;
+    if (bodyLiveBusy.value || _bodyLivePollInFlight || bodyRunningActuatorId.value) {
+      scheduleBodyTesterPresent(host, moduleId, token);
+      return;
+    }
+
+    const tpPromise = VazBodyScanner.sendTesterPresentInSession(elm, moduleId)
+      .then(() => undefined)
+      .catch(() => undefined);
+    _bodyTesterPresentInFlight = tpPromise;
+    void tpPromise.finally(() => {
+      if (_bodyTesterPresentInFlight === tpPromise) {
+        _bodyTesterPresentInFlight = null;
+      }
+      if (
+        _bodyLiveSessionOpen &&
+        _bodyLiveSessionModuleId === moduleId &&
+        bodyLivePollingActive.value &&
+        (bodyLivePollingPaused.value ||
+          (token === _bodyLivePollToken &&
+            _bodyLivePollIntervalMs > BODY_TESTER_PRESENT_INTERVAL_MS))
+      ) {
+        scheduleBodyTesterPresent(host, moduleId, token);
+      }
+    });
+  }, BODY_TESTER_PRESENT_INTERVAL_MS);
+}
+
 function disposeBodyLivePollWatch(): void {
   if (_bodyLivePollWatchDispose) {
     _bodyLivePollWatchDispose();
@@ -83,6 +144,7 @@ function disposeBodyLivePollWatch(): void {
 }
 
 function releaseBodyLiveSession(): Promise<void> {
+  clearBodyTesterPresentTimer();
   if (!_bodyLiveSessionAcquired && !_bodyLiveSessionOpen && !_bodyLiveSessionHost) {
     return _bodyLiveSessionClosing ?? Promise.resolve();
   }
@@ -100,10 +162,12 @@ function releaseBodyLiveSession(): Promise<void> {
 
   const prevClosing = _bodyLiveSessionClosing;
   const inFlight = _bodyLivePollInFlight;
+  const tpInFlight = _bodyTesterPresentInFlight;
 
   const closePromise = (async () => {
     if (prevClosing) await prevClosing.catch(() => {});
     if (inFlight) await inFlight.catch(() => {});
+    if (tpInFlight) await tpInFlight.catch(() => {});
     const elm = host?.getElm();
     try {
       if (wasOpen && elm?.isConnected && moduleId) {
@@ -144,6 +208,7 @@ export async function stopAndWaitBodyModuleLivePoll(): Promise<void> {
 export function stopBodyModuleLivePollAction(): void {
   _bodyLivePollToken += 1;
   clearBodyLivePollTimer();
+  clearBodyTesterPresentTimer();
   disposeBodyLivePollWatch();
   _bodyLivePollHost = null;
   _bodyLivePollModuleId = null;
@@ -157,25 +222,49 @@ export function stopBodyModuleLivePollAction(): void {
   void releaseBodyLiveSession();
 }
 
-function pauseBodyModuleLivePoll(): boolean {
+function pauseBodyModuleLivePoll(options?: { keepSessionOpen?: boolean }): boolean {
   if (!bodyLivePollingActive.value) return false;
-  _bodyLivePollToken += 1;
+  const token = ++_bodyLivePollToken;
   clearBodyLivePollTimer();
+  clearBodyTesterPresentTimer();
   bodyLivePollingPaused.value = true;
-  void releaseBodyLiveSession();
+  if (
+    options?.keepSessionOpen &&
+    _bodyLiveSessionOpen &&
+    _bodyLiveSessionHost &&
+    _bodyLiveSessionModuleId &&
+    needsBodyTesterPresent(_bodyLiveSessionModuleId)
+  ) {
+    scheduleBodyTesterPresent(_bodyLiveSessionHost, _bodyLiveSessionModuleId, token);
+  } else {
+    void releaseBodyLiveSession();
+  }
   return true;
 }
 
 function scheduleBodyLivePollTick(token: number, delayMs: number): void {
   clearBodyLivePollTimer();
+  if (
+    delayMs > BODY_TESTER_PRESENT_INTERVAL_MS &&
+    _bodyLiveSessionOpen &&
+    _bodyLiveSessionHost &&
+    _bodyLiveSessionModuleId &&
+    needsBodyTesterPresent(_bodyLiveSessionModuleId)
+  ) {
+    scheduleBodyTesterPresent(_bodyLiveSessionHost, _bodyLiveSessionModuleId, token);
+  } else {
+    clearBodyTesterPresentTimer();
+  }
   _bodyLivePollTimer = setTimeout(() => {
     _bodyLivePollTimer = null;
+    clearBodyTesterPresentTimer();
     void runBodyLivePollTick(token);
   }, delayMs);
 }
 
 function resumeBodyModuleLivePoll(): void {
   if (!bodyLivePollingActive.value || !bodyLivePollingPaused.value) return;
+  clearBodyTesterPresentTimer();
   const host = _bodyLivePollHost;
   const moduleId = _bodyLivePollModuleId;
   if (
@@ -249,7 +338,11 @@ async function runBodyLivePollTick(token: number): Promise<void> {
     token !== _bodyLivePollToken || !bodyLivePollingActive.value || bodyLivePollingPaused.value;
 
   const tickPromise = (async (): Promise<boolean> => {
+    clearBodyTesterPresentTimer();
     await waitForBodyLiveSessionClose();
+    if (_bodyTesterPresentInFlight) {
+      await _bodyTesterPresentInFlight.catch(() => {});
+    }
     if (isCancelled()) return false;
     const elm = host.getElm();
     if (!elm?.isConnected || host.isDisconnectingOrReconnecting?.()) return false;
@@ -848,7 +941,9 @@ export async function runBodyModuleActuatorAction(
   let pausedLivePoll = false;
   if (bodyLivePollingActive.value) {
     if (_bodyLivePollModuleId === moduleId) {
-      pausedLivePoll = pauseBodyModuleLivePoll();
+      pausedLivePoll = pauseBodyModuleLivePoll({
+        keepSessionOpen: needsBodyTesterPresent(moduleId)
+      });
     } else {
       stopBodyModuleLivePollAction();
     }
@@ -892,6 +987,9 @@ export async function runBodyModuleActuatorAction(
 
     if (_bodyLivePollInFlight) {
       await _bodyLivePollInFlight.catch(() => {});
+    }
+    if (_bodyLiveSessionOpen || _bodyLiveSessionAcquired) {
+      await releaseBodyLiveSession();
     }
     await waitForBodyLiveSessionClose();
 

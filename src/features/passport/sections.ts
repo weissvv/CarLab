@@ -185,10 +185,16 @@ export function buildEcuInfoSections(info: EcuInfo): PassportSection[] {
     };
     pushUnique('Модель автомобиля', p80.vehicleModel);
     pushUnique('Каталожный номер ЭБУ', p80.hardwareId);
+    pushUnique('Номер версии ЭБУ поставщика', p80.hardwareVersion);
     pushUnique('Система / тип двигателя', p80.engineType);
     pushUnique('Код ЭБУ поставщика', p80.supplierCode);
     pushUnique('Код программы поставщика', p80.softwareCode);
     pushUnique('Версия программы поставщика', p80.softwareVersion);
+    pushUnique('Версия данных / калибровки', p80.dataVersion);
+    pushUnique('Контрольная сумма ПЗУ', p80.romChecksum);
+    pushUnique('Идентификатор загрузчика (Boot)', p80.bootSoftwareId);
+    pushUnique('Версия диагностики (VDIAG)', p80.vdiag);
+    pushUnique('Код тестера / СТО', p80.testerCode);
     pushUnique('Код для запасных частей', p80.sparePartCode);
     pushUnique('Дата подготовки прошивки ПЗУ', p80.programDate);
     if (p80.diagDataId && p80.diagDataId !== info.calibrationId) {
@@ -202,8 +208,15 @@ export function buildEcuInfoSections(info: EcuInfo): PassportSection[] {
     pushUnique('Серийный № двигателя', p80.engineSerial);
     pushUnique('Дата изготовления автомобиля', p80.manufactureDate);
     if (rows80.length > 0) {
+      const busStr = String(info.bus || '');
+      const protoStr = `${info.protocol || ''} ${info.ecuName || ''}`;
+      const identTitle = /CAN/i.test(busStr)
+        ? 'Идентификация ЭБУ (22 00)'
+        : /\b(М74|M74|М75|M75|ME17\.9\.7|ME17\.9\.71)\b/i.test(protoStr)
+          ? 'Идентификация ЭБУ (1A 90)'
+          : 'Идентификация ЭБУ (1A 80)';
       sections.push({
-        title: 'Идентификация ЭБУ (1A 80)',
+        title: identTitle,
         rows: rows80
       });
     }
@@ -249,7 +262,11 @@ export function buildEcuInfoSections(info: EcuInfo): PassportSection[] {
         ['Время с лампой Check Engine (MIL)', formatRecorderMinutes(r.milTimeMin)],
         [
           'Изменение сервисных записей',
-          r.recorderActive === null ? '—' : r.recorderActive ? 'Да' : 'Нет'
+          (r.serviceRecordsModified ?? r.recorderActive) === null
+            ? '—'
+            : (r.serviceRecordsModified ?? r.recorderActive)
+              ? 'Да'
+              : 'Нет'
         ]
       ];
       if (r.starterDriveBefore5KmSec !== null && r.starterDriveBefore5KmSec !== undefined) {
@@ -297,7 +314,14 @@ export function buildEcuInfoSections(info: EcuInfo): PassportSection[] {
           ['Время на полной нагрузке', formatRecorderMinutes(r.fullLoadTimeMin)],
           ['Критический перегрев', formatRecorderMinutes(r.criticalOverheatMin)],
           ['Критические пропуски', formatRecorderMinutes(r.criticalMisfireMin)],
-          ['Регистратор активен', r.recorderActive === null ? '—' : r.recorderActive ? 'Да' : 'Нет']
+          [
+            'Изменение сервисных записей',
+            (r.serviceRecordsModified ?? r.recorderActive) === null
+              ? '—'
+              : (r.serviceRecordsModified ?? r.recorderActive)
+                ? 'Да'
+                : 'Нет'
+          ]
         ]
       });
     }

@@ -214,10 +214,10 @@ describe('Factory CNG (vaz_m86_cng)', () => {
     cng0c[5] = 0x20; // 840 RPM (3360 * 0.25)
     cng0c[6] = 0x00;
     cng0c[7] = 184; // 90°C coolant
-    cng0c[8] = 112; // 36°C gas temp (112*0.75-48)
+    cng0c[8] = 104; // p[7] = 30°C intake temp (104*0.75-48)
     cng0c[9] = 0x1d;
     cng0c[10] = 0x4c; // 1875 mbar low pressure (7500*0.25)
-    cng0c[11] = 104; // 30°C intake
+    cng0c[11] = 112; // p[10] = 36°C gas temp (112*0.75-48)
     cng0c[12] = 0xb4;
     cng0c[13] = 0x00; // 180.0 bar tank pressure (46080/256)
     cng0c[14] = 160; // 80% gas level
@@ -253,6 +253,7 @@ describe('Factory CNG (vaz_m86_cng)', () => {
     expect(parsed).not.toBeNull();
     expect(parsed?.customSensors.cngTankPressBar).toBe(180);
     expect(parsed?.customSensors.cngLowPressMbar).toBe(1875);
+    expect(parsed?.customSensors.cngIntakeTemp).toBe(30);
     expect(parsed?.customSensors.cngGasTemp).toBe(36);
     expect(parsed?.customSensors.cngReducerTemp).toBe(75);
     expect(parsed?.customSensors.cngGasInjTimeMs).toBe(4.8);
@@ -605,20 +606,22 @@ describe('Bosch MP7.0 ReadMemoryByAddress (23 40000001..0D01) with NRC auto-disa
     expect(MP70_RAM_CHANNELS.some((c) => c.cmd === '2340000D01')).toBe(true);
     expect(MP70_RAM_CHANNELS.some((c) => c.cmd === '2340000101')).toBe(false);
 
-    const chVolt = parseMp70ReadMemoryChannel('2340000401', '6394');
+    const chVolt = parseMp70ReadMemoryChannel('2340000001', '6394');
     expect(chVolt?.value).toBe(13.96);
-    const chKnock = parseMp70ReadMemoryChannel('2340000D01', '6380');
+    const chKnock = parseMp70ReadMemoryChannel('2340000701', '6380');
     expect(chKnock?.value).toBe(2.5);
 
     const sent: string[] = [];
     const elm = makeFakeElm((cmd) => {
       const up = cmd.replace(/\s+/g, '').toUpperCase();
       sent.push(up);
-      if (up === '2340000001') return '6333'; // MAF 0.996V
+      if (up === '2340000001') return '6394'; // Volt 13.96V
       if (up === '2340000201') return '6328'; // Temp 0.781V
-      if (up === '2340000301') return '6318'; // TPS 0.469V
-      if (up === '2340000401') return '6394'; // Volt 13.96V
+      if (up === '2340000301') return '6333'; // MAF 0.996V
+      if (up === '2340000401') return '6318'; // TPS 0.469V
       if (up === '2340000501') return '6319'; // O2 0.488V
+      if (up === '2340000601') return '631A'; // O2_2
+      if (up === '2340000701') return '6340'; // Knock
       if (up === '2340000D01') return '7F2331'; // unsupported RAM address -> auto-disable
       return 'OK';
     });
@@ -626,7 +629,7 @@ describe('Bosch MP7.0 ReadMemoryByAddress (23 40000001..0D01) with NRC auto-disa
     const mp = new VazLegacyKlineProtocol(elm, {
       id: 'vaz_mp70',
       ecuFamily: 'vaz_mp70',
-      variant: 'e2'
+      variant: 'e3'
     });
     mp.delay = async () => {};
 
@@ -639,7 +642,7 @@ describe('Bosch MP7.0 ReadMemoryByAddress (23 40000001..0D01) with NRC auto-disa
     // Second cycle must skip 2340000D01 while still reading supported addresses
     await mp.pollAdcCycle();
     expect(sent.filter((c) => c === '2340000D01')).toHaveLength(1);
-    expect(sent.filter((c) => c === '2340000401')).toHaveLength(2);
+    expect(sent.filter((c) => c === '2340000001')).toHaveLength(2);
   });
 
   it('falls back to 21 03 when service 23 returns NRC 11 (ServiceNotSupported)', async () => {
@@ -738,7 +741,7 @@ describe('RCO (Janvar 5.1 / 7.2 R83): range validation, encoding, save to ECU & 
 
     const tmp = await j72.setRcoTemporary(-0.125);
     expect(tmp).toBe(-0.125);
-    expect(sent).toContain('306107E0'); // -32 -> 0xE0
+    expect(sent).toContain('306108E0'); // -32 -> 0xE0 (OpenDiag 30 61 08)
 
     const saved = await j72.saveRcoToEcu(0.125);
     expect(saved).toBe(0.125);

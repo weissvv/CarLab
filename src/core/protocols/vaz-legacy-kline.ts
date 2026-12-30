@@ -70,7 +70,7 @@ import {
   type VazLegacyProtocolOptions
 } from './vaz-legacy/catalog';
 import {
-  _bytesToAscii,
+  _bytesToMacCyrillic,
   _checkNegativeResponse,
   _cleanHex,
   _extractPayload,
@@ -382,8 +382,9 @@ export class VazLegacyKlineProtocol extends BaseProtocol {
       }
 
       // Чтение идентификации прошивки для точного определения R83 / E2 / E3.
+      // На Bosch MP7.0 (OpenDiag d9.java) опрашиваем `21 94` (ПО, до 10 байт) и `21 91` (каталожный №, до 16 байт).
       // На Январь 7.2 `1A 91` отдаёт каталожный номер блока (hardwareId), а `1A 9A` — код ПО (softwareId).
-      const readIdentAscii = async (q: string): Promise<string> => {
+      const readIdentAscii = async (q: string, maxDataBytes?: number): Promise<string> => {
         const resp = await this.elm.send(q, 1200).catch(() => '');
         let b: Uint8Array;
         if (this._headersFallbackActive) {
@@ -398,30 +399,53 @@ export class VazLegacyKlineProtocol extends BaseProtocol {
           b = _hexToBytes(cleanIdHex);
         }
         if (b.length > 4 && (b[0] === 0x5a || b[0] === 0x61)) {
-          const ascii = _bytesToAscii(b, 2);
+          const end = maxDataBytes ? Math.min(b.length, 2 + maxDataBytes) : b.length;
+          const ascii = _bytesToMacCyrillic(b, 2, end);
           if (ascii.length >= 3) return ascii;
         }
         return '';
       };
 
-      const id91 = await readIdentAscii('1A91');
-      const id9A = await readIdentAscii('1A9A');
-      if (id91 && id9A) {
-        this.detectedHardwareId = id91;
-        this.detectedFirmware = id9A;
-      } else if (id9A) {
-        this.detectedFirmware = id9A;
-      } else if (id91) {
-        this.detectedFirmware = id91;
-        if (/\d{4,5}-1411020-\d{2}/i.test(id91)) {
-          this.detectedHardwareId = id91;
+      if (this.familyId === 'vaz_mp70') {
+        const mpSw94 = await readIdentAscii('2194', 10);
+        const mpHw91 = await readIdentAscii('2191', 16);
+        if (mpHw91) this.detectedHardwareId = mpHw91;
+        if (mpSw94) this.detectedFirmware = mpSw94;
+        if (!this.detectedFirmware && !this.detectedHardwareId) {
+          const id91 = await readIdentAscii('1A91');
+          const id9A = await readIdentAscii('1A9A');
+          if (id91 && id9A) {
+            this.detectedHardwareId = id91;
+            this.detectedFirmware = id9A;
+          } else if (id9A) {
+            this.detectedFirmware = id9A;
+          } else if (id91) {
+            this.detectedFirmware = id91;
+            if (/\d{4,5}-1411020-\d{2}/i.test(id91)) {
+              this.detectedHardwareId = id91;
+            }
+          }
         }
       } else {
-        for (const q of ['1A80', '2180']) {
-          const fallbackId = await readIdentAscii(q);
-          if (fallbackId) {
-            this.detectedFirmware = fallbackId;
-            break;
+        const id91 = await readIdentAscii('1A91');
+        const id9A = await readIdentAscii('1A9A');
+        if (id91 && id9A) {
+          this.detectedHardwareId = id91;
+          this.detectedFirmware = id9A;
+        } else if (id9A) {
+          this.detectedFirmware = id9A;
+        } else if (id91) {
+          this.detectedFirmware = id91;
+          if (/\d{4,5}-1411020-\d{2}/i.test(id91)) {
+            this.detectedHardwareId = id91;
+          }
+        } else {
+          for (const q of ['1A80', '2180']) {
+            const fallbackId = await readIdentAscii(q);
+            if (fallbackId) {
+              this.detectedFirmware = fallbackId;
+              break;
+            }
           }
         }
       }
@@ -807,27 +831,39 @@ export class VazLegacyKlineProtocol extends BaseProtocol {
     return parsed;
   }
 
-  private async _readKwp1AField(subIdHex: string): Promise<string> {
+  private async _readKwp1AField(subIdHex: string, maxDataBytes?: number): Promise<string> {
     if (!this.elm?.isConnected) return '';
     const subByte = Number.parseInt(subIdHex, 16);
     const raw = await this.elm.send(`1A${subIdHex}`, 1100).catch(() => '');
     const b = _extractPayload(raw, 0x5a, this._headersFallbackActive);
     if (!b || b.length <= 2 || b[1] !== subByte) return '';
-    return _bytesToAscii(b, 2);
+    const end = maxDataBytes ? Math.min(b.length, 2 + maxDataBytes) : b.length;
+    return _bytesToMacCyrillic(b, 2, end);
   }
 
-  private async _readKwp21Field(subIdHex: string, rawHex = false): Promise<string> {
-    if (!this.elm?.isConnected) return '';
+  private async _readKwp21FieldBytes(subIdHex: string): Promise<Uint8Array | null> {
+    if (!this.elm?.isConnected) return null;
     const subByte = Number.parseInt(subIdHex, 16);
     const raw = await this.elm.send(`21${subIdHex}`, 1100).catch(() => '');
     const b = _extractPayload(raw, 0x61, this._headersFallbackActive);
-    if (!b || b.length <= 2 || b[1] !== subByte) return '';
+    if (!b || b.length <= 2 || b[1] !== subByte) return null;
+    return b;
+  }
+
+  private async _readKwp21Field(
+    subIdHex: string,
+    rawHex = false,
+    maxDataBytes?: number
+  ): Promise<string> {
+    const b = await this._readKwp21FieldBytes(subIdHex);
+    if (!b) return '';
+    const end = maxDataBytes ? Math.min(b.length, 2 + maxDataBytes) : b.length;
     if (rawHex) {
-      return Array.from(b.subarray(2))
+      return Array.from(b.subarray(2, end))
         .map((v) => v.toString(16).toUpperCase().padStart(2, '0'))
         .join('');
     }
-    return _bytesToAscii(b, 2);
+    return _bytesToMacCyrillic(b, 2, end);
   }
 
   async readEcuInfo(): Promise<EcuInfo> {
@@ -868,12 +904,13 @@ export class VazLegacyKlineProtocol extends BaseProtocol {
         await this.elm.send('AT ST 40', 500).catch(() => {});
         await this.elm.send(this.busConfig.initHeader, 500).catch(() => {});
         if (this.familyId === 'vaz_mp70') {
-          hw91 = await this._readKwp21Field('91');
-          supplier92 = await this._readKwp21Field('92');
-          swCode94 = await this._readKwp21Field('94');
-          swVer95 = await this._readKwp21Field('95');
-          spare98 = await this._readKwp21Field('98');
-          date99 = await this._readKwp21Field('99');
+          // OpenDiag d9.java: точная обрезка длин полей 61 91..99 (16, 10, 10, 5, 7, 10 байт)
+          hw91 = await this._readKwp21Field('91', false, 16);
+          supplier92 = await this._readKwp21Field('92', false, 10);
+          swCode94 = await this._readKwp21Field('94', false, 10);
+          swVer95 = await this._readKwp21Field('95', false, 5);
+          spare98 = await this._readKwp21Field('98', false, 7);
+          date99 = await this._readKwp21Field('99', false, 10);
         } else {
           if (this.familyId === 'vaz_j72') {
             model90 = await this._readKwp1AField('90');
@@ -895,16 +932,40 @@ export class VazLegacyKlineProtocol extends BaseProtocol {
             mfgDateA3 = await this._readKwp21Field('A3');
           } else if (!hw91 && !diag9A && !swCode94) {
             // Откат на OpenDiag e9.java (`21 80`/`21 90`) и d9.java (`21 91..99`) для ранних Я5/VS5.1/M1.5.4
-            const id2180 = await this._readKwp21Field('80');
-            const id2190 = await this._readKwp21Field('90');
-            if (id2180) hw91 = id2180;
+            const b2180 = await this._readKwp21FieldBytes('80');
+            if (b2180) {
+              if (b2180.length >= 34) {
+                // OpenDiag e9.java:25-60:
+                //  b[2..18]  (hex 0..32)  = каталожный №
+                //  b[19..26] (hex 34..48) = поставщик
+                //  b[26..34] (hex 48..64) = код ПО
+                //  b[34..36] (hex 64..68) = версия ЭБУ (hex)
+                //  b[36..38] (hex 68..72) = версия калибровки (hex)
+                hw91 = _bytesToMacCyrillic(b2180, 2, 18);
+                supplier92 = _bytesToMacCyrillic(b2180, 19, 26);
+                swCode94 = _bytesToMacCyrillic(b2180, 26, 34);
+                if (b2180.length >= 36) {
+                  swVer95 = Array.from(b2180.subarray(34, 36))
+                    .map((v) => v.toString(16).toUpperCase().padStart(2, '0'))
+                    .join('');
+                }
+                if (b2180.length >= 38) {
+                  calVer9C = Array.from(b2180.subarray(36, 38))
+                    .map((v) => v.toString(16).toUpperCase().padStart(2, '0'))
+                    .join('');
+                }
+              } else {
+                hw91 = _bytesToMacCyrillic(b2180, 2);
+              }
+            }
+            const id2190 = await this._readKwp21Field('90', false, 4);
             if (id2190) diag9A = id2190;
-            if (!hw91) hw91 = await this._readKwp21Field('91');
-            if (!supplier92) supplier92 = await this._readKwp21Field('92');
-            if (!swCode94) swCode94 = await this._readKwp21Field('94');
-            if (!swVer95) swVer95 = await this._readKwp21Field('95');
-            if (!spare98) spare98 = await this._readKwp21Field('98');
-            if (!date99) date99 = await this._readKwp21Field('99');
+            if (!hw91) hw91 = await this._readKwp21Field('91', false, 16);
+            if (!supplier92) supplier92 = await this._readKwp21Field('92', false, 10);
+            if (!swCode94) swCode94 = await this._readKwp21Field('94', false, 10);
+            if (!swVer95) swVer95 = await this._readKwp21Field('95', false, 5);
+            if (!spare98) spare98 = await this._readKwp21Field('98', false, 7);
+            if (!date99) date99 = await this._readKwp21Field('99', false, 10);
           }
         }
       } catch {
@@ -990,6 +1051,18 @@ export class VazLegacyKlineProtocol extends BaseProtocol {
     return this.familyId;
   }
 
+  /**
+   * Подготовка сессии Bosch MP7.0 перед ИМ и регуляторами (OpenDiag yn.java:1495-1505):
+   * `3E` × 2 + `AccessTimingParameter` (`83 03 00 50 01 14 00`).
+   */
+  private async _prepareMp70ActuatorSession(): Promise<void> {
+    await this.elm.send(this.busConfig.initHeader, 400).catch(() => '');
+    await this.elm.send('3E', 500).catch(() => '');
+    await this.elm.send('3E', 500).catch(() => '');
+    await this.elm.send(this._headerForCmd('83030050011400'), 400).catch(() => '');
+    await this.elm.send('83030050011400', 800).catch(() => '');
+  }
+
   private async _delayInterruptible(totalMs: number): Promise<void> {
     const stepMs = 150;
     let elapsed = 0;
@@ -1046,12 +1119,16 @@ export class VazLegacyKlineProtocol extends BaseProtocol {
       .padStart(2, '0');
 
     try {
-      // OpenDiag yn.java:1491-1501: Bosch MP7.0 требует `3E` и `AccessTimingParameter` (83 03 00 50 01 14 00) перед ИМ
+      // OpenDiag yn.java:1495-1505: Bosch MP7.0 требует `3E` × 2 и `AccessTimingParameter` (83 03 00 50 01 14 00) перед ИМ
       if (this.familyId === 'vaz_mp70') {
-        await this.elm.send(this.busConfig.initHeader, 400).catch(() => '');
-        await this.elm.send('3E', 500).catch(() => '');
-        await this.elm.send(this._headerForCmd('83030050011400'), 400).catch(() => '');
-        await this.elm.send('83030050011400', 800).catch(() => '');
+        await this._prepareMp70ActuatorSession();
+      } else if (reqSid === '30' && item.id) {
+        // OpenDiag FragmentParams: предварительный запрос состояния `30 <ID> 01` для Я5/Я7.2
+        const preCmd = `30${item.id}01`;
+        const shPre = await this.elm.send(this._headerForCmd(preCmd), 400).catch(() => '');
+        if (_isAtOk(shPre)) {
+          await this.elm.send(preCmd, 800).catch(() => '');
+        }
       }
       const startHdr = this._headerForCmd(item.startCmd);
       const shStart = await this.elm.send(startHdr, 500);
@@ -1081,6 +1158,22 @@ export class VazLegacyKlineProtocol extends BaseProtocol {
           if (sample && onSample(sample) === false) {
             this._abortActuatorTest = true;
             break;
+          }
+        }
+      } else if (this.familyId !== 'vaz_mp70' && holdDurationMs >= 1000) {
+        // Держим сессию Я5/Я7.2 живой в цикле удержания ИМ периодическим TesterPresent
+        let elapsed = 0;
+        while (!this._abortActuatorTest && this.elm.isConnected && elapsed < holdDurationMs) {
+          const chunk = Math.min(900, holdDurationMs - elapsed);
+          await this._delayInterruptible(chunk);
+          elapsed += chunk;
+          if (this._abortActuatorTest || !this.elm.isConnected) break;
+          if (holdDurationMs - elapsed <= 100) break;
+          const tpSh = await this.elm
+            .send(this._headerForCmd(this.busConfig.tpCmd), 400)
+            .catch(() => '');
+          if (_isAtOk(tpSh)) {
+            await this.elm.send(this.busConfig.tpCmd, 600).catch(() => '');
           }
         }
       } else {
@@ -1199,6 +1292,9 @@ export class VazLegacyKlineProtocol extends BaseProtocol {
     if (!this._regulatorBusActive) {
       await this.elm.send('AT AT 0', 500).catch(() => {});
       await this.elm.send('AT ST 40', 500).catch(() => {});
+      if (this.familyId === 'vaz_mp70') {
+        await this._prepareMp70ActuatorSession();
+      }
       const regHdr = this._headerForCmd(cmd);
       const shResp = await this.elm.send(regHdr, 500);
       if (!_isAtOk(shResp)) {
@@ -1255,10 +1351,11 @@ export class VazLegacyKlineProtocol extends BaseProtocol {
     return this.restoreBusConfig();
   }
 
-  /** Проверяет поддержку регулировки и записи RCO (Январь 5.1 / VS5.1 / M1.5.4 / Январь 7.2 R83/Евро-2). */
+  /** Проверяет поддержку регулировки и записи RCO (Я5/VS5.1/M1.5.4 только R83, Я7.2 R83/Е2; на Я5 E2 и MP7.0 запрещено). */
   supportsRcoControl(): boolean {
     if (this.familyId === 'vaz_mp70') return false;
-    return this.variant !== 'e3';
+    if (this.familyId === 'vaz_j72') return this.variant !== 'e3';
+    return this.variant !== 'e2' && this.variant !== 'e3';
   }
 
   /** Читает текущий коэффициент коррекции СО (RCO) командой `30 61 01`. */
@@ -1283,14 +1380,14 @@ export class VazLegacyKlineProtocol extends BaseProtocol {
     }
   }
 
-  /** Временная регулировка RCO в ОЗУ (`30 61 07 <s8>`, без записи в EEPROM). */
+  /** Регулировка RCO командой KWP2000 `30 61 08 <s8>` (как в OpenDiag j51e3_im_menu.xml:40 / j72e2_im_menu.xml:60). */
   async setRcoTemporary(value: number): Promise<number> {
     if (!this.supportsRcoControl()) {
       throw new Error(`Регулировка RCO не поддерживается ЭБУ ${this.detectedFamily.name}`);
     }
     const rawByte = encodeRcoByte(value, this.familyId);
     const byteHex = rawByte.toString(16).toUpperCase().padStart(2, '0');
-    const cmd = `306107${byteHex}`;
+    const cmd = `306108${byteHex}`;
     await this.elm.send('AT AT 0', 500).catch(() => {});
     await this.elm.send('AT ST 40', 500).catch(() => {});
     try {
@@ -1456,13 +1553,9 @@ export class VazLegacyKlineProtocol extends BaseProtocol {
 
   /**
    * Сброс ЭБУ с инициализацией (очистка таблиц адаптаций):
-   * для Январь 7.2 — `11 90` (OpenDiag s3.java k0[7]) с откатом на `11 01` при NRC 12/31;
-   * для ранних Я5.1 / VS5.1 / M1.5.4 / MP7.0 — `11 01`.
+   * пробуем `11 90` (OpenDiag s3.java k0[7]) с откатом на `11 01` при NRC 12/31 для всех ранних ВАЗ K-Line.
    */
   async resetWithInit(): Promise<M73ResetResult> {
-    if (this.familyId === 'vaz_j72') {
-      return this._executeReset('90', true);
-    }
-    return this._executeReset('01', false);
+    return this._executeReset('90', true);
   }
 }

@@ -191,6 +191,7 @@ describe('Этап 5: Ранние ВАЗ K-Line (Январь 5.1 / VS5.1 / M1.
       if (up === '2101') return toHex(r83Frame);
       if (up === '3E01') return '7E';
       if (up.startsWith('30')) return `70${up.slice(2, 6)}`;
+      if (up === '1190') return '7F1112';
       if (up === '1101') return '5101';
       return 'OK';
     });
@@ -273,8 +274,8 @@ describe('Этап 5: Ранние ВАЗ K-Line (Январь 5.1 / VS5.1 / M1.
     assert.strictEqual(cfg.iiaCmd, 'AT IIA 11');
     assert.strictEqual(cfg.initHeader, 'AT SH 81 11 F1');
 
-    // Синтетический кадр 61 01 Bosch MP7.0 E3 (67 байт, KWP2000)
-    const mp70 = new Uint8Array(68);
+    // Синтетический кадр 61 01 Bosch MP7.0 E3 (85 байт, OpenDiag yn.java)
+    const mp70 = new Uint8Array(85);
     mp70[0] = 0x61;
     mp70[1] = 0x01;
     mp70[2] = 1; // dtcCount
@@ -291,19 +292,24 @@ describe('Этап 5: Ранние ВАЗ K-Line (Январь 5.1 / VS5.1 / M1.
     mp70[21] = 80; // idleRpm = 800
     mp70[23] = 130; // idleAdapt = +2
     mp70[24] = 80; // idleTarget = 800
-    mp70[25] = 36; // maf = 36*0.25 = 9.0 kg/h
-    mp70[26] = 34; // airTargetIdle = 8.5
+    mp70[25] = 34; // airTargetIdle = 34*0.25 = 8.5 kg/h
+    mp70[26] = 36; // maf = 36*0.25 = 9.0 kg/h
     mp70[27] = 102; // o2Volt = 102*0.00443 ≈ 0.452V
+    mp70[28] = 128; // lambdaCorr hi = 1.000
+    mp70[30] = 128; // multAdapt hi = 1.000
     mp70[31] = 64; // purgeRate = 25.0%
-    mp70[32] = 0x62; // idle (0x02) + o2Ready (0x20) + lambda (0x40)
-    mp70[33] = 0x03; // fuelPump (0x01) + fan1 (0x02)
+    mp70[32] = 0x46; // idle (0x02) + fuelPump (0x04) + fan1 E3 (0x40)
+    mp70[33] = 0x01; // mil (0x01)
+    mp70[34] = 0x20; // lambda E3 (0x20)
     mp70[35] = 110; // o2Volt2 = 0.487V
+    mp70[38] = 0; // lambdaCorr lo
+    mp70[40] = 0; // multAdapt lo
     mp70[41] = 0;
-    mp70[42] = 92; // E3 MAF = 9.2 kg/h
+    mp70[42] = 92; // timeSinceResetHours = 9.2 h
     mp70[45] = 104; // intakeTemp = 104*0.75 - 48 = 30.0°C
     mp70[46] = 96; // tempAtStart = 24.0°C
-    mp70[49] = 128; // lambdaCorr = 1.000
-    mp70[66] = 64; // altitudeFactor = 1.000
+    mp70[49] = 128; // altitudeFactor = 1.000
+    mp70[84] = 0x10; // o2Ready E3 (0x10)
 
     const parsedMp = VazLegacyParsers.parseMp70Frame2101(toHex(mp70));
     assert.ok(parsedMp);
@@ -315,21 +321,28 @@ describe('Этап 5: Ранние ВАЗ K-Line (Январь 5.1 / VS5.1 / M1.
     assert.strictEqual(parsedMp.injTime, 1.92);
     assert.strictEqual(parsedMp.iacSteps, 35);
     assert.strictEqual(parsedMp.idleTarget, 800);
-    assert.strictEqual(parsedMp.maf, 9.2);
+    assert.strictEqual(parsedMp.airTargetIdle, 8.5);
+    assert.strictEqual(parsedMp.maf, 9.0);
+    assert.strictEqual(parsedMp.timeSinceResetHours, 9.2);
     assert.strictEqual(parsedMp.o2Volt, 0.452);
     assert.strictEqual(parsedMp.o2Volt2, 0.487);
     assert.strictEqual(parsedMp.intakeTemp, 30);
     assert.strictEqual(parsedMp.lambdaCorr, 1);
+    assert.strictEqual(parsedMp.multAdapt, 1);
+    assert.strictEqual(parsedMp.altitudeFactor, 1);
     assert.strictEqual(parsedMp.flags.idle, true);
     assert.strictEqual(parsedMp.flags.lambda, true);
     assert.strictEqual(parsedMp.flags.fuelPump, true);
+    assert.strictEqual(parsedMp.flags.fan1, true);
+    assert.strictEqual(parsedMp.flags.mil, true);
+    assert.strictEqual(parsedMp.flags.o2Ready, true);
 
-    // Парсер 61 03 для MP7.0
-    const mpAdc = new Uint8Array([0x61, 0x03, 51, 40, 24, 148, 25, 28]);
+    // Парсер 61 03 для MP7.0 (порядок yn.java: volt, temp, maf, tps, o2, o2_2)
+    const mpAdc = new Uint8Array([0x61, 0x03, 148, 40, 51, 24, 25, 28]);
     const parsedMpAdc = VazLegacyParsers.parseMp70Frame2103(toHex(mpAdc));
     assert.ok(parsedMpAdc);
-    assert.strictEqual(parsedMpAdc.adc.maf, 0.996);
     assert.strictEqual(parsedMpAdc.adc.volt, 13.96);
+    assert.strictEqual(parsedMpAdc.adc.maf, 0.996);
     assert.strictEqual(parsedMpAdc.adc.tps, 0.469);
 
     // Живое автоопределение MP7.0 (RADR=10 молчит, CAN молчит, отвечает только RADR=11!)
@@ -354,13 +367,14 @@ describe('Этап 5: Ранние ВАЗ K-Line (Январь 5.1 / VS5.1 / M1.
       }
       if (up === '2101') return toHex(mp70);
       if (up === '3E') return '7E';
-      if (up === '2340000001') return '6333'; // MAF 51*5/256 = 0.996V
+      if (up === '2340000001') return '6394'; // Volt 148*0.0943 = 13.96V
       if (up === '2340000201') return '6328'; // Temp 40*5/256 = 0.781V
-      if (up === '2340000301') return '6318'; // TPS 24*5/256 = 0.469V
-      if (up === '2340000401') return '6394'; // Volt 148*0.0943 = 13.96V
+      if (up === '2340000301') return '6333'; // MAF 51*5/256 = 0.996V
+      if (up === '2340000401') return '6318'; // TPS 24*5/256 = 0.469V
       if (up === '2340000501') return '6319'; // O2 25*5/256 = 0.488V
       if (up === '2340000601') return '631C'; // O2_2
-      if (up === '2340000701') return '6300';
+      if (up === '2340000701') return '6300'; // Knock
+      if (up === '2340000D01') return '6300'; // RoughRoad
       if (up === '1800FF00' && activeSh === '8411F1') return '5801013460'; // P0134
       if (up === '311003FFFF' && activeSh === '8511F1') return '711003';
       if (up === '321003FFFF' && activeSh === '8511F1') return '721003';
@@ -866,7 +880,7 @@ describe('Этап 5: Ранние ВАЗ K-Line (Январь 5.1 / VS5.1 / M1.
     const mp70 = new VazLegacyKlineProtocol(elmMp70, {
       id: 'vaz_mp70',
       ecuFamily: 'vaz_mp70',
-      variant: 'e2'
+      variant: 'e3'
     });
     mp70.delay = async () => {};
     assert.deepStrictEqual(mp70.getExtraSupportedSensorIds(), [
@@ -874,10 +888,12 @@ describe('Этап 5: Ранние ВАЗ K-Line (Январь 5.1 / VS5.1 / M1.
       'knockVolt',
       'purgeRate',
       'multAdapt',
+      'addAdapt',
       'idleAdapt',
       'airTargetIdle',
       'altitudeFactor',
-      'tempAtStart'
+      'tempAtStart',
+      'timeSinceResetHours'
     ]);
     assert.deepStrictEqual(mp70.getExtraSupportedFlagKeys(), ['ac', 'o2Ready']);
     assert.deepStrictEqual(

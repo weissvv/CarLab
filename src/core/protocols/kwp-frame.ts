@@ -101,7 +101,7 @@ function sanitizeKwpRawToHex(raw: string | null | undefined): {
   const { text, hadDataError } = stripDataErrorTail(raw);
   let hex = text
     .replace(/SEARCHING\.+/gi, '')
-    .replace(/BUS\s*INIT:?\.*OK/gi, '')
+    .replace(/BUS\s*INIT\s*:?\s*\.*OK/gi, '')
     .replace(/[\s\r\n>]/g, '')
     .toUpperCase();
 
@@ -232,6 +232,25 @@ function parseSingleFrameAt(
     consumed = minNoCs + 1;
   }
 
+  if (hadDataError && checksumValid !== true) {
+    return {
+      result: {
+        ok: false,
+        payloadHex: '',
+        payloadBytes: new Uint8Array(0),
+        formatByte: fmt,
+        dst,
+        src,
+        declaredLen,
+        checksumValid,
+        hadDataError,
+        strippedLeadingFf,
+        error: 'TRUNCATED'
+      },
+      nextOffset: bytes.length
+    };
+  }
+
   const payloadBytes = bytes.slice(offset + headerLen, offset + headerLen + declaredLen);
   return {
     result: {
@@ -350,7 +369,7 @@ export function isDesyncResponseForRequest(
   const { text } = stripDataErrorTail(raw);
   const preTrimmed = text
     .replace(/SEARCHING\.+/gi, '')
-    .replace(/BUS\s*INIT:?\.*OK/gi, '')
+    .replace(/BUS\s*INIT\s*:?\s*\.*OK/gi, '')
     .replace(/>/g, '')
     .trim();
   if (!preTrimmed) return false;
@@ -377,7 +396,7 @@ export function isDesyncResponseForRequest(
 export const BUSY_RETRY_DEFAULT_MAX_RETRIES = 2;
 export const BUSY_RETRY_DEFAULT_DELAY_MS = 180;
 
-const BUSY21_NOISE_RE = /^(?:SEARCHING\.*|BUS\s*INIT:?\.*OK)$/i;
+const BUSY21_NOISE_RE = /^(?:SEARCHING\.*|BUS\s*INIT\s*:?\s*\.*OK)$/i;
 const BUSY21_PLAIN_RE = /^7F([0-9A-F]{2})21$/;
 const BUSY21_KWP_SHORT_RE = /^83[0-9A-F]{4}7F([0-9A-F]{2})21[0-9A-F]{2}$/;
 const BUSY21_KWP_EXT_RE = /^80[0-9A-F]{4}037F([0-9A-F]{2})21[0-9A-F]{2}$/;

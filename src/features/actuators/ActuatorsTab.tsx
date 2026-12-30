@@ -5,7 +5,7 @@
  * - сброс с инициализацией (11 01).
  */
 
-import { useEffect, useMemo, useState } from 'preact/hooks';
+import { useEffect, useMemo, useRef, useState } from 'preact/hooks';
 import { activeProfile, connectionState } from '../../state/session';
 import { RegulatorIcon, RelayIcon } from './ActuatorIcons';
 import {
@@ -29,6 +29,7 @@ import {
   rcoActive,
   rcoSaving,
   rcoValue,
+  readRcoValueAction,
   readRegulatorSetpointAction,
   regulatorValues,
   releaseRcoAction,
@@ -70,9 +71,10 @@ export function ActuatorsTab({ host }: ActuatorsTabProps) {
   const hasBalanceResults = Object.keys(balanceMap).length > 0;
   const profile = activeProfile.value;
   // Подписка на connectionState гарантирует обновление каталога после автоопределения ЭБУ (vaz_auto)
-  void connectionState.value;
+  const connState = connectionState.value;
   const activeProto = host.getActiveProtocol();
   const canReadSetpoint = typeof activeProto?.readActuatorSetpoint === 'function';
+  const canReadRco = typeof activeProto?.readRcoValue === 'function';
   const activeFamily = host.getActiveEcuFamily?.() || profile.ecuFamily || profile.id || 'vaz_m73';
   const activeBus: 'CAN' | 'KLINE' = host.isCanActuatorBus
     ? host.isCanActuatorBus()
@@ -81,14 +83,31 @@ export function ActuatorsTab({ host }: ActuatorsTabProps) {
     : profile.protocolCode === '6'
       ? 'CAN'
       : 'KLINE';
+  const liveVariant =
+    activeProto?.variant && activeProto.variant !== 'auto'
+      ? activeProto.variant
+      : (profile.ecuVariant ?? null);
   const catalog = useMemo(
     () =>
       getActuatorCatalogForFamily(activeFamily, {
         bus: activeBus,
-        ecuVariant: profile.ecuVariant ?? null
+        ecuVariant: liveVariant
       }),
-    [activeFamily, activeBus, profile.ecuVariant]
+    [activeFamily, activeBus, liveVariant]
   );
+
+  const rcoAutoReadKeyRef = useRef<string | null>(null);
+  useEffect(() => {
+    if (!catalog.rco || !canReadRco || connState !== 'connected') {
+      if (connState !== 'connected') rcoAutoReadKeyRef.current = null;
+      return;
+    }
+    const readKey = `${activeFamily}:${liveVariant || 'auto'}`;
+    if (rcoAutoReadKeyRef.current === readKey) return;
+    if (!host.isEcuChannelReady() || host.isActuatorBusy()) return;
+    rcoAutoReadKeyRef.current = readKey;
+    void readRcoValueAction(host, { silent: true });
+  }, [catalog.rco, canReadRco, connState, activeFamily, liveVariant, host]);
 
   const [regDrafts, setRegDrafts] = useState<Partial<Record<RegulatorKey, string>>>({});
   const [rcoDraft, setRcoDraft] = useState<string | null>(null);
@@ -442,6 +461,21 @@ export function ActuatorsTab({ host }: ActuatorsTabProps) {
                           </button>
                         </div>
                         <div class="regulator-actions-row">
+                          {canReadRco ? (
+                            <button
+                              class="glass-btn btn-glass-secondary reg-action-btn"
+                              type="button"
+                              data-rco-read="true"
+                              title="Считать текущее значение коррекции СО из ЭБУ (30 61 01)"
+                              disabled={isRcoSaving}
+                              onClick={() => {
+                                setRcoDraft(null);
+                                void readRcoValueAction(host);
+                              }}
+                            >
+                              Считать
+                            </button>
+                          ) : null}
                           <button
                             class="glass-btn btn-primary-glass reg-action-btn"
                             type="button"

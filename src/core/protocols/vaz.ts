@@ -33,6 +33,7 @@ import type {
 import { BaseProtocol } from './base';
 import {
   bytesToAscii as _bytesToAscii,
+  bytesToMacCyrillic as _bytesToMacCyrillic,
   cleanElmHex as _cleanHex,
   formatDtc2Bytes as _formatDtc2Bytes,
   hexToBytes as _hexToBytes,
@@ -230,33 +231,46 @@ function _parseKwpDtcs(
   lookupFn: (code: string) => string,
   requireHeadered = false
 ): DtcCode[] | null {
-  const bytes =
-    _extractKwpPayload(rawResp, 0x58, requireHeadered) ||
-    _extractKwpPayload(rawResp, 0x57, requireHeadered);
+  const bytes58 = _extractKwpPayload(rawResp, 0x58, requireHeadered);
+  const bytes57 = bytes58 ? null : _extractKwpPayload(rawResp, 0x57, requireHeadered);
+  const bytes = bytes58 || bytes57;
   if (!bytes || bytes.length < 2) return null;
+  const is57 = Boolean(bytes57);
   const count = bytes[1];
   if (count === 0) return [];
   const dtcs: DtcCode[] = [];
-  // Формат KWP2000 58 <count> [HI LO STATUS] × count
+  // Формат KWP2000 58/57 <count> [HI LO STATUS] × count
+  // OpenDiag Main.I1=0x40 (активная), Main.H1=0x20 (сохранённая), 0x80 (MIL); для 57 (17FF00) биты 0..4 — симптом
   for (let i = 2; i + 2 < bytes.length && dtcs.length < count; i += 3) {
     const b1 = bytes[i];
     const b2 = bytes[i + 1];
     const st = bytes[i + 2];
     if (b1 === 0 && b2 === 0) continue;
     const code = _formatDtc2Bytes(b1, b2);
-    const isActive = (st & 0x60) !== 0 || (st & 0x01) !== 0;
+    const isActive = (st & 0x40) !== 0;
+    const isStored = (st & 0x20) !== 0;
+    const isMil = (st & 0x80) !== 0;
+    const kwpSymptom = is57 ? st & 0x1f : undefined;
+    let statusText = 'Сохранённая (KWP)';
+    if (isActive && isMil) statusText = 'Активная, MIL (KWP)';
+    else if (isActive) statusText = 'Текущая (KWP)';
+    else if (isMil) statusText = 'Сохранённая, MIL (KWP)';
     dtcs.push({
       code,
       desc: lookupFn(code),
       ecu: ecuName,
       statusByte: st,
+      statusFormat: 'kwp',
       isActive,
-      statusText: isActive ? 'Текущая (KWP)' : 'Сохранённая (KWP)'
+      isStored,
+      isMil,
+      ...(kwpSymptom !== undefined ? { kwpSymptom } : {}),
+      statusText
     });
   }
   // Если формат 2-байтный (без statusByte, например 57 <cnt> [HI LO])
   if (dtcs.length === 0 && count > 0 && bytes.length >= 2 + count * 2) {
-    for (let i = 2; i + 1 < bytes.length; i += 2) {
+    for (let i = 2; i + 1 < bytes.length && dtcs.length < count; i += 2) {
       const b1 = bytes[i];
       const b2 = bytes[i + 1];
       if (b1 === 0 && b2 === 0) continue;
@@ -265,8 +279,11 @@ function _parseKwpDtcs(
         code,
         desc: lookupFn(code),
         ecu: ecuName,
-        statusByte: 0x40,
-        isActive: true,
+        statusByte: 0x20,
+        statusFormat: 'kwp',
+        isActive: false,
+        isStored: true,
+        isMil: false,
         statusText: 'Сохранённая (KWP)'
       });
     }
@@ -398,11 +415,20 @@ export const VazFrameParsers = {
       d.readiness.o2 = (rd & 0x20) !== 0;
       d.readiness.o2Heater = (rd & 0x40) !== 0;
     }
+    if (b.length > 52 && d.flags) {
+      const fImmo = b[52];
+      d.flags.immoLearned = (fImmo & 0x01) !== 0;
+      d.flags.immoBlocked = (fImmo & 0x02) !== 0;
+      d.flags.immoCommError = (fImmo & 0x10) !== 0;
+    }
     if (b.length > 53 && d.flags) {
       const fRelays = b[53];
       d.flags.fuelPump = (fRelays & 0x01) !== 0;
+      d.flags.brakePedal = (fRelays & 0x02) !== 0;
+      d.flags.clutchPedal = (fRelays & 0x04) !== 0;
       d.flags.acRequest = (fRelays & 0x08) !== 0;
       d.flags.acAllowed = (fRelays & 0x10) !== 0;
+      d.flags.acHighPressure = (fRelays & 0x20) !== 0;
       d.flags.fan1 = (fRelays & 0x40) !== 0;
       d.flags.fan2 = (fRelays & 0x80) !== 0;
     }
@@ -455,7 +481,7 @@ export const VazFrameParsers = {
     target?: TelemetryData | null,
     opts?: { isMap?: boolean; familyId?: string } | null
   ): TelemetryData | null {
-    // Итэлма М74 / М74K / М75 / ВАЗ Bosch ME17.9.7(1) K-Line 21 03 (`kl.java` I1, E1 = false)
+    // Итэлма М74 / М74K / М75 (`kl.java` I1) и ВАЗ Bosch ME17.9.7(1) K-Line (`nm.java` J1, ECU_ID=14)
     const b = _extractKwpPayload(rawResp, 0x61);
     if (!b || b.length < 16 || b[1] !== 0x03) return null;
     const d = target || BaseProtocol.createEmptyData();
@@ -465,11 +491,11 @@ export const VazFrameParsers = {
     d.adc.temp = _round3((b[3] * 5) / 256);
     d.adc.airTemp = _round3((b[4] * 5) / 256);
 
-    // `kl.java` I1 L3033: для чётных ID (М74K = 12, ВАЗ ME17.9.7 = 14) — `u16be * 5 / 1023` (В);
-    // для нечётных ID (М74 = 11, М75 = 13) — `u16be / 10.0` (период частотного ДМРВ, мкс).
+    // OpenDiag `nm.java:2038` (ВАЗ Bosch ME17.9.7(1) K-Line, ID=14) и `kl.java:3033` (М74=11, М75=13):
+    // `u16be / 10.0` — период частотного ДМРВ (Bosch HFM7, мкс).
+    // Вольтовая шкала `u16be * 5 / 1023` (В) применяется только для ДАД (MAP) и М74К Классика (ID=12, HFM5).
     const rawAirAdc = _u16be(b[5], b[6]);
-    const useVoltsScale =
-      Boolean(opts?.isMap) || isVazMe17Family(opts?.familyId) || opts?.familyId === 'vaz_m74k';
+    const useVoltsScale = Boolean(opts?.isMap) || opts?.familyId === 'vaz_m74k';
     d.adc.maf = useVoltsScale ? _round3((rawAirAdc * 5) / 1023) : _round3(rawAirAdc / 10);
 
     // OpenDiag `param_278`/`279`: ДПДЗ-1 и ДПДЗ-2 (b[7..10], * 1.25 / 1024 В)
@@ -495,7 +521,7 @@ export const VazFrameParsers = {
     d.adc.roughRoadG = null;
     d.adc.valvePurge = null;
 
-    // У ВАЗ Bosch ME17.9.7(1) K-Line (ID 14, `kl.java` W0) кадр АЦП заканчивается на байте 21
+    // У ВАЗ Bosch ME17.9.7(1) K-Line (`nm.java` J1, ECU_ID=14) кадр АЦП заканчивается на байте 21
     if (!isVazMe17Family(opts?.familyId)) {
       if (b.length > 23) d.customSensors.adcFanMidpointV = _round3(b[23] * 0.0942);
       if (b.length > 24) d.customSensors.adcAltSignal = b[24];
@@ -541,9 +567,7 @@ export const VazFrameParsers = {
     d.customSensors.knockLevelCyl4 = k4;
     d.customSensors.knockNoiseAvg = knockAvg;
     d.customSensors.adcKnockBg = knockAvg;
-    if (d.knockVolt === 0 && knockAvg > 0) {
-      d.knockVolt = knockAvg;
-    }
+    d.knockVolt = knockAvg;
 
     if (b.length > 29) {
       const r1 = _round2(b[26] * 0.75);
@@ -599,6 +623,15 @@ export const VazFrameParsers = {
     d.misfires.cylSum = cyl1 + cyl2 + cyl3 + cyl4;
     d.misfires.total = total;
 
+    // OpenDiag `nm.java:1936..1970` / `kl.java:2928..2962`: флаги завершения обучения демпфера в диапазонах 1..4
+    if (b.length > 45 && d.flags) {
+      const fDamper = b[45];
+      d.flags.damperLearned1 = (fDamper & 0x01) !== 0;
+      d.flags.damperLearned2 = (fDamper & 0x02) !== 0;
+      d.flags.damperLearned3 = (fDamper & 0x04) !== 0;
+      d.flags.damperLearned4 = (fDamper & 0x08) !== 0;
+    }
+
     if (b.length > 53) {
       const t1 = _u16be(b[46], b[47]);
       const t2 = _u16be(b[48], b[49]);
@@ -621,9 +654,7 @@ export const VAZ_M74_KLINE_EXTRA_SENSOR_IDS: readonly string[] = Object.freeze([
   'o2Volt2',
   'o2Period',
   'knockVolt',
-  'unbalanceRpm',
   'frlLoad',
-  'calcLoad',
   'purgeRate',
   'addAdapt',
   'multAdapt',
@@ -648,7 +679,17 @@ export const VAZ_M74_KLINE_EXTRA_FLAG_KEYS: readonly EcuFlagKey[] = Object.freez
   'misfirePaused',
   'roughRoadFlag',
   'o2_2_loop',
-  'o2_2_ready'
+  'o2_2_ready',
+  'immoLearned',
+  'immoBlocked',
+  'immoCommError',
+  'brakePedal',
+  'clutchPedal',
+  'acHighPressure',
+  'damperLearned1',
+  'damperLearned2',
+  'damperLearned3',
+  'damperLearned4'
 ]);
 
 /** Пользовательские параметры из основного кадра `21 01` (педаль газа). */
@@ -702,11 +743,21 @@ export class VazExtendedProtocol extends BaseProtocol {
   private _supportsMisfireFrame: boolean | null = null;
   private _supportsKnockFrame2107: boolean | null = null;
   _headersFallbackActive = false;
+  _nonstandardKwp = false;
+  _klineRadr = '10';
   _desyncResponseCount = 0;
   _elmOptionsOverride: Partial<ElmConnectionOptions> | null = null;
 
   get _abortActuatorTest(): boolean {
     return this._abortActuatorFlag;
+  }
+
+  get variant(): string | undefined {
+    return this._legacyDelegate?.variant;
+  }
+
+  supportsRcoControl(): boolean {
+    return this._legacyDelegate ? this._legacyDelegate.supportsRcoControl() : false;
   }
 
   set _abortActuatorTest(flag: boolean) {
@@ -934,6 +985,8 @@ export class VazExtendedProtocol extends BaseProtocol {
       }
       if (fallbackKwp.nonstandardKwp) {
         this._headersFallbackActive = true;
+        this._nonstandardKwp = true;
+        this._klineRadr = targetAddr;
       }
       if (fallbackKwp.firmware) {
         return {
@@ -965,7 +1018,7 @@ export class VazExtendedProtocol extends BaseProtocol {
         );
       }
       if (b.length > 4 && (b[0] === 0x5a || b[0] === 0x61)) {
-        const ascii = _bytesToAscii(b, 2);
+        const ascii = _bytesToMacCyrillic(b, 2);
         if (ascii.length >= 3) {
           if (q === '1A91') {
             // 1A91 часто содержит каталожный номер (hardwareId), поэтому дочитываем 1A9A для кода ПО
@@ -1168,6 +1221,8 @@ export class VazExtendedProtocol extends BaseProtocol {
     this.detectedFirmware = '';
     this.detectedHardwareId = '';
     this._canBusConfiguredInIdent = false;
+    this._nonstandardKwp = false;
+    this._klineRadr = '10';
     this._canIdentCache = {};
     this._headersFallbackActive = false;
     this._desyncResponseCount = 0;
@@ -1541,8 +1596,8 @@ export class VazExtendedProtocol extends BaseProtocol {
         obd2: true,
         vazBodyScan: true
       });
-      // K-Line ускоренный тайминг (или пользовательские опции ELM327)
-      const klTiming = this._getKlineTimingCmds('AT ST 19');
+      // K-Line ускоренный тайминг (OpenDiag ecudb.sqlite: STEC=0x20 для ME17.9.7 K-Line, 0x19 для остальных)
+      const klTiming = this._getKlineTimingCmds(this._getDefaultKlineStCmd());
       await this.elm.send(klTiming.atCmd, 500).catch(() => {});
       await this.elm.send(klTiming.stCmd, 500).catch(() => {});
     }
@@ -1755,6 +1810,28 @@ export class VazExtendedProtocol extends BaseProtocol {
     }
   }
 
+  private _getNonstandardKwpSourceAddr(cmdHex: string): string | null {
+    if (!this._nonstandardKwp) return null;
+    const up = String(cmdHex || '')
+      .replace(/\s+/g, '')
+      .toUpperCase();
+    // OpenDiag nm.java:80, 748-752
+    if (up === '2101') return 'BC';
+    if (up === '2102') return 'B6';
+    if (up === '2103') return '97';
+    if (up === '2107') return 'A0';
+    if (up === '2105') return '80';
+    if (up.startsWith('3042') || up.startsWith('3043')) return '85';
+    if (up.startsWith('30')) return '84';
+    return null;
+  }
+
+  private async _applyNonstandardKwpHeaderIfNeeded(cmdHex: string): Promise<void> {
+    const srcAddr = this._getNonstandardKwpSourceAddr(cmdHex);
+    if (!srcAddr) return;
+    await this.elm.send(`AT SH 81 ${this._klineRadr} ${srcAddr}`, 400).catch(() => '');
+  }
+
   async pollCycle(activeSensorIds: string[] | null = null): Promise<TelemetryData | null> {
     if (this._canDelegate) {
       const d = await this._canDelegate.pollCycle(activeSensorIds);
@@ -1792,10 +1869,18 @@ export class VazExtendedProtocol extends BaseProtocol {
     if (this._regulatorBusActive) {
       await this.restoreBusConfig();
     }
+    await this._applyNonstandardKwpHeaderIfNeeded('2101');
     const raw = await sendWithBusyRetry(this.elm, '2101', 1200, {
       reqSidHex: '21',
       delayFn: (ms) => this.delay(ms)
     });
+    if (_checkKwpNegativeNrc(raw, '21') === '33') {
+      const secErr = new Error(
+        'Блок управления защищён от чтения (7F 21 33 SecurityAccessDenied)'
+      ) as Error & { isSecurityAccessDenied?: boolean };
+      secErr.isSecurityAccessDenied = true;
+      throw secErr;
+    }
     await this._trackDesyncAndMaybeEnableHeaders(raw, '21');
 
     let frameInput = raw;
@@ -1833,6 +1918,7 @@ export class VazExtendedProtocol extends BaseProtocol {
 
       // Периодическое чтение пропусков по цилиндрам раз в 4 цикла (без просадки FPS, с автоотключением при 7F 21)
       if (isM74Kline && this._supportsMisfireFrame !== false && this._pollTick % 4 === 0) {
+        await this._applyNonstandardKwpHeaderIfNeeded('2102');
         const rawMis = await this.elm.send('2102', 1100).catch(() => '');
         let misInput = rawMis;
         if (this._headersFallbackActive) {
@@ -1859,6 +1945,7 @@ export class VazExtendedProtocol extends BaseProtocol {
 
       // Периодическое чтение кадра детонации `21 07` на K-Line М74 раз в 6 циклов (с автоотключением при 7F 21)
       if (isM74Kline && this._supportsKnockFrame2107 !== false && this._pollTick % 6 === 0) {
+        await this._applyNonstandardKwpHeaderIfNeeded('2107');
         const rawKnock = await this.elm.send('2107', 1100).catch(() => '');
         let knockInput = rawKnock;
         if (this._headersFallbackActive) {
@@ -1888,6 +1975,11 @@ export class VazExtendedProtocol extends BaseProtocol {
     return null;
   }
 
+  private _getDefaultKlineStCmd(): string {
+    const fam = this.detectedFamily?.id || this.ecuFamily;
+    return isVazMe17Family(fam) ? 'AT ST 20' : 'AT ST 19';
+  }
+
   async restoreBusConfig(): Promise<boolean> {
     this._regulatorBusActive = false;
     if (this._canDelegate) {
@@ -1903,7 +1995,7 @@ export class VazExtendedProtocol extends BaseProtocol {
       return this._m73Delegate.restoreBusConfig();
     }
     if (!this.elm?.isConnected) return false;
-    const timing = this._getKlineTimingCmds('AT ST 19');
+    const timing = this._getKlineTimingCmds(this._getDefaultKlineStCmd());
     await this.elm.send(this._headersFallbackActive ? 'AT H1' : 'AT H0', 500).catch(() => {});
     await this.elm.send('AT SH 81 10 F1', 500).catch(() => {});
     await this.elm.send(timing.atCmd, 500).catch(() => {});
@@ -1924,7 +2016,10 @@ export class VazExtendedProtocol extends BaseProtocol {
     await this.elm.send('AT ST 40', 500).catch(() => {});
     await this.elm.send('AT SH 84 10 F1', 500).catch(() => {});
     try {
-      let raw = await this.elm.send('1800FF00', 2200);
+      let raw = await sendWithBusyRetry(this.elm, '1800FF00', 2200, {
+        reqSidHex: '18',
+        delayFn: (ms) => this.delay(ms)
+      });
       await this._trackDesyncAndMaybeEnableHeaders(raw, '18');
       if (hasStoppedToken(raw) && this.elm?.isConnected) {
         this.elm.log(
@@ -1933,7 +2028,10 @@ export class VazExtendedProtocol extends BaseProtocol {
         );
         await this.delay(200);
         if (this.elm?.isConnected) {
-          raw = await this.elm.send('1800FF00', 2200);
+          raw = await sendWithBusyRetry(this.elm, '1800FF00', 2200, {
+            reqSidHex: '18',
+            delayFn: (ms) => this.delay(ms)
+          });
           await this._trackDesyncAndMaybeEnableHeaders(raw, '18');
         }
       }
@@ -1972,12 +2070,18 @@ export class VazExtendedProtocol extends BaseProtocol {
     await this.elm.send('AT ST FF', 500).catch(() => {});
     await this.elm.send('AT SH 83 10 F1', 500).catch(() => {});
     try {
-      const raw = await this.elm.send('14FF00', 3500);
+      const raw = await sendWithBusyRetry(this.elm, '14FF00', 3500, {
+        reqSidHex: '14',
+        delayFn: (ms) => this.delay(ms)
+      });
       if (_extractKwpPayload(raw, 0x54, this._headersFallbackActive) !== null) return true;
       // OpenDiag s3.java / g4.java: часть K-Line прошивок принимает `14 00 00` вместо `14 FF 00`
       const nrc = _checkKwpNegativeNrc(raw, '14');
       if (nrc === '12' || nrc === '31' || nrc === '22') {
-        const rawFallback = await this.elm.send('140000', 3500).catch(() => '');
+        const rawFallback = await sendWithBusyRetry(this.elm, '140000', 3500, {
+          reqSidHex: '14',
+          delayFn: (ms) => this.delay(ms)
+        }).catch(() => '');
         return _extractKwpPayload(rawFallback, 0x54, this._headersFallbackActive) !== null;
       }
       return false;
@@ -2049,6 +2153,7 @@ export class VazExtendedProtocol extends BaseProtocol {
     // Паспорт K-Line M74 / M75 / ME17.9.7 (OpenDiag l9.java: 1A 90..9D, 21 A1..A3)
     const passport1A80: Record<string, string | undefined> = {};
     let l9Found = false;
+    let vinFrom1A90 = '';
     if (this.elm?.isConnected && this.detectedBus !== 'CAN') {
       try {
         await this.elm.send('AT AT 0', 500).catch(() => {});
@@ -2065,19 +2170,29 @@ export class VazExtendedProtocol extends BaseProtocol {
               .map((v) => v.toString(16).toUpperCase().padStart(2, '0'))
               .join('');
           }
-          return _bytesToAscii(b, 2);
+          return _bytesToMacCyrillic(b, 2);
         };
+        // OpenDiag l9.java: 1A 90 = info_7 (VIN), 91 = hardwareId, 92 = supplierCode,
+        // 93 = hardwareVersion (info_10), 94 = softwareCode, 95 = softwareVersion (info_12),
+        // 97 = engineType, 98 = testerCode (info_14), 99 = programDate, 9A = diagDataId,
+        // 9C = romChecksum (info_18), 9D = dataVersion (info_19), 9B = immoRecord (info_17, raw hex)
+        const raw1A90 = await readField('1A90');
+        if (raw1A90) {
+          vinFrom1A90 = raw1A90.trim();
+        }
         const fields: ReadonlyArray<{ cmd: string; key: string; rawHex?: boolean }> = [
-          { cmd: '1A90', key: 'vehicleModel' },
           { cmd: '1A91', key: 'hardwareId' },
           { cmd: '1A92', key: 'supplierCode' },
+          { cmd: '1A93', key: 'hardwareVersion' },
           { cmd: '1A94', key: 'softwareCode' },
+          { cmd: '1A95', key: 'softwareVersion' },
           { cmd: '1A97', key: 'engineType' },
-          { cmd: '1A98', key: 'sparePartCode' },
+          { cmd: '1A98', key: 'testerCode' },
           { cmd: '1A99', key: 'programDate' },
           { cmd: '1A9A', key: 'diagDataId' },
+          { cmd: '1A9C', key: 'romChecksum' },
+          { cmd: '1A9D', key: 'dataVersion' },
           { cmd: '1A9B', key: 'immoRecord', rawHex: true },
-          { cmd: '1A9C', key: 'softwareVersion' },
           { cmd: '21A1', key: 'bodySerial' },
           { cmd: '21A2', key: 'engineSerial' },
           { cmd: '21A3', key: 'manufactureDate' }
@@ -2099,6 +2214,7 @@ export class VazExtendedProtocol extends BaseProtocol {
     }
 
     const vin =
+      (vinFrom1A90.length >= 10 ? vinFrom1A90 : '') ||
       (passport1A80.bodySerial && /^[A-HJ-NPR-Z0-9]{17}$/i.test(passport1A80.bodySerial)
         ? passport1A80.bodySerial
         : '') ||
@@ -2212,12 +2328,9 @@ export class VazExtendedProtocol extends BaseProtocol {
       fam === 'vaz_m75_can' ||
       fam === 'vaz_m74_can' ||
       fam === 'vaz_m74m' ||
-      fam === 'vaz_me1797_can'
+      isVazMe17Family(fam)
     ) {
       return 'vaz_can_freq_maf';
-    }
-    if (fam === 'vaz_me1797') {
-      return 'vaz_can_uds';
     }
     return 'm73_hfm5';
   }
@@ -2230,12 +2343,16 @@ export class VazExtendedProtocol extends BaseProtocol {
   }
 
   private _klineHeaderForCmd(cmdHex: string): string {
+    const nonstdSrc = this._getNonstandardKwpSourceAddr(cmdHex);
+    if (nonstdSrc) {
+      return `AT SH 81 ${this._klineRadr} ${nonstdSrc}`;
+    }
     const byteLen = Math.max(
       1,
       Math.min(7, Math.floor(String(cmdHex || '').replace(/\s+/g, '').length / 2))
     );
     const fmt = (0x80 | byteLen).toString(16).toUpperCase();
-    return `AT SH ${fmt} 10 F1`;
+    return `AT SH ${fmt} ${this._klineRadr} F1`;
   }
 
   private async _delayInterruptibleKline(totalMs: number): Promise<void> {
@@ -2338,6 +2455,7 @@ export class VazExtendedProtocol extends BaseProtocol {
       }
     }
 
+    await this._applyNonstandardKwpHeaderIfNeeded('2103');
     const raw = await sendWithBusyRetry(this.elm, '2103', 1200, {
       reqSidHex: '21',
       delayFn: (ms) => this.delay(ms)
@@ -2383,6 +2501,7 @@ export class VazExtendedProtocol extends BaseProtocol {
     const famId = this.detectedFamily?.id || this.ecuFamily;
     const parsed = await readKlineRecorder2105(this.elm, {
       ecuLabel: this.detectedMatch?.name || this.detectedFamily?.name || 'ВАЗ ЭБУ',
+      initHeader: this._nonstandardKwp ? `AT SH 81 ${this._klineRadr} 80` : undefined,
       requireHeadered: this._headersFallbackActive,
       // OpenDiag `kl.java` J1: М74 / М74K / М75 / ВАЗ ME17.9.7 K-Line используют раскладку `'j72'`
       schema: this._isM74KlineFamily(famId) ? 'j72' : 'm73',
@@ -2562,6 +2681,9 @@ export class VazExtendedProtocol extends BaseProtocol {
   }
 
   async readActuatorSetpoint(idHex: string): Promise<number | null> {
+    if (this._canDelegate?.nativeUdsActive) {
+      return this._canDelegate.readActuatorSetpoint(idHex);
+    }
     if (this._legacyDelegate) {
       return this._legacyDelegate.readActuatorSetpoint(idHex);
     }
@@ -2582,9 +2704,11 @@ export class VazExtendedProtocol extends BaseProtocol {
       if (!res.ok) return null;
       const b = _extractKwpPayload(res.raw, 0x70, this._headersFallbackActive);
       if (!b || b.length < 4 || b[1] !== idByte) return null;
-      // OpenDiag m75_im_menu.xml:59 — на M75 K-Line обороты ХХ (`42`) возвращаются в байте 4
+      // OpenDiag m75_im_menu.xml:59 (используется для M75 и ME17.9.7 K-Line в nm.java:2422):
+      // обороты ХХ (`42`) возвращаются в байте 4
       const fam = this.detectedFamily?.id || this.ecuFamily;
-      const valueIdx = fam === 'vaz_m75' && idUp === '42' && b.length > 4 ? 4 : 3;
+      const valueIdx =
+        (fam === 'vaz_m75' || isVazMe17Family(fam)) && idUp === '42' && b.length > 4 ? 4 : 3;
       return b[valueIdx];
     } catch {
       return null;

@@ -24,6 +24,7 @@ import {
   parseCcsPanasonic,
   parseCcsPriora,
   parseCcsVestaCan,
+  parseCcsVisteonLuxCan,
   parseCcsVisteonSuperluxCan
 } from './parsers-climate';
 import {
@@ -34,6 +35,12 @@ import {
   parseEpsSever,
   parseEpsVestaCan
 } from './parsers-eps';
+import {
+  parseSrsAcu3,
+  parseSrsLargus,
+  parseSrsTakataCan,
+  parseSrsXrayLargus2Can
+} from './parsers-srs';
 import type { VazBodyModule, VazBodyParamItem } from './types';
 
 export const VazBodyFrameParsers = {
@@ -53,8 +60,13 @@ export const VazBodyFrameParsers = {
   parseCcsPriora,
   parseCcsPanasonic,
   parseCcsHalla,
+  parseCcsVisteonLuxCan,
   parseCcsVisteonSuperluxCan,
   parseCcsVestaCan,
+  parseSrsAcu3,
+  parseSrsLargus,
+  parseSrsTakataCan,
+  parseSrsXrayLargus2Can,
   parseBcmPrioraMdvButtons,
   parseBcmPriora,
   parseBcmKalinaNorma,
@@ -165,10 +177,20 @@ export const VazBodyFrameParsers = {
         return this.parseCcsPanasonic(frames['2101'] || '');
       case 'ccs_halla':
         return this.parseCcsHalla(frames['2101'] || '');
+      case 'ccs_visteon_lux_can':
+        return this.parseCcsVisteonLuxCan(frames);
       case 'ccs_visteon_superlux_can':
         return this.parseCcsVisteonSuperluxCan(frames);
       case 'ccs_vesta_can':
         return this.parseCcsVestaCan(frames);
+      case 'srs_acu3':
+        return this.parseSrsAcu3(frames);
+      case 'srs_largus':
+        return this.parseSrsLargus(frames);
+      case 'srs_takata_can':
+        return this.parseSrsTakataCan(frames, mod.rxId);
+      case 'srs_xray_largus2_can':
+        return this.parseSrsXrayLargus2Can(frames);
       case 'bcm_priora':
         return this.parseBcmPriora(frames['2101'] || '');
       case 'bcm_kalina_norma':
